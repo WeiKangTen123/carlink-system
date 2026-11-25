@@ -91,7 +91,7 @@ TEMPLATE_REPLY = (
     "Vehicle Plate: SKX9999Z\n"
     "Requested by (insurer / company): Tokio Marine\n"
     "Type of claim (Own damage / Third party): Own damage\n"
-    "Workshop: Precise Auto Service\n"
+    "Workshop: XYZ Auto Service\n"
     "Date/time of accident: 27 Feb 2023 10.15am\n"
     "Damaged Side (Left / Right / Front / Rear): Rear\n"
     "What happened: Rear-ended at a junction."
