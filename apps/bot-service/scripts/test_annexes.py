@@ -129,8 +129,8 @@ def past_report_files() -> list[tuple]:
         assert len(files) >= 4, f"expected the four CL reports under {EXAMPLES}, found {[f.name for f in files]}"
         return [("files", (f.name, f.read_bytes(), "application/octet-stream")) for f in files]
     return [
-        ("files", ("CL 11900 TST1001A.xlsx", report_xlsx("CL 11900", "TST1001A", "Honda Vezel 1.5X CVT", VEZEL_A, LABOUR_A), "application/octet-stream")),
-        ("files", ("CL 12330 TST2002B.xlsx", report_xlsx("CL 12330", "TST2002B", "Honda Vezel 1.5X CVT", VEZEL_B, LABOUR_B), "application/octet-stream")),
+        ("files", ("CL 11900 TST 1001 A.xlsx", report_xlsx("CL 11900", "TST 1001 A", "Honda Vezel 1.5X CVT", VEZEL_A, LABOUR_A), "application/octet-stream")),
+        ("files", ("CL 12330 TST 2002 B.xlsx", report_xlsx("CL 12330", "TST 2002 B", "Honda Vezel 1.5X CVT", VEZEL_B, LABOUR_B), "application/octet-stream")),
     ]
 
 
@@ -236,7 +236,7 @@ def main() -> int:
         ok(f"the real {real.name} reads 30 parts and 7 labour lines; wrapped job descriptions come out on one line")
     else:
         path = Path(_tmp, "a.xlsx")
-        path.write_bytes(report_xlsx("CL 11900", "TST1001A", "Honda Vezel 1.5X CVT", VEZEL_A, LABOUR_A))
+        path.write_bytes(report_xlsx("CL 11900", "TST 1001 A", "Honda Vezel 1.5X CVT", VEZEL_A, LABOUR_A))
         case = parse_report(path)
         assert len(case.lines) == 8 and [l.description for l in case.labour] == [l[0] for l in LABOUR_A], case.labour
         assert case.labour[0].workshop_est == 150.0 and case.labour[0].adjusted_cost == 120.0

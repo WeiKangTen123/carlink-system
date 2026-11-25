@@ -140,7 +140,7 @@ export function CoverPageFields({
         onReview={disabled || !ourRefEditable ? undefined : onReview}
         hint={
           ourRefEditable
-            ? "The firm's file number, e.g. CL 12330 TST2002B. Blank prints as (to be issued)."
+            ? "The firm's file number, e.g. CL 12330 TST 2002 B. Blank prints as (to be issued)."
             : "The firm's file number, set by staff who may sign off. Blank prints as (to be issued)."
         }
       />
