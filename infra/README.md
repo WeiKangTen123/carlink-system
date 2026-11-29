@@ -308,8 +308,10 @@ CI builds no image: a base-image change is proved by its staging deploy
 dashboard 1 GB / 1, nginx 128 MB / 0.5, parts-worker 512 MB (idle use is
 about 100, 100, 60 and 5 MB; PDF rendering and photo processing need the
 rest -- the api's worst case, two renders and four photo decodes at once,
-is estimated at 2.5-3 GB; measure it on staging, whose 1.5 GB cap is the
-stricter test, and record the peak here). At its cap the kernel stops that
+is estimated at 2.5-3 GB, plus one big photo being made smaller (over 60 MP,
+one at a time: up to ~1.8 GB for a 300 MP HEIC, a few hundred MB for a
+200 MP phone JPEG, which is decoded at half size); measure it on staging,
+whose 1.5 GB cap is the stricter test, and record the peak here). At its cap the kernel stops that
 container only, never Solv, Xero or the other Carlink containers. Staging
 keeps its own, smaller caps
 (`docker-compose.staging.yml`).
