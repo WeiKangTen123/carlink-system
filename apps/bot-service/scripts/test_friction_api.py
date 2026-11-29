@@ -13,10 +13,12 @@
   case being edited is left out; newest first, at most 5; nothing for
   fewer than 3 characters.
 - Review H1 (29 Nov 2026): PUT /reports/{id}/annex-a with `base` (the table
-  as the page last had it) is refused, 409 annex_a_changed, when the stored
-  table changed since -- nothing written, the table as it is now in the
+  the page's draft was started on) is refused, 409 annex_a_changed, when
+  the stored table changed since -- in any field the save overwrites, or
+  the order of the lines -- nothing written, the table as it is now in the
   answer; a base taken from any answer the page gets (GET, a tab-1 part
-  change, the save itself) is accepted; no base: no check, as before.
+  change, the save itself, Fill prices, Confirm) is accepted; no base: no
+  check, as before.
 - Review M3: POST annex-a/confirm-prices with `lines` (the lines listed)
   confirms only when they are exactly the waiting prices at those amounts,
   else 409 prices_changed and nothing confirmed; no lines: all, as before.
@@ -364,6 +366,26 @@ def annex_a_version_check() -> None:
     r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": page, "base": page})
     check(r.status_code == 200, "lines stored without ids: GET's table as base is accepted", r.text[:200])
 
+    # Every field the save overwrites counts, and the order of the lines
+    # (second review L4): someone else's change to only one of them is not
+    # written over either.
+    page = ann.c.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+    stored_now = stored(rid).data["annex_a"]["items"]
+    for label, changed in (
+        ("the OEM part number", [dict(stored_now[0], oem_part_number="04715-T7W-A90")] + stored_now[1:]),
+        ("prefilled", [dict(stored_now[0], prefilled=not stored_now[0].get("prefilled"))] + stored_now[1:]),
+        ("the usual unit price", [dict(stored_now[0], usual_unit_price=123.45)] + stored_now[1:]),
+        ("suggested from", [dict(stored_now[0], suggested_from="3 past cases")] + stored_now[1:]),
+        ("the order of the lines", list(reversed(stored_now))),
+    ):
+        set_lines(rid, changed)
+        r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": page, "base": page})
+        check(r.status_code == 409 and r.json().get("code") == "annex_a_changed",
+              f"someone else changed only {label}: 409", r.text[:160])
+        set_lines(rid, stored_now)
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": page, "base": page})
+    check(r.status_code == 200, "...and with the table as it was, the same save is accepted", r.text[:160])
+
 
 def confirm_shown_prices() -> None:
     print("Review M3: Confirm these N confirms only the lines it showed")
@@ -390,6 +412,8 @@ def confirm_shown_prices() -> None:
     check(r.status_code == 409 and waiting_count() == 3, "an amount other than the one shown: 409, nothing confirmed", r.text[:200])
     r = admin.c.post(url, json={"lines": shown + [dict(shown[0])]})
     check(r.status_code == 409 and waiting_count() == 3, "a line sent twice: 409", r.text[:200])
+    r = admin.c.post(url, json={"lines": [dict(s, workshop_est=None) for s in shown]})
+    check(r.status_code == 422 and waiting_count() == 3, "lines without their amount: refused, nothing confirmed", r.text[:200])
     r = admin.c.post(url, json={"lines": shown})
     check(r.status_code == 200 and r.json().get("confirmed") == 3 and waiting_count() == 0,
           "exactly the lines shown: confirmed", r.text[:200])
