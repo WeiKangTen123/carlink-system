@@ -117,6 +117,7 @@ from app.parts import catalogue
 from app.parts import learn
 from app.parts.prefill import item_key, item_source, sync_annex_a, unpriced_rows
 from app.ops import health as ops_health
+from app.ops import stack as ops_stack
 from app.reports.db import SessionLocal, db_url, init_db
 from app.reports.filing import PHOTO_INDEX_KEYS, ai_read_for
 from app.reports.review import (
@@ -170,6 +171,9 @@ from app.storage.files import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # The stack this database belongs to (app/ops/stack.py): what
+    # infra/restore.sh reads to keep production's copies out of staging.
+    ops_stack.record_stack()
     # Own AI keys: this process is the one that makes the secret if there
     # isn't one, and seals the canary the bot checks (ai/secretbox.py).
     secretbox.startup(create=True)

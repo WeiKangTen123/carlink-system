@@ -18,7 +18,13 @@ and the deploy's in-container smoke (python -m app.ops.smoke).
    disabled, with no password that works, no session left, whatever someone
    changed by hand; no token in the output; a redirect to /login or a
    front door that doesn't answer fails it and still cleans up; the PDF
-   is a real Chromium print, removed after.
+   is a real Chromium print, removed after. Review M6/L1: the account is
+   found by its stored id, never taken over -- an older account holding its
+   name makes the smoke exit 3 (not the release's fault); signup, invites
+   and admins can't use "deploy-smoke" or a ".invalid" email; a run first
+   ends the sessions a killed run left, and its own session lasts 5 min.
+5. Review M7: the api marks its database with its stack (app_settings
+   "ops:stack") at start-up.
 No AI call, no network beyond 127.0.0.1.
 """
 import contextlib
@@ -55,7 +61,7 @@ from app.api.main import app  # noqa: E402
 from app.auth.passwords import verify_password  # noqa: E402
 from app.ops import health, smoke  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
-from app.reports.models import AuditEntry, AuthSession, User  # noqa: E402
+from app.reports.models import AppSetting, AuditEntry, AuthSession, User  # noqa: E402
 
 init_db()
 DB_PATH = str(_tmp / "ops.db")
@@ -233,6 +239,22 @@ def cli() -> None:
 API_PORT = [0]
 PAGE_MODE = ["ok"]
 SEEN_COOKIES: list[str] = []
+# The smoke account's sessions while the check runs (count, longest life in s).
+SESSIONS_SEEN: list[tuple[int, float]] = []
+
+
+def smoke_sessions_now() -> tuple[int, float]:
+    from datetime import datetime, timezone
+    db = SessionLocal()
+    try:
+        users = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).all()
+        if not users:
+            return (0, 0.0)
+        rows = db.query(AuthSession).filter(AuthSession.user_id == users[0].id).all()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        return (len(rows), max(((r.expires_at - now).total_seconds() for r in rows), default=0.0))
+    finally:
+        db.close()
 
 
 class _FrontDoor(BaseHTTPRequestHandler):
@@ -243,6 +265,8 @@ class _FrontDoor(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         cookie = self.headers.get("Cookie", "")
         SEEN_COOKIES.append(cookie)
+        if self.path == "/api/auth/me":
+            SESSIONS_SEEN.append(smoke_sessions_now())
         api = f"http://127.0.0.1:{API_PORT[0]}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         if self.path.startswith("/api/"):
@@ -320,6 +344,36 @@ def smoke_command() -> None:
             time.sleep(0.2)
         if not check(any("Application startup complete" in x for x in lines), "uvicorn starts the api", "".join(lines)[-500:]):
             return
+        # An account made before this release holds the smoke account's username.
+        from app.auth.passwords import hash_password
+        db = SessionLocal()
+        try:
+            other = User(email="someone@example.com", username="deploy-smoke", name="Someone", role="user",
+                         password_hash=hash_password("a long enough test password 42"), active=True)
+            db.add(other)
+            db.commit()
+            other_id, other_hash = other.id, other.password_hash
+        finally:
+            db.close()
+        code, out = run_smoke("--base", base, "--skip-pdf")
+        db = SessionLocal()
+        try:
+            o = db.get(User, other_id)
+            kept = (o.active, o.password_hash == other_hash, o.email, o.username)
+            made = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).count()
+        finally:
+            db.close()
+        check(code == smoke.EXIT_ACCOUNT and "can't be used" in out and "not the release's" in out,
+              "an older account holds the username: the smoke exits 3 (an infrastructure problem, not the release's)", out)
+        check(kept == (True, True, "someone@example.com", "deploy-smoke") and made == 0,
+              "... and never takes that account over, nor makes a second one", repr((kept, made)))
+        db = SessionLocal()
+        try:
+            o = db.get(User, other_id)
+            o.username = "someone-else"
+            db.commit()
+        finally:
+            db.close()
         code, out = run_smoke("--base", base, "--skip-pdf")
         check(code == 0 and "smoke: PASS" in out, "signed in through the stack: PASS", out)
         for words in ("ok    sign-in: GET /api/auth/me through nginx: 200, the smoke account",
@@ -336,6 +390,16 @@ def smoke_command() -> None:
               and not verify_password(smoke.NO_PASSWORD, state["hash"]),
               "... and no password that works", repr(state["hash"]))
         check(state["audits"] == 1, "... made once, with one history entry", repr(state))
+        db = SessionLocal()
+        try:
+            mark = db.get(AppSetting, smoke.SMOKE_ID_KEY)
+            u = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).first()
+            check(mark is not None and u is not None and mark.value == u.id,
+                  "... known from then on by its stored id (app_settings ops:smoke_account_id), not its name")
+        finally:
+            db.close()
+        check(SESSIONS_SEEN and SESSIONS_SEEN[-1][0] == 1 and 0 < SESSIONS_SEEN[-1][1] <= 5 * 60 + 5,
+              "during the check: one session, which expires within 5 minutes", repr(SESSIONS_SEEN[-3:]))
         check(not re.search(r"[A-Za-z0-9_-]{40,}", out), "no token-like string in the output", out)
         with TestClient(app) as anon:
             r = anon.post("/auth/login", json={"email": "deploy-smoke", "password": "anything at all"})
@@ -345,10 +409,24 @@ def smoke_command() -> None:
               "signing in as the smoke account is refused (by username or email, any password)",
               f"{r.status_code} {r.text[:120]} / {r2.status_code} {r2.text[:120]}")
 
+        # A run killed half-way left the account on, with a session.
+        from app.auth.core import create_session
+        db = SessionLocal()
+        try:
+            u = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).first()
+            u.active = True
+            create_session(db, u, ip="", user_agent="left by a killed run")
+            db.commit()
+        finally:
+            db.close()
+        SESSIONS_SEEN.clear()
         code, out = run_smoke("--base", base, "--skip-pdf")
         state = smoke_account_state()
         check(code == 0 and state["n"] == 1 and state["audits"] == 1 and state["active"] is False,
               "a second run: the same account, no new history entry", repr(state))
+        check(SESSIONS_SEEN and SESSIONS_SEEN[0][0] == 1 and state["sessions"] == 0,
+              "... a killed run's leftover session is gone before the check's own one starts, and none is left after",
+              repr((SESSIONS_SEEN, state)))
 
         db = SessionLocal()
         try:
@@ -397,8 +475,54 @@ def smoke_command() -> None:
     check(not real, "the api logged no Traceback (Windows' connection-reset noise aside)", text[-800:])
 
 
+def reserved_and_stack() -> None:
+    print("\n5. the smoke account's name is reserved; the database knows its stack")
+    from app.auth.core import reserved_email, username_problem
+    from app.ops import stack
+
+    check(username_problem("deploy-smoke") is not None and username_problem("deploy-smoke", self_chosen=True) is not None,
+          "the username deploy-smoke is reserved (for signups and admins alike)")
+    check(reserved_email("x@carlink.invalid") and reserved_email("Deploy-Smoke@Carlink.Invalid ")
+          and reserved_email("a@b.invalid") and not reserved_email("a@example.com"),
+          "every .invalid email is reserved")
+    with TestClient(app) as anon:
+        r = anon.post("/auth/signup", json={"username": "deploy-smoke", "email": "new1@example.com",
+                                             "password": "a long enough test password 42"})
+        check(r.status_code in (400, 409, 422) and "reserved" in r.text.lower(), "signup refuses the username deploy-smoke", r.text)
+        r = anon.post("/auth/signup", json={"username": "newperson1", "email": "me@carlink.invalid",
+                                             "password": "a long enough test password 42"})
+        check(r.status_code == 400 and "reserved" in r.text.lower(), "signup refuses a .invalid email", r.text)
+    from fastapi import HTTPException
+    from app.api.auth import _checked_email
+    db = SessionLocal()
+    try:
+        try:
+            _checked_email(db, "someone@carlink.invalid")
+            check(False, "an admin (and an invite) can't give out a .invalid email")
+        except HTTPException as exc:
+            check(exc.status_code == 400 and "reserved" in str(exc.detail).lower(),
+                  "an admin (and an invite) can't give out a .invalid email", repr(exc.detail))
+        row = db.get(AppSetting, stack.STACK_KEY)
+        check(row is not None and row.value == "production", "the api marked its database: ops:stack = production",
+              repr(row and row.value))
+    finally:
+        db.close()
+    os.environ["CARLINK_STACK"] = "staging"
+    try:
+        stack.record_stack()
+    finally:
+        os.environ.pop("CARLINK_STACK", None)
+    db = SessionLocal()
+    try:
+        check(db.get(AppSetting, stack.STACK_KEY).value == "staging",
+              "a staging start marks it staging (what restore.sh reads to keep production's copies out of staging)")
+    finally:
+        db.close()
+    stack.record_stack()
+
+
 def main() -> int:
-    for section in (checks, route, cli, smoke_command):
+    for section in (checks, route, cli, smoke_command, reserved_and_stack):
         try:
             section()
         except Exception as exc:  # a crash is a failure
