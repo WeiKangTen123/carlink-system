@@ -78,6 +78,7 @@ case "$1" in
       "printenv TELEGRAM_BOT_TOKEN") [ -n "${MOCK_PROD_BOT:-}" ] && { echo "$MOCK_PROD_BOT"; exit 0; }; exit 1 ;;
       "printenv CATALOGUE_WORKER_TOKEN") exit 1 ;;
       *list-users*) echo "1 owner@example.com admin"; exit 0 ;;
+      *"-m app.ai.profile"*) printf '%s\n' "${MOCK_PROFILE-0123456789ab}"; exit "${MOCK_PROFILE_EXIT:-0}" ;;
       *GEMINI_SHARED_QUOTA_DIR*) exit "${MOCK_CONTAINER_SHARED:-0}" ;;
       *) exit 0 ;;
     esac ;;
@@ -419,6 +420,41 @@ def staging_deploy(w: World) -> None:
     log = (w.home / "carlink-deploy.log").read_text()
     check(f"env=staging commit={w.B}" in log and "smoke=pass" in log, "a line in the deploy log", log)
     check(no_secret(out), "no key or token in the output")
+    # C1: the deployed stack's detection profile, read in its running api.
+    check("docker exec carlink_staging_api python -m app.ai.profile" in calls
+          and calls.index("127.0.0.1:8081/api/health") < calls.index("python -m app.ai.profile"),
+          "the detection profile is read in staging's api, after the smoke checks", calls)
+    check(rec.get("profile") == "0123456789ab", ".deployed: profile=<the api's id>", repr(rec))
+    last = log.strip().splitlines()[-1]
+    check(f"commit={w.B}" in last and "profile=0123456789ab" in last, "... and the deploy log line names it", last)
+    check("detection profile 0123456789ab" in out, "... and the output says it", out)
+
+
+def deploy_profile(w: World) -> None:
+    print("\n3b. the detection profile in the deploy record (C1)")
+    # A commit from before the profile (a rollback): no module, nothing
+    # printed -- recorded as unknown, the deploy still passes.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE="", MOCK_PROFILE_EXIT="1")
+    log = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and "smoke: PASS" in out and w.record("staging").get("profile") == "unknown"
+          and "profile=unknown" in log and "couldn't read the detection profile" in out,
+          "no profile from the api (an older commit): profile=unknown, a warning, still deployed", out + log)
+    # Anything but 12 hex on the last line (a traceback, a key-shaped value)
+    # is never written down.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE=f"oops {GEMINI}")
+    rec = w.record("staging")
+    log = (w.home / "carlink-deploy.log").read_text()
+    check(code == 0 and rec.get("profile") == "unknown" and GEMINI not in log and no_secret(out)
+          and GEMINI not in (w.staging / ".deployed").read_text(),
+          "an answer that isn't an id: unknown, nothing of it in the record, the log or the output", out)
+    # --smoke-only: the profile running now goes in its log line, so a switch
+    # changed in infra/.env since the deploy shows as another id.
+    w.run("deploy.sh", "--env", "staging", "--ref", "feat/x")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_PROFILE="ba9876543210")
+    last = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and "smoke-only=pass" in last and "profile=ba9876543210" in last
+          and w.record("staging").get("profile") == "0123456789ab",
+          "--smoke-only logs the profile running now; the deploy record keeps the deployed one", last)
 
 
 def prod_checks(w: World) -> None:
@@ -479,6 +515,10 @@ def prod_deploy(w: World) -> None:
     check(no_secret(out), "no key or token in the output (they came from the running container)")
     rec = w.record("prod")
     check(rec.get("commit") == w.M and rec.get("backup", "").endswith("carlink-x.db"), "production's .deployed", repr(rec))
+    log = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(rec.get("profile") == "0123456789ab" and "env=prod" in log and "profile=0123456789ab" in log
+          and "docker exec carlink_api python -m app.ai.profile" in calls,
+          "production's record and log line name the detection profile, read in carlink_api (C1)", log)
     shutil.rmtree(w.shared)
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--dry-run")
     check(code == 0 and "-f infra/docker-compose.ai-shared.yml" not in out and "keeps its own AI window" in out,
@@ -693,8 +733,8 @@ BASH = find_bash()
 def main() -> int:
     static_checks()
     w = World()
-    for section in (options, staging_refusals, staging_deploy, prod_checks, prod_deploy, smoke_failures, compose_wrapper,
-                    env_parsing, bench_lane):
+    for section in (options, staging_refusals, staging_deploy, deploy_profile, prod_checks, prod_deploy, smoke_failures,
+                    compose_wrapper, env_parsing, bench_lane):
         try:
             section(w)
         except Exception as exc:

@@ -75,8 +75,11 @@ compare() is pure: no database, no AI. Old cases and missing keys count as
 empty. The answer holds counts, canonical part names, Annex A wordings and
 field keys -- never a value of the case (no plate, name or figure).
 record() stores it at sign-off (api/main._after_sign_off) as an AiAccuracy
-row; GET /admin/ai-accuracy (api/ai_accuracy.py) sums the rows.
+row, with the case's knowledge stamp (C1: its detection profile, app/ai/
+profile.py); GET /admin/ai-accuracy (api/ai_accuracy.py) sums the rows, by
+month and by profile.
 """
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import func
@@ -91,6 +94,8 @@ from app.reports.review import FIELD_RULES, TEMPLATE_DEFAULTS, is_blank, same_va
 from app.reports.suggestions import key_of, standing
 from app.reports.synthesize_annexes import synthesize_annexes_for_report
 from app.reports.taxonomy import OTHER_PART, UNDETERMINED_SUFFIX, annex_condition, other_part_name, unsided_part
+
+logger = logging.getLogger(__name__)
 
 # Bump when a definition below changes, so rows made under the old ones can
 # be told apart (and made again: scripts/backfill_ai_accuracy.py). 2: the
@@ -854,6 +859,7 @@ def record(db: Session, report_id: str, signature_date: str | None = None) -> di
     pinned = _signature(report)
     metrics = measure(db, report)
     models = reading_models(db, report_id)
+    stamp = _stamp(db, report_id)
     db.rollback()
     db.query(AiAccuracy).filter(AiAccuracy.report_id == report_id).delete(synchronize_session=False)
     db.expire_all()
@@ -868,9 +874,24 @@ def record(db: Session, report_id: str, signature_date: str | None = None) -> di
             models=models,
             metrics=metrics,
             version=VERSION,
+            knowledge=stamp,
         ))
     db.commit()
     return metrics
+
+
+def _stamp(db: Session, report_id: str) -> dict | None:
+    """C1: the case's knowledge stamp for its row (knowledge.case_stamp:
+    from its own AI runs, as data.knowledge and the part observations have
+    it -- the backfill too), whose profile the AI-accuracy page groups by.
+    None, never an error: the record matters more than its stamp."""
+    try:
+        from app.reports.knowledge import case_stamp
+
+        return case_stamp(db, report_id)
+    except Exception as exc:
+        logger.warning("AI accuracy of case %s: no knowledge stamp (%s)", report_id, type(exc).__name__)
+        return None
 
 
 def forget(db: Session, report_id: str) -> int:

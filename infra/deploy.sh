@@ -40,6 +40,10 @@
 #      staging: signups closed, the public address asks for the password,
 #      production mounts the shared AI folder. Then <clone>/.deployed and a
 #      line in ~/carlink-deploy.log. Exit 2 = deployed, a smoke check failed.
+#      Both say the stack's detection profile (profile=<12 hex>, C1): the id
+#      of every setting that can change what the AI finds, worked out in the
+#      running api (python -m app.ai.profile; the settings themselves:
+#      --json). "unknown" from a commit older than it; never a failure.
 #
 # Compose runs with a CLEAN environment: every variable the compose files
 # read, and COMPOSE_*, are unset first, so nothing exported in the shell
@@ -245,6 +249,20 @@ container_env() {
 }
 
 record_value() { env_value "$1/.deployed" "$2"; }
+
+# The running api's detection profile id (C1, app/ai/profile.py): 12 hex, or
+# "unknown" -- a commit from before it, or the api not answering. Never
+# fails the deploy; only the id is printed, never a setting's value.
+stack_profile() {
+    local id
+    id=$(docker exec "${NAME}_api" python -m app.ai.profile 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)
+    if [[ "$id" =~ ^[0-9a-f]{12}$ ]]; then
+        printf '%s' "$id"
+    else
+        warn "couldn't read the detection profile from ${NAME}_api (a commit from before it?): recorded as unknown"
+        printf 'unknown'
+    fi
+}
 
 # Production's two secrets, for the rendered config: production's
 # infra/.env (compose reads it there itself), else the running carlink_api,
@@ -576,6 +594,7 @@ write_record() {
         echo "compose=${FILES[*]}"
         echo "allow_unshared_prod=$ALLOW_UNSHARED_PROD"
         echo "restarts=$RESTARTS"
+        echo "profile=$PROFILE"
     } >"$tmp"
     mv "$tmp" "$file"
 }
@@ -590,8 +609,10 @@ if [ "$SMOKE_ONLY" = 1 ]; then
     if [ -f "$DIR/.deployed" ] && [ "$(record_value "$DIR" commit)" = "$(git -C "$DIR" rev-parse HEAD)" ]; then
         sed -i.bak -e "s/^smoke=.*/smoke=$SMOKE/" -e "s/^smoke_at=.*/smoke_at=$(now_utc)/" "$DIR/.deployed"
         rm -f "$DIR/.deployed.bak"
-        printf '%s env=%s smoke-only=%s commit=%s by=%s\n' "$(now_utc)" "$ENV_NAME" "$SMOKE" \
-            "$(record_value "$DIR" commit)" "${USER:-$(id -un)}" >>"$DEPLOY_LOG"
+        # The profile running now: a switch changed in infra/.env since the
+        # deploy shows here as another id than the record's.
+        printf '%s env=%s smoke-only=%s commit=%s by=%s profile=%s\n' "$(now_utc)" "$ENV_NAME" "$SMOKE" \
+            "$(record_value "$DIR" commit)" "${USER:-$(id -un)}" "$(stack_profile)" >>"$DEPLOY_LOG"
     fi
     [ "$SMOKE" = pass ]
     exit $?
@@ -819,12 +840,13 @@ docker image prune -f >/dev/null || warn "docker image prune failed (ignored)"
 
 # ------------------------------------------------------------------ smoke + record
 if smoke "$UP_AT" "$RESTARTS"; then SMOKE=pass; else SMOKE=fail; fi
+PROFILE=$(stack_profile)
 write_record
-printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s%s\n' \
+printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s profile=%s%s\n' \
     "$DEPLOYED_AT" "$ENV_NAME" "$SHA" "$TREE" "$REF" "${USER:-$(id -un)}" "$ROLLBACK" "$SMOKE" \
-    "${BACKUP_NOTE%% *}" "${FAST_LANE:+ fast_lane=\"$FAST_LANE\"}" >>"$DEPLOY_LOG"
+    "${BACKUP_NOTE%% *}" "$PROFILE" "${FAST_LANE:+ fast_lane=\"$FAST_LANE\"}" >>"$DEPLOY_LOG"
 
-say "$ENV_NAME now runs $SHA ($URL). Record: $DIR/.deployed; log: $DEPLOY_LOG"
+say "$ENV_NAME now runs $SHA ($URL), detection profile $PROFILE. Record: $DIR/.deployed; log: $DEPLOY_LOG"
 say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"')"
 if [ "$SMOKE" != pass ]; then
     say "DEPLOYED, BUT A SMOKE CHECK FAILED (above). Look, then: bash infra/deploy.sh --env $ENV_NAME --smoke-only, or roll back."

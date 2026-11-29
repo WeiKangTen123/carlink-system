@@ -99,6 +99,10 @@ _ADDED_COLUMNS = [
     # The knowledge stamp of an AI run (models.AiRun.knowledge; step 2B,
     # L-library D.3): None on the rows from before.
     ("ai_runs", "knowledge", "JSON"),
+    # C1: the case's knowledge stamp on its AI-accuracy row
+    # (models.AiAccuracy.knowledge: its detection profile, for grouping):
+    # None on the rows from before.
+    ("ai_accuracy", "knowledge", "JSON"),
 ]
 
 # Indexes added after their table first shipped. A failure (e.g. existing

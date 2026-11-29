@@ -915,8 +915,8 @@ class AiAccuracy(Base):
     the run log (app/ai/runs.py). metrics: accuracy.compare()'s answer --
     counts and canonical part names and Annex A wordings only, never a
     value of the case (no plate, name or figure). version: which metric
-    definitions made it (accuracy.VERSION). New table, made by create_all:
-    nothing in db._ADDED_COLUMNS.
+    definitions made it (accuracy.VERSION). Made by create_all; knowledge
+    (C1) was added after the table shipped: db._ADDED_COLUMNS.
     """
     __tablename__ = "ai_accuracy"
 
@@ -926,6 +926,11 @@ class AiAccuracy(Base):
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     computed_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    # C1: the knowledge stamp of what made the case's AI draft, from its own
+    # AI runs (knowledge.case_stamp, as data.knowledge), so the AI-accuracy
+    # page can group the cases by their detection profile ("profile"). None
+    # on rows from before, and when no stamp could be made.
+    knowledge: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 class PartObservation(Base):
