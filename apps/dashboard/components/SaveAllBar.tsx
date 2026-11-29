@@ -27,11 +27,17 @@ export function SaveAllBar({ store, onOpenSection }: { store: CaseStore; onOpenS
     const active = document.activeElement;
     const field = active instanceof HTMLElement && active.matches("input, textarea, select") ? active : lastField.current;
     const label = field?.getAttribute("aria-label") ?? null;
+    // The tab it is on (StudioApp's data-case-panel): two tabs may share a
+    // label, and a hidden tab's field takes no focus (third review L5).
+    const panel = field?.closest<HTMLElement>("[data-case-panel]")?.dataset.casePanel ?? null;
     await saveAll();
     // After the inputs are on again. A saved table's rows are drawn anew, so
-    // the same field is found again by its label ("Line 4: condition").
+    // the same field is found again by its label ("Line 4: condition"),
+    // within its own tab.
     window.setTimeout(() => {
-      const again = field && field.isConnected ? field : label ? document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`) : null;
+      const scope = panel ? document.querySelector<HTMLElement>(`[data-case-panel="${CSS.escape(panel)}"]`) : null;
+      const again =
+        field && field.isConnected ? field : label && scope ? scope.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`) : null;
       if (again && !(again as HTMLInputElement).disabled) again.focus({ preventScroll: true });
     }, 150);
   }, [saveAll]);

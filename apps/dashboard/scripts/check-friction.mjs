@@ -117,6 +117,17 @@ check("samePath: the case's own ?tab= links stay on the page; another case or th
   delete globalThis.window;
 });
 
+check("canGoBack: the Navigation API's answer where there is one, else unknown (third review L1)", () => {
+  globalThis.window = { navigation: { canGoBack: false } };
+  assert.equal(G.canGoBack(), false, "a case opened in a new tab");
+  globalThis.window = { navigation: { canGoBack: true } };
+  assert.equal(G.canGoBack(), true);
+  globalThis.window = {};
+  assert.equal(G.canGoBack(), null, "no Navigation API: the re-arm timer decides");
+  delete globalThis.window;
+  assert.ok(G.REARM_AFTER_MS >= 300 && G.REARM_AFTER_MS <= 1000);
+});
+
 check("the guard: beforeunload plus a capture-phase click listener, confirm() names what is lost", () => {
   const g = code("../lib/leaveGuard.ts");
   assert.match(g, /addEventListener\("beforeunload", beforeUnload\)/);
@@ -564,12 +575,18 @@ check("Back / Forward asks while there is unsaved work: our own history entry, p
   const g = code("../lib/leaveGuard.ts");
   assert.match(g, /useBrowserBackGuard\(active && Boolean\(opts\.browserBack\), message\);/);
   assert.match(g, /window\.history\.pushState\(\{ \.\.\.state, \[UNSAVED_ENTRY\]: true \}, "", window\.location\.href\);/, "one entry of our own, same address");
-  assert.match(g, /if \(window\.confirm\(messageRef\.current\)\) \{\s*pushed\.current = false;\s*leaveOnPurpose\(\);\s*window\.history\.back\(\);\s*\} else \{\s*pushUnsavedEntry\(\);/,
-    "leave: on back, no second prompt; stay: the entry goes back on top");
+  assert.match(g, /if \(!window\.confirm\(messageRef\.current\)\) \{\s*pushUnsavedEntry\(\);\s*return;\s*\}/, "stay: the entry goes back on top");
+  assert.match(g, /pushed\.current = false;\s*leaveOnPurpose\(\);\s*const here = window\.location\.href;\s*window\.history\.back\(\);/,
+    "leave: on back, no second prompt");
   assert.match(g, /\} else if \(!active && pushed\.current\) \{[\s\S]{0,400}ownPop\.current = true;\s*window\.history\.back\(\);/, "saved: the entry comes off");
   assert.match(g, /if \(ownPop\.current\) \{\s*ownPop\.current = false;\s*return;/, "its own pop never asks");
   assert.match(g, /if \(!pushed\.current \|\| e\.state === null\) return;/);
   assert.match(g, /leavingOnPurpose = false;/, "a new page's guard asks again");
+  // Third review L1: "Leave" with nothing behind the page switches nothing off.
+  assert.match(g, /if \(canGoBack\(\) === false\) \{\s*pushUnsavedEntry\(\);\s*return;\s*\}\s*pushed\.current = false;\s*leaveOnPurpose\(\);/,
+    "a tab with no earlier page: stays armed, no leave-on-purpose");
+  assert.match(g, /window\.setTimeout\(\(\) => \{\s*if \(!mounted\.current \|\| !activeRef\.current \|\| pushed\.current \|\| window\.location\.href !== here\) return;\s*leavingOnPurpose = false;\s*pushUnsavedEntry\(\);\s*pushed\.current = true;\s*\}, REARM_AFTER_MS\);/,
+    "a browser that can't say: armed again if still here");
   for (const rel of ["../lib/caseState.ts", "../lib/leaveGuard.ts", "../components/StudioApp.tsx", "../components/UserMenu.tsx"]) {
     assert.doesNotMatch(code(rel), /sessionStorage|localStorage|caseDrafts|DraftRestoreOffer/, `${rel}: no case data in browser storage`);
   }
@@ -602,6 +619,11 @@ check("L8: Save all gives the focus back to the field; the focus scroll leaves d
   const b = code("../components/SaveAllBar.tsx");
   assert.match(b, /await saveAll\(\);[\s\S]{0,400}again\.focus\(\{ preventScroll: true \}\)/);
   assert.match(b, /CSS\.escape\(label\)/, "found again by its label after the rows are redrawn");
+  assert.match(b, /scope\.querySelector<HTMLElement>\(`\[aria-label="\$\{CSS\.escape\(label\)\}"\]`\)/, "...only within its own tab (L5)");
+  const app = code("../components/StudioApp.tsx");
+  for (const t of ["detection", "cover", "annexA", "annexB", "annexC"]) {
+    assert.ok(app.includes(`<div data-case-panel="${t}" style={tabPanelStyle("${t}")}>`), `panel ${t} is marked`);
+  }
   assert.match(b, /if \(anyDirty && !busy\) void saveAllKeepingFocus\(\);/);
   assert.match(b, /onClick=\{\(\) => void saveAllKeepingFocus\(\)\}/);
   assert.match(b, /if \(field\.closest\('\[role="dialog"\], \[aria-modal="true"\], \.record-drawer'\)\) return;/);
