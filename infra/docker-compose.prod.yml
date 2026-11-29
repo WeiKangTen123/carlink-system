@@ -206,13 +206,15 @@ services:
     <<: *bot-service
     container_name: ${CARLINK_NAME:-carlink}_api
     command: ["python", "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    # Caps (see telegram-bot above): about 100 MB when idle; PDF rendering
-    # (Chromium) and photo uploads (thumbnails and previews, two at a time)
-    # need the headroom.
+    # Caps (see telegram-bot above): about 100 MB when idle; two Chromium
+    # PDF renders at once plus photo decodes (two thumbnail/preview slots
+    # and two compress slots, up to ~400 MB each at 60 MP) need the headroom:
+    # about 2.5-3 GB at worst by estimate, so 4 GB (to be measured on
+    # staging; infra/README.md "Resource caps").
     deploy:
       resources:
         limits:
-          memory: 3G
+          memory: 4G
           cpus: "2.0"
     volumes:
       - bot_data:/app/storage

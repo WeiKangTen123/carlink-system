@@ -197,29 +197,34 @@ def pdf_image_path_for(photo_path: str) -> Path:
     return p.parent / f"{p.stem}_pdf.jpg"
 
 
-def too_large_to_process(path) -> bool:
-    """Whether the photo at `path` is over MAX_PHOTO_PIXELS, by the width and
-    height its header declares. Image.open reads only the header, so nothing
-    is decoded however large the picture claims to be -- a HEIC's too
-    (pillow-heif reads its size from the container). Ask right after a file
-    arrives, before anything makes a thumbnail or preview of it, and refuse
-    it with PHOTO_TOO_LARGE.
+def too_large_to_process(path, max_pixels: int | None = None) -> bool:
+    """Whether the photo at `path` is over MAX_PHOTO_PIXELS (or max_pixels,
+    a lower bar: the PDF's fallback, rendering/renderer.py), by the width
+    and height its header declares. Image.open reads only the header, so
+    nothing is decoded however large the picture claims to be -- a HEIC's
+    too (pillow-heif reads its size from the container). Ask right after a
+    file arrives, before anything makes a thumbnail or preview of it, and
+    refuse it with PHOTO_TOO_LARGE.
 
     True also when Pillow itself refuses it as a decompression bomb (over
-    twice MAX_PHOTO_PIXELS, Image.MAX_IMAGE_PIXELS above). False for a file
-    Pillow can't open at all: refusing that is not this check's job
-    (photos.is_readable_image, the extension checks). Never raises."""
+    twice MAX_PHOTO_PIXELS, Image.MAX_IMAGE_PIXELS above), and when its
+    warning (60-120 MP) is raised as an error because warnings were turned
+    into errors (-W error): a bomb either way, never "unreadable" (review L2).
+    False for a file Pillow can't open at all: refusing that is not this
+    check's job (photos.is_readable_image, the extension checks). Never
+    raises."""
+    limit = MAX_PHOTO_PIXELS if max_pixels is None else max_pixels
     try:
         with Image.open(path) as im:
             width, height = im.size
-    except Image.DecompressionBombError:
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         logger.info("%s is too large to process (over Pillow's limit)", Path(str(path)).name)
         return True
     except Exception:
         return False
-    if width * height > MAX_PHOTO_PIXELS:
+    if width * height > limit:
         logger.info("%s is too large to process: %dx%d is over %d pixels",
-                    Path(str(path)).name, width, height, MAX_PHOTO_PIXELS)
+                    Path(str(path)).name, width, height, limit)
         return True
     return False
 

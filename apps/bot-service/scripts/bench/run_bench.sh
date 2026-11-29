@@ -33,7 +33,7 @@
 # BENCH_LANE=staging (the default) needs the shared folder mounted in the
 # container (GEMINI_SHARED_QUOTA_DIR): the script refuses otherwise.
 # Production's container (BENCH_CONTAINER=carlink_api: the live storage and
-# secrets mounted, and a benchmark would share the live api's 3 GB memory
+# secrets mounted, and a benchmark would share the live api's 4 GB memory
 # cap) and BENCH_LANE=prod where the shared guard
 # is on (production's 12 a minute and its whole day for a benchmark) are
 # refused unless the FIRST option says so, with the reason:
