@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, ChevronDown, Eye, FileSpreadsheet, FileText, FolderOpen, Trash2, UserRound } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, Eye, FileSpreadsheet, FileText, FolderOpen, Loader2, Trash2, UserRound } from "lucide-react";
 import { channelLabel, ownerLabel, pdfDownloadUrl, personLabel, xlsxDownloadUrl, type DamageSummaryItem, type Owner, type ReportDetail } from "@/lib/api";
 import { deleteReportAction } from "@/app/reports/actions";
 import { PdfPreviewModal } from "@/components/PdfPreviewModal";
@@ -14,6 +14,8 @@ import { AnnexATab } from "@/components/AnnexATab";
 import { AnnexBTab } from "@/components/AnnexBTab";
 import { AnnexCTab, ReopenCaseButton } from "@/components/AnnexCTab";
 import { CaseRecordDrawer } from "@/components/CaseRecordDrawer";
+import { SaveAllBar } from "@/components/SaveAllBar";
+import { PREPARING, useReportDownload, type DownloadKind } from "@/components/useReportDownload";
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ReviewProgress, ReviewTabCount, type ReviewSection } from "@/components/ReviewProgress";
 import { useCaseReview } from "@/lib/fieldReview";
@@ -52,8 +54,9 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
   const readOnly = isSignedOff || !perms.edit;
 
   // One store for the page: server truth plus the drafts of the four
-  // editable tabs (lib/caseState.ts).
-  const store = useCaseState(report, readOnly);
+  // editable tabs (lib/caseState.ts). Save all fetches the case once at the
+  // end, as each tab's own Save does.
+  const store = useCaseState(report, readOnly, () => router.refresh());
   const d = store.data;
   // Field review (contract 7): what the AI filled, what to check, what only
   // a person knows; Confirm / N/A save at once and refresh the page.
@@ -116,6 +119,34 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
   // fallback) -- never an id fragment.
   const previewCode = [ourRef, plate].filter(Boolean).join(" ");
   const signOff = d.sign_off;
+
+  // The Report menu's downloads: fetched, with "Preparing PDF…" on the item
+  // and a readable error with Try again (components/useReportDownload.ts).
+  const downloads = useReportDownload(previewCode);
+  const startDownload = async (kind: DownloadKind, url: string) => {
+    const ok = await downloads.download(kind, url);
+    if (ok) setReportMenuOpen(false);
+    // A refusal shows in the menu, so it opens again if it was closed.
+    else setReportMenuOpen(true);
+  };
+  const downloadItem = (kind: DownloadKind, url: string, label: string, title: string, Icon: typeof FileText) => (
+    <button
+      type="button"
+      className="report-menu-item"
+      role="menuitem"
+      title={title}
+      disabled={downloads.busy !== null}
+      aria-busy={downloads.busy === kind || undefined}
+      onClick={() => void startDownload(kind, url)}
+    >
+      {downloads.busy === kind ? (
+        <Loader2 className="fr-spin" style={{ width: 13, height: 13 }} />
+      ) : (
+        <Icon style={{ width: 13, height: 13 }} />
+      )}{" "}
+      {downloads.busy === kind ? PREPARING[kind] : label}
+    </button>
+  );
 
   // The Report menu closes on a click anywhere else.
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -190,20 +221,23 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
           {/* The report as the firm sends it. Unsigned, it prints as a draft. */}
           <div className="report-menu" ref={menuRef}>
             <button type="button" className="btn-secondary-modern" onClick={() => setReportMenuOpen((o) => !o)} aria-haspopup="menu" aria-expanded={reportMenuOpen}>
-              <FileText style={{ width: 13, height: 13 }} /> Report <ChevronDown style={{ width: 12, height: 12 }} />
+              <FileText style={{ width: 13, height: 13 }} /> {downloads.busy ? PREPARING[downloads.busy] : "Report"} <ChevronDown style={{ width: 12, height: 12 }} />
             </button>
             {reportMenuOpen && (
               <div className="report-menu-list" role="menu">
                 {store.anyDirty && <div className="report-menu-note">Save first: downloads use what is saved.</div>}
-                <a href={pdfDownloadUrl(report.id)} className="report-menu-item" role="menuitem" title="The report with the photo pages">
-                  <FileText style={{ width: 13, height: 13 }} /> PDF
-                </a>
-                <a href={pdfDownloadUrl(report.id, { photos: false })} className="report-menu-item" role="menuitem" title="The four pages only">
-                  <FileText style={{ width: 13, height: 13 }} /> PDF without photos
-                </a>
-                <a href={xlsxDownloadUrl(report.id)} className="report-menu-item" role="menuitem" title="Cover Page, Annex A, Annex B and Annex C as a workbook">
-                  <FileSpreadsheet style={{ width: 13, height: 13 }} /> Excel
-                </a>
+                {downloadItem("pdf", pdfDownloadUrl(report.id), "PDF", "The report with the photo pages", FileText)}
+                {downloadItem("pdfNoPhotos", pdfDownloadUrl(report.id, { photos: false }), "PDF without photos", "The four pages only", FileText)}
+                {downloadItem("xlsx", xlsxDownloadUrl(report.id), "Excel", "Cover Page, Annex A, Annex B and Annex C as a workbook", FileSpreadsheet)}
+                {downloads.error && (
+                  <div className="report-menu-error" role="alert">
+                    <AlertTriangle aria-hidden="true" style={{ width: 13, height: 13, flexShrink: 0 }} />
+                    <span>{downloads.error.message}</span>
+                    <button type="button" className="link-button" onClick={() => void startDownload(downloads.error!.kind, downloads.error!.url)}>
+                      Try again
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   className="report-menu-item"
@@ -336,6 +370,9 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
           />
         </div>
       )}
+
+      {/* Sticky at the bottom while any tab has unsaved changes; Ctrl+S. */}
+      <SaveAllBar store={store} onOpenSection={showTab} />
 
       <CaseRecordDrawer
         report={report}

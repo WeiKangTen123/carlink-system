@@ -12188,6 +12188,226 @@ html:has(.intake-footer) {
 }
 /* ---- end Side menu ---- */
 
+/* ---- Everyday friction (owner, 26 Nov 2026) ---- */
+/* The Save all bar (components/SaveAllBar.tsx): sticky at the bottom of the
+   case page while any tab has unsaved changes. Under the Case record drawer
+   (900) and dialogs (1000), over the tables and their headers. */
+.save-all-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 80;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--badge-amber-border);
+  background: var(--surface-card-solid);
+  box-shadow: var(--shadow-lg, 0 12px 30px rgba(0, 0, 0, 0.3));
+}
+.save-all-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.save-all-what {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.save-all-dot {
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--badge-amber-text);
+  flex-shrink: 0;
+}
+.save-all-tab {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.save-all-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.save-all-kbd {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+}
+.save-all-btn {
+  font-size: 13px;
+  padding: 8px 18px;
+  min-height: 34px;
+}
+.save-all-errors {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.save-all-errors li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--badge-red-text);
+}
+@media (max-width: 640px) {
+  .save-all-bar {
+    bottom: 8px;
+    padding: 8px 10px;
+  }
+  .save-all-kbd {
+    display: none;
+  }
+}
+
+/* "Couldn't load your cases. [Try again]" (components/LoadErrorBanner.tsx). */
+.load-error-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--badge-red-text);
+  background: var(--badge-red-bg);
+  border: 1px solid var(--badge-red-border);
+}
+
+/* Downloads: "Preparing PDF..." and a readable error (useReportDownload). */
+.report-menu-item:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.report-menu-error,
+.report-download-error {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--badge-red-text);
+}
+.report-menu-error {
+  max-width: 260px;
+  padding: 6px 10px 4px;
+}
+.fr-spin {
+  animation: intake-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fr-spin {
+    animation: none;
+  }
+}
+
+/* "Confirm these N prices?" (components/PriceSource.tsx ConfirmPricesDialog). */
+.confirm-prices-card {
+  max-width: 600px;
+}
+.confirm-prices-scroll {
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+.confirm-prices-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.confirm-prices-table th,
+.confirm-prices-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: top;
+}
+.confirm-prices-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-card-solid);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.confirm-prices-table tfoot td {
+  font-weight: 700;
+  border-bottom: none;
+}
+
+/* "There's already a case for TST1001A" (components/SamePlateWarning.tsx). */
+.same-plate-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--badge-amber-bg);
+  border: 1px solid var(--badge-amber-border);
+}
+.same-plate-warning > svg {
+  color: var(--badge-amber-text);
+  margin-top: 2px;
+}
+.same-plate-head {
+  font-weight: 700;
+  font-size: 13px;
+}
+.same-plate-list {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.same-plate-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.same-plate-list a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.same-plate-foot {
+  color: var(--text-secondary);
+}
+/* ---- end Everyday friction ---- */
+
 /* ---- Stage 1: prices ---- */
 /* "My prices" and price safety (plans S1-contract.md): the source tag under
    an Annex A price and its "old" / "check" marks (components/PriceSource.tsx),

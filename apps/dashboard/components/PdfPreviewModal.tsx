@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { AlertTriangle, FileText, FileDown, X } from "lucide-react";
+import { AlertTriangle, FileText, FileDown, Loader2, X } from "lucide-react";
 import { pdfDownloadUrl, API_BASE_URL, ApiError, apiError, apiFetch } from "@/lib/api";
 
 /** A PDF fetched from /download: on its way, ready (an object URL), or
@@ -56,9 +56,12 @@ export function PdfPreviewModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen]);
 
-  // No stored PDF yet: /download makes one first, and can refuse
-  // (render_limit, render_busy). Fetched here rather than loaded straight
-  // into the iframe, which would show the refusal as raw JSON.
+  // No stored PDF yet (a save drops it, and opening the case no longer
+  // makes one): /download makes one first ("Preparing PDF…"), and can
+  // refuse (render_limit, render_busy). Fetched here rather than loaded
+  // straight into the iframe, which would show the refusal as raw JSON. A
+  // stored one comes with ?v=<when it was made>, so the browser never shows
+  // the copy from before an edit (the API also sends it no-store).
   const fetchesPdf = isOpen && !pdfUrl;
   const [fetched, setFetched] = useState<FetchedPdf>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -279,7 +282,16 @@ export function PdfPreviewModal({
                     </button>
                   </>
                 ) : (
-                  <span style={{ color: "#94a3b8" }}>Loading the PDF…</span>
+                  // Opening a case no longer makes the PDF (H5): after a
+                  // change it is made here, on the server, which takes a
+                  // few seconds on a case with many photos.
+                  <>
+                    <Loader2 className="fr-spin" aria-hidden="true" style={{ width: 24, height: 24, color: "#94a3b8" }} />
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>Preparing PDF…</div>
+                    <div style={{ maxWidth: 440, lineHeight: 1.5, color: "#94a3b8" }}>
+                      The PDF is made from the case as last saved. After a change this takes a few seconds, longer with many photos.
+                    </div>
+                  </>
                 )}
               </div>
             )}
