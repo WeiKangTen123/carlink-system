@@ -601,71 +601,76 @@ export function AnnexCTab({
     // report. The edits counted now must still be the count at the end.
     store.setSigningLock(true);
     const editsAtStart = store.editCount();
-    const stop = (message: string) => {
-      setSignOffError(message);
-      setIsSigningOff(false);
-      store.setSigningLock(false);
-    };
-
-    // Sign-off locks the case with the tables as saved: every tab with
-    // changes is saved first, with its own Save, and nothing is signed if
-    // one of them refused (its error shows on the tab and the Save all bar).
-    if (saveFirst) {
-      const saved = await store.saveAll();
-      if (!saved.ok) {
-        const names = saved.failed.map((k) => SECTION_TITLES[k]).join(", ");
-        stop(
-          saved.failed.length
-            ? `Not signed off: ${names} couldn't be saved (see the bar at the bottom). Your changes are still on the page.`
-            : "Not signed off: the changes couldn't be saved. Try again."
-        );
+    // Unlocked again on every way out but a signed case (which reloads),
+    // a throw included (second review L1: a dropped connection or a restart
+    // mid-way used to leave every tab read-only until a reload).
+    let signed = false;
+    try {
+      // Sign-off locks the case with the tables as saved: every tab with
+      // changes is saved first, with its own Save, and nothing is signed if
+      // one of them refused (its error shows on the tab and the Save all bar).
+      if (saveFirst) {
+        const saved = await store.saveAll();
+        if (!saved.ok) {
+          const names = saved.failed.map((k) => SECTION_TITLES[k]).join(", ");
+          setSignOffError(
+            saved.failed.length
+              ? `Not signed off: ${names} couldn't be saved (see the bar at the bottom). Your changes are still on the page.`
+              : "Not signed off: the changes couldn't be saved. Try again."
+          );
+          return;
+        }
+      }
+      // Belt and braces (review M1): anything typed since the sign-off began
+      // was not saved, so it would be missing from the signed report.
+      if (store.editCount() !== editsAtStart) {
+        setSignOffError("Not signed off: something was changed while saving. Save again, then sign off.");
         return;
       }
-    }
-    // Belt and braces (review M1): anything typed since the sign-off began
-    // was not saved, so it would be missing from the signed report.
-    if (store.editCount() !== editsAtStart) {
-      stop("Not signed off: something was changed while saving. Save again, then sign off.");
-      return;
-    }
 
-    const payload: SignOffRequest = {
-      // Only what was drawn or typed here. The lump sum and working days
-      // are not sent: Annex C saves them itself and the API keeps them.
-      signature_data_url: hasSignature && canvasRef.current ? canvasRef.current.toDataURL("image/png") : undefined,
-      signatory_title: signatoryTitle.trim() || DEFAULT_TITLE,
-      remarks: remarks.trim() || undefined,
-      // True only because the surveyor ticked it (checked above).
-      terms_accepted: true,
-      // Only when they ticked "Sign off with N items open" (never sent to
-      // an older API, which shows no such tick).
-      ...(needAck && ackOpen ? { open_items_ack: true } : {}),
-    };
+      const payload: SignOffRequest = {
+        // Only what was drawn or typed here. The lump sum and working days
+        // are not sent: Annex C saves them itself and the API keeps them.
+        signature_data_url: hasSignature && canvasRef.current ? canvasRef.current.toDataURL("image/png") : undefined,
+        signatory_title: signatoryTitle.trim() || DEFAULT_TITLE,
+        remarks: remarks.trim() || undefined,
+        // True only because the surveyor ticked it (checked above).
+        terms_accepted: true,
+        // Only when they ticked "Sign off with N items open" (never sent to
+        // an older API, which shows no such tick).
+        ...(needAck && ackOpen ? { open_items_ack: true } : {}),
+      };
 
-    const res = await signOffReportAction(report.id, payload);
-    if ("error" in res) {
-      if (res.mustHave || res.unconfirmedPrices) {
-        // Refused for must-have facts and/or unconfirmed prices (saved
-        // since this page loaded, or someone else's change): the API's
-        // lists replace ours -- both come in one answer.
-        setRefusedMissing({ base: report.review, list: res.mustHave ?? [] });
-        setRefusedPrices({ base: store.annexABaseline, lines: res.unconfirmedPrices ?? [] });
-        setSignOffError(`Not signed off: ${res.error}`);
-      } else if (res.openItems) {
-        // Refused for open items: say how many, and offer the extra tick.
-        const n = res.openItems.open;
-        setRefusedOpen(n);
-        setAckOpen(false);
-        setSignOffError(`Not signed off: ${res.error} Finish ${n === 1 ? "it" : "them"} (see Open items), or tick "${openItemsLabel(n)}" and sign off again.`);
-      } else {
-        setSignOffError(res.error);
+      const res = await signOffReportAction(report.id, payload);
+      if ("error" in res) {
+        if (res.mustHave || res.unconfirmedPrices) {
+          // Refused for must-have facts and/or unconfirmed prices (saved
+          // since this page loaded, or someone else's change): the API's
+          // lists replace ours -- both come in one answer.
+          setRefusedMissing({ base: report.review, list: res.mustHave ?? [] });
+          setRefusedPrices({ base: store.annexABaseline, lines: res.unconfirmedPrices ?? [] });
+          setSignOffError(`Not signed off: ${res.error}`);
+        } else if (res.openItems) {
+          // Refused for open items: say how many, and offer the extra tick.
+          const n = res.openItems.open;
+          setRefusedOpen(n);
+          setAckOpen(false);
+          setSignOffError(`Not signed off: ${res.error} Finish ${n === 1 ? "it" : "them"} (see Open items), or tick "${openItemsLabel(n)}" and sign off again.`);
+        } else {
+          setSignOffError(res.error);
+        }
+        return;
       }
-      setIsSigningOff(false);
-      store.setSigningLock(false);
-      return;
+      signed = true;
+      window.location.reload();
+    } catch {
+      setSignOffError("Not signed off: Carlink's server didn't answer. Check the connection and try again.");
+    } finally {
+      if (!signed) {
+        setIsSigningOff(false);
+        store.setSigningLock(false);
+      }
     }
-
-    window.location.reload();
   };
 
   // ---- Letter values --------------------------------------------------------

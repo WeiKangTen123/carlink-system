@@ -45,7 +45,8 @@ const G = await import("../lib/leaveGuard.ts");
 const P = await import("../lib/samePlate.ts");
 const D = await import("../lib/download.ts");
 const S = await import("../lib/saveAll.ts");
-const CD = await import("../lib/caseDrafts.ts");
+const AD = await import("../lib/annexADraft.ts");
+const AR = await import("../lib/annexRows.ts");
 
 const source = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
@@ -131,7 +132,8 @@ check("the wizard uses the shared guard, with its own words", () => {
 
 check("the case page: the guard names the unsaved tabs; ?tab= links stay (samePath)", () => {
   const s = code("../lib/caseState.ts");
-  assert.match(s, /useLeaveGuard\(anyDirty, `You have unsaved changes to \$\{unsavedText\}\. Leave this page anyway\? This browser tab keeps them for when you come back\.`, samePath\)/);
+  assert.match(s, /useLeaveGuard\(anyDirty, `You have unsaved changes to \$\{unsavedText\}\. Leave anyway\? They will be lost\.`, samePath, \{ browserBack: true \}\)/);
+  assert.doesNotMatch(s, /keeps them/, "no promise that anything is kept");
   assert.match(s, /\.map\(\(k\) => SECTION_NAMES\[k\]\)/);
   assert.doesNotMatch(s, /addEventListener\("beforeunload"/, "the old beforeunload-only guard is gone");
 });
@@ -231,9 +233,8 @@ check("each editable tab hands its own Save to the store, says busy, keeps its b
   }
 });
 
-check("Annex A's save sends the table it last had; a 409 annex_a_changed shows the new table under the lines", () => {
+check("a 409 annex_a_changed from the Annex A save shows the new table under the lines", () => {
   const a = code("../components/AnnexATab.tsx");
-  assert.match(a, /saveAnnexAAction\(report\.id, inSections\(annexAItems\)\.map\(fromAnnexRow\), store\.annexABaseline\)/);
   assert.match(a, /if \(res\.code === "annex_a_changed"\) store\.applyAnnexAChanged\(res\.annex_a\);/);
   const api = code("../lib/api.ts");
   assert.match(api, /body: JSON\.stringify\(base \? \{ items, base \} : \{ items \}\)/);
@@ -246,7 +247,7 @@ check("the bar: sticky, names the unsaved tabs, errors per tab, Ctrl+S / Cmd+S, 
   assert.match(b, /SECTION_TITLES\[k\]/);
   assert.match(b, /store\.status\[k\]\.save === "error" && store\.status\[k\]\.error/);
   assert.match(b, /\(e\.ctrlKey \|\| e\.metaKey\)[\s\S]{0,120}e\.key\.toLowerCase\(\) !== "s"/);
-  assert.match(b, /e\.preventDefault\(\);\s*if \(anyDirty && !busy\) void saveAll\(\);/);
+  assert.match(b, /e\.preventDefault\(\);\s*if \(anyDirty && !busy\) void saveAllKeepingFocus\(\);/);
   assert.match(b, /const busy = anySaving \|\| savingAll \|\| lockAll;/);
   assert.match(b, /document\.addEventListener\("focusin", onFocus\)/, "a focused field is kept above the bar (L9)");
   const app = code("../components/StudioApp.tsx");
@@ -257,20 +258,120 @@ check("the bar: sticky, names the unsaved tabs, errors per tab, Ctrl+S / Cmd+S, 
   assert.match(css, /html:has\(\.save-all-bar\) \{\s*scroll-padding-bottom: 96px;/);
 });
 
-check("sign-off: saved first, every tab locked until it answers, stopped if anything changed meanwhile (M1)", () => {
+check("sign-off: saved first, every tab locked until it answers (always unlocked after), stopped if anything changed (M1, L1)", () => {
   const c = code("../components/AnnexCTab.tsx");
   assert.doesNotMatch(c, /Save or discard your changes to \$\{unsaved/, "the old refusal is gone");
   assert.match(c, /const saveFirst = store\.anyDirty;/);
   const lockAt = c.indexOf("store.setSigningLock(true);");
   const countAt = c.indexOf("const editsAtStart = store.editCount();");
+  const tryAt = c.indexOf("try {", countAt);
   const saveAt = c.indexOf("const saved = await store.saveAll();");
   const recheckAt = c.indexOf("if (store.editCount() !== editsAtStart) {");
   const signAt = c.indexOf("await signOffReportAction(report.id, payload)");
-  assert.ok(lockAt > 0 && countAt > lockAt && saveAt > countAt && recheckAt > saveAt && signAt > recheckAt, "lock, count, save, re-check, sign -- in that order");
-  assert.match(c, /if \(!saved\.ok\) \{[\s\S]{0,400}stop\(/, "nothing signed if a save refused");
-  assert.match(c, /const stop = \(message: string\) => \{\s*setSignOffError\(message\);\s*setIsSigningOff\(false\);\s*store\.setSigningLock\(false\);/);
-  assert.match(c, /setIsSigningOff\(false\);\s*store\.setSigningLock\(false\);\s*return;/, "a refused sign-off unlocks the tabs");
+  const finallyAt = c.indexOf("} finally {", signAt);
+  assert.ok(lockAt > 0 && countAt > lockAt && tryAt > countAt && saveAt > tryAt && recheckAt > saveAt && signAt > recheckAt && finallyAt > signAt,
+    "lock, count, try { save, re-check, sign } finally");
+  assert.match(c, /\} catch \{\s*setSignOffError\("Not signed off: Carlink's server didn't answer\./, "a throw is said in plain words");
+  assert.match(c, /\} finally \{\s*if \(!signed\) \{\s*setIsSigningOff\(false\);\s*store\.setSigningLock\(false\);/, "unlocked on every way out but a signed case");
+  assert.match(c, /signed = true;\s*window\.location\.reload\(\);/);
   assert.match(c, /store\.anyDirty \? "Save all and sign off" : "Sign off"/);
+});
+
+// ---- H1: Annex A's draft and the table it was started on (lib/annexADraft.ts) ----------------------
+
+/** A server line and a table of them, as the API answers. */
+const srvLine = (name, est, extra = {}) => ({
+  item_no: "1", part_name: name, condition: "Damaged", action: "Replace", qty: 1, qty_text: null, workshop_est: est,
+  discount_pct: 0.2, adjusted_cost: Math.round(est * 0.8 * 100) / 100, is_net_item: false, origin: "detection", source_part: name, stale: false, ...extra,
+});
+const T1 = [srvLine("Front bumper", 400), srvLine("Grille", 120)];
+// Tab 1: Front Bumper changed to Rear Bumper -- the server rebuilt Annex A.
+const T2 = [srvLine("Grille", 120), srvLine("Rear bumper", 0)];
+const clean = (items) => ({ annexA: items.map(AR.toAnnexRow), annexABaseline: items, annexADraftBase: null, annexAChangedUnderDraft: false });
+const typePrice = (s) => AD.editAnnexA(s, (rows) => rows.map((r, i) => (i === 0 ? { ...r, _est: "450", workshop_est: 450, origin: "typed" } : r)));
+const sig = (items) => AR.annexSignature(items);
+
+check("Annex A draft: the first edit starts it on the server's table as it is; that is the base every save sends", () => {
+  let s = clean(T1);
+  assert.equal(AD.annexADirty(s), false);
+  assert.equal(sig(AD.annexASaveBase(s)), sig(T1), "no draft: the server's table");
+  s = typePrice(s);
+  assert.equal(AD.annexADirty(s), true);
+  assert.equal(sig(s.annexADraftBase), sig(T1), "started on T1");
+  s = AD.editAnnexA(s, (rows) => rows.map((r) => ({ ...r, condition: "Dented" })));
+  assert.equal(sig(s.annexADraftBase), sig(T1), "a second edit keeps the start");
+  assert.equal(s.annexAChangedUnderDraft, false);
+});
+
+check("Annex A draft (scenario A): a part change flags it, and a later tick or severity answer never unflags it", () => {
+  let s = typePrice(clean(T1));
+  s = AD.serverAnnexA(s, T2); // tab 1's part change: the rebuilt table
+  assert.equal(s.annexAChangedUnderDraft, true, "flagged");
+  assert.equal(sig(s.annexABaseline), sig(T2), "the page knows the new table");
+  assert.equal(s.annexA[0].workshop_est, 450, "the unsaved lines are kept");
+  assert.equal(sig(AD.annexASaveBase(s)), sig(T1), "a save still sends the draft's own start (the API then refuses: 409)");
+  s = AD.serverAnnexA(s, T2); // a tick / a severity: the same table again
+  assert.equal(s.annexAChangedUnderDraft, true, "still flagged after a no-change answer");
+  s = AD.serverAnnexA(s, T1); // even a table back to the start
+  assert.equal(s.annexAChangedUnderDraft, true, "sticky: only the person clears it");
+  assert.equal(sig(AD.annexASaveBase(s)), sig(T1));
+});
+
+check("Annex A draft: Keep my lines / Take the new table / a save are what clear it", () => {
+  const flagged = AD.serverAnnexA(typePrice(clean(T1)), T2);
+  const kept = AD.keepMyAnnexALines(flagged);
+  assert.equal(kept.annexAChangedUnderDraft, false);
+  assert.equal(sig(AD.annexASaveBase(kept)), sig(T2), "keep: the next save is checked against the table they saw");
+  assert.equal(kept.annexA[0].workshop_est, 450, "their lines stay");
+  const again = AD.serverAnnexA(kept, [...T2, srvLine("Bracket", 30)]);
+  assert.equal(again.annexAChangedUnderDraft, true, "a further change after keeping is caught again");
+  const taken = AD.discardAnnexA(flagged);
+  assert.equal(taken.annexAChangedUnderDraft, false);
+  assert.equal(AD.annexADirty(taken), false);
+  assert.equal(taken.annexADraftBase, null);
+  assert.equal(sig(taken.annexA.map(AR.fromAnnexRow)), sig(T2), "take: the new table");
+  const saved = AD.savedAnnexA(flagged, T2);
+  assert.equal(saved.annexAChangedUnderDraft, false);
+  assert.equal(saved.annexADraftBase, null);
+});
+
+check("Annex A draft: a refused save (409) flags it whatever the page's own comparison says", () => {
+  const s = typePrice(clean(T1));
+  const refused = AD.refusedAnnexA(s, T1); // the API saw a change the page's signature doesn't
+  assert.equal(refused.annexAChangedUnderDraft, true);
+  const refusedNew = AD.refusedAnnexA(s, T2);
+  assert.equal(refusedNew.annexAChangedUnderDraft, true);
+  assert.equal(sig(refusedNew.annexABaseline), sig(T2));
+});
+
+check("Annex A draft: with no unsaved lines the page follows the server; an edit back to the table ends the draft", () => {
+  let s = AD.serverAnnexA(clean(T1), T2);
+  assert.equal(s.annexAChangedUnderDraft, false);
+  assert.equal(sig(s.annexA.map(AR.fromAnnexRow)), sig(T2));
+  const same = AD.serverAnnexA(s, T2);
+  assert.equal(same.annexA, s.annexA, "an unchanged table keeps the rows (and their keys)");
+  s = typePrice(clean(T1));
+  s = AD.editAnnexA(s, (rows) => rows.map((r, i) => (i === 0 ? { ...r, _est: "400", workshop_est: 400, origin: "detection" } : r)));
+  assert.equal(AD.annexADirty(s), false);
+  assert.equal(s.annexADraftBase, null, "no draft, no start");
+});
+
+check("the store uses these rules: tab-1 answers, refreshes, saves, discards; the Annex A save sends annexASaveBase", () => {
+  const s = code("../lib/caseState.ts");
+  assert.match(s, /setS\(\(prev\) => editAnnexA\(prev, update\)\);/);
+  assert.match(s, /let next: State = serverAnnexA\(\s*\{/, "tab-1 answers");
+  assert.match(s, /const a = serverAnnexA\(next, fresh\.annexABaseline, readOnly\);/, "refreshes");
+  assert.match(s, /let next: State = savedAnnexA\(/, "saves");
+  assert.match(s, /next = discardAnnexA\(next\);/, "discard / take the new table");
+  assert.match(s, /refusedAnnexA\(\{ \.\.\.prev, data:/, "a 409");
+  assert.match(s, /annexASaveBase: annexASaveBase\(s\),/);
+  assert.doesNotMatch(s, /annexAChangedUnderDraft: annexADirty && annexSignature/, "the old recomputed flag is gone");
+  const a = code("../components/AnnexATab.tsx");
+  assert.match(a, /saveAnnexAAction\(report\.id, inSections\(annexAItems\)\.map\(fromAnnexRow\), store\.annexASaveBase\)/);
+  assert.match(a, /onClick=\{\(\) => store\.keepMyAnnexALines\(\)\}>\s*Keep my lines/);
+  assert.match(a, /store\.discard\("annexA"\);[\s\S]{0,80}Take the new table/);
+  assert.match(a, /disabled=\{!annexADirty \|\| annexALocked \|\| changedUnder\}/, "its own Save waits for the choice");
+  assert.match(a, /if \(changedUnder\) \{\s*store\.setStatus\("annexA", "error", ANNEX_A_CHANGED\);\s*return false;/);
 });
 
 // ---- B3: the PDF -------------------------------------------------------------------------
@@ -425,7 +526,9 @@ check("signature pad: pointer events (mouse, touch, pen), touch-action none, cap
 
 check("Confirm all prices (N): lists the N lines first, sends exactly those (M3); Annex C's goes through the list too", () => {
   const a = code("../components/AnnexATab.tsx");
-  assert.match(a, /onClick=\{\(\) => setConfirmListOpen\(true\)\}/, "the button opens the list");
+  assert.match(a, /onClick=\{\(\) => void openConfirmList\(\)\}/, "the button opens the list");
+  assert.match(a, /const openConfirmList = async \(\) => \{[\s\S]{0,200}if \(changedUnder\) \{\s*store\.setStatus\("annexA", "error", ANNEX_A_CHANGED\);\s*return;[\s\S]{0,120}if \(annexADirty && !\(await saveDraft\(\)\)\) return;\s*setConfirmListOpen\(true\);/,
+    "never over a flagged draft (L3); saved first, then the saved table's list (L2)");
   assert.doesNotMatch(a, /onClick=\{\(\) => void handleConfirmAllPrices\(\)\}/, "no one-click confirm");
   assert.match(a, /<ConfirmPricesDialog\s+lines=\{unconfirmedLines\}/);
   assert.match(a, /r\.part_name\.trim\(\) && isPriceUnconfirmed\(r\)/);
@@ -455,63 +558,24 @@ check("Confirm all prices (N): lists the N lines first, sends exactly those (M3)
   assert.match(api, /body: JSON\.stringify\(\{ lines \}\)/);
 });
 
-// ---- Review M2: drafts kept in the browser tab --------------------------------------------------
+// ---- Browser Back / Forward (second review): a guard, nothing stored ---------------------------------
 
-/** A Storage stand-in. */
-function fakeStorage() {
-  const m = new Map();
-  return {
-    m,
-    getItem: (k) => (m.has(k) ? m.get(k) : null),
-    setItem: (k, v) => void m.set(k, String(v)),
-    removeItem: (k) => void m.delete(k),
-  };
-}
-
-check("kept drafts: written per case and section, read back, broken ones dropped, cleared", () => {
-  const st = fakeStorage();
-  const rows = [{ _key: "annex-row-1", part_name: "Rear bumper", _qty: "1", _est: "420" }];
-  CD.writeDraft(st, "case-1", "annexA", "sigA", rows, 1000);
-  CD.writeDraft(st, "case-1", "annexC", "sigC", { lumpText: "8,700", daysText: "11" }, 2000);
-  CD.writeDraft(st, "case-2", "cover", "sigX", { plate_number: "TST 1 A" }, 3000);
-  assert.equal(st.m.size, 3);
-  assert.ok(st.m.has(CD.draftKey("case-1", "annexA")) && CD.draftKey("case-1", "annexA") !== CD.draftKey("case-2", "annexA"));
-  const found = CD.readDrafts(st, "case-1");
-  assert.deepEqual(Object.keys(found).sort(), ["annexA", "annexC"]);
-  assert.deepEqual(found.annexA.draft, rows);
-  assert.equal(found.annexA.base, "sigA");
-  assert.equal(found.annexC.at, 2000);
-  st.setItem(CD.draftKey("case-1", "annexB"), "{not json");
-  st.setItem(CD.draftKey("case-1", "cover"), JSON.stringify({ v: 1, at: 1, base: "b", draft: { plate_number: 5 } }));
-  const again = CD.readDrafts(st, "case-1");
-  assert.ok(!again.annexB && !again.cover, "a broken or wrong-shaped draft is ignored");
-  assert.equal(st.getItem(CD.draftKey("case-1", "annexB")), null, "...and removed");
-  CD.clearDraft(st, "case-1", "annexA");
-  assert.equal(st.getItem(CD.draftKey("case-1", "annexA")), null);
-  assert.deepEqual(CD.readDrafts(null, "case-1"), {}, "no storage: nothing, no error");
-  CD.writeDraft(st, "case-9", "cover", "b", { plate_number: "X" });
-  st.setItem("other-app-key", "kept");
-  const listed = Object.assign(st, { get length() { return st.m.size; }, key: (i) => [...st.m.keys()][i] ?? null });
-  CD.clearAllDrafts(listed);
-  assert.deepEqual([...st.m.keys()], ["other-app-key"], "signing out clears every kept draft, nothing else");
-  const throwing = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("full"); }, removeItem: () => {} };
-  CD.writeDraft(throwing, "c", "cover", "b", {});
-  assert.deepEqual(CD.readDrafts(throwing, "c"), {}, "a refusing storage never breaks the page");
-  assert.match(CD.draftTime(new Date(2026, 10, 29, 14, 32).getTime(), new Date(2026, 10, 29, 18, 0)), /^14:32$/);
-  assert.match(CD.draftTime(new Date(2026, 10, 28, 9, 5).getTime(), new Date(2026, 10, 29, 18, 0)), /28 Nov, 09:05/);
-});
-
-check("the store keeps each unsaved section as it is typed, removes it once saved or discarded; the page offers it back", () => {
-  const s = code("../lib/caseState.ts");
-  assert.match(s, /if \(dirty\[k\]\) \{[\s\S]{0,300}writeDraft\(storage, caseId, k, sectionBase\(s, k\), draft\);/);
-  assert.match(s, /\} else if \(kept\.current\.has\(k\)\) \{\s*clearDraft\(storage, caseId, k\);/);
-  assert.match(s, /next\.annexAChangedUnderDraft = found\.annexA\?\.base !== annexSignature\(prev\.annexABaseline\);/, "an Annex A draft over a changed table waits for a person (H1)");
-  const o = code("../components/DraftRestoreOffer.tsx");
-  assert.match(o, /Restore your unsaved changes from \{draftTime\(newest\)\}\?/);
-  assert.match(o, /useSyncExternalStore\(noSubscribe, \(\) => true, \(\) => false\)/, "read in the browser only");
-  assert.match(o, /SECTIONS\.filter\(\(k\) => found\[k\] && !store\.dirty\[k\]\)/, "never over newer typing");
-  const app = code("../components/StudioApp.tsx");
-  assert.match(app, /<DraftRestoreOffer\s+store=\{store\}\s+caseId=\{report\.id\}/);
+check("Back / Forward asks while there is unsaved work: our own history entry, popstate, no storage", () => {
+  const g = code("../lib/leaveGuard.ts");
+  assert.match(g, /useBrowserBackGuard\(active && Boolean\(opts\.browserBack\), message\);/);
+  assert.match(g, /window\.history\.pushState\(\{ \.\.\.state, \[UNSAVED_ENTRY\]: true \}, "", window\.location\.href\);/, "one entry of our own, same address");
+  assert.match(g, /if \(window\.confirm\(messageRef\.current\)\) \{\s*pushed\.current = false;\s*leaveOnPurpose\(\);\s*window\.history\.back\(\);\s*\} else \{\s*pushUnsavedEntry\(\);/,
+    "leave: on back, no second prompt; stay: the entry goes back on top");
+  assert.match(g, /\} else if \(!active && pushed\.current\) \{[\s\S]{0,400}ownPop\.current = true;\s*window\.history\.back\(\);/, "saved: the entry comes off");
+  assert.match(g, /if \(ownPop\.current\) \{\s*ownPop\.current = false;\s*return;/, "its own pop never asks");
+  assert.match(g, /if \(!pushed\.current \|\| e\.state === null\) return;/);
+  assert.match(g, /leavingOnPurpose = false;/, "a new page's guard asks again");
+  for (const rel of ["../lib/caseState.ts", "../lib/leaveGuard.ts", "../components/StudioApp.tsx", "../components/UserMenu.tsx"]) {
+    assert.doesNotMatch(code(rel), /sessionStorage|localStorage|caseDrafts|DraftRestoreOffer/, `${rel}: no case data in browser storage`);
+  }
+  assert.ok(!existsSync(new URL("../lib/caseDrafts.ts", import.meta.url)) && !existsSync(new URL("../components/DraftRestoreOffer.tsx", import.meta.url)),
+    "the draft store and the restore offer are gone");
+  assert.doesNotMatch(code("../components/intake/IntakeWizard.tsx"), /browserBack/, "the wizard is unchanged");
 });
 
 // ---- Review Lows ------------------------------------------------------------------------------------
@@ -521,16 +585,26 @@ check("L7: signing out with unsaved work asks first, before the session ends", (
   const askAt = u.indexOf("if (!window.confirm(SIGN_OUT_UNSAVED)) return false;");
   const logoutAt = u.indexOf("/auth/logout");
   assert.ok(askAt > 0 && logoutAt > askAt, "asked before POST /auth/logout");
-  const clearAt = u.indexOf("clearAllDrafts(sessionDrafts());");
-  assert.ok(clearAt > askAt && clearAt < logoutAt, "kept drafts go with the session");
+
   const g = code("../lib/leaveGuard.ts");
   assert.match(g, /activeGuards\.add\(token\);/);
   assert.match(g, /if \(leavingOnPurpose\) return;/, "no second prompt once agreed");
 });
 
-check("L5: closing a preview that made the PDF fetches the case, so the next open uses the stored file", () => {
+check("L5 / L6: closing a preview that made the PDF fetches the case -- by Escape too", () => {
   const m = code("../components/PdfPreviewModal.tsx");
   assert.match(m, /if \(!pdfUrl && fetched\.state === "ready"\) router\.refresh\(\);/);
+  assert.match(m, /closeRef\.current = handleClose;/);
+  assert.match(m, /if \(e\.key === "Escape"\) closeRef\.current\(\);/);
+});
+
+check("L8: Save all gives the focus back to the field; the focus scroll leaves dialogs and drawers alone", () => {
+  const b = code("../components/SaveAllBar.tsx");
+  assert.match(b, /await saveAll\(\);[\s\S]{0,400}again\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(b, /CSS\.escape\(label\)/, "found again by its label after the rows are redrawn");
+  assert.match(b, /if \(anyDirty && !busy\) void saveAllKeepingFocus\(\);/);
+  assert.match(b, /onClick=\{\(\) => void saveAllKeepingFocus\(\)\}/);
+  assert.match(b, /if \(field\.closest\('\[role="dialog"\], \[aria-modal="true"\], \.record-drawer'\)\) return;/);
 });
 
 // ---- CSS ---------------------------------------------------------------------------------------------

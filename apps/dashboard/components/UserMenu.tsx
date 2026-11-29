@@ -6,7 +6,6 @@ import { ChevronDown, LogOut, Settings } from "lucide-react";
 import { API_BASE_URL, type CurrentUser } from "@/lib/api";
 import { clearEvidenceCache } from "@/lib/evidenceCache";
 import { hasUnsavedWork, leaveOnPurpose } from "@/lib/leaveGuard";
-import { clearAllDrafts, sessionDrafts } from "@/lib/caseDrafts";
 import { ROLE_LABEL } from "@/lib/signup";
 
 export function initialsOf(name: string): string {
@@ -25,8 +24,6 @@ export async function signOut(): Promise<boolean> {
     if (!window.confirm(SIGN_OUT_UNSAVED)) return false;
     leaveOnPurpose();
   }
-  // Drafts this tab kept (lib/caseDrafts.ts) go with the session.
-  clearAllDrafts(sessionDrafts());
   try {
     await fetch(`${API_BASE_URL}/auth/logout`, { method: "POST", credentials: "include" });
   } catch {

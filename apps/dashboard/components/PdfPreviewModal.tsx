@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { AlertTriangle, FileText, FileDown, Loader2, X } from "lucide-react";
 import { pdfDownloadUrl, API_BASE_URL, ApiError, apiError, apiFetch } from "@/lib/api";
@@ -53,9 +53,15 @@ export function PdfPreviewModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Escape runs the close as it is now (second review L6: the listener kept
+  // the first one, whose PDF was still "loading", so it never refreshed).
+  const closeRef = useRef(handleClose);
+  useEffect(() => {
+    closeRef.current = handleClose;
+  });
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handleClose();
+      if (e.key === "Escape") closeRef.current();
     };
     if (isOpen) window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);

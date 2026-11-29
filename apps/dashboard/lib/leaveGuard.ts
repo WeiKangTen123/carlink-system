@@ -5,8 +5,16 @@
  * (the sidebar, breadcrumbs, "Back to cases") never fire beforeunload, so
  * their clicks are caught too, in the capture phase, before Next's <Link>
  * starts the page change. Moved here from IntakeWizard.tsx on 2026-11-26 so
- * the case page asks the same way. */
-import { useEffect } from "react";
+ * the case page asks the same way.
+ *
+ * With `browserBack` (the case page; second review, 29 Nov 2026) the
+ * browser's Back / Forward asks too: Next changes page on the client, with
+ * no unload and no click. While there is unsaved work one history entry of
+ * our own sits above the page's; Back from it lands on the page's own
+ * entry -- still this page -- and asks. Stay: our entry goes back on top.
+ * Leave: on to where Back was going. Once everything is saved our entry is
+ * taken off again, so Back works in one press. Nothing is stored anywhere. */
+import { useEffect, useRef } from "react";
 
 /** The guards on now (one per page holding unsaved work), so signing out
  * can ask first (review L7): it ends the session, and the browser's own
@@ -24,6 +32,64 @@ export function hasUnsavedWork(): boolean {
 /** The person chose to leave anyway: no second prompt on the way out. */
 export function leaveOnPurpose(): void {
   leavingOnPurpose = true;
+}
+
+/** Our history entry: the page's own URL, Next's state copied in (its
+ * patched pushState does that), and our mark. */
+const UNSAVED_ENTRY = "__carlinkUnsaved";
+
+function pushUnsavedEntry(): void {
+  const state = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+  window.history.pushState({ ...state, [UNSAVED_ENTRY]: true }, "", window.location.href);
+}
+
+/** Back / Forward asks while `active` (see the module note). Our own entry
+ * is tracked here, not by its mark: Next replaces the current entry's state
+ * on every refresh. */
+function useBrowserBackGuard(active: boolean, message: string): void {
+  const messageRef = useRef(message);
+  useEffect(() => {
+    messageRef.current = message;
+  });
+  // Our entry is in the history, right above the page's own.
+  const pushed = useRef(false);
+  // A popstate we caused ourselves (taking our entry off): not the person's.
+  const ownPop = useRef(false);
+
+  useEffect(() => {
+    if (active && !pushed.current) {
+      pushUnsavedEntry();
+      pushed.current = true;
+    } else if (!active && pushed.current) {
+      // Everything saved (or discarded) while the page is still here: our
+      // entry is the current one -- this page changes no history itself --
+      // and comes off, so the next Back leaves in one press.
+      pushed.current = false;
+      ownPop.current = true;
+      window.history.back();
+    }
+  }, [active]);
+
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      if (ownPop.current) {
+        ownPop.current = false;
+        return;
+      }
+      // Not ours to ask about: no unsaved work, or a #fragment (no state).
+      if (!pushed.current || e.state === null) return;
+      // Back from our entry: still on this page, one entry down.
+      if (window.confirm(messageRef.current)) {
+        pushed.current = false;
+        leaveOnPurpose();
+        window.history.back();
+      } else {
+        pushUnsavedEntry();
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 }
 
 /** The link a click would follow away from this page, or null when the
@@ -46,13 +112,21 @@ export function samePath(url: URL): boolean {
   return url.pathname === window.location.pathname;
 }
 
-/** While `active`, leaving asks first with `message` (an in-app link) or
- * the browser's own words (reload, close, another site). `staysOnPage`
- * must be a stable function (module level), or the guard is set up again
- * on every render. */
-export function useLeaveGuard(active: boolean, message: string, staysOnPage?: (url: URL) => boolean): void {
+/** While `active`, leaving asks first with `message` (an in-app link, and
+ * with `browserBack` the browser's Back / Forward) or the browser's own
+ * words (reload, close, another site). `staysOnPage` must be a stable
+ * function (module level), or the guard is set up again on every render. */
+export function useLeaveGuard(
+  active: boolean,
+  message: string,
+  staysOnPage?: (url: URL) => boolean,
+  opts: { browserBack?: boolean } = {}
+): void {
+  useBrowserBackGuard(active && Boolean(opts.browserBack), message);
   useEffect(() => {
     if (!active) return;
+    // A new page's work: a "leave anyway" said on an earlier one is spent.
+    leavingOnPurpose = false;
     const token = Symbol("leave-guard");
     activeGuards.add(token);
     const beforeUnload = (e: BeforeUnloadEvent) => {
