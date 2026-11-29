@@ -196,7 +196,9 @@ services:
       interval: 60s
       timeout: 15s
       retries: 3
-      start_period: 60s
+      # A start-up data step (init_db) may hold the database for minutes:
+      # failed probes until then don't count.
+      start_period: 300s
     volumes:
       - bot_data:/app/storage
       - ../apps/bot-service/app:/app/app
@@ -216,7 +218,9 @@ services:
       interval: 30s
       timeout: 15s
       retries: 3
-      start_period: 60s
+      # init_db (and any one-time data step) runs before the api answers:
+      # up to 5 minutes before a failed probe counts.
+      start_period: 300s
     volumes:
       - bot_data:/app/storage
       - ../apps/bot-service/app:/app/app

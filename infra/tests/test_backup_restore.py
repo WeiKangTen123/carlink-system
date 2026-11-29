@@ -29,6 +29,7 @@ failed database step still starts the containers; staging --snapshot and a
 staging restore from it.
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -58,6 +59,11 @@ if [ "$*" = "-u +%Y%m%d-%H%M%S" ] && [ -n "${MOCK_DATE:-}" ]; then echo "$MOCK_D
 exec /usr/bin/date "$@"
 ''',
     "python3": SHIMS["python3"],
+    "flock": r'''#!/bin/bash
+echo "flock $*" >> "$MOCK_LOG"
+case "${1:-}" in -n) exit "${MOCK_FLOCK_N:-0}" ;; -w) exit "${MOCK_FLOCK_W:-0}" ;; esac
+exit 0
+''',
 }
 
 
@@ -87,8 +93,11 @@ def sha(path: Path) -> str:
 
 # ================================================================== backup.sh
 
+OLD_BACKUP_COMMIT = "6caeba756cf99f0aa9ad7405996a719db39778e8"  # master before 26 Nov 2026: one pool of 14
+
+
 class BackupWorld:
-    def __init__(self):
+    def __init__(self, script_text: str | None = None):
         self.tmp = Path(tempfile.mkdtemp(prefix="backup-test-"))
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
@@ -97,16 +106,17 @@ class BackupWorld:
             p.write_text(body, encoding="utf-8", newline="\n")
             p.chmod(0o755)
         self.script = self.tmp / "backup.sh"
-        self.script.write_text((REPO / "infra" / "backup.sh").read_text(encoding="utf-8").replace("\r\n", "\n"),
-                               encoding="utf-8", newline="\n")
+        text = script_text if script_text is not None else (REPO / "infra" / "backup.sh").read_text(encoding="utf-8")
+        self.script.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
         self.vol = self.tmp / "infra_bot_data"
         make_db(self.vol / "carlink.db", 4)
         self.home = self.tmp / "backup-home"
         self.local = self.home / "local"
+        self.pools = self.local / "v2"
         self.log = self.tmp / "calls.log"
 
-    def run(self, *args, **mock) -> tuple[int, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("BACKUP_", "MOCK_", "CARLINK_"))}
+    def run(self, *args, script: Path | None = None, **mock) -> tuple[int, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BACKUP_", "MOCK_", "CARLINK_", "SUDO_"))}
         env.update({"SHIMS": str(self.bin), "MOCK_LOG": str(self.log), "MOCK_VOL_DIR": self.vol.as_posix(),
                     "CARLINK_BACKUP_HOME": self.home.as_posix(), "MOCK_PY": Path(sys.executable).as_posix()})
         for k, v in mock.items():
@@ -116,22 +126,29 @@ class BackupWorld:
                 env[k] = v
         snippet = ('s="$SHIMS"; command -v cygpath >/dev/null 2>&1 && s=$(cygpath -u "$s"); '
                    'export PATH="$s:$PATH"; exec bash "$0" "$@"')
-        r = subprocess.run([BASH, "-c", snippet, str(self.script), *args], env=env, capture_output=True,
+        r = subprocess.run([BASH, "-c", snippet, str(script or self.script), *args], env=env, capture_output=True,
                            text=True, encoding="utf-8", errors="replace", timeout=120)
         return r.returncode, r.stdout + r.stderr
 
-    def names(self, kind: str | None = None) -> list[str]:
-        if not self.local.exists():
-            return []
-        out = sorted(p.name for p in self.local.iterdir())
-        return [n for n in out if kind is None or n.startswith(f"carlink-{kind}-")]
+    def folder(self, kind: str) -> Path:
+        return self.pools / kind
 
-    def plant(self, name: str, mtime: float | None = None) -> None:
-        self.local.mkdir(parents=True, exist_ok=True)
-        p = self.local / name
+    def names(self, kind: str) -> list[str]:
+        f = self.folder(kind)
+        return sorted(p.name for p in f.iterdir()) if f.exists() else []
+
+    def plant(self, name: str, folder: Path | None = None) -> Path:
+        if folder is None:
+            for kind in ("nightly", "weekly", "predeploy"):
+                if name.startswith(f"carlink-{kind}-"):
+                    folder = self.folder(kind)
+                    break
+            else:
+                folder = self.local
+        folder.mkdir(parents=True, exist_ok=True)
+        p = folder / name
         p.write_bytes(b"planted copy")
-        if mtime is not None:
-            os.utime(p, (mtime, mtime))
+        return p
 
 
 def real(w: "BackupWorld", kind: str) -> list[str]:
@@ -139,7 +156,7 @@ def real(w: "BackupWorld", kind: str) -> list[str]:
     out = []
     for n in w.names(kind):
         m = re.fullmatch(rf"carlink-{kind}-(\d{{8}}-\d{{6}})\.db", n)
-        if not m or not (w.local / n).is_file():
+        if not m or not (w.folder(kind) / n).is_file():
             continue
         try:
             datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
@@ -154,27 +171,34 @@ def ts(d: datetime) -> str:
 
 
 def backup_kinds() -> None:
-    print("\n1. backup.sh: three kinds, named apart")
+    print("\n1. backup.sh: three kinds, each in its own folder (local/v2/<kind>/)")
     w = BackupWorld()
+    w.plant("carlink-20261020-000000.db")  # a copy from before 26 Nov 2026
     mon = datetime(2026, 11, 2, 19, 30, 0)  # ISO week 2026-W45
     code, out = w.run(MOCK_DATE=ts(mon))
     nightly = f"carlink-nightly-{ts(mon)}.db"
-    check(code == 0 and w.names() == [nightly, f"carlink-weekly-{ts(mon)}.db"],
-          "the first nightly copy of a week is also that week's weekly copy", out + repr(w.names()))
-    check(count(w.local / nightly) == 4 and count(w.local / f"carlink-weekly-{ts(mon)}.db") == 4,
+    check(code == 0 and w.names("nightly") == [nightly] and w.names("weekly") == [f"carlink-weekly-{ts(mon)}.db"]
+          and w.names("predeploy") == [],
+          "the first nightly copy of a week is also that week's weekly copy, each in its own folder", out)
+    check(count(w.folder("nightly") / nightly) == 4 and count(w.folder("weekly") / f"carlink-weekly-{ts(mon)}.db") == 4,
           "... both real, checked copies (4 cases)")
-    rec = (w.vol / ".last_backup").read_text(encoding="utf-8")
-    check(nightly in rec and '"reports": 4' in rec, "the record names the nightly copy", rec)
+    check(sorted(p.name for p in w.local.iterdir()) == ["carlink-20261020-000000.db", "v2"],
+          "nothing new at the top of local/ (where a backup.sh from before 26 Nov looks); the old copy left there")
+    rec = json.loads((w.vol / ".last_backup").read_text(encoding="utf-8"))
+    check(rec["local_path"].endswith(f"v2/nightly/{nightly}") and Path(rec["local_path"]).exists() and rec["reports"] == 4,
+          "the record names the nightly copy, which exists", repr(rec))
     code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=2)))
     check(code == 0 and len(w.names("weekly")) == 1 and len(w.names("nightly")) == 2,
-          "a second nightly in the same ISO week: no second weekly", repr(w.names()))
-    code, out = w.run("--kind", "predeploy", MOCK_DATE=ts(mon + timedelta(days=2, hours=1)))
-    check(code == 0 and w.names("predeploy") == [f"carlink-predeploy-{ts(mon + timedelta(days=2, hours=1))}.db"]
-          and len(w.names("weekly")) == 1 and "(predeploy)" in out,
-          "--kind predeploy (deploy.sh): its own name, never a weekly", out)
-    check("predeploy" in (w.vol / ".last_backup").read_text(encoding="utf-8"), "... and the record names it")
-    code, out = w.run("--kind=predeploy", MOCK_DATE=ts(mon + timedelta(days=2, hours=1)))
-    check(code == 1 and "already exists" in out and count(w.local / f"carlink-predeploy-{ts(mon + timedelta(days=2, hours=1))}.db") == 4,
+          "a second nightly in the same ISO week: no second weekly", repr(w.names("nightly")))
+    pre = ts(mon + timedelta(days=2, hours=1))
+    code, out = w.run("--kind", "predeploy", MOCK_DATE=pre)
+    check(code == 0 and w.names("predeploy") == [f"carlink-predeploy-{pre}.db"] and len(w.names("weekly")) == 1
+          and "(predeploy)" in out,
+          "--kind predeploy (deploy.sh): its own folder and name, never a weekly", out)
+    check(f"v2/predeploy/carlink-predeploy-{pre}.db" in (w.vol / ".last_backup").read_text(encoding="utf-8"),
+          "... and the record names it")
+    code, out = w.run("--kind=predeploy", MOCK_DATE=pre)
+    check(code == 1 and "already exists" in out and count(w.folder("predeploy") / f"carlink-predeploy-{pre}.db") == 4,
           "two runs in the same second: the second refused, the first copy kept", out)
     for args, words in ((["--kind", "weekly"], "must be nightly or predeploy"), (["--kind"], "needs nightly or predeploy"),
                         (["--yes"], "unknown option")):
@@ -193,6 +217,28 @@ def backup_kinds() -> None:
     code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), BACKUP_KEEP_LOCAL="14")
     check(code == 0 and "BACKUP_KEEP_LOCAL is no longer read" in out, "the old single-pool setting: a note, ignored", out)
 
+    # Review L7: the nightly copy waits for the deploy lock; deploy.sh's own run doesn't.
+    lock = w.tmp / "deploy.lock"
+    lock.write_text("")
+    w.log.write_text("")
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=4)), CARLINK_DEPLOY_LOCK=str(lock))
+    check(code == 0 and "flock -n 8" in w.log.read_text(), "the nightly copy takes the deploy lock", w.log.read_text())
+    w.log.write_text("")
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=4, hours=1)), CARLINK_DEPLOY_LOCK=str(lock), MOCK_FLOCK_N="1")
+    check(code == 0 and "waiting for it" in out and "flock -w 1800 8" in w.log.read_text(),
+          "... and waits (up to 30 minutes) while a deploy or a restore holds it", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=4, hours=2)), CARLINK_DEPLOY_LOCK=str(lock),
+                      MOCK_FLOCK_N="1", MOCK_FLOCK_W="1")
+    check(code == 1 and "held for 30 minutes" in out and not (w.folder("nightly") / f"carlink-nightly-{ts(mon + timedelta(days=4, hours=2))}.db").exists(),
+          "... held for 30 minutes: no copy, a clear error", out)
+    w.log.write_text("")
+    code, out = w.run("--kind", "predeploy", MOCK_DATE=ts(mon + timedelta(days=4, hours=3)), CARLINK_DEPLOY_LOCK=str(lock),
+                      MOCK_FLOCK_N="1")
+    check(code == 0 and "flock" not in w.log.read_text(), "--kind predeploy (deploy.sh holds the lock): no wait", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=5)), CARLINK_DEPLOY_LOCK=str(w.tmp / "no-such.lock"))
+    check(code == 0 and not (w.tmp / "no-such.lock").exists(),
+          "no lock file yet: no wait, and root never creates weika's lock file", out)
+
 
 def backup_retention() -> None:
     print("\n2. backup.sh: 30 nightly, 12 weekly (one per ISO week), 20 pre-deploy; nothing else touched")
@@ -206,12 +252,12 @@ def backup_retention() -> None:
         w.plant(f"carlink-weekly-{ts(start + timedelta(weeks=i))}.db")
     # Two weekly copies in one ISO week (an odd clock once): one goes.
     w.plant(f"carlink-weekly-{ts(start + timedelta(weeks=15, days=1))}.db")
-    others = ["carlink-20261020-000000.db", "carlink-20261021-000000.db",  # before 26 Nov: never touched
-              "carlink-prerestore-20200101-000000.db", "notes.txt", "carlink-nightly-2026xx.db",
-              "carlink-nightly-20261399-000000.db", "carlink-nightly-20200101-000000.db.tmp"]
-    for name in others:
-        w.plant(name)
-    (w.local / "carlink-nightly-20190101-000000.db").mkdir()  # a folder with a copy's name
+    old_names = [w.plant(n) for n in ("carlink-20261020-000000.db", "carlink-20261021-000000.db")]
+    nf = w.folder("nightly")
+    others = [w.plant(n, nf) for n in ("notes.txt", "carlink-nightly-2026xx.db", "carlink-nightly-20261399-000000.db",
+                                       "carlink-nightly-20200101-000000.db.tmp", "carlink-weekly-20200101-000000.db")]
+    others.append(w.plant("carlink-prerestore-20200101-000000.db", w.pools / "prerestore"))
+    (nf / "carlink-nightly-20190101-000000.db").mkdir()  # a folder with a copy's name
     now = start + timedelta(days=200)
     code, out = w.run(MOCK_DATE=ts(now))
     real_nightly = real(w, "nightly")
@@ -221,52 +267,90 @@ def backup_retention() -> None:
           "the newest 30 nightly copies kept (the new one included), older ones removed", out + repr(real_nightly[:3]))
     check(len(w.names("predeploy")) == 20 and f"carlink-predeploy-{ts(start + timedelta(days=24, hours=2))}.db" in w.names("predeploy"),
           "the newest 20 pre-deploy copies kept", repr(w.names("predeploy")))
-    weekly = w.names("weekly")
+    weekly = real(w, "weekly")
     weeks = [datetime.strptime(n[len("carlink-weekly-"):-3], "%Y%m%d-%H%M%S").isocalendar()[:2] for n in weekly]
     check(len(weekly) == 12 and len(set(weeks)) == 12 and f"carlink-weekly-{ts(now)}.db" in weekly,
           "12 weekly copies, one per ISO week, this week's new one included", repr(weekly))
     check(f"carlink-weekly-{ts(start + timedelta(weeks=15, days=1))}.db" in weekly
           and f"carlink-weekly-{ts(start + timedelta(weeks=15))}.db" not in weekly,
           "two copies in one ISO week: the newer kept", repr(weekly))
-    check(all((w.local / n).exists() for n in others) and (w.local / "carlink-nightly-20190101-000000.db").is_dir(),
-          "older names, other files, bad times, temp files and folders: never touched", repr(w.names()))
+    check(all(p.exists() for p in others + old_names) and (nf / "carlink-nightly-20190101-000000.db").is_dir(),
+          "old-name copies, other files, another kind's name in a folder, bad times, temp files, folders, "
+          "the prerestore folder: never touched", repr(w.names("nightly")[:5]))
     check("removed" in out and "keeping 30 nightly, 12 weekly, 20 pre-deploy" in out, "it says what it removed", out)
 
-    # The clock jumps back years: the new copy is the "oldest" by name, but is
-    # kept, as is the newest by name.
-    newest_by_name = sorted(n for n in real_nightly)[-1]
+    newest_by_name = sorted(real_nightly)[-1]
     past = datetime(2020, 1, 6, 3, 0, 0)
     code, out = w.run(MOCK_DATE=ts(past))
-    check(code == 0 and (w.local / f"carlink-nightly-{ts(past)}.db").exists() and (w.local / newest_by_name).exists()
-          and count(w.local / f"carlink-nightly-{ts(past)}.db") == 4,
+    check(code == 0 and (nf / f"carlink-nightly-{ts(past)}.db").exists() and (nf / newest_by_name).exists()
+          and count(nf / f"carlink-nightly-{ts(past)}.db") == 4,
           "a clock gone back years: the copy just made is never removed, nor the newest by name", out)
-    check((w.local / f"carlink-weekly-{ts(past)}.db").exists(), "... and its weekly copy (newest by file time) stays too")
-    # The clock jumps forward, then back to normal: the normal new copy stays.
+    check((w.folder("weekly") / f"carlink-weekly-{ts(past)}.db").exists(), "... and its weekly copy (newest by file time) stays too")
     future = datetime(2099, 12, 31, 0, 0, 0)
     w.run(MOCK_DATE=ts(future))
     later = now + timedelta(days=1)
     code, out = w.run(MOCK_DATE=ts(later))
-    check(code == 0 and (w.local / f"carlink-nightly-{ts(later)}.db").exists()
-          and (w.local / f"carlink-nightly-{ts(future)}.db").exists(),
+    check(code == 0 and (nf / f"carlink-nightly-{ts(later)}.db").exists() and (nf / f"carlink-nightly-{ts(future)}.db").exists(),
           "a copy from a clock that ran ahead doesn't push out the real new one", out)
-    n_real = real(w, "nightly")
-    check(len(n_real) <= 32, f"... and the pool stays bounded ({len(n_real)} nightly: 30 + the protected ones)")
-
-    # Settings: fewer kept.
+    check(len(real(w, "nightly")) <= 32, f"... and the pool stays bounded ({len(real(w, 'nightly'))} nightly: 30 + the protected ones)")
     code, out = w.run(MOCK_DATE=ts(later + timedelta(days=1)), BACKUP_KEEP_NIGHTLY="3", BACKUP_KEEP_PREDEPLOY="2",
                       BACKUP_KEEP_WEEKLY="2")
-    n_real = real(w, "nightly")
-    check(code == 0 and len(n_real) <= 4 and len(w.names("predeploy")) == 2 and len(w.names("weekly")) <= 3,
+    check(code == 0 and len(real(w, "nightly")) <= 4 and len(w.names("predeploy")) == 2 and len(real(w, "weekly")) <= 3,
           "BACKUP_KEEP_NIGHTLY/WEEKLY/PREDEPLOY change the pools (the newest of each always kept)",
-          repr((n_real, w.names("predeploy"), w.names("weekly"))))
+          repr((real(w, "nightly"), w.names("predeploy"), real(w, "weekly"))))
+
+
+def old_backup_over_new_pools() -> None:
+    print("\n2b. review H1: master's old backup.sh (one pool of 14) run over the new layout")
+    try:
+        old = subprocess.run(["git", "-C", str(REPO), "show", f"{OLD_BACKUP_COMMIT}:infra/backup.sh"], check=True,
+                             capture_output=True, text=True, encoding="utf-8").stdout
+    except (subprocess.CalledProcessError, OSError):
+        print("    skip: this checkout has no history back to 6caeba7")
+        return
+    check("HOME_DIR=/root/.carlink-backup" in old and "tail -n +" in old, "(the old script with its one-pool prune)")
+    w = BackupWorld()
+    old_script = w.tmp / "old-backup.sh"
+    # Only its folder moves into the test's: its prune line is as it was.
+    old_script.write_text(old.replace("\r\n", "\n").replace("HOME_DIR=/root/.carlink-backup", f"HOME_DIR={w.home.as_posix()}"),
+                          encoding="utf-8", newline="\n")
+    start = datetime(2026, 11, 1, 19, 30, 0)
+    for i in range(30):
+        w.plant(f"carlink-nightly-{ts(start + timedelta(days=i))}.db")
+    for i in range(12):
+        w.plant(f"carlink-predeploy-{ts(start + timedelta(days=i, hours=3))}.db")
+    for i in range(4):
+        w.plant(f"carlink-weekly-{ts(start + timedelta(weeks=i))}.db")
+    w.plant("carlink-prerestore-20261120-000000.db", w.pools / "prerestore")
+    for i in range(16):
+        w.plant(f"carlink-{ts(start - timedelta(days=30 - i))}.db")
+    pools_before = sorted(str(p.relative_to(w.pools)) for p in w.pools.rglob("*.db"))
+    code, out = w.run(script=old_script, MOCK_DATE=ts(start + timedelta(days=31)))
+    pools_after = sorted(str(p.relative_to(w.pools)) for p in w.pools.rglob("*.db"))
+    top = sorted(p.name for p in w.local.glob("carlink-*.db"))
+    check(code == 0 and pools_after == pools_before and len(pools_before) == 47,
+          "the old script deletes NOTHING in the v2 pools (30 nightly, 12 pre-deploy, 4 weekly, 1 pre-restore)", out)
+    check(len(top) == 14 and f"carlink-{ts(start + timedelta(days=31))}.db" in top,
+          "... it prunes only its own top-level copies to 14, and keeps the one it just made", repr(top))
+    rec = json.loads((w.vol / ".last_backup").read_text(encoding="utf-8"))
+    check(Path(rec["local_path"]).exists(), "... and its record names a file that exists", repr(rec))
+    code, out = w.run(MOCK_DATE=ts(start + timedelta(days=32)))
+    top = sorted(p.name for p in w.local.glob("carlink-*.db"))
+    check(code == 0 and len(top) == 14 and len(real(w, "nightly")) == 30,
+          "the new script after it: its pools as they were, the old copies left alone", out)
 
 
 def newest_pick() -> None:
     print("\n3. restore_test.sh / migration_check.sh: the newest copy by the time in its name")
     folder = Path(tempfile.mkdtemp(prefix="newest-"))
-    for name in ("carlink-20261101-000000.db", "carlink-nightly-20261120-193000.db", "carlink-weekly-20261117-193000.db",
-                 "carlink-predeploy-20261126-101500.db", "carlink-prerestore-20261127-000000.db", "carlink-nightly-2026xx.db"):
-        (folder / name).write_bytes(b"x")
+    files = {"carlink-20261101-000000.db": folder, "carlink-nightly-20261120-193000.db": folder / "v2" / "nightly",
+             "carlink-weekly-20261117-193000.db": folder / "v2" / "weekly",
+             "carlink-predeploy-20261126-101500.db": folder / "v2" / "predeploy",
+             "carlink-prerestore-20261127-000000.db": folder / "v2" / "prerestore",
+             "carlink-nightly-2026xx.db": folder / "v2" / "nightly"}
+    for name, where in files.items():
+        where.mkdir(parents=True, exist_ok=True)
+        (where / name).write_bytes(b"x")
     for script in ("restore_test.sh", "migration_check.sh"):
         text = (REPO / "infra" / script).read_text(encoding="utf-8").replace("\r\n", "\n")
         m = re.search(r"    FILE=\$\(find \"\$LOCAL_DIR\".*?\n    \[ -z \"\$FILE\" \] \|\| FILE=\"\$LOCAL_DIR/\$FILE\"\n", text, re.S)
@@ -275,8 +359,13 @@ def newest_pick() -> None:
             continue
         snippet = f'set -euo pipefail\nLOCAL_DIR="$1"\n{m.group(0)}printf "%s" "$FILE"\n'
         r = subprocess.run([BASH, "-c", snippet, "x", folder.as_posix()], capture_output=True, text=True)
-        check(r.stdout.endswith("/carlink-predeploy-20261126-101500.db"),
-              f"{script}: the newest is the pre-deploy copy of 26 Nov (not 'weekly' by its name, not a pre-restore copy)",
+        check(r.stdout.endswith("/v2/predeploy/carlink-predeploy-20261126-101500.db"),
+              f"{script}: the newest is the pre-deploy copy of 26 Nov in its pool (not a weekly by name, "
+              "not a pre-restore copy)", r.stdout + r.stderr)
+        only_old = Path(tempfile.mkdtemp(prefix="newest-old-"))
+        (only_old / "carlink-20261101-000000.db").write_bytes(b"x")
+        r = subprocess.run([BASH, "-c", snippet, "x", only_old.as_posix()], capture_output=True, text=True)
+        check(r.stdout.endswith("/carlink-20261101-000000.db"), f"{script}: only old-name copies: the newest of those",
               r.stdout + r.stderr)
         r = subprocess.run([BASH, "-c", snippet, "x", (folder / "missing").as_posix()], capture_output=True, text=True)
         check(r.returncode == 0 and r.stdout == "", f"{script}: no folder: nothing picked, no crash (its own message follows)")
@@ -376,7 +465,7 @@ def restore_prod(w: World) -> None:
     mode, integrity = con.execute("pragma journal_mode").fetchone()[0], con.execute("pragma integrity_check").fetchone()[0]
     con.close()
     check(mode == "wal" and integrity == "ok", "... still in WAL mode, integrity ok", f"{mode} {integrity}")
-    safety = sorted((w.backup_home / "local").glob("carlink-prerestore-*.db"))
+    safety = sorted((w.backup_home / "local" / "v2" / "prerestore").glob("carlink-prerestore-*.db"))
     check(len(safety) == 1 and count(safety[0]) == 7,
           "a safety copy of the database as it was, the -wal's rows included (7 cases)", repr(safety))
     check("method=online-backup" in out or "restored (online-backup)" in out, "written in with SQLite's online backup API", out)
@@ -411,7 +500,7 @@ def restore_prod(w: World) -> None:
         Path(str(live) + ext).unlink(missing_ok=True)
     live.write_bytes(b"damaged beyond reading" * 500)
     code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really")
-    raws = sorted((w.backup_home / "local").glob("carlink-prerestore-*.db.raw"))
+    raws = sorted((w.backup_home / "local" / "v2" / "prerestore").glob("carlink-prerestore-*.db.raw"))
     check(code == 0 and count(live) == 3 and raws and (raws[-1] / "carlink.db").read_bytes().startswith(b"damaged"),
           "a live file too damaged to read: the copy replaces it; its raw files kept as the safety copy", out)
 
@@ -466,8 +555,80 @@ def restore_staging(w: World) -> None:
           "the record is staging's own")
 
 
+def marked_db(path: Path, reports: int, stack: str | None) -> Path:
+    """A copy with the stack mark the api writes (app/ops/stack.py)."""
+    make_db(path, reports, wal=False)
+    con = sqlite3.connect(path)
+    con.execute("create table if not exists app_settings (key text primary key, value text)")
+    if stack:
+        con.execute("insert or replace into app_settings values ('ops:stack', ?)", (stack,))
+    con.commit()
+    con.close()
+    return path
+
+
+def restore_guard(w: World) -> None:
+    print("\n7. restore.sh: whose copy it is comes from inside it (review M7), never a live volume")
+    st_vol = w.tmp / "carlink-staging_bot_data"
+    staging = {"MOCK_VOL_DIR": str(st_vol), "MOCK_VOL_PROJECT": "carlink-staging", "MOCK_PROD_VOL_DIR": str(w.vol)}
+    make_db(st_vol / "carlink.db", 2)
+    for ext in ("", "-wal", "-shm"):
+        Path(str(w.vol / "carlink.db") + ext).unlink(missing_ok=True)
+    make_db(w.vol / "carlink.db", 9)
+    st_before = sha(st_vol / "carlink.db")
+    code, out = run_restore(w, "--env", "staging", "--from", str(w.vol / "carlink.db"), **staging)
+    check(code == 1 and "inside the other stack's Docker volume" in out and "docker stop" not in w.calls(),
+          "staging --from production's LIVE database (its volume): refused before anything stops (the review's example)", out)
+    renamed = marked_db(w.tmp / "copies" / "renamed.db", 3, "production")
+    code, out = run_restore(w, "--env", "staging", "--from", str(renamed), **staging)
+    check(code == 1 and "it says so inside" in out, "a production copy renamed and moved: staging still refuses it (its mark)", out)
+    unmarked = marked_db(w.tmp / "copies" / "someone.db", 3, None)
+    code, out = run_restore(w, "--env", "staging", "--from", str(unmarked), **staging)
+    check(code == 1 and "can't tell whose copy" in out,
+          "an unmarked copy outside staging's own folder: staging refuses it", out)
+    own = marked_db(w.tmp / "copies" / "staging-elsewhere.db", 4, "staging")
+    code, out = run_restore(w, "--env", "staging", "--from", str(own), **staging)
+    check(code == 0 and count(st_vol / "carlink.db") == 4 and "made in: staging" in out,
+          "a copy marked staging: staging takes it, wherever it lies", out)
+    disguised = marked_db(w.tmp / "copies" / "carlink-nightly-20261120-193000.db", 5, "staging")
+    code, out = run_restore(w, "--env", "prod", "--from", str(disguised), "--yes-really")
+    check(code == 1 and "STAGING's copies: never into production" in out,
+          "a staging copy under a production backup's name: production refuses it (its mark wins)", out)
+    vol_like = w.tmp / "var" / "lib" / "docker" / "volumes" / "x_bot_data" / "_data"
+    in_volume = marked_db(vol_like / "carlink.db", 2, "staging")
+    code, out = run_restore(w, "--env", "staging", "--from", str(in_volume), **staging)
+    check(code == 1 and "inside a Docker volume" in out, "any file inside a Docker volume: refused", out)
+    check(sha(st_vol / "carlink.db") != st_before, "(staging was restored once above, from its own marked copy)")
+    old_prod = marked_db(w.tmp / "copies" / "carlink-20261101-000000.db", 6, None)
+    code, out = run_restore(w, "--env", "prod", "--from", str(old_prod), "--yes-really")
+    check(code == 0 and count(w.vol / "carlink.db") == 6 and "no stack mark (older than 26 Nov 2026)" in out,
+          "an old production copy (no mark yet): production takes it", out)
+    pre = sorted((w.backup_home / "local" / "v2" / "prerestore").glob("carlink-prerestore-*.db"))
+    check(pre and not list((w.backup_home / "local").glob("carlink-prerestore-*.db")),
+          "production's safety copies go to local/v2/prerestore/ (out of an older backup.sh's reach)", repr(pre))
+
+    # Review L5: a busy database is not a damaged one -- stop, never replace it.
+    live = w.vol / "carlink.db"
+    holder = subprocess.Popen([sys.executable, "-c",
+                               "import sqlite3, sys, time\n"
+                               "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                               "c.execute('begin exclusive')\n"
+                               "print('locked', flush=True)\n"
+                               "time.sleep(60)\n", str(live)], stdout=subprocess.PIPE, text=True)
+    try:
+        holder.stdout.readline()
+        before = sha(live)
+        code, out = run_restore(w, "--env", "prod", "--from", str(old_prod), "--yes-really")
+        calls = w.calls()
+    finally:
+        holder.kill()
+        holder.wait()
+    check(code == 1 and "busy" in out and sha(live) == before and "docker start carlink_api" in calls,
+          "the live database busy (held open): nothing replaced, the stack started again, exit 1", out)
+
+
 def main() -> int:
-    for section in (backup_kinds, backup_retention, newest_pick):
+    for section in (backup_kinds, backup_retention, old_backup_over_new_pools, newest_pick):
         try:
             section()
         except Exception as exc:
@@ -475,7 +636,7 @@ def main() -> int:
             traceback.print_exc()
             FAILURES.append(f"{section.__name__} crashed: {type(exc).__name__}: {exc}")
     w = restore_world()
-    for section in (restore_refusals, restore_prod, restore_staging):
+    for section in (restore_refusals, restore_prod, restore_staging, restore_guard):
         try:
             section(w)
         except Exception as exc:

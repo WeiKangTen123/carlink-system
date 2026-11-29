@@ -367,6 +367,8 @@ def ops_safety() -> None:
           and prod["services"]["nginx"]["healthcheck"]["test"][-1] == "http://127.0.0.1/api/health",
           "nginx: busybox wget of /api/health through itself (fails when it can't reach the api)")
     check("healthcheck" not in prod["services"]["parts-worker"], "parts-worker: no healthcheck (it serves nothing)")
+    check(all(prod["services"][s]["healthcheck"]["start_period"] == "300s" for s in ("api", "telegram-bot")),
+          "api and telegram-bot: 5 minutes of start-up before a failed probe counts (a slow data step, review L8)")
     check(not any("depends_on" in d[0] for d in cr.diff(
               json.loads((HERE / "prod-compose.render.json").read_text(encoding="utf-8")), prod)),
           "depends_on unchanged (no service_healthy conditions: up behaves as before)")

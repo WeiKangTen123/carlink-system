@@ -12,13 +12,18 @@
 #   1. Before anything changes: the copy is read (never changed) into a
 #      private work folder, with its -wal if one sits next to it; there it
 #      must pass PRAGMA integrity_check and have Carlink's reports table.
-#      Staging refuses production's copies (staging never holds real data)
-#      and production refuses staging's; production needs --yes-really.
+#      Whose copy it is comes from INSIDE it first: the stack the api marks
+#      in its database at every start (app_settings "ops:stack",
+#      app/ops/stack.py), then its name and folder. Staging refuses
+#      production's copies (staging never holds real data: owner's rule,
+#      PDPA) and any copy it can't place unless it is in staging's own
+#      folder; production refuses staging's. Never a file inside a Docker
+#      volume (a live stack's files). Production needs --yes-really.
 #   2. Takes the deploy lock (no deploy meanwhile), then stops the stack's
 #      api and Telegram bot (the two that open the database).
 #   3. A safety copy of the database as it is now (SQLite online backup,
 #      what is in its -wal included): production
-#      /root/.carlink-backup/local/carlink-prerestore-<UTC>.db, staging
+#      /root/.carlink-backup/local/v2/prerestore/carlink-prerestore-<UTC>.db, staging
 #      /root/.carlink-backup/staging/carlink-staging-prerestore-<UTC>.db
 #      (never deleted by backup.sh). If the current database is too damaged
 #      to read, its raw files are kept instead (<that name>.raw/).
@@ -26,7 +31,8 @@
 #      stack's carlink.db (all or nothing; SQLite handles the WAL, which is
 #      then checkpointed and truncated). If the current file is too damaged
 #      for that, the copy replaces it: its -wal and -shm removed first, then
-#      an atomic rename. The file keeps its owner and mode. Then
+#      an atomic rename. A busy ("locked") database is not damaged: then it
+#      stops, nothing restored (something still has it open). The file keeps its owner and mode. Then
 #      integrity_check must say ok and the case count must be the copy's.
 #   5. Starts what it stopped (also after a failure), restarts nginx (the
 #      containers may have new addresses), and runs
@@ -34,7 +40,9 @@
 #   6. A line in ~/carlink-deploy.log and <clone>/.restored.
 #
 # The undo of a restore is a restore from the safety copy (its name is
-# printed). Everything written to the database after the copy was made is
+# printed). Run it inside tmux: if it is killed hard after the stop, start
+# them again by hand (the runbook): docker start <name>_api
+# <name>_telegram_bot; docker restart <name>_nginx. Everything written to the database after the copy was made is
 # lost: for production that is the owner's call.
 #
 # exit: 0 restored, smoke PASS (or --snapshot made); 1 refused, or failed
@@ -84,9 +92,11 @@ done
 case "$ENV_NAME" in
     prod)
         DIR=$PROD_DIR; NAME=carlink; PROJECT=infra; VOLUME=infra_bot_data
-        SAFE_DIR="$BACKUP_HOME/local"; SAFE_PREFIX=carlink-prerestore ;;
+        OTHER_VOLUME=carlink-staging_bot_data
+        SAFE_DIR="$BACKUP_HOME/local/v2/prerestore"; SAFE_PREFIX=carlink-prerestore ;;
     staging)
         DIR=$STAGING_DIR; NAME=carlink_staging; PROJECT=carlink-staging; VOLUME=carlink-staging_bot_data
+        OTHER_VOLUME=infra_bot_data
         SAFE_DIR="$BACKUP_HOME/staging"; SAFE_PREFIX=carlink-staging-prerestore ;;
     "") die "--env prod|staging is required" ;;
     *) die "--env must be prod or staging, not '$ENV_NAME'" ;;
@@ -171,7 +181,7 @@ if cmd == "snapshot":
     print(f"copy={out}")
     print(f"reports={reports}")
 elif cmd == "verify":
-    given, live = sys.argv[2:4]
+    given, live, other, home = sys.argv[2:6]
     src = os.path.realpath(given)
     if not os.path.isfile(src):
         fail(f"no such file: {given}")
@@ -199,17 +209,57 @@ elif cmd == "verify":
             fail(f"{given}: integrity_check says {integrity}")
         if reports is None:
             fail(f"{given} is not a Carlink database (no reports table)")
+        con = sqlite3.connect(copy)
+        try:
+            has = con.execute("select 1 from sqlite_master where type = 'table' and name = 'app_settings'").fetchone()
+            row = con.execute("select value from app_settings where key = 'ops:stack'").fetchone() if has else None
+        finally:
+            con.close()
+        stack = (row[0] if row else "") or "none"
     except SystemExit:
         shutil.rmtree(work, ignore_errors=True)
         raise
+
+    def under(path, folder):
+        try:
+            return os.path.commonpath([path, os.path.realpath(folder)]) == os.path.realpath(folder)
+        except ValueError:  # another drive (Windows)
+            return False
+
+    inside = "none"
+    if other and os.path.isdir(other) and under(src, other):
+        inside = "other"
+    elif "/docker/volumes/" in src.replace(os.sep, "/"):
+        inside = "docker"
+    folder = "other"
+    if under(src, os.path.join(home, "staging")):
+        folder = "staging"
+    elif under(src, os.path.join(home, "local")):
+        folder = "prod"
     print(f"real={src}")
+    print(f"folder={folder}")
     print(f"work={work}")
     print(f"reports={reports}")
+    print(f"stack={stack}")
+    print(f"inside={inside}")
 elif cmd == "swap":
     live, src, folder, name = sys.argv[2:6]
     if not os.path.isfile(live):
         fail(f"no database at {live}")
     st = os.stat(live)
+    # Busy (something still has it open)? Then stop before anything changes:
+    # Python's backup() would wait for ever on a held lock.
+    try:
+        probe = sqlite3.connect(live, timeout=10, isolation_level=None)
+        try:
+            probe.execute("begin immediate")
+            probe.execute("rollback")
+        finally:
+            probe.close()
+    except sqlite3.DatabaseError as exc:
+        words = str(exc).lower()
+        if "locked" in words or "busy" in words:
+            fail(f"the live database is busy ({exc}): something still has it open. Nothing restored")
     os.makedirs(folder, mode=0o700, exist_ok=True)
     safe = os.path.join(folder, name)
     try:
@@ -239,6 +289,9 @@ elif cmd == "swap":
             d.close()
             s.close()
     except sqlite3.DatabaseError as exc:
+        words = str(exc).lower()
+        if "locked" in words or "busy" in words:
+            fail(f"the live database is busy ({exc}): something still has it open. Nothing restored")
         method = "file-replace"
         print(f"method_note=the online backup into the live file failed ({exc}); the file is replaced instead")
         tmp = live + ".restoring"
@@ -296,23 +349,41 @@ case "$(basename -- "$FROM")" in
     carlink-nightly-* | carlink-weekly-* | carlink-predeploy-* | carlink-prerestore-* | carlink-[0-9]*) KIND_OF_COPY=prod ;;
     *) KIND_OF_COPY=unknown ;;
 esac
-out=$(dbtool verify "$FROM" "$DB") || die "nothing changed: the copy isn't usable (above)"
+# The other stack's data volume: never a source (its live files).
+OTHER_VOL=$(docker volume inspect "$OTHER_VOLUME" --format '{{.Mountpoint}}' 2>/dev/null || true)
+out=$(dbtool verify "$FROM" "$DB" "$OTHER_VOL" "$BACKUP_HOME") || die "nothing changed: the copy isn't usable (above)"
 REAL=$(field "$out" real)
 WORK=$(field "$out" work)
 WANT=$(field "$out" reports)
+STACK_OF_COPY=$(field "$out" stack)
+INSIDE=$(field "$out" inside)
 cleanup_work() { [ -z "${WORK:-}" ] || dbtool cleanup "$WORK" || true; }
 trap cleanup_work EXIT
-case "$REAL" in
-    "$BACKUP_HOME/local/"*) KIND_OF_COPY=prod ;;
-    "$BACKUP_HOME/staging/"*) KIND_OF_COPY=staging ;;
+IN_STAGING_FOLDER=0
+case "$(field "$out" folder)" in
+    prod) KIND_OF_COPY=prod ;;
+    staging) KIND_OF_COPY=staging; IN_STAGING_FOLDER=1 ;;
 esac
-if [ "$ENV_NAME" = staging ] && [ "$KIND_OF_COPY" = prod ]; then
-    die "$REAL is one of production's copies: staging never holds real data (owner's rule). Use a staging copy (restore.sh --env staging --snapshot)"
+[ "$INSIDE" != other ] || die "$REAL is inside the other stack's Docker volume (its live files): never a source"
+[ "$INSIDE" != docker ] || die "$REAL is inside a Docker volume (a stack's live files): copy it out with backup.sh or --snapshot first"
+# What the copy says about itself wins over its name (review M7).
+case "$STACK_OF_COPY" in
+    production) KIND_OF_COPY=prod ;;
+    staging) KIND_OF_COPY=staging ;;
+esac
+if [ "$ENV_NAME" = staging ]; then
+    if [ "$KIND_OF_COPY" = prod ]; then
+        how="by its name or folder"
+        [ "$STACK_OF_COPY" != production ] || how="it says so inside"
+        die "$REAL is production's ($how): staging never holds real data (owner's rule). Use a staging copy (restore.sh --env staging --snapshot)"
+    fi
+    [ "$STACK_OF_COPY" = staging ] || [ "$IN_STAGING_FOLDER" = 1 ] ||
+        die "can't tell whose copy $REAL is (no stack mark inside, not in $BACKUP_HOME/staging/): staging takes only its own copies"
 fi
 if [ "$ENV_NAME" = prod ] && [ "$KIND_OF_COPY" = staging ]; then
     die "$REAL is one of STAGING's copies: never into production"
 fi
-say "the copy: $REAL ($WANT cases, integrity_check ok)"
+say "the copy: $REAL ($WANT cases, integrity_check ok, made in: ${STACK_OF_COPY/none/no stack mark (older than 26 Nov 2026)})"
 
 # ------------------------------------------------------------------ 2. stop
 STOPPED=()

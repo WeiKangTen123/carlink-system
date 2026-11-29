@@ -10,6 +10,9 @@ otherwise. Practise both on staging first (the drill at the end).
         |-- the CODE is wrong (errors, a broken page, a broken bot)
         |       -> 1. Roll back the code      (about 1 minute, no data lost)
         |
+        |-- the release CHANGED THE DATA and is broken (deploy.sh exit 5)
+        |       -> 1b. Decide: fix forward, or roll back AND restore
+        |
         '-- the DATA is wrong (damaged, or a one-time data step must be undone)
                 -> 2. Restore a backup         (everything written since that
                                                 copy is lost: the owner decides)
@@ -27,29 +30,42 @@ A production deploy whose smoke check fails rolls back **by itself**
 | Exit | What the screen says | What it means | What you do |
 |---|---|---|---|
 | 0 | `smoke: PASS` | the new release runs and passed | nothing |
+| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines; roll back by hand if they come from the release (below) |
+| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, or a redeploy of the same commit | look at the FAIL lines; roll back by hand if needed |
 | 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the old one runs again and passes | tell the owner; fix the release; test again from the start |
-| 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now: section "By hand" below, then 3 |
-| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback` | look at the FAIL lines; roll back by hand if needed |
+| 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now: "By hand" below |
+| 5 | `... BUT THIS RELEASE CHANGED THE DATA` | the new release failed, and it had already changed the data: NOT rolled back | section 1b |
 
-The database is **not** restored by a rollback. If the failed release ran a
-one-time data step (its pull request says so), see section 2.
+What rolls back by itself: containers down or restarted, a container
+healthcheck "unhealthy", the in-container smoke (database, storage, signed-in
+pages, a PDF), the HTTP checks. Log lines alone never do: live users cause
+ERROR lines too.
+
+The database is **not** restored by a rollback.
 
 ### By hand
 
-1. Find the previous commit: `previous=` in `/opt/carlink-system/.deployed`,
-   or the deploy log: `tail -n 5 ~/carlink-deploy.log`.
+1. Find the commit to go back to, in `/opt/carlink-system/.deployed`:
+   - `previous=` is the release that ran **before the one running now**;
+   - after an automatic rollback, `rolled_back_from=` is the release that
+     **failed**: never deploy that one again by mistake.
+
+   Or the deploy log: `tail -n 5 ~/carlink-deploy.log`.
 2. Deploy it:
 
    ```bash
    bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous commit> --fast-lane "rollback"
    ```
 
-   - It backs up first, checks out the old commit (the api and bot code is
-     bind-mounted, so the code changes with it), and starts that commit's
-     **kept images** (`carlink-api:<first 12 of the commit>`, the last 3
-     releases are kept): no build, about a minute.
-   - If the images are gone (older than 3 releases, or from before
-     26 Nov 2026), it says `building` and builds them (about 5 minutes).
+   - It backs up first, readies the old release's **kept images**
+     (`carlink-api:<first 12 of the commit>`; the last 3 releases are kept,
+     and the images a release ran with are kept when the next one is
+     deployed), then checks out the old commit and starts it straight away
+     (the api and bot code is bind-mounted, so the code changes with it):
+     no build, about a minute.
+   - If the images are gone, it says `building` and builds them in a copy
+     of the commit first (about 5 minutes; the running release is not
+     touched meanwhile).
 3. Check: `smoke: PASS` at the end, then again 5 minutes later:
 
    ```bash
@@ -57,6 +73,37 @@ one-time data step (its pull request says so), see section 2.
    ```
 
 Staging is the same with `--env staging` and no `--fast-lane`.
+
+### 1b. When the release changed the data (exit 5)
+
+The release ran a **one-time data step** (an `upgrade:` mark is new in the
+database), or changed the **schema**, or the marks couldn't be read. Old
+code on new data can write wrong data that stays wrong (a later fixed
+release won't run the step again). So `deploy.sh` stopped without rolling
+back; the banner names the new steps and the pre-deploy copy. Tell the
+owner, then choose:
+
+- **Fix forward** (usually best): a fixed release, through staging as
+  always. Production keeps running the failed release meanwhile.
+- **Go back** (the owner's call: everything written since the pre-deploy
+  copy is lost):
+  1. roll the code back, with no automatic rollback of its own (the old
+     code may fail its smoke on the new data until step 2):
+     `bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback" --no-auto-rollback`;
+  2. straight after, restore the pre-deploy copy the banner named
+     (section 2): `bash /opt/carlink-staging/infra/restore.sh --env prod --from <that copy> --yes-really`.
+
+  In this order: the restored copy then runs under the old code it was made
+  with, and the new release's start (which would re-run its data step on
+  the restored copy) isn't involved.
+
+### If the smoke says the smoke account can't be used
+
+`in-container smoke: the smoke account can't be used`: an account made
+before 26 Nov 2026 holds the username `deploy-smoke` or the email
+`deploy-smoke@carlink.invalid`. This is not the release's fault, and it never
+rolls back. In Settings > Users, change that account's username (and email,
+if it is that one), then `deploy.sh --env prod --smoke-only`.
 
 ### What to check after a rollback
 
@@ -78,48 +125,68 @@ call**: get a written "yes, restore" first.
 ### Which copy
 
 ```bash
-sudo ls -l /root/.carlink-backup/local/
+sudo ls -lR /root/.carlink-backup/local/
 ```
 
-| Name | Made by | Kept |
+| Where | Made by | Kept |
 |---|---|---|
-| `carlink-predeploy-<UTC time>.db` | every production deploy, just before it | the last 20 |
-| `carlink-nightly-<UTC time>.db` | the 03:30 (Malaysia) cron | the last 30 |
-| `carlink-weekly-<UTC time>.db` | the first nightly of each week | 12 weeks |
-| `carlink-prerestore-<UTC time>.db` | `restore.sh`, before each restore | never deleted |
-| `carlink-<UTC time>.db` | before 26 Nov 2026 | never deleted |
+| `local/v2/predeploy/carlink-predeploy-<UTC time>.db` | every production deploy, just before it | the last 20 |
+| `local/v2/nightly/carlink-nightly-<UTC time>.db` | the 03:30 (Malaysia) cron | the last 30 |
+| `local/v2/weekly/carlink-weekly-<UTC time>.db` | the first nightly of each week | 12 weeks |
+| `local/v2/prerestore/carlink-prerestore-<UTC time>.db` | `restore.sh`, before each restore | never deleted |
+| `local/carlink-<UTC time>.db` | before 26 Nov 2026 (and an older backup.sh) | the old rule: its newest 14 |
 
 The time is UTC (Malaysia is UTC+8). To undo a release's data step, take the
 `predeploy` copy made just before that release (the deploy log's `backup=`
-says which).
+and `.deployed`'s `backup=` say which).
 
 Not sure a copy is good? Test it first, changing nothing:
 
 ```bash
-sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/<name>
+sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/predeploy/<name>
 ```
 
 ### Restore production
 
+Run it **inside tmux**, so a dropped SSH connection can't stop it half-way:
+
 ```bash
+tmux new -s restore
 bash /opt/carlink-staging/infra/restore.sh --env prod \
-    --from /root/.carlink-backup/local/<name> --yes-really
+    --from /root/.carlink-backup/local/v2/predeploy/<name> --yes-really
 ```
 
 It does, in order:
 
-1. checks the copy (integrity, it is Carlink's) on a private work copy --
-   nothing changes if it fails;
-2. takes the deploy lock, stops `carlink_api` and `carlink_telegram_bot`;
+1. checks the copy (integrity, it is Carlink's, and **whose** it is: the
+   stack is marked inside every database since 26 Nov 2026) on a private
+   work copy -- nothing changes if it fails. It refuses a staging copy, and
+   any file inside a Docker volume;
+2. takes the deploy lock (no deploy, nightly backup or by-hand `compose.sh
+   up` meanwhile), stops `carlink_api` and `carlink_telegram_bot`;
 3. keeps a **safety copy** of the database as it is now
-   (`carlink-prerestore-<time>.db`, printed);
-4. writes the copy in (SQLite's own backup, all or nothing), checks it;
+   (`local/v2/prerestore/carlink-prerestore-<time>.db`, printed);
+4. writes the copy in (SQLite's own backup, all or nothing), checks it. A
+   busy database ("locked") is not replaced: it stops, nothing restored;
 5. starts the two containers again, restarts nginx, runs the smoke checks;
 6. writes a line in `~/carlink-deploy.log` and `/opt/carlink-system/.restored`.
 
 It ends with `DONE ... smoke PASS` (exit 0), or `RESTORED, BUT THE SMOKE
 FAILED` (exit 2: look now). Both print the **undo** command: a restore from
 the safety copy.
+
+**If it was killed hard** (the VM rebooted, `kill -9`) after step 2, the
+two containers stay stopped (Docker doesn't restart a container stopped by
+hand). Start them again:
+
+```bash
+docker start carlink_api carlink_telegram_bot; docker restart carlink_nginx
+bash /opt/carlink-staging/infra/deploy.sh --env prod --smoke-only
+```
+
+The database is then either the old one or the restored one, never half of
+each (the restore is one transaction); the case count in the smoke and
+Settings shows which.
 
 ### What to check after a restore
 
@@ -140,9 +207,11 @@ server: see the header of `infra/backup.sh`.
 ## 3. The drill (staging, once, then now and then)
 
 Staging holds only test data, so it is the place to practise. Never put a
-production copy into staging: `restore.sh` refuses it.
+production copy into staging: `restore.sh` refuses it (by the stack mark
+inside the copy, its name and its folder).
 
 ```bash
+tmux new -s drill
 cd /opt/carlink-staging
 # a) a copy of staging's database now
 bash infra/restore.sh --env staging --snapshot

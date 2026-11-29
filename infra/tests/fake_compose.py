@@ -10,11 +10,13 @@ as in compose), drops services whose profiles aren't active
 (COMPOSE_PROFILES), and prints docker compose's JSON shape (container_name,
 long-form ports and volumes, named top-level volumes and networks).
 `config --images` prints the active services' image names (as rendered:
-release tags from CARLINK_RELEASE). `build` exits with MOCK_BUILD_EXIT and,
-when it works, adds the built services' images to the image store
-(MOCK_IMAGE_STORE, one "name:tag" per line, which the docker shim reads).
-`up` exits with MOCK_UP_EXIT -- or 1 when CARLINK_RELEASE is
-MOCK_UP_FAIL_RELEASE -- and removes the MOCK_SLEPT marker (new containers).
+release tags from CARLINK_RELEASE), `config --services` their names.
+`build` exits with MOCK_BUILD_EXIT and, when it works, adds the built
+services' images to the image store (MOCK_IMAGE_STORE, one "name:tag" per
+line, which the docker shim reads). `up` exits with MOCK_UP_EXIT -- or 1
+when CARLINK_RELEASE is MOCK_UP_FAIL_RELEASE -- removes the MOCK_SLEPT marker
+(new containers), and for the release MOCK_DATA_STEP_RELEASE writes a
+one-time step's mark into production's database (a data step at start-up).
 Anything else exits 0.
 """
 import json
@@ -88,8 +90,24 @@ def main(argv: list[str]) -> int:
         code = int(os.environ.get("MOCK_UP_EXIT", "0"))
         if code == 0 and os.environ.get("MOCK_SLEPT"):
             Path(os.environ["MOCK_SLEPT"]).unlink(missing_ok=True)
+        if code == 0 and release and release == os.environ.get("MOCK_DATA_STEP_RELEASE"):
+            # The release's start runs a one-time data step: its mark in
+            # production's database (what deploy.sh compares).
+            import sqlite3
+            db = Path(os.environ.get("MOCK_PROD_VOL_DIR") or os.environ["MOCK_VOL_DIR"]) / "carlink.db"
+            con = sqlite3.connect(db)
+            con.execute("insert or replace into app_settings (key, value) values ('upgrade:test_step_v1', '1')")
+            con.commit()
+            con.close()
         return code
     if cmd != "config":
+        return 0
+    if "--services" in rest:
+        r = render_active(files, project)
+        if isinstance(r, int):
+            return r
+        for svc in r["services"]:
+            print(svc)
         return 0
     if "--images" in rest:
         r = render_active(files, project)
