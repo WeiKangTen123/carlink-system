@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AlertTriangle, Save } from "lucide-react";
 import { SECTIONS, SECTION_TITLES, type CaseSection, type CaseStore } from "@/lib/caseState";
 
@@ -12,8 +12,9 @@ import { SECTIONS, SECTION_TITLES, type CaseSection, type CaseStore } from "@/li
  * Ctrl+S / Cmd+S does the same from anywhere on the page. The tabs' own
  * Save buttons still work. Nothing shows on a case that can't be edited. */
 export function SaveAllBar({ store, onOpenSection }: { store: CaseStore; onOpenSection: (section: CaseSection) => void }) {
-  const { readOnly, dirty, anyDirty, anySaving, savingAll, saveAll } = store;
-  const busy = anySaving || savingAll;
+  const { readOnly, dirty, anyDirty, anySaving, savingAll, saveAll, lockAll } = store;
+  // Also while "Save all and sign off" holds every tab (review M1).
+  const busy = anySaving || savingAll || lockAll;
 
   // Ctrl+S / Cmd+S: Save all, never the browser's "Save page as".
   useEffect(() => {
@@ -27,13 +28,30 @@ export function SaveAllBar({ store, onOpenSection }: { store: CaseStore; onOpenS
     return () => window.removeEventListener("keydown", onKey);
   }, [readOnly, anyDirty, busy, saveAll]);
 
+  // A field that takes the focus under the bar (Tab, a click near the
+  // bottom of the screen) is scrolled up above it (review L9).
+  const barRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (readOnly || !anyDirty) return;
+    const onFocus = (e: FocusEvent) => {
+      const bar = barRef.current;
+      const field = e.target;
+      if (!bar || !(field instanceof HTMLElement) || bar.contains(field)) return;
+      const barBox = bar.getBoundingClientRect();
+      const box = field.getBoundingClientRect();
+      if (box.bottom > barBox.top - 8 && box.top < barBox.bottom) window.scrollBy({ top: box.bottom - barBox.top + 16 });
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [readOnly, anyDirty]);
+
   if (readOnly || !anyDirty) return null;
   const unsaved = SECTIONS.filter((k) => dirty[k]);
   // Errors of the sections still unsaved: a refused save keeps its changes.
   const errors = unsaved.filter((k) => store.status[k].save === "error" && store.status[k].error);
 
   return (
-    <div className="save-all-bar" role="region" aria-label="Unsaved changes">
+    <div ref={barRef} className="save-all-bar" role="region" aria-label="Unsaved changes">
       <div className="save-all-row">
         <span className="save-all-what">
           <span className="save-all-dot" aria-hidden="true" />

@@ -1,10 +1,12 @@
 /** The duplicate-plate warning's rules (components/SamePlateWarning.tsx),
  * kept apart so scripts/check-friction.mjs can test them. */
 
-/** The plate as compared (upper case, no spaces or hyphens), as the API's
- * GET /reports/same-plate does ("slk 3063-z" is SLK3063Z). */
+/** The plate as compared: its letters and digits only, upper case --
+ * the API's one rule (main.py _plate_key, review L1): "slk 3063-z",
+ * "SLK.3063Z" and "SLK 3063-Z" with a non-breaking space or an en dash
+ * are all SLK3063Z. */
 export function plateKey(plate: string | null | undefined): string {
-  return (plate || "").replace(/[\s-]+/g, "").toUpperCase();
+  return (plate || "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 /** Fewer characters than this: not checked (the API answers none too). */

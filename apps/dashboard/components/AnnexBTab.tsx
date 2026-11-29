@@ -7,6 +7,7 @@ import type { LabourSuggestionLine, LabourSuggestions, ReportDetail } from "@/li
 import { getLabourSuggestionsAction, saveAnnexBAction, saveReportCheckedAction } from "@/app/reports/actions";
 import { formatAmount, formatSgd, sameLabourKey } from "@/lib/pastReports";
 import type { CaseStore } from "@/lib/caseState";
+import type { SaveOutcome } from "@/lib/saveAll";
 import { BLANK_LABOUR_LINE, fromLabourRow, isBadAmount, parseAmount, sumRows, toLabourRow, type LabourRow } from "@/lib/annexRows";
 import { LockedNote, SavedNote, UnsavedNote } from "./SaveNotes";
 import { ReviewBadge } from "./ReviewBadge";
@@ -169,7 +170,10 @@ export function AnnexBTab({
   const annexBItems = store.annexB;
   const status = store.status.annexB;
   const annexBDirty = store.dirty.annexB;
-  const annexBLocked = readOnly || status.save === "saving";
+  // Its own save running: Save all asking now is told "busy" (review L6).
+  const annexBBusy = readOnly || status.save === "saving";
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const annexBLocked = annexBBusy || store.lockAll;
 
   const sgd = (n: number | null | undefined) => (n == null ? "—" : formatSgd(n));
   const amt = (n: number) => formatAmount(n);
@@ -253,8 +257,8 @@ export function AnnexBTab({
 
   /** Saves the table; false when the API refused it (the error shows under
    * the table and on the Save all bar). */
-  const handleSaveAnnexB = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
-    if (annexBLocked) return false;
+  const handleSaveAnnexB = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (annexBBusy) return "busy";
     store.setStatus("annexB", "saving");
     const res = await saveAnnexBAction(report.id, annexBItems.map(fromLabourRow));
     if ("error" in res) {

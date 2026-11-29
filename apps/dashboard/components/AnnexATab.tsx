@@ -8,6 +8,7 @@ import { getTaxonomyAction, prefillAnnexAAction, saveAnnexAAction } from "@/app/
 import { canViewAllCases, useCurrentUser } from "@/components/CurrentUser";
 import { formatAmount, formatSgd, sameLineKey } from "@/lib/pastReports";
 import type { CaseStore } from "@/lib/caseState";
+import type { SaveOutcome } from "@/lib/saveAll";
 import {
   BLANK_ANNEX_LINE,
   DISCOUNT_OPTIONS,
@@ -47,7 +48,7 @@ import { ReviewConfirmButton } from "./ReviewConfirmButton";
 import { annexAConfirmable, annexAState, annexATally, annexATallyText, confirmRow, isPastCasePrice } from "@/lib/reviewRows";
 import { confirmAllLabel, confirmedText, isPriceUnconfirmed, prefillNoteText, priceTag, typedPricePatch } from "@/lib/prices";
 import { LockedNote, SavedNote, UnsavedNote, fieldInputStyle } from "./SaveNotes";
-import { ConfirmPricesDialog, PriceSourceTag, RememberedPricesToast, useConfirmAllPrices, type ConfirmPriceLine, type PriceToastState } from "./PriceSource";
+import { ConfirmPricesDialog, PriceSourceTag, RememberedPricesToast, shownLine, useConfirmAllPrices, type ConfirmPriceLine, type PriceToastState } from "./PriceSource";
 
 /** Tab 3, Annex A: the spare parts table (List Items / S/Nett Items,
  * Remarks, Qty as text, line-total estimates), the suggested lines from past
@@ -91,7 +92,11 @@ export function AnnexATab({
   const confirmPrices = useConfirmAllPrices(report.id, store);
   const [priceToast, setPriceToast] = useState<PriceToastState | null>(null);
   const closePriceToast = useCallback(() => setPriceToast(null), []);
-  const annexALocked = readOnly || status.save === "saving" || prefillBusy || confirmPrices.busy;
+  // Its own save, Fill prices or Confirm prices running: Save all asking now
+  // is told "busy" (review L6).
+  const annexABusy = readOnly || status.save === "saving" || prefillBusy || confirmPrices.busy;
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const annexALocked = annexABusy || store.lockAll;
 
   // The parts-catalogue look-up: asked only while the table can be edited,
   // like the suggested lines. Off on the server -> null here, and neither
@@ -181,7 +186,7 @@ export function AnnexATab({
   const [confirmListOpen, setConfirmListOpen] = useState(false);
   const unconfirmedLines: ConfirmPriceLine[] = annexAShown.flatMap((r, i) =>
     r.part_name.trim() && isPriceUnconfirmed(r)
-      ? [{ key: r._key, no: i + 1, part_name: r.part_name, qty: r.qty, qty_text: r.qty_text, workshop_est: r.workshop_est, price_source: r.price_source }]
+      ? [shownLine(r, i + 1, r._key)]
       : []
   );
 
@@ -395,9 +400,14 @@ export function AnnexATab({
   const saveDraft = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
     store.setStatus("annexA", "saving");
     setPrefillNote(null);
-    const res = await saveAnnexAAction(report.id, inSections(annexAItems).map(fromAnnexRow));
+    // The table as this page last had it from the server: the API refuses
+    // the save (409 annex_a_changed) if it changed since -- a part change,
+    // Fill prices or someone else (review H1) -- rather than write these
+    // lines over it.
+    const res = await saveAnnexAAction(report.id, inSections(annexAItems).map(fromAnnexRow), store.annexABaseline);
     if ("error" in res) {
-      store.setStatus("annexA", "error", res.error);
+      if (res.code === "annex_a_changed") store.applyAnnexAChanged(res.annex_a);
+      else store.setStatus("annexA", "error", res.error);
       return false;
     }
     // The API's answer replaces the table: its numbering, adjusted costs,
@@ -413,8 +423,8 @@ export function AnnexATab({
     return true;
   };
 
-  const handleSaveAnnexA = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
-    if (annexALocked) return false;
+  const handleSaveAnnexA = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (annexABusy) return "busy";
     return saveDraft({ refresh });
   };
   // The Save all bar and "Save all and sign off" run this same Save.
@@ -427,11 +437,12 @@ export function AnnexATab({
   // "Confirm all prices (N)": POST annex-a/confirm-prices works on the table
   // as saved, so unsaved changes are saved first (their typed prices are
   // confirmed by being typed); the confirmed lines then replace the table.
-  const handleConfirmAllPrices = async () => {
+  const handleConfirmAllPrices = async (shown: ConfirmPriceLine[]) => {
     if (annexALocked || unconfirmedCount === 0) return;
     if (annexADirty && !(await saveDraft())) return;
     setPrefillNote(null);
-    const res = await confirmPrices.confirmAll();
+    // Only the lines the dialog showed (review M3).
+    const res = await confirmPrices.confirmAll(shown);
     // The API's count of the prices that were waiting (the page's own when
     // an older answer has none).
     if ("ok" in res) setPrefillNote(confirmedText(res.confirmed, unconfirmedCount));
@@ -972,8 +983,8 @@ export function AnnexATab({
           busy={confirmPrices.busy || status.save === "saving"}
           savesFirst={annexADirty}
           onCancel={() => setConfirmListOpen(false)}
-          onConfirm={() =>
-            void handleConfirmAllPrices().finally(() => {
+          onConfirm={(shown) =>
+            void handleConfirmAllPrices(shown).finally(() => {
               setConfirmListOpen(false);
             })
           }
