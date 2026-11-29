@@ -1,0 +1,11 @@
+# What the infra checks need beyond the standard library (CI's backend job,
+# .github/workflows/ci.yml): PyYAML for the compose render
+# (compose_render.py, test_compose.py, test_build_pins.py). Not an app
+# requirement.
+#
+# requirements.txt next to it is the lock CI installs with --require-hashes.
+# Re-make it after changing this file, from infra/tests:
+#
+#   uv pip compile requirements.in -o requirements.txt --generate-hashes \
+#       --python-version 3.11 --python-platform x86_64-manylinux_2_39
+pyyaml==6.0.3
