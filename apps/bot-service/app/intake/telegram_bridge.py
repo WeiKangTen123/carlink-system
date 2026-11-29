@@ -46,6 +46,7 @@ from app.storage.files import (
     generate_preview,
     generate_thumbnail,
     photo_taken_at,
+    too_large_to_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,9 +144,11 @@ def _copy_hashing(src: Path, dest: Path) -> tuple[str, int]:
 def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
     """Copies the chat's photos into intake/{report_id}/ in the order they
     came (the temp files stay the bot's to delete), as a website upload
-    keeps them: each one Pillow can read, the same photo once (the unique
-    (report_id, sha256) index), with its thumbnail and the preview the AI
-    reads (photos.ai_input_path). (kept, how many were skipped)."""
+    keeps them: each one Pillow can read and within
+    storage/files.MAX_PHOTO_PIXELS (by its header, nothing decoded), the
+    same photo once (the unique (report_id, sha256) index), with its
+    thumbnail and the preview the AI reads (photos.ai_input_path). (kept,
+    how many were skipped)."""
     folder = intake_dir(report_id)
     kept: list[dict] = []
     seen: set[str] = set()
@@ -159,7 +162,7 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
         photo_id = gen_id()
         dest = folder / f"{photo_id}{ext}"
         sha, size = _copy_hashing(src, dest)
-        if sha in seen or size <= 0 or not is_readable_image(dest):
+        if sha in seen or size <= 0 or too_large_to_process(dest) or not is_readable_image(dest):
             dest.unlink(missing_ok=True)
             skipped += sha not in seen  # a repeat isn't a photo lost
             continue
