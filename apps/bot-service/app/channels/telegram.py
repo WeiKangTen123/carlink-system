@@ -134,7 +134,14 @@ from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
 from app.reports.schema import SignOffInfo
 from app.rendering.renderer import BOT_RENDER_SLOT_WAIT_SECONDS, render_pdf
-from app.storage.files import disk_space_low, remove_incident_dirs, report_pdf_path, save_photo
+from app.storage.files import (
+    PHOTO_TOO_LARGE,
+    disk_space_low,
+    remove_incident_dirs,
+    report_pdf_path,
+    save_photo,
+    too_large_to_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1213,6 +1220,16 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         dest = _new_temp_path(ext)
         await _download(doc, dest, user)
+        # An image FILE keeps its full size (a Telegram "photo" is scaled
+        # down to 2560 px): over storage/files.MAX_PHOTO_PIXELS by its
+        # header, it is dropped before anything decodes it (review H1), and
+        # given back to the hourly count as a failed download is.
+        if await asyncio.to_thread(too_large_to_process, dest):
+            dest.unlink(missing_ok=True)
+            if user.unvetted:
+                limits.photo_uploads.refund(user.id)
+            await update.message.reply_text(PHOTO_TOO_LARGE)
+            return
         session.photo_paths.append(str(dest))
 
         caption = (update.message.caption or "").strip()

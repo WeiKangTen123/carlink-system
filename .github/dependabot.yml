@@ -35,11 +35,14 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # Python: the api and Telegram bot image (apps/bot-service/requirements.txt).
-  # Not locked yet (a pip-compile lock comes in Phase 1): most lines are ">="
-  # ranges that already allow the newest release. "increase-if-necessary"
-  # leaves those alone, so today only the pinned google-genai gets PRs. Once
-  # the file holds exact pins, the same rules update them.
+  # Python: the api and Telegram bot image. requirements.in holds the ranges
+  # people edit; requirements.txt is the lock made from it (every package at
+  # an exact version, with hashes; requirements.in says how). Dependabot
+  # treats the pair as pip-compile files: a newer release inside a range
+  # updates only the lock ("increase-if-necessary" leaves the range alone),
+  # re-made with --generate-hashes; one outside it (google-genai, pinned)
+  # moves the .in line too. The lock's exact versions are also what GitHub's
+  # dependency graph -- and so the security alerts -- see.
   - package-ecosystem: pip
     directory: /apps/bot-service
     schedule:
@@ -94,11 +97,12 @@ updates:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
-  # Base images in the Dockerfiles. In a tag like python:3.11-slim or
-  # node:20-alpine the "minor"/"major" number is the language runtime, so
-  # each such change is its own PR and needs staging + the owner's trial
-  # (Node: take even-numbered LTS lines only). Patch/digest refreshes are
-  # grouped (they start once the images are pinned by digest, Phase 1).
+  # Base images in the Dockerfiles, each pinned as tag@sha256:digest. In a
+  # tag like python:3.11-slim or node:22-alpine the "minor"/"major" number is
+  # the language runtime, so each such change is its own PR and needs
+  # staging + the owner's trial (Node: take even-numbered LTS lines only).
+  # A new digest for the same tag (the image's own security fixes) and patch
+  # updates are grouped.
   - package-ecosystem: docker
     directories:
       - /apps/bot-service
@@ -120,3 +124,30 @@ updates:
       base-images-patch:
         patterns: ["*"]
         update-types: [patch]
+
+  # Images named in the compose files (infra/): production's nginx, pinned
+  # as tag@sha256:digest in docker-compose.prod.yml. The same rules as the
+  # base images above. docker-compose.yml there is the unused Phase-1 file
+  # (Postgres, Redis, MinIO; never deployed): its images are left alone.
+  - package-ecosystem: docker-compose
+    directory: /infra
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kuala_Lumpur
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      compose-images-patch:
+        patterns: ["*"]
+        update-types: [patch]
+    ignore:
+      - dependency-name: postgres
+      - dependency-name: redis
+      - dependency-name: minio/minio

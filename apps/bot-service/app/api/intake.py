@@ -60,11 +60,13 @@ from app.reports.schema import SecurityIncidentDraft, SignOffInfo
 from app.reports.taxonomy import body_type_for
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    PHOTO_TOO_LARGE,
     compress_original,
     generate_preview,
     generate_thumbnail,
     photo_taken_at,
     report_pdf_path,
+    too_large_to_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -382,6 +384,12 @@ def upload_intake_photo(
         if size > MAX_PHOTO_SIZE_BYTES:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=413, detail=f"'{file.filename}' is over the 25MB limit.")
+        # Over storage/files.MAX_PHOTO_PIXELS by its header, before anything
+        # decodes it (review H1: a small file can claim a picture that takes
+        # gigabytes to decode). 413: the browser doesn't send it again.
+        if too_large_to_process(dest):
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=413, detail=f"'{file.filename}': {PHOTO_TOO_LARGE}")
 
         sha = digest.hexdigest()
         duplicate = (
