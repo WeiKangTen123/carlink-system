@@ -5,6 +5,7 @@ import { listReports, firmWideScope, countInbox, getCurrentUser, ownerLabel, typ
 import { caseTitle, daysOpen, getOperationalStage, inferVehicleName, isAwaitingSignOff, statusKind, statusLabel } from "@/lib/caseFields";
 import { attentionFor, attentionRow } from "@/lib/attention";
 import { NeedsAttentionCard } from "@/components/NeedsAttentionCard";
+import { LoadErrorBanner } from "@/components/LoadErrorBanner";
 
 /** How many of the oldest open cases the overview lists. */
 const OLDEST_SHOWN = 6;
@@ -21,12 +22,13 @@ export default async function OverviewPage() {
   const admin = me?.role === "admin";
   // The Public Inbox tile (release P6): for people who see all cases.
   const seesAll = Boolean(me && (admin || me.can_view_all_cases));
-  // Each request fails on its own so one outage doesn't blank the page.
-  const [reports, inbox] = await Promise.all([
-    listReports(scope).catch((err): ReportSummary[] => {
+  // Each request fails on its own so one outage doesn't blank the page. A
+  // list that failed is said so, never shown as "No cases yet".
+  const [loaded, inbox] = await Promise.all([
+    listReports(scope).catch((err): null => {
       unstable_rethrow(err);
       console.warn("Failed to load reports for overview:", err);
-      return [];
+      return null;
     }),
     seesAll
       ? countInbox().catch((err): InboxCount | null => {
@@ -36,6 +38,23 @@ export default async function OverviewPage() {
         })
       : Promise.resolve(null),
   ]);
+
+  const reportsFailed = loaded === null;
+  const reports: ReportSummary[] = loaded ?? [];
+
+  if (reportsFailed) {
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Overview</h1>
+            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted)" }}>{seesAll ? "Every case on file" : "Your cases"}</p>
+          </div>
+        </div>
+        <LoadErrorBanner what="your cases" detail="The counts and lists will show once it does." />
+      </div>
+    );
+  }
 
   if (reports.length === 0) {
     return (

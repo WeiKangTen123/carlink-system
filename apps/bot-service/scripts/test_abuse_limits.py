@@ -388,8 +388,11 @@ def main() -> int:
         r = plain.c.get(f"/reports/{rid}/download")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-store" and r.content.startswith(b"%PDF")
         files_url = signer.c.post(f"/reports/{new_case(signer)}/render-pdf").json()["pdf_url"]
-        assert "immutable" in signer.c.get(files_url).headers["cache-control"]
-        ok("later the download renders it, sent with Cache-Control: no-store (/files keeps its caching)")
+        # The stored PDF is rendered again in place after every save, so
+        # /files never lets the browser keep it either (photos keep their
+        # year: test_friction_api.py); its address carries ?v=.
+        assert "?v=" in files_url and signer.c.get(files_url).headers["cache-control"] == "no-store"
+        ok("later the download renders it, sent with Cache-Control: no-store (the /files PDF too)")
 
         assert renderer.RENDER_SLOT_WAIT_SECONDS <= 5 and renderer.BOT_RENDER_SLOT_WAIT_SECONDS >= 60
         held = [renderer._render_slots.acquire(timeout=1) for _ in range(renderer.MAX_CONCURRENT_RENDERS)]

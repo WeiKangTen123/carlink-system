@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, update
 
@@ -49,7 +50,7 @@ from app.parts.history import (
 from app.parts.learn import case_ref
 from app.parts.prefill import ORIGIN_RANK, ORIGINS, line_key, origin_of, side_unconfirmed
 from app.reports.db import SessionLocal
-from app.reports.annex_lines import ensure_line_ids, pair_lines
+from app.reports.annex_lines import ensure_line_ids, pair_lines, table_signature
 from app.reports.models import PastAnnexLine, PastLabourLine, Report, User
 from app.reports.schema import AnnexAPartItem
 from app.reports.synthesize_annexes import adjusted_cost, synthesize_annexes_for_report
@@ -409,6 +410,21 @@ def annex_suggestions_ai(report_id: str, body: AiSuggestionRequest, user: Curren
 
 class AnnexASave(BaseModel):
     items: list[AnnexAPartItem] = Field(max_length=300)
+    # The table as the page last had it from the server (review H1, 29 Nov
+    # 2026): the save is refused (409 annex_a_changed) when the stored
+    # table no longer matches it -- a part change on tab 1, Fill prices or
+    # someone else changed it meanwhile -- instead of writing the page's
+    # older lines over it. Left out (an older page, a script): no check,
+    # as before.
+    base: Optional[list[dict]] = Field(default=None, max_length=300)
+
+
+# Said when a save is refused because Annex A changed under the page's
+# unsaved lines (the dashboard says the same: lib/caseState.ts).
+ANNEX_A_CHANGED = (
+    "Annex A changed after a part change (or elsewhere) while you had unsaved lines, so it wasn't saved: "
+    "open Annex A to review. Save again to keep your lines, or discard them to see the new rows."
+)
 
 
 def _qty_fields(row: dict) -> None:
@@ -639,6 +655,14 @@ def save_annex_a(report_id: str, body: AnnexASave, user: CurrentUser = Depends(e
         r = _report(db, report_id)
         if _signed_off(r):
             raise HTTPException(status_code=409, detail="Report is signed off and locked. Reopen it before editing.")
+        # The table changed since the page loaded it: nothing written (the
+        # pdf_path statement rolls back), and the table as it is now goes
+        # back, so the page can show it under its unsaved lines.
+        if body.base is not None and table_signature(body.base) != table_signature(stored_lines(r.data)):
+            current = (r.data or {}).get("annex_a") if isinstance((r.data or {}).get("annex_a"), dict) else {}
+            answer = {"detail": ANNEX_A_CHANGED, "code": "annex_a_changed", "annex_a": {**current, "items": stored_lines(r.data)}}
+            db.rollback()
+            return JSONResponse(status_code=409, content=answer)
         damaged_parts = {str(it.get("part") or "").strip() for it in ((r.data or {}).get("damage_summary") or [])}
         items, sent_items = [], []
         for item in body.items:
