@@ -117,3 +117,46 @@ def pair_lines(stored: list[dict], sent: list[dict], key: Callable[[str], object
                 out[i] = match
                 used.add(id(match))
     return out
+
+
+def _num(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def table_signature(items) -> list:
+    """What a save of Annex A would overwrite, line by line, so a save can
+    tell whether the table changed since the page loaded it (PUT /reports/
+    {id}/annex-a `base`, review H1 of 29 Nov 2026): wording, condition,
+    remark, quantity, estimate, discount, nett, stale, where the line came
+    from and its price's source and confirm. Not the line_id (a line a page
+    was given before the case's first write may come back with one), not
+    worked-out figures (adjusted cost, totals) and not what only a page
+    shows. Order-free; numbers to the cent, so 1 and 1.0 agree."""
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        net = bool(it.get("is_net_item"))
+        qty = _num(it.get("qty"))
+        confirmed = it.get("price_confirmed")
+        ref = it.get("catalogue_ref") if isinstance(it.get("catalogue_ref"), dict) else {}
+        out.append((
+            " ".join(str(it.get("part_name") or "").split()),
+            " ".join(str(it.get("condition") or "").split()),
+            str(it.get("action") or ""),
+            qty if qty > 0 else 1.0,
+            str(it.get("qty_text") or "").strip(),
+            _num(it.get("workshop_est")),
+            0.0 if net else _num(it.get("discount_pct")),
+            net,
+            bool(it.get("stale")),
+            str(it.get("source_part") or ""),
+            str(it.get("origin") or ""),
+            str(it.get("price_source") or ""),
+            confirmed if isinstance(confirmed, bool) else None,
+            str(ref.get("suggestion_id") or ""),
+        ))
+    return sorted(out, key=repr)

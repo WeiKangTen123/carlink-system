@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, update
+from sqlalchemy import update
 from sqlalchemy.orm import defer
 from starlette.concurrency import run_in_threadpool
 
@@ -540,9 +540,12 @@ SAME_PLATE_LIMIT = 5
 
 
 def _plate_key(plate: str | None) -> str:
-    """A plate as it is compared: upper case, without spaces or hyphens
-    ("TST1001A" and "TST1001A" are the same car)."""
-    return re.sub(r"[\s-]+", "", plate or "").upper()
+    """A plate as it is compared: its letters and digits only, upper case
+    ("TST1001A", "TST1001A", "TST1001A" and "TST1001A" are
+    the same car). The one rule, here only (review L1): GET /reports/same-
+    plate compares in Python, not SQL; the dashboard's lib/samePlate.ts
+    plateKey keeps the same characters before it asks."""
+    return "".join(ch for ch in (plate or "").upper() if ch.isalnum())
 
 
 @app.get("/reports/same-plate")
@@ -558,11 +561,6 @@ def same_plate_cases(plate: str = "", exclude: str | None = None, user: CurrentU
     if len(key) < 3:
         return {"plate": key, "matches": []}
     plate_col = Report.data["vehicle_info"]["plate_number"].as_string()
-    # The same key in SQL: spaces, tabs and hyphens out, upper case.
-    plate_cmp = plate_col
-    for ch in (" ", "\t", "-"):
-        plate_cmp = func.replace(plate_cmp, ch, "")
-    plate_cmp = func.upper(plate_cmp)
     db = SessionLocal()
     try:
         scope = "all" if list_scope(user, "all") == "all" else "mine"
@@ -575,10 +573,13 @@ def same_plate_cases(plate: str = "", exclude: str | None = None, user: CurrentU
             Report.data["report_id"].as_string().label("our_ref"),
             Report.data["sign_off"]["status"].as_string().label("sign_off_status"),
         )
-        query = _scoped(query, user, scope).filter(plate_cmp == key)
+        query = _scoped(query, user, scope).filter(plate_col.isnot(None))
         if exclude:
             query = query.filter(Report.id != exclude)
-        rows = query.order_by(Report.created_at.desc()).limit(SAME_PLATE_LIMIT).all()
+        # Compared here with _plate_key, the one rule: only the plate, the
+        # ref and the dates are read, never the whole case data.
+        rows = [row for row in query.order_by(Report.created_at.desc()) if _plate_key(row.plate_number) == key]
+        rows = rows[:SAME_PLATE_LIMIT]
         owner_rows = owners.owners_by_id(db, {row.owner_id for row in rows})
         return {
             "plate": key,
