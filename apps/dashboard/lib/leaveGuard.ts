@@ -8,6 +8,24 @@
  * the case page asks the same way. */
 import { useEffect } from "react";
 
+/** The guards on now (one per page holding unsaved work), so signing out
+ * can ask first (review L7): it ends the session, and the browser's own
+ * "Leave site?" came only after that. */
+const activeGuards = new Set<symbol>();
+/** Set once the person agreed to leave (signing out anyway): the
+ * browser's prompt doesn't ask a second time. */
+let leavingOnPurpose = false;
+
+/** Whether a page holds unsaved work that leaving would lose. */
+export function hasUnsavedWork(): boolean {
+  return activeGuards.size > 0;
+}
+
+/** The person chose to leave anyway: no second prompt on the way out. */
+export function leaveOnPurpose(): void {
+  leavingOnPurpose = true;
+}
+
 /** The link a click would follow away from this page, or null when the
  * click doesn't leave it: not a plain left click (a new tab or window loses
  * nothing), a new-tab link, a download, a #hash, another site (its own
@@ -35,7 +53,10 @@ export function samePath(url: URL): boolean {
 export function useLeaveGuard(active: boolean, message: string, staysOnPage?: (url: URL) => boolean): void {
   useEffect(() => {
     if (!active) return;
+    const token = Symbol("leave-guard");
+    activeGuards.add(token);
     const beforeUnload = (e: BeforeUnloadEvent) => {
+      if (leavingOnPurpose) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -49,6 +70,7 @@ export function useLeaveGuard(active: boolean, message: string, staysOnPage?: (u
     window.addEventListener("beforeunload", beforeUnload);
     document.addEventListener("click", linkClick, true);
     return () => {
+      activeGuards.delete(token);
       window.removeEventListener("beforeunload", beforeUnload);
       document.removeEventListener("click", linkClick, true);
     };

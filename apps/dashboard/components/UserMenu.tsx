@@ -5,6 +5,8 @@ import Link from "next/link";
 import { ChevronDown, LogOut, Settings } from "lucide-react";
 import { API_BASE_URL, type CurrentUser } from "@/lib/api";
 import { clearEvidenceCache } from "@/lib/evidenceCache";
+import { hasUnsavedWork, leaveOnPurpose } from "@/lib/leaveGuard";
+import { clearAllDrafts, sessionDrafts } from "@/lib/caseDrafts";
 import { ROLE_LABEL } from "@/lib/signup";
 
 export function initialsOf(name: string): string {
@@ -13,7 +15,18 @@ export function initialsOf(name: string): string {
   return ((parts[0][0] || "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
 }
 
-export async function signOut(): Promise<void> {
+/** Said before signing out of a page with unsaved work (review L7). */
+export const SIGN_OUT_UNSAVED = "You have unsaved changes on this page. Sign out anyway? They will be lost.";
+
+/** Signs out. With unsaved work on the page it asks first -- before the
+ * session ends, not after -- and false means the person stayed. */
+export async function signOut(): Promise<boolean> {
+  if (hasUnsavedWork()) {
+    if (!window.confirm(SIGN_OUT_UNSAVED)) return false;
+    leaveOnPurpose();
+  }
+  // Drafts this tab kept (lib/caseDrafts.ts) go with the session.
+  clearAllDrafts(sessionDrafts());
   try {
     await fetch(`${API_BASE_URL}/auth/logout`, { method: "POST", credentials: "include" });
   } catch {
@@ -21,6 +34,7 @@ export async function signOut(): Promise<void> {
   }
   await clearEvidenceCache();
   window.location.assign("/login");
+  return true;
 }
 
 export function UserMenu({ user }: { user: CurrentUser }) {
@@ -82,7 +96,10 @@ export function UserMenu({ user }: { user: CurrentUser }) {
             disabled={leaving}
             onClick={() => {
               setLeaving(true);
-              signOut();
+              // Stayed (unsaved work, Cancel): the menu works again.
+              void signOut().then((left) => {
+                if (!left) setLeaving(false);
+              });
             }}
           >
             <LogOut style={{ width: 14, height: 14 }} /> {leaving ? "Signing out…" : "Sign out"}

@@ -8,6 +8,7 @@ import { saveCoverPageAction } from "@/app/reports/actions";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
 import { aiReadFrom, coverFormFrom, coverRequestFrom } from "@/lib/coverForm";
 import type { CaseStore } from "@/lib/caseState";
+import type { SaveOutcome } from "@/lib/saveAll";
 import { coverViews, keysInState, withStates, type CaseReview } from "@/lib/fieldReview";
 import { CoverPageFields } from "./CoverPageFields";
 import { ConfirmAiButton } from "./FieldReviewControls";
@@ -43,7 +44,10 @@ export function CoverTab({
   const { readOnly, cover, coverBaseline, tyresSaved } = store;
   const status = store.status.cover;
   const coverDirty = store.dirty.cover;
-  const coverLocked = readOnly || status.save === "saving";
+  // Its own save running: Save all asking now is told "busy" (review L6).
+  const coverBusy = readOnly || status.save === "saving";
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const coverLocked = coverBusy || store.lockAll;
   // Our Ref is the firm's file number: the API only lets staff who may
   // sign off set it, so the field is read-only for everyone else.
   const ourRefEditable = isAdmin(user) || Boolean(user?.may_sign_off);
@@ -59,8 +63,8 @@ export function CoverTab({
 
   /** Saves the cover page; false when the API refused it (the error shows
    * under the form and on the Save all bar). */
-  const handleSave = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
-    if (coverLocked) return false;
+  const handleSave = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (coverBusy) return "busy";
     store.setStatus("cover", "saving");
     const res = await saveCoverPageAction(report.id, coverRequestFrom(cover, coverBaseline, tyresSaved));
     if ("error" in res) {

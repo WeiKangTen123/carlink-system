@@ -12406,6 +12406,29 @@ html:has(.intake-footer) {
 .same-plate-foot {
   color: var(--text-secondary);
 }
+/* Keyboard focus and scrollIntoView stop above the Save all bar. */
+html:has(.save-all-bar) {
+  scroll-padding-bottom: 96px;
+}
+
+/* "Restore your unsaved changes from 14:32?" (components/DraftRestoreOffer.tsx). */
+.draft-restore-offer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--badge-amber-bg);
+  border: 1px solid var(--badge-amber-border);
+}
+.draft-restore-offer > svg {
+  color: var(--badge-amber-text);
+}
 /* ---- end Everyday friction ---- */
 
 /* ---- Stage 1: prices ---- */

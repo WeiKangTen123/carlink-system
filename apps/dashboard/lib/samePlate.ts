@@ -1,10 +1,12 @@
 /** The duplicate-plate warning's rules (components/SamePlateWarning.tsx),
  * kept apart so scripts/check-friction.mjs can test them. */
 
-/** The plate as compared (upper case, no spaces or hyphens), as the API's
- * GET /reports/same-plate does ("TST1001A" is TST1001A). */
+/** The plate as compared: its letters and digits only, upper case --
+ * the API's one rule (main.py _plate_key, review L1): "TST1001A",
+ * "TST1001A" and "TST1001A" with a non-breaking space or an en dash
+ * are all TST1001A. */
 export function plateKey(plate: string | null | undefined): string {
-  return (plate || "").replace(/[\s-]+/g, "").toUpperCase();
+  return (plate || "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 /** Fewer characters than this: not checked (the API answers none too). */

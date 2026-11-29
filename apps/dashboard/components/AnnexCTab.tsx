@@ -8,14 +8,15 @@ import { reopenReportAction, saveAnnexCAction, signOffReportAction } from "@/app
 import { useCurrentUser } from "@/components/CurrentUser";
 import { formatSgd } from "@/lib/pastReports";
 import { SECTIONS, SECTION_TITLES, annexCValues, type CaseStore } from "@/lib/caseState";
-import { isBadAmount, sumRows } from "@/lib/annexRows";
+import type { SaveOutcome } from "@/lib/saveAll";
+import { inSections, isBadAmount, sumRows } from "@/lib/annexRows";
 import { LockedNote, Missing, SavedNote, UnsavedNote, Var, fieldInputStyle } from "./SaveNotes";
 import { ReviewBadge } from "./ReviewBadge";
 import { ANNEX_C_KEYS, annexCFieldState, openItemsLabel, openSections, openTotal, type OpenSection, type OpenTarget } from "@/lib/reviewRows";
 import { undecidedCount } from "@/lib/findings";
 import { beforeSignOff, type MustHaveItem } from "@/lib/review";
-import { priceText, sourceWord, unconfirmedPriceLines } from "@/lib/prices";
-import { useConfirmAllPrices } from "./PriceSource";
+import { isPriceUnconfirmed, priceText, sourceWord, unconfirmedPriceLines } from "@/lib/prices";
+import { ConfirmPricesDialog, shownLine, useConfirmAllPrices, type ConfirmPriceLine } from "./PriceSource";
 import { PREPARING, useReportDownload, type DownloadKind } from "./useReportDownload";
 
 const DEFAULT_TITLE = "Automotive Engineer Assessor";
@@ -342,12 +343,15 @@ export function AnnexCTab({
   const status = store.status.annexC;
   const { lumpValue, daysValue, badDays } = annexCValues(store.annexC);
   const annexCDirty = store.dirty.annexC;
-  const annexCLocked = readOnly || status.save === "saving";
+  // Its own save running: Save all asking now is told "busy" (review L6).
+  const annexCBusy = readOnly || status.save === "saving";
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const annexCLocked = annexCBusy || store.lockAll;
 
   /** Saves the lump sum and days; false when it couldn't (the error shows
    * under the inputs and on the Save all bar). */
-  const handleSaveAnnexC = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
-    if (annexCLocked) return false;
+  const handleSaveAnnexC = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (annexCBusy) return "busy";
     if (isBadAmount(lumpText) || badDays) {
       // Only Save all gets here: the button is off while either is bad.
       store.setStatus("annexC", "error", "The lump sum and working days must be numbers (or left blank).");
@@ -447,14 +451,28 @@ export function AnnexCTab({
   const pricesToConfirm = isSignedOff ? [] : (refusedPriceLines ?? unconfirmedPriceLines(store.annexABaseline));
   const confirmPrices = useConfirmAllPrices(report.id, store);
   const [confirmPricesError, setConfirmPricesError] = useState<string | null>(null);
-  const handleConfirmPrices = async () => {
+  // "Confirm all prices" here goes through the same list as Annex A's
+  // (review M3): every waiting line of Annex A as saved, with its amount,
+  // numbered as Annex A shows it; only those are confirmed.
+  const [confirmListOpen, setConfirmListOpen] = useState(false);
+  const savedWaiting: ConfirmPriceLine[] = inSections(store.annexABaseline).flatMap((r, i) =>
+    (r.part_name || "").trim() && isPriceUnconfirmed(r)
+      ? [shownLine(r, i + 1, `${r.line_id ?? "line"}-${i}`)]
+      : []
+  );
+  const openConfirmList = () => {
     if (confirmPrices.busy) return;
     if (store.dirty.annexA || store.status.annexA.save === "saving") {
       setConfirmPricesError("Save or discard your Annex A changes first: Confirm all prices works on Annex A as saved.");
       return;
     }
     setConfirmPricesError(null);
-    const res = await confirmPrices.confirmAll();
+    setConfirmListOpen(true);
+  };
+  const handleConfirmPrices = async (shown: ConfirmPriceLine[]) => {
+    if (confirmPrices.busy) return;
+    setConfirmPricesError(null);
+    const res = await confirmPrices.confirmAll(shown);
     if ("error" in res) {
       setConfirmPricesError(res.error);
       return;
@@ -471,6 +489,9 @@ export function AnnexCTab({
   // pad used to go out as a blank image.
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  // The one pointer drawing (review L8): a second finger or a palm resting
+  // beside the pen draws nothing.
+  const drawingPointer = useRef<number | null>(null);
   const [hasSignature, setHasSignature] = useState(false);
 
   useEffect(() => {
@@ -497,9 +518,12 @@ export function AnnexCTab({
   // the pointer is captured, so a stroke that leaves the pad keeps going.
   const handlePadDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    // Nothing more is drawn once the sign-off is on its way.
+    if (isSigningOff || drawingPointer.current !== null) return;
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx) return;
     e.preventDefault();
+    drawingPointer.current = e.pointerId;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const { x, y } = padPoint(e);
     // A new stroke starts where the pen lands (strokes used to join up).
@@ -509,12 +533,14 @@ export function AnnexCTab({
   };
 
   const handlePadUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerId !== drawingPointer.current) return;
+    drawingPointer.current = null;
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     setIsDrawing(false);
   };
 
   const handlePadMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawing) return;
+    if (!isDrawing || e.pointerId !== drawingPointer.current) return;
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx) return;
     const { x, y } = padPoint(e);
@@ -570,6 +596,16 @@ export function AnnexCTab({
 
     setIsSigningOff(true);
     setSignOffError(null);
+    // Every tab's inputs are off from here until the sign-off answers
+    // (review M1): nothing typed meanwhile could be left out of the signed
+    // report. The edits counted now must still be the count at the end.
+    store.setSigningLock(true);
+    const editsAtStart = store.editCount();
+    const stop = (message: string) => {
+      setSignOffError(message);
+      setIsSigningOff(false);
+      store.setSigningLock(false);
+    };
 
     // Sign-off locks the case with the tables as saved: every tab with
     // changes is saved first, with its own Save, and nothing is signed if
@@ -578,14 +614,19 @@ export function AnnexCTab({
       const saved = await store.saveAll();
       if (!saved.ok) {
         const names = saved.failed.map((k) => SECTION_TITLES[k]).join(", ");
-        setSignOffError(
+        stop(
           saved.failed.length
             ? `Not signed off: ${names} couldn't be saved (see the bar at the bottom). Your changes are still on the page.`
             : "Not signed off: the changes couldn't be saved. Try again."
         );
-        setIsSigningOff(false);
         return;
       }
+    }
+    // Belt and braces (review M1): anything typed since the sign-off began
+    // was not saved, so it would be missing from the signed report.
+    if (store.editCount() !== editsAtStart) {
+      stop("Not signed off: something was changed while saving. Save again, then sign off.");
+      return;
     }
 
     const payload: SignOffRequest = {
@@ -620,6 +661,7 @@ export function AnnexCTab({
         setSignOffError(res.error);
       }
       setIsSigningOff(false);
+      store.setSigningLock(false);
       return;
     }
 
@@ -787,7 +829,7 @@ export function AnnexCTab({
               <input
                 type="text"
                 value={isSignedOff ? signOff?.signatory_title || DEFAULT_TITLE : signatoryTitle}
-                disabled={signOffLocked}
+                disabled={signOffLocked || isSigningOff}
                 onChange={(e) => setSignatoryTitle(e.target.value)}
                 style={fieldInputStyle}
               />
@@ -798,7 +840,7 @@ export function AnnexCTab({
                 value={isSignedOff ? signOff?.remarks || "" : remarks}
                 placeholder={isSignedOff ? "None" : "Anything the next person should know"}
                 rows={3}
-                disabled={signOffLocked}
+                disabled={signOffLocked || isSigningOff}
                 onChange={(e) => setRemarks(e.target.value)}
                 style={{ ...fieldInputStyle, resize: "vertical" }}
               />
@@ -864,8 +906,22 @@ export function AnnexCTab({
             lines={pricesToConfirm}
             busy={confirmPrices.busy}
             error={confirmPricesError}
-            onConfirm={() => void handleConfirmPrices()}
+            onConfirm={openConfirmList}
             onOpenTab={onOpenTab}
+          />
+        )}
+
+        {confirmListOpen && (
+          <ConfirmPricesDialog
+            lines={savedWaiting}
+            busy={confirmPrices.busy}
+            savesFirst={false}
+            onCancel={() => setConfirmListOpen(false)}
+            onConfirm={(shown) =>
+              void handleConfirmPrices(shown).finally(() => {
+                setConfirmListOpen(false);
+              })
+            }
           />
         )}
 
@@ -882,13 +938,13 @@ export function AnnexCTab({
         )}
 
         <label className="compliance-check-item">
-          <input type="checkbox" checked={declared} disabled={signOffLocked} onChange={(e) => setDeclared(e.target.checked)} />
+          <input type="checkbox" checked={declared} disabled={signOffLocked || isSigningOff} onChange={(e) => setDeclared(e.target.checked)} />
           <span>I inspected the vehicle, and Annexes A to C are my assessment of the actual damage found, made strictly on a WITHOUT PREJUDICE basis; no repair was authorised.</span>
         </label>
 
         {needAck && !signOffLocked && (
           <label className="compliance-check-item" style={{ marginTop: 6 }}>
-            <input type="checkbox" checked={ackOpen} onChange={(e) => setAckOpen(e.target.checked)} />
+            <input type="checkbox" checked={ackOpen} disabled={isSigningOff} onChange={(e) => setAckOpen(e.target.checked)} />
             <span>
               <strong>{openItemsLabel(openN)}</strong>: blank fields print as &quot;Not recorded&quot;, and values nobody checked print as they stand.
             </span>

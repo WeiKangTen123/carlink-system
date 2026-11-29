@@ -34,6 +34,11 @@ export function PdfPreviewModal({
   const isControlled = controlledIsOpen !== undefined;
   const isOpen = isControlled ? controlledIsOpen : internalIsOpen;
   const handleClose = () => {
+    // The preview just made the PDF (GET .../download stores it): fetch the
+    // case again, so the next open shows the stored file instead of asking
+    // /download -- each of which is an "exported" line in the case history
+    // (review L5).
+    if (!pdfUrl && fetched.state === "ready") router.refresh();
     if (isControlled) {
       controlledOnClose?.();
     } else {

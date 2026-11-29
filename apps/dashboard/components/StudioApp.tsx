@@ -15,6 +15,7 @@ import { AnnexBTab } from "@/components/AnnexBTab";
 import { AnnexCTab, ReopenCaseButton } from "@/components/AnnexCTab";
 import { CaseRecordDrawer } from "@/components/CaseRecordDrawer";
 import { SaveAllBar } from "@/components/SaveAllBar";
+import { DraftRestoreOffer } from "@/components/DraftRestoreOffer";
 import { PREPARING, useReportDownload, type DownloadKind } from "@/components/useReportDownload";
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ReviewProgress, ReviewTabCount, type ReviewSection } from "@/components/ReviewProgress";
@@ -54,8 +55,8 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
   const readOnly = isSignedOff || !perms.edit;
 
   // One store for the page: server truth plus the drafts of the four
-  // editable tabs (lib/caseState.ts). Save all fetches the case once at the
-  // end, as each tab's own Save does.
+  // editable tabs (lib/caseState.ts). Save all fetches the case again after
+  // its last save (each save's own server action also refreshes the page).
   const store = useCaseState(report, readOnly, () => router.refresh());
   const d = store.data;
   // Field review (contract 7): what the AI filled, what to check, what only
@@ -298,6 +299,15 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
       )}
 
       <PdfPreviewModal reportId={report.id} pdfUrl={report.pdf_url} reportCode={previewCode} isOpen={previewOpen} onClose={() => setPreviewOpen(false)} trigger={null} />
+
+      {/* Unsaved changes this browser tab kept when the case was left
+          (browser Back, a reload): Restore or Discard (review M2). The
+          restored tabs are mounted, so Save all can run their Save. */}
+      <DraftRestoreOffer
+        store={store}
+        caseId={report.id}
+        onRestored={(sections) => setOpened((o) => ({ ...o, ...Object.fromEntries(sections.map((k) => [k, true])) }))}
+      />
 
       {/* The five tabs; a dot marks a tab with unsaved changes. */}
       <div className="case-tab-bar" role="tablist">
