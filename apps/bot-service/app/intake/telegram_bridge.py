@@ -41,12 +41,14 @@ from app.reports.db import SessionLocal
 from app.reports.models import IntakePhoto, IntakeSession, Report, User, gen_id
 from app.reports.schema import CoverPageInfo, InsuranceDetails, SecurityIncidentDraft, VehicleInfo
 from app.storage.files import (
+    PhotoNotStored,
     compress_original,
     disk_space_low,
     generate_preview,
     generate_thumbnail,
+    photo_bomb,
     photo_taken_at,
-    too_large_to_process,
+    shrink_oversized,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,11 +146,12 @@ def _copy_hashing(src: Path, dest: Path) -> tuple[str, int]:
 def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
     """Copies the chat's photos into intake/{report_id}/ in the order they
     came (the temp files stay the bot's to delete), as a website upload
-    keeps them: each one Pillow can read and within
-    storage/files.MAX_PHOTO_PIXELS (by its header, nothing decoded), the
-    same photo once (the unique (report_id, sha256) index), with its
-    thumbnail and the preview the AI reads (photos.ai_input_path). (kept,
-    how many were skipped)."""
+    keeps them: each one Pillow can read and not a bomb
+    (storage/files.photo_bomb, by its header, nothing decoded), one over
+    MAX_PHOTO_PIXELS made smaller (shrink_oversized; skipped when it can't
+    be), the same photo once (the unique (report_id, sha256) index), with
+    its thumbnail and the preview the AI reads (photos.ai_input_path).
+    (kept, how many were skipped)."""
     folder = intake_dir(report_id)
     kept: list[dict] = []
     seen: set[str] = set()
@@ -162,7 +165,7 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
         photo_id = gen_id()
         dest = folder / f"{photo_id}{ext}"
         sha, size = _copy_hashing(src, dest)
-        if sha in seen or size <= 0 or too_large_to_process(dest) or not is_readable_image(dest):
+        if sha in seen or size <= 0 or photo_bomb(dest) or not is_readable_image(dest):
             dest.unlink(missing_ok=True)
             skipped += sha not in seen  # a repeat isn't a photo lost
             continue
@@ -170,13 +173,23 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
         # (a photo sent as a Telegram "photo" has none -- Telegram strips
         # it; one sent as a file keeps it).
         taken = photo_taken_at(dest)
+        # As a website upload: over MAX_PHOTO_PIXELS, its smaller copy is
+        # what is kept (the bot made it already when the file came in).
+        try:
+            shrunk = shrink_oversized(dest)
+        except PhotoNotStored:
+            dest.unlink(missing_ok=True)
+            skipped += 1
+            continue
+        if shrunk is not None:
+            dest, ext, size = shrunk, shrunk.suffix.lower(), shrunk.stat().st_size
         # As a website upload: the thumbnail and the AI's preview from the
         # file as sent, then settings.photo_store_compress re-saves it
         # smaller -- only when both were made; sha256 stays the sent bytes'
         # hash, size is what is stored.
         thumb = generate_thumbnail(str(dest))
         preview = generate_preview(str(dest))
-        if thumb is not None and preview is not None:
+        if thumb is not None and preview is not None and shrunk is None:
             stored_size = compress_original(str(dest))
             if stored_size is not None:
                 size = stored_size

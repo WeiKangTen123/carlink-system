@@ -208,9 +208,11 @@ services:
     command: ["python", "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     # Caps (see telegram-bot above): about 100 MB when idle; two Chromium
     # PDF renders at once plus photo decodes (two thumbnail/preview slots
-    # and two compress slots, up to ~400 MB each at 60 MP) need the headroom:
-    # about 2.5-3 GB at worst by estimate, so 4 GB (to be measured on
-    # staging; infra/README.md "Resource caps").
+    # and two compress slots, up to ~400 MB each at 60 MP) need the headroom,
+    # about 2.5-3 GB at worst by estimate; and one big photo made smaller at
+    # a time (storage/files.shrink_oversized: up to ~1.8 GB for a 300 MP
+    # HEIC, a few hundred MB for a 108/200 MP phone JPEG). 4 GB, to be
+    # measured on staging (infra/README.md "Resource caps").
     deploy:
       resources:
         limits:
