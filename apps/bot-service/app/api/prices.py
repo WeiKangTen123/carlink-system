@@ -30,6 +30,7 @@ from app.auth.core import CurrentUser, audit
 from app.auth.deps import ApiError, current_user, editable_case, require_admin
 from app.parts import prices
 from app.parts.history import model_key, split_make_model
+from app.reports.annex_lines import ensure_line_ids
 from app.reports.db import SessionLocal
 from app.reports.models import User, UserPrice
 from app.reports.synthesize_annexes import synthesize_annexes_for_report
@@ -150,8 +151,28 @@ def undo_my_price(price_id: int, user: CurrentUser = Depends(current_user)) -> d
 # ------------------------------------------------------- Confirm all prices
 
 
+class ShownPrice(BaseModel):
+    """A line the person saw in the "Confirm these N prices?" list."""
+    line_id: Optional[str] = None
+    workshop_est: Optional[float] = None
+
+
+class ConfirmPrices(BaseModel):
+    # The lines the dashboard listed (review M3, 29 Nov 2026). Sent: only
+    # those are confirmed, and the request is refused (409 prices_changed)
+    # unless they are exactly the prices waiting, at the amounts shown.
+    # Left out (an older page, a script): every waiting price, as before.
+    lines: Optional[list[ShownPrice]] = Field(default=None, max_length=300)
+
+
+PRICES_CHANGED = (
+    "The prices waiting to be confirmed changed since the list was shown (Fill prices, a part change or "
+    "someone else). Nothing was confirmed: review the list again."
+)
+
+
 @router.post("/reports/{report_id}/annex-a/confirm-prices")
-def confirm_prices(report_id: str, user: CurrentUser = Depends(editable_case)) -> dict:
+def confirm_prices(report_id: str, body: Optional[ConfirmPrices] = None, user: CurrentUser = Depends(editable_case)) -> dict:
     """"Confirm all prices" (owner P5): every Annex A price that is waiting
     -- filled in from the person's own prices, an approved or a book price
     (prices.awaits_confirmation) -- confirmed (price_confirmed true); the
@@ -161,17 +182,31 @@ def confirm_prices(report_id: str, user: CurrentUser = Depends(editable_case)) -
     409 for a draft or a signed-off case; the PDF is rendered again on the
     next download. A history entry says how many. Answers {annex_a,
     annex_c} as the Annex A save (PUT /reports/{id}/annex-a) does, and
-    how many lines it confirmed (confirmed: exactly the lines changed)."""
+    how many lines it confirmed (confirmed: exactly the lines changed).
+
+    With `lines` (the lines the dashboard listed, by line_id and W/shop
+    Est.), 409 prices_changed unless those are exactly the waiting prices
+    at those amounts -- nothing confirmed then."""
     db = SessionLocal()
     try:
         r = _editable(db, report_id)
         data = dict(r.data or {})
         annex = dict(data.get("annex_a") or {})
+        # Each line with its id (the one GET /reports/{id} gave the page).
+        rows = ensure_line_ids([dict(row) for row in annex.get("items") or [] if isinstance(row, dict)])
+        waiting = [row for row in rows if prices.awaits_confirmation(row)]
+        if body is not None and body.lines is not None:
+            shown = {line.line_id: line.workshop_est for line in body.lines}
+            same = len(shown) == len(body.lines) == len(waiting) and all(
+                row.get("line_id") in shown
+                and (shown[row.get("line_id")] is None
+                     or abs(float(row.get("workshop_est") or 0) - float(shown[row.get("line_id")])) < 0.005)
+                for row in waiting
+            )
+            if not same:
+                raise ApiError(409, PRICES_CHANGED, "prices_changed")
         items, confirmed = [], 0
-        for row in annex.get("items") or []:
-            if not isinstance(row, dict):
-                continue
-            row = dict(row)
+        for row in rows:
             if prices.awaits_confirmation(row):
                 row["price_confirmed"] = True
                 confirmed += 1

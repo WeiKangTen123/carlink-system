@@ -7,9 +7,19 @@
 - H5: opening a case (GET /reports/{id}) never renders the PDF; without a
   stored one pdf_url is null and the download renders it then.
 - B6b: GET /reports/same-plate, the duplicate-plate warning: plates match
-  whatever their case, spaces or hyphens; only cases this person may list;
-  drafts and signed-off cases count; the case being edited is left out;
-  newest first, at most 5; nothing for fewer than 3 characters.
+  on their letters and digits only (case, spaces, hyphens, dashes, dots and
+  non-breaking spaces aside); only cases this person may list -- never a
+  public report nobody has taken; drafts and signed-off cases count; the
+  case being edited is left out; newest first, at most 5; nothing for
+  fewer than 3 characters.
+- Review H1 (29 Nov 2026): PUT /reports/{id}/annex-a with `base` (the table
+  as the page last had it) is refused, 409 annex_a_changed, when the stored
+  table changed since -- nothing written, the table as it is now in the
+  answer; a base taken from any answer the page gets (GET, a tab-1 part
+  change, the save itself) is accepted; no base: no check, as before.
+- Review M3: POST annex-a/confirm-prices with `lines` (the lines listed)
+  confirms only when they are exactly the waiting prices at those amounts,
+  else 409 prices_changed and nothing confirmed; no lines: all, as before.
 
     python scripts/test_friction_api.py
 
@@ -48,6 +58,8 @@ from app.api.main import app  # noqa: E402
 from app.rendering import renderer  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import Report, gen_id  # noqa: E402
+from app.reports.annex_lines import table_signature  # noqa: E402
+from app.auth.permissions import PUBLIC_CHANNEL  # noqa: E402
 from app.storage import files as storage_files  # noqa: E402
 
 BASE = "https://carlink.test"
@@ -101,7 +113,7 @@ def drop_pdf(rid: str) -> None:
 
 
 def add_row(owner_id: str | None, plate, *, status: str = "confirmed", age_days: float = 0.0, ref: str | None = None,
-            signed: bool = False) -> str:
+            signed: bool = False, channel: str = "dashboard") -> str:
     """A case written straight to the database, with its own age (newest
     first is checked) -- a dashboard case, so every list covers it."""
     data = {"category": ["Vehicle Collision or Damage"], "vehicle_info": {"plate_number": plate}}
@@ -112,7 +124,8 @@ def add_row(owner_id: str | None, plate, *, status: str = "confirmed", age_days:
     rid = gen_id()
     db = SessionLocal()
     try:
-        db.add(Report(id=rid, status=status, channel="dashboard", reporter_chat_id="test", data=data, photo_paths=[],
+        db.add(Report(id=rid, status=status, channel=channel, reporter_chat_id="public" if channel == PUBLIC_CHANNEL else "test",
+                      data=data, photo_paths=[],
                       owner_id=owner_id, created_at=datetime.now(timezone.utc) - timedelta(days=age_days)))
         db.commit()
     finally:
@@ -188,8 +201,13 @@ def pdf_caching() -> None:
     r = admin.c.get(pdf_url)
     check(r.status_code == 200 and r.headers["cache-control"] == "no-store" and r.content.startswith(b"%PDF"),
           "/files sends the PDF with Cache-Control: no-store", f"{r.status_code} {r.headers.get('cache-control')}")
-    r = admin.c.get(pdf_url.split("?")[0].replace(".pdf", ".PDF"))
-    check(r.status_code == 404 or r.headers.get("cache-control") == "no-store", "...whatever the case of .pdf")
+    # A file whose name really ends in ".PDF" (not the same file asked for
+    # in capitals, which a case-sensitive disk answers 404): no-store too.
+    upper = storage_files.incident_dir(rid) / "SCAN_COPY.PDF"
+    upper.write_bytes(b"%PDF-1.4\n% upper\n%%EOF\n")
+    r = admin.c.get(storage_files.to_public_url(str(upper)))
+    check(r.status_code == 200 and r.headers.get("cache-control") == "no-store",
+          "...and a file named .PDF in capitals is no-store too", f"{r.status_code} {r.headers.get('cache-control')}")
     photo = storage_files.incident_dir(rid) / "photos" / "photo_00.jpg"
     buf = BytesIO()
     Image.new("RGB", (32, 24), (90, 120, 200)).save(buf, "JPEG")
@@ -226,6 +244,8 @@ def plate_check() -> None:
     signed = add_row(bob.id, "SLK-3063Z", status="Signed Off", signed=True, age_days=5)
     add_row(alice.id, "SLK3063Y", age_days=0)  # another car
     add_row(alice.id, None, age_days=0)  # no plate recorded
+    # A public report nobody has taken yet (the Public Inbox's): never listed.
+    public_row = add_row(None, "SLK 3063Z", status="intake", channel=PUBLIC_CHANNEL, age_days=0.5)
 
     r = same_plate(alice, "  slk 3063 z ")
     check(r.status_code == 200 and r.json()["plate"] == "SLK3063Z", "the plate is compared upper case, without spaces", r.text[:200])
@@ -243,6 +263,14 @@ def plate_check() -> None:
     for who, label in ((admin, "an admin"), (seer, '"see all cases" staff')):
         r = same_plate(who, "slk-3063z")
         check(ids(r) == [draft, bobs, mine, signed], f"{label} sees every case with the plate, newest first", str(ids(r)))
+        check(public_row not in ids(r), f"...but never the untaken public report ({label})", str(ids(r)))
+
+    # One rule for the plate: letters and digits only (review L1).
+    odd = [add_row(admin.id, "SNB\u00a077\u2013A", age_days=1), add_row(admin.id, "snb.77.a", age_days=2),
+           add_row(admin.id, "SNB\n77-A", age_days=3)]
+    r = same_plate(admin, "SNB 77 A")
+    check(r.json()["plate"] == "SNB77A" and ids(r) == odd,
+          "a non-breaking space, an en dash, dots or a line break in the stored plate still match", str(ids(r)))
     r = same_plate(admin, "SLK3063Z", exclude=mine)
     check(mine not in ids(r) and len(ids(r)) == 3, "exclude= leaves out the case being edited", str(ids(r)))
 
@@ -268,9 +296,123 @@ def plate_check() -> None:
     check(r.status_code == 200 and r.json()["id"] == mine, "GET /reports/{id} still opens a case (not swallowed by same-plate)")
 
 
+def set_lines(rid: str, items: list[dict]) -> None:
+    """Annex A written straight to the database, as stored (no line ids:
+    the ones GET /reports/{id} gives must still match)."""
+    db = SessionLocal()
+    try:
+        r = db.get(Report, rid)
+        data = dict(r.data or {})
+        data["annex_a"] = {"items": items}
+        r.data = data
+        db.commit()
+    finally:
+        db.close()
+
+
+def waiting_line(name: str, est: float) -> dict:
+    return {"part_name": name, "condition": "Damaged", "action": "Replace", "qty": 1, "workshop_est": est,
+            "discount_pct": 0.2, "adjusted_cost": round(est * 0.8, 2), "is_net_item": False, "origin": "history",
+            "price_source": "book", "price_confirmed": False}
+
+
+def annex_a_version_check() -> None:
+    print("Review H1: PUT annex-a with the page's base refuses a save over a changed table")
+    ann = person("user", "Ann Annex")
+    rid = new_case(ann, plate="SAA1001A")
+    r = ann.c.post(f"/reports/{rid}/damage-items", json={"part": "Rear Bumper"})
+    check(r.status_code == 200 and r.json().get("annex_a"), "tab 1 adds a part; Annex A synced", r.text[:200])
+    base = r.json()["annex_a"]["items"]
+    edit = [dict(it, condition="Dented") for it in base]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": edit, "base": base})
+    check(r.status_code == 200, "a save from the tab-1 answer's table: accepted (no false 409)", r.text[:200])
+    page = ann.c.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": [dict(it, action="Repair") for it in page], "base": page})
+    check(r.status_code == 200, "a save from GET /reports/{id}'s table: accepted", r.text[:200])
+    saved = r.json()["annex_a"]["items"]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": [dict(it, condition="Again") for it in saved], "base": saved})
+    check(r.status_code == 200, "a save from the last save's answer: accepted", r.text[:200])
+    draft_base = r.json()["annex_a"]["items"]
+
+    # Meanwhile tab 1 changes the parts: the server rebuilds Annex A.
+    r = ann.c.post(f"/reports/{rid}/damage-items", json={"part": "Left Tail Lamp"})
+    moved = r.json()["annex_a"]["items"]
+    check(r.status_code == 200 and table_signature(moved) != table_signature(draft_base), "a part change moves the stored table")
+    before = stored(rid).data["annex_a"]
+    old_draft = [dict(it, condition="Old draft") for it in draft_base]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": old_draft, "base": draft_base})
+    body = r.json()
+    check(r.status_code == 409 and body.get("code") == "annex_a_changed" and "open Annex A to review" in body.get("detail", ""),
+          "the old draft over it: 409 annex_a_changed, in plain words", r.text[:300])
+    check(table_signature(body.get("annex_a", {}).get("items")) == table_signature(moved),
+          "...the answer carries the table as it is now")
+    check(table_signature(stored(rid).data["annex_a"]["items"]) == table_signature(before["items"]),
+          "...and nothing was written")
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": old_draft, "base": body["annex_a"]["items"]})
+    check(r.status_code == 200, "saving again over the table as it is now (keep mine): accepted", r.text[:200])
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": [dict(it, condition="No base") for it in old_draft]})
+    check(r.status_code == 200, "no base (an older page, a script): no check, as before", r.text[:200])
+    r = ann.c.post(f"/reports/{rid}/annex-a/prefill")
+    check(r.status_code == 200 and isinstance(r.json().get("annex_a"), dict), "Fill prices answers the table", r.text[:200])
+    filled = r.json()["annex_a"]["items"]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": filled, "base": filled})
+    check(r.status_code == 200, "a save based on Fill prices' answer: accepted (no false 409)", r.text[:200])
+
+    # Stored lines without ids (a case from before them): GET's table still matches.
+    set_lines(rid, [waiting_line("Bonnet", 300.0), waiting_line("Grille", 120.0)])
+    page = ann.c.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+    r = ann.c.put(f"/reports/{rid}/annex-a", json={"items": page, "base": page})
+    check(r.status_code == 200, "lines stored without ids: GET's table as base is accepted", r.text[:200])
+
+
+def confirm_shown_prices() -> None:
+    print("Review M3: Confirm these N confirms only the lines it showed")
+    admin = person("admin", "Cora Confirm")
+    rid = new_case(admin, plate="SCP1001A")
+    url = f"/reports/{rid}/annex-a/confirm-prices"
+
+    def shown_lines() -> list[dict]:
+        page = admin.c.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+        return [{"line_id": it["line_id"], "workshop_est": it["workshop_est"]} for it in page
+                if it.get("price_source") == "book" and it.get("price_confirmed") is False]
+
+    def waiting_count() -> int:
+        return sum(1 for it in stored(rid).data["annex_a"]["items"] if it.get("price_confirmed") is False)
+
+    three = [waiting_line("Bonnet", 300.0), waiting_line("Grille", 120.0), waiting_line("Headlamp", 450.5)]
+    set_lines(rid, three)
+    shown = shown_lines()
+    check(len(shown) == 3 and all(s["line_id"] for s in shown), "the page lists 3 waiting prices, each with its line id", str(shown))
+    r = admin.c.post(url, json={"lines": shown[:2]})
+    check(r.status_code == 409 and r.json().get("code") == "prices_changed" and waiting_count() == 3,
+          "fewer lines than are waiting: 409 prices_changed, nothing confirmed", r.text[:200])
+    r = admin.c.post(url, json={"lines": [dict(shown[0], workshop_est=999.0)] + shown[1:]})
+    check(r.status_code == 409 and waiting_count() == 3, "an amount other than the one shown: 409, nothing confirmed", r.text[:200])
+    r = admin.c.post(url, json={"lines": shown + [dict(shown[0])]})
+    check(r.status_code == 409 and waiting_count() == 3, "a line sent twice: 409", r.text[:200])
+    r = admin.c.post(url, json={"lines": shown})
+    check(r.status_code == 200 and r.json().get("confirmed") == 3 and waiting_count() == 0,
+          "exactly the lines shown: confirmed", r.text[:200])
+
+    # The M3 scenario: a fourth price filled in after the list was shown.
+    set_lines(rid, three)
+    shown = shown_lines()
+    set_lines(rid, three + [waiting_line("Fog lamp", 80.0)])
+    r = admin.c.post(url, json={"lines": shown})
+    check(r.status_code == 409 and waiting_count() == 4, "a price added after the list was shown: 409, none confirmed", r.text[:200])
+    r = admin.c.post(url)
+    check(r.status_code == 200 and r.json().get("confirmed") == 4 and waiting_count() == 0,
+          "no list (an older page): every waiting price, as before", r.text[:200])
+    page = admin.c.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+    r = admin.c.put(f"/reports/{rid}/annex-a", json={"items": page, "base": r.json()["annex_a"]["items"]})
+    check(r.status_code == 200, "a save based on Confirm all prices' answer: accepted (no false 409)", r.text[:200])
+
+
 if __name__ == "__main__":
     pdf_caching()
     plate_check()
+    annex_a_version_check()
+    confirm_shown_prices()
     if FAILURES:
         print(f"\n{len(FAILURES)} FAILED:")
         for f in FAILURES:
