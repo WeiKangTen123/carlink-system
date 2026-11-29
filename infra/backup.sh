@@ -2,19 +2,30 @@
 # ==============================================================================
 # CARLINK BACKUP -- PRODUCTION ONLY. Run as root:
 #
-#   sudo bash /opt/carlink-system/infra/backup.sh
+#   sudo bash /opt/carlink-system/infra/backup.sh                    # a nightly copy (the cron line)
+#   sudo bash /opt/carlink-system/infra/backup.sh --kind predeploy   # deploy.sh, before every production deploy
 #
-# by the nightly cron line (infra/README.md "Backups") and by deploy.sh before
-# every production deploy. Never for staging: it refuses any Docker volume that
-# is not production's (infra_bot_data of compose project "infra").
+# Never for staging: it refuses any Docker volume that is not production's
+# (infra_bot_data of compose project "infra").
 #
 #   1. SQLite online backup of the live database (safe while the app writes;
 #      a plain `cp carlink.db` misses whatever is still in the -wal file) to
-#      /root/.carlink-backup/local/carlink-<UTC timestamp>.db, then checked
-#      (PRAGMA quick_check). This local copy is the must-have: any failure
-#      here exits non-zero, so a deploy stops.
-#   2. Only the newest $KEEP_LOCAL local copies are kept (default 14), so the
-#      disk can't fill. Deploy-time backups count too.
+#      /root/.carlink-backup/local/carlink-<kind>-<UTC timestamp>.db, then
+#      checked (PRAGMA quick_check). This local copy is the must-have: any
+#      failure here exits non-zero, so a deploy stops.
+#   2. Retention, three kinds told apart by the name, so deploys never push
+#      the nightly copies out (they did when all shared one pool of 14):
+#        carlink-nightly-<UTC>.db     the newest 30 (BACKUP_KEEP_NIGHTLY)
+#        carlink-weekly-<UTC>.db      one per ISO week: a copy of the week's
+#                                     first nightly, kept for the newest 12
+#                                     weeks (BACKUP_KEEP_WEEKLY)
+#        carlink-predeploy-<UTC>.db   the newest 20 (BACKUP_KEEP_PREDEPLOY)
+#      ~60 copies of a database under 1 MB. Never deleted here, whatever the
+#      clock says: the copy just made, and the newest copy of each kind (by
+#      its name and by the file's time). Anything else in the folder -- the
+#      older carlink-<UTC>.db names from before 26 Nov 2026, the
+#      carlink-prerestore-*.db safety copies infra/restore.sh makes, other
+#      files, links, names that aren't a real time -- is never touched.
 #   3. OPTIONAL offsite copy, only when a bucket is configured (BACKUP_BUCKET,
 #      see below): the database to gs://$BUCKET/db/ and the case photos and
 #      PDFs (storage/incidents/) mirrored to gs://$BUCKET/incidents/ (copy,
@@ -35,7 +46,10 @@
 # environment, so the file is the usual place):
 #   BACKUP_BUCKET       bucket name for the offsite copy (no gs://). Unset =
 #                       local copy only. There is deliberately no default.
-#   BACKUP_KEEP_LOCAL   how many local copies to keep (default 14).
+#   BACKUP_KEEP_NIGHTLY / BACKUP_KEEP_WEEKLY / BACKUP_KEEP_PREDEPLOY
+#                       how many of each kind to keep (30 / 12 / 20; each >= 1).
+#                       BACKUP_KEEP_LOCAL (the single pool before 26 Nov 2026)
+#                       is no longer read.
 #
 # Offsite credentials (only with BACKUP_BUCKET): an HMAC key of a service
 # account that can only write to that bucket, in /root/.carlink-backup/
@@ -44,8 +58,8 @@
 # rclone (pinned Docker image), which speaks Cloud Storage's S3 API.
 # Setting it up: infra/README.md "Backups".
 #
-# Restore (and the test restore that changes nothing): infra/README.md
-# "Backups" and infra/restore_test.sh.
+# Restore: infra/restore.sh (infra/RUNBOOK-rollback-restore.md). The test
+# restore that changes nothing: infra/restore_test.sh.
 #
 # People's own AI keys (Settings > My AI key) are in the database, sealed
 # with ai-keys.secret, which lives in its own volume (infra_ai_secrets,
@@ -67,7 +81,9 @@ set -euo pipefail
 
 PROD_VOLUME=infra_bot_data
 PROD_PROJECT=infra
-HOME_DIR=/root/.carlink-backup
+# CARLINK_BACKUP_HOME is for infra/tests/test_backup_restore.py only (sudo and
+# the cron line's `sudo -n` drop it, so the server always uses /root/...).
+HOME_DIR=${CARLINK_BACKUP_HOME:-/root/.carlink-backup}
 LOCAL_DIR="$HOME_DIR/local"
 CONFIG="$HOME_DIR/backup.env"
 CREDS="$HOME_DIR/hmac.env"
@@ -75,10 +91,26 @@ RCLONE_IMAGE="rclone/rclone:1.68.2"
 
 die() { echo "backup: ERROR: $*" >&2; exit 1; }
 
+# What made this copy: nightly (the cron line, and a run by hand) or
+# predeploy (deploy.sh). An older deploy.sh passes nothing: nightly.
+KIND=nightly
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --kind) [ "$#" -ge 2 ] || die "--kind needs nightly or predeploy"; KIND=$2; shift 2 ;;
+        --kind=*) KIND=${1#--kind=}; shift ;;
+        *) die "unknown option: $1 (usage: sudo bash $0 [--kind nightly|predeploy])" ;;
+    esac
+done
+case "$KIND" in
+    nightly | predeploy) ;;
+    *) die "--kind must be nightly or predeploy, not '$KIND'" ;;
+esac
+
 TS=$(date -u +%Y%m%d-%H%M%S)
+[[ "$TS" =~ ^[0-9]{8}-[0-9]{6}$ ]] || die "date gave '$TS', not a UTC timestamp"
 # The same moment in ISO 8601 (UTC), for the record.
 AT="${TS:0:4}-${TS:4:2}-${TS:6:2}T${TS:9:2}:${TS:11:2}:${TS:13:2}Z"
-echo "backup: start $AT"
+echo "backup: start $AT ($KIND)"
 
 [ "$(id -u)" = 0 ] || die "run as root: sudo bash $0"
 
@@ -114,15 +146,26 @@ BUCKET="${BUCKET%/}"
 if [ -n "$BUCKET" ] && ! [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$ ]]; then
     die "BACKUP_BUCKET '$BUCKET' is not a valid bucket name"
 fi
-KEEP_LOCAL=$(setting BACKUP_KEEP_LOCAL)
-KEEP_LOCAL="${KEEP_LOCAL:-14}"
-if ! [[ "$KEEP_LOCAL" =~ ^[0-9]+$ ]] || [ "$KEEP_LOCAL" -lt 1 ]; then
-    die "BACKUP_KEEP_LOCAL must be a whole number >= 1"
-fi
+keep_setting() {
+    local value
+    value=$(setting "$1")
+    value=${value:-$2}
+    [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -ge 1 ] || die "$1 must be a whole number >= 1"
+    printf '%s' "$value"
+}
+KEEP_NIGHTLY=$(keep_setting BACKUP_KEEP_NIGHTLY 30)
+KEEP_WEEKLY=$(keep_setting BACKUP_KEEP_WEEKLY 12)
+KEEP_PREDEPLOY=$(keep_setting BACKUP_KEEP_PREDEPLOY 20)
+[ -z "$(setting BACKUP_KEEP_LOCAL)" ] ||
+    echo "backup: note: BACKUP_KEEP_LOCAL is no longer read (30 nightly + 12 weekly + 20 pre-deploy are kept)"
 
 mkdir -p "$LOCAL_DIR"
 chmod 700 "$HOME_DIR" "$LOCAL_DIR"
-DEST="$LOCAL_DIR/carlink-$TS.db"
+NAME="carlink-$KIND-$TS.db"
+DEST="$LOCAL_DIR/$NAME"
+# Two runs in the same second (a deploy straight after the cron): never
+# overwrite a copy.
+[ ! -e "$DEST" ] || die "$DEST already exists (two backups in one second?): run it again"
 
 # --- 1. Local copy ----------------------------------------------------------
 # Prints the number of cases, for the record. A failure here stops the
@@ -163,15 +206,81 @@ PY
 # bucket, no credentials, a crash), that is what the record keeps saying.
 record false
 
-# --- 2. Local retention: the newest $KEEP_LOCAL copies ----------------------
-# Timestamped names sort by age. Runs before the upload, so a failing upload
-# can't make copies pile up and fill the disk.
-mapfile -t OLD < <(find "$LOCAL_DIR" -maxdepth 1 -name 'carlink-*.db' -printf '%f\n' | sort -r | tail -n +"$((KEEP_LOCAL + 1))")
-for name in "${OLD[@]}"; do
-    rm -f -- "$LOCAL_DIR/$name"
-done
-if [ "${#OLD[@]}" -gt 0 ]; then
-    echo "backup: removed ${#OLD[@]} old local copies (keeping the newest $KEEP_LOCAL)"
+# --- 2. Local retention, per kind -----------------------------------------
+# Runs before the upload, so a failing upload can't make copies pile up and
+# fill the disk. A nightly copy also becomes the week's weekly copy when the
+# week has none yet. A failure here is reported, but the checked copy stays
+# and the run still counts (exit 0 unless the upload fails).
+if ! python3 - "$LOCAL_DIR" "$NAME" "$KEEP_NIGHTLY" "$KEEP_WEEKLY" "$KEEP_PREDEPLOY" <<'PY'
+import datetime, os, re, shutil, sys
+
+folder, made = sys.argv[1], sys.argv[2]
+keep = {"nightly": int(sys.argv[3]), "weekly": int(sys.argv[4]), "predeploy": int(sys.argv[5])}
+NAME = re.compile(r"^carlink-(nightly|weekly|predeploy)-(\d{8}-\d{6})\.db$")
+
+
+def when_of(name):
+    m = NAME.match(name)
+    if not m:
+        return None, None
+    try:
+        return m.group(1), datetime.datetime.strptime(m.group(2), "%Y%m%d-%H%M%S")
+    except ValueError:  # 20261399-...: not a real time, left alone
+        return None, None
+
+
+def scan():
+    copies = {k: [] for k in keep}
+    for entry in os.scandir(folder):
+        kind, when = when_of(entry.name)
+        # Only plain files with one of the three names; never a link or a folder.
+        if kind is None or not entry.is_file(follow_symlinks=False):
+            continue
+        copies[kind].append((when, entry.name, entry.stat(follow_symlinks=False).st_mtime))
+    return copies
+
+
+kind_made, when_made = when_of(made)
+copies = scan()
+if kind_made == "nightly":
+    week = when_made.isocalendar()[:2]
+    if not any(w.isocalendar()[:2] == week for w, _, _ in copies["weekly"]):
+        weekly = "carlink-weekly-" + made[len("carlink-nightly-"):]
+        tmp = os.path.join(folder, "." + weekly + ".tmp")
+        shutil.copyfile(os.path.join(folder, made), tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, os.path.join(folder, weekly))
+        print(f"backup: also kept as this ISO week's weekly copy: {weekly}")
+        copies = scan()
+
+removed = []
+for kind, items in copies.items():
+    if not items:
+        continue
+    newest_first = sorted(items, key=lambda x: (x[0], x[1]), reverse=True)
+    # Whatever the clock did: the copy just made, the newest by name and the
+    # newest by file time are never deleted.
+    protected = {made, newest_first[0][1], max(items, key=lambda x: (x[2], x[1]))[1]}
+    if kind == "weekly":
+        # One per ISO week (the newest of a week), for the newest N weeks.
+        kept, weeks = set(), set()
+        for when, name, _ in newest_first:
+            week = when.isocalendar()[:2]
+            if week not in weeks and len(weeks) < keep[kind]:
+                weeks.add(week)
+                kept.add(name)
+    else:
+        kept = {name for _, name, _ in newest_first[:keep[kind]]}
+    for _, name, _ in newest_first:
+        if name not in kept and name not in protected:
+            os.remove(os.path.join(folder, name))
+            removed.append(name)
+if removed:
+    print(f"backup: removed {len(removed)} old local copies (keeping {keep['nightly']} nightly, "
+          f"{keep['weekly']} weekly, {keep['predeploy']} pre-deploy): " + " ".join(sorted(removed)))
+PY
+then
+    echo "backup: WARNING: the clean-up of old copies failed (above); this copy is kept and checked" >&2
 fi
 
 # --- 3. Optional offsite copy -----------------------------------------------
@@ -195,7 +304,7 @@ rclone() {
 # Inside an if, so a failing upload doesn't end the script (set -e) before
 # the record says so; uploaded only when both steps worked.
 uploaded=false
-if rclone copyto "/db/carlink-$TS.db" "gcs:$BUCKET/db/carlink-$TS.db" &&
+if rclone copyto "/db/$NAME" "gcs:$BUCKET/db/$NAME" &&
     # copy, not sync: never deletes from the backup.
     rclone copy /incidents "gcs:$BUCKET/incidents" --transfers 4; then
     uploaded=true

@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""infra/backup.sh's retention and infra/restore.sh, end to end without
+Docker or root.
+
+    python infra/tests/test_backup_restore.py
+
+backup.sh runs for real on a real SQLite database in a temp "volume", with
+small shims for id (root), docker (the volume's folder and label) and date
+(the moment it thinks it is). Checked (A1): the three kinds by name
+(nightly, weekly from the week's first nightly, predeploy); 30 / 12 / 20
+kept; one weekly per ISO week; older names, other files, folders and names
+that aren't a real time never touched; the copy just made and the newest of
+each kind kept whatever the clock says; two runs in one second; the
+refusals; the settings. Also: restore_test.sh and migration_check.sh pick
+the newest copy by the time in its name.
+
+restore.sh runs in test_deploy's World (real git clones; docker, sudo, curl
+are shims; python3 is real), on real SQLite files (A7): production refused
+without --yes-really; staging refuses production's copies and production
+staging's; a damaged copy, one without a reports table, the live file
+itself, a missing file: refused before anything stops; a good restore stops
+the api and the bot, keeps a safety copy that includes what was only in the
+-wal, writes the copy in with the online backup API (still WAL, integrity
+ok, the copy's case count), starts them again, restarts nginx, runs
+deploy.sh --smoke-only --since, records it, leaves no work copy, never
+changes the copy given; a damaged live file is replaced instead; a copy
+with its -wal beside it is restored with it; a failed smoke is exit 2; a
+failed database step still starts the containers; staging --snapshot and a
+staging restore from it.
+"""
+import hashlib
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_deploy import BASH, FAILURES, PASSED, SHIMS, World, check  # noqa: E402
+
+BACKUP_SHIMS = {
+    "id": '#!/bin/bash\ncase "${1:-}" in -u) echo "${MOCK_UID:-0}" ;; -un) echo root ;; *) echo "uid=0(root)" ;; esac\n',
+    "docker": r'''#!/bin/bash
+echo "docker $*" >> "$MOCK_LOG"
+if [ "${1:-} ${2:-}" = "volume inspect" ]; then
+    if [[ "$*" == *Labels* ]]; then echo "${MOCK_VOL_PROJECT-infra}"; else echo "$MOCK_VOL_DIR"; fi
+    exit 0
+fi
+exit 0
+''',
+    "date": r'''#!/bin/bash
+if [ "$*" = "-u +%Y%m%d-%H%M%S" ] && [ -n "${MOCK_DATE:-}" ]; then echo "$MOCK_DATE"; exit 0; fi
+exec /usr/bin/date "$@"
+''',
+    "python3": SHIMS["python3"],
+}
+
+
+def make_db(path: Path, reports: int, wal: bool = True) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    if wal:
+        con.execute("pragma journal_mode=wal")
+    con.execute("create table if not exists reports (id integer primary key, note text)")
+    con.execute("create table if not exists users (id integer primary key)")
+    con.executemany("insert into reports (note) values (?)", [(f"made-up case {i}",) for i in range(reports)])
+    con.commit()
+    con.close()
+
+
+def count(path: Path) -> int:
+    con = sqlite3.connect(path)
+    try:
+        return con.execute("select count(*) from reports").fetchone()[0]
+    finally:
+        con.close()
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+# ================================================================== backup.sh
+
+class BackupWorld:
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="backup-test-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name, body in BACKUP_SHIMS.items():
+            p = self.bin / name
+            p.write_text(body, encoding="utf-8", newline="\n")
+            p.chmod(0o755)
+        self.script = self.tmp / "backup.sh"
+        self.script.write_text((REPO / "infra" / "backup.sh").read_text(encoding="utf-8").replace("\r\n", "\n"),
+                               encoding="utf-8", newline="\n")
+        self.vol = self.tmp / "infra_bot_data"
+        make_db(self.vol / "carlink.db", 4)
+        self.home = self.tmp / "backup-home"
+        self.local = self.home / "local"
+        self.log = self.tmp / "calls.log"
+
+    def run(self, *args, **mock) -> tuple[int, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BACKUP_", "MOCK_", "CARLINK_"))}
+        env.update({"SHIMS": str(self.bin), "MOCK_LOG": str(self.log), "MOCK_VOL_DIR": self.vol.as_posix(),
+                    "CARLINK_BACKUP_HOME": self.home.as_posix(), "MOCK_PY": Path(sys.executable).as_posix()})
+        for k, v in mock.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        snippet = ('s="$SHIMS"; command -v cygpath >/dev/null 2>&1 && s=$(cygpath -u "$s"); '
+                   'export PATH="$s:$PATH"; exec bash "$0" "$@"')
+        r = subprocess.run([BASH, "-c", snippet, str(self.script), *args], env=env, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    def names(self, kind: str | None = None) -> list[str]:
+        if not self.local.exists():
+            return []
+        out = sorted(p.name for p in self.local.iterdir())
+        return [n for n in out if kind is None or n.startswith(f"carlink-{kind}-")]
+
+    def plant(self, name: str, mtime: float | None = None) -> None:
+        self.local.mkdir(parents=True, exist_ok=True)
+        p = self.local / name
+        p.write_bytes(b"planted copy")
+        if mtime is not None:
+            os.utime(p, (mtime, mtime))
+
+
+def real(w: "BackupWorld", kind: str) -> list[str]:
+    """The copies of a kind backup.sh manages: a plain file, a real time."""
+    out = []
+    for n in w.names(kind):
+        m = re.fullmatch(rf"carlink-{kind}-(\d{{8}}-\d{{6}})\.db", n)
+        if not m or not (w.local / n).is_file():
+            continue
+        try:
+            datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
+        except ValueError:
+            continue
+        out.append(n)
+    return out
+
+
+def ts(d: datetime) -> str:
+    return d.strftime("%Y%m%d-%H%M%S")
+
+
+def backup_kinds() -> None:
+    print("\n1. backup.sh: three kinds, named apart")
+    w = BackupWorld()
+    mon = datetime(2026, 11, 2, 19, 30, 0)  # ISO week 2026-W45
+    code, out = w.run(MOCK_DATE=ts(mon))
+    nightly = f"carlink-nightly-{ts(mon)}.db"
+    check(code == 0 and w.names() == [nightly, f"carlink-weekly-{ts(mon)}.db"],
+          "the first nightly copy of a week is also that week's weekly copy", out + repr(w.names()))
+    check(count(w.local / nightly) == 4 and count(w.local / f"carlink-weekly-{ts(mon)}.db") == 4,
+          "... both real, checked copies (4 cases)")
+    rec = (w.vol / ".last_backup").read_text(encoding="utf-8")
+    check(nightly in rec and '"reports": 4' in rec, "the record names the nightly copy", rec)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=2)))
+    check(code == 0 and len(w.names("weekly")) == 1 and len(w.names("nightly")) == 2,
+          "a second nightly in the same ISO week: no second weekly", repr(w.names()))
+    code, out = w.run("--kind", "predeploy", MOCK_DATE=ts(mon + timedelta(days=2, hours=1)))
+    check(code == 0 and w.names("predeploy") == [f"carlink-predeploy-{ts(mon + timedelta(days=2, hours=1))}.db"]
+          and len(w.names("weekly")) == 1 and "(predeploy)" in out,
+          "--kind predeploy (deploy.sh): its own name, never a weekly", out)
+    check("predeploy" in (w.vol / ".last_backup").read_text(encoding="utf-8"), "... and the record names it")
+    code, out = w.run("--kind=predeploy", MOCK_DATE=ts(mon + timedelta(days=2, hours=1)))
+    check(code == 1 and "already exists" in out and count(w.local / f"carlink-predeploy-{ts(mon + timedelta(days=2, hours=1))}.db") == 4,
+          "two runs in the same second: the second refused, the first copy kept", out)
+    for args, words in ((["--kind", "weekly"], "must be nightly or predeploy"), (["--kind"], "needs nightly or predeploy"),
+                        (["--yes"], "unknown option")):
+        code, out = w.run(*args, MOCK_DATE=ts(mon + timedelta(days=3)))
+        check(code == 1 and words in out, f"refused: {' '.join(args)}", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), MOCK_UID="1000")
+    check(code == 1 and "run as root" in out, "refused: not root", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), MOCK_VOL_PROJECT="carlink-staging")
+    check(code == 1 and "not production's" in out, "refused: a volume of another compose project (staging)", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), CARLINK_VOLUME="carlink-staging_bot_data")
+    check(code == 1 and "staging is never backed up" in out, "refused: CARLINK_VOLUME of staging", out)
+    code, out = w.run(MOCK_DATE="garbage")
+    check(code == 1 and "not a UTC timestamp" in out, "refused: a date that isn't a timestamp", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), BACKUP_KEEP_NIGHTLY="0")
+    check(code == 1 and "BACKUP_KEEP_NIGHTLY must be a whole number >= 1" in out, "refused: keeping 0", out)
+    code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=3)), BACKUP_KEEP_LOCAL="14")
+    check(code == 0 and "BACKUP_KEEP_LOCAL is no longer read" in out, "the old single-pool setting: a note, ignored", out)
+
+
+def backup_retention() -> None:
+    print("\n2. backup.sh: 30 nightly, 12 weekly (one per ISO week), 20 pre-deploy; nothing else touched")
+    w = BackupWorld()
+    start = datetime(2026, 6, 1, 19, 30, 0)
+    for i in range(40):
+        w.plant(f"carlink-nightly-{ts(start + timedelta(days=i))}.db")
+    for i in range(25):
+        w.plant(f"carlink-predeploy-{ts(start + timedelta(days=i, hours=2))}.db")
+    for i in range(16):
+        w.plant(f"carlink-weekly-{ts(start + timedelta(weeks=i))}.db")
+    # Two weekly copies in one ISO week (an odd clock once): one goes.
+    w.plant(f"carlink-weekly-{ts(start + timedelta(weeks=15, days=1))}.db")
+    others = ["carlink-20261020-000000.db", "carlink-20261021-000000.db",  # before 26 Nov: never touched
+              "carlink-prerestore-20200101-000000.db", "notes.txt", "carlink-nightly-2026xx.db",
+              "carlink-nightly-20261399-000000.db", "carlink-nightly-20200101-000000.db.tmp"]
+    for name in others:
+        w.plant(name)
+    (w.local / "carlink-nightly-20190101-000000.db").mkdir()  # a folder with a copy's name
+    now = start + timedelta(days=200)
+    code, out = w.run(MOCK_DATE=ts(now))
+    real_nightly = real(w, "nightly")
+    check(code == 0 and len(real_nightly) == 30 and f"carlink-nightly-{ts(now)}.db" in real_nightly
+          and f"carlink-nightly-{ts(start + timedelta(days=39))}.db" in real_nightly
+          and f"carlink-nightly-{ts(start + timedelta(days=10))}.db" not in real_nightly,
+          "the newest 30 nightly copies kept (the new one included), older ones removed", out + repr(real_nightly[:3]))
+    check(len(w.names("predeploy")) == 20 and f"carlink-predeploy-{ts(start + timedelta(days=24, hours=2))}.db" in w.names("predeploy"),
+          "the newest 20 pre-deploy copies kept", repr(w.names("predeploy")))
+    weekly = w.names("weekly")
+    weeks = [datetime.strptime(n[len("carlink-weekly-"):-3], "%Y%m%d-%H%M%S").isocalendar()[:2] for n in weekly]
+    check(len(weekly) == 12 and len(set(weeks)) == 12 and f"carlink-weekly-{ts(now)}.db" in weekly,
+          "12 weekly copies, one per ISO week, this week's new one included", repr(weekly))
+    check(f"carlink-weekly-{ts(start + timedelta(weeks=15, days=1))}.db" in weekly
+          and f"carlink-weekly-{ts(start + timedelta(weeks=15))}.db" not in weekly,
+          "two copies in one ISO week: the newer kept", repr(weekly))
+    check(all((w.local / n).exists() for n in others) and (w.local / "carlink-nightly-20190101-000000.db").is_dir(),
+          "older names, other files, bad times, temp files and folders: never touched", repr(w.names()))
+    check("removed" in out and "keeping 30 nightly, 12 weekly, 20 pre-deploy" in out, "it says what it removed", out)
+
+    # The clock jumps back years: the new copy is the "oldest" by name, but is
+    # kept, as is the newest by name.
+    newest_by_name = sorted(n for n in real_nightly)[-1]
+    past = datetime(2020, 1, 6, 3, 0, 0)
+    code, out = w.run(MOCK_DATE=ts(past))
+    check(code == 0 and (w.local / f"carlink-nightly-{ts(past)}.db").exists() and (w.local / newest_by_name).exists()
+          and count(w.local / f"carlink-nightly-{ts(past)}.db") == 4,
+          "a clock gone back years: the copy just made is never removed, nor the newest by name", out)
+    check((w.local / f"carlink-weekly-{ts(past)}.db").exists(), "... and its weekly copy (newest by file time) stays too")
+    # The clock jumps forward, then back to normal: the normal new copy stays.
+    future = datetime(2099, 12, 31, 0, 0, 0)
+    w.run(MOCK_DATE=ts(future))
+    later = now + timedelta(days=1)
+    code, out = w.run(MOCK_DATE=ts(later))
+    check(code == 0 and (w.local / f"carlink-nightly-{ts(later)}.db").exists()
+          and (w.local / f"carlink-nightly-{ts(future)}.db").exists(),
+          "a copy from a clock that ran ahead doesn't push out the real new one", out)
+    n_real = real(w, "nightly")
+    check(len(n_real) <= 32, f"... and the pool stays bounded ({len(n_real)} nightly: 30 + the protected ones)")
+
+    # Settings: fewer kept.
+    code, out = w.run(MOCK_DATE=ts(later + timedelta(days=1)), BACKUP_KEEP_NIGHTLY="3", BACKUP_KEEP_PREDEPLOY="2",
+                      BACKUP_KEEP_WEEKLY="2")
+    n_real = real(w, "nightly")
+    check(code == 0 and len(n_real) <= 4 and len(w.names("predeploy")) == 2 and len(w.names("weekly")) <= 3,
+          "BACKUP_KEEP_NIGHTLY/WEEKLY/PREDEPLOY change the pools (the newest of each always kept)",
+          repr((n_real, w.names("predeploy"), w.names("weekly"))))
+
+
+def newest_pick() -> None:
+    print("\n3. restore_test.sh / migration_check.sh: the newest copy by the time in its name")
+    folder = Path(tempfile.mkdtemp(prefix="newest-"))
+    for name in ("carlink-20261101-000000.db", "carlink-nightly-20261120-193000.db", "carlink-weekly-20261117-193000.db",
+                 "carlink-predeploy-20261126-101500.db", "carlink-prerestore-20261127-000000.db", "carlink-nightly-2026xx.db"):
+        (folder / name).write_bytes(b"x")
+    for script in ("restore_test.sh", "migration_check.sh"):
+        text = (REPO / "infra" / script).read_text(encoding="utf-8").replace("\r\n", "\n")
+        m = re.search(r"    FILE=\$\(find \"\$LOCAL_DIR\".*?\n    \[ -z \"\$FILE\" \] \|\| FILE=\"\$LOCAL_DIR/\$FILE\"\n", text, re.S)
+        check(m is not None, f"{script}: picks the newest with the name-time selector")
+        if not m:
+            continue
+        snippet = f'set -euo pipefail\nLOCAL_DIR="$1"\n{m.group(0)}printf "%s" "$FILE"\n'
+        r = subprocess.run([BASH, "-c", snippet, "x", folder.as_posix()], capture_output=True, text=True)
+        check(r.stdout.endswith("/carlink-predeploy-20261126-101500.db"),
+              f"{script}: the newest is the pre-deploy copy of 26 Nov (not 'weekly' by its name, not a pre-restore copy)",
+              r.stdout + r.stderr)
+        r = subprocess.run([BASH, "-c", snippet, "x", (folder / "missing").as_posix()], capture_output=True, text=True)
+        check(r.returncode == 0 and r.stdout == "", f"{script}: no folder: nothing picked, no crash (its own message follows)")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+# ================================================================== restore.sh
+
+def restore_world() -> World:
+    w = World()
+    w.backup_home = w.tmp / "backup-home"
+    w.tmpdir = w.tmp / "tmp"
+    w.tmpdir.mkdir()
+    return w
+
+
+def run_restore(w: World, *args, **mock) -> tuple[int, str]:
+    env = dict(CARLINK_BACKUP_HOME=w.backup_home.as_posix(), TMPDIR=str(w.tmpdir), TEMP=str(w.tmpdir), TMP=str(w.tmpdir))
+    env.update(mock)
+    return w.run("restore.sh", *args, **env)
+
+
+def live_with_wal(path: Path, base: int, in_wal: int) -> None:
+    """A WAL database whose last rows are only in its -wal (a process that
+    died before any checkpoint), as a live database can be."""
+    make_db(path, base)
+    code = ("import os, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1]); c.execute('pragma wal_autocheckpoint=0')\n"
+            f"c.executemany('insert into reports (note) values (?)', [('wal only',)] * {in_wal}); c.commit()\n"
+            "os._exit(0)\n")
+    subprocess.run([sys.executable, "-c", code, str(path)], check=True)
+
+
+def restore_refusals(w: World) -> None:
+    print("\n4. restore.sh: refusals, before anything changes")
+    live = w.vol / "carlink.db"
+    make_db(live, 5)
+    good = w.tmp / "copies" / "carlink-nightly-20261120-193000.db"
+    make_db(good, 3)
+    before = sha(live)
+    cases = [
+        ([], "--env prod|staging is required"),
+        (["--env", "prod", "--from", str(good)], "Run again with --yes-really"),
+        (["--env", "prod", "--snapshot"], "production's copies are made by backup.sh"),
+        (["--env", "staging", "--from", str(good), "--snapshot"], "not both"),
+        (["--env", "staging"], "--from <copy.db> is required"),
+        (["--env", "bogus", "--from", str(good)], "must be prod or staging"),
+        (["--env", "prod", "--from", str(good), "--yes-really", "--now"], "unknown option"),
+    ]
+    for args, words in cases:
+        code, out = run_restore(w, *args) if args else w.run("restore.sh", "--yes-really")
+        check(code == 1 and words in out, f"refused: {' '.join(args) or '(no --env)'}", out)
+    code, out = run_restore(w, "--env", "prod", "--from", str(good), "--yes-really", MOCK_UID="0")
+    check(code == 1 and "not root" in out, "refused: as root", out)
+    code, out = run_restore(w, "--env", "staging", "--from", str(good), MOCK_VOL_PROJECT="carlink-staging")
+    check(code == 1 and "staging never holds real data" in out, "staging refuses production's copies", out)
+    st_copy = w.tmp / "copies" / "carlink-staging-20261120-000000.db"
+    make_db(st_copy, 2)
+    code, out = run_restore(w, "--env", "prod", "--from", str(st_copy), "--yes-really")
+    check(code == 1 and "STAGING's copies: never into production" in out, "production refuses staging's copies", out)
+    code, out = run_restore(w, "--env", "prod", "--from", str(good), "--yes-really", MOCK_VOL_PROJECT="carlink-staging")
+    check(code == 1 and "not prod's 'infra'" in out, "refused: the volume belongs to another stack", out)
+    garbage = w.tmp / "copies" / "garbage.db"
+    garbage.write_bytes(b"this is not a database at all" * 100)
+    no_reports = w.tmp / "copies" / "other.db"
+    con = sqlite3.connect(no_reports)
+    con.execute("create table things (id integer)")
+    con.commit()
+    con.close()
+    for path, words, label in ((garbage, "not a SQLite database", "a damaged copy"),
+                               (no_reports, "no reports table", "a database that isn't Carlink's"),
+                               (live, "the live database itself", "the live file itself"),
+                               (w.tmp / "copies" / "missing.db", "no such file", "a missing file")):
+        code, out = run_restore(w, "--env", "prod", "--from", str(path), "--yes-really")
+        calls = w.calls()
+        check(code == 1 and words in out and "docker stop" not in calls, f"refused before stopping anything: {label}", out)
+    check(sha(live) == before and not (w.backup_home / "local").exists(),
+          "... the live database untouched, no safety copy made", repr(list(w.backup_home.glob("**/*"))))
+    check(not list(w.tmpdir.iterdir()), "... and no work copy left behind", repr(list(w.tmpdir.iterdir())))
+
+
+def restore_prod(w: World) -> None:
+    print("\n5. restore.sh: production, end to end")
+    live = w.vol / "carlink.db"
+    for ext in ("", "-wal", "-shm"):
+        Path(str(live) + ext).unlink(missing_ok=True)
+    live_with_wal(live, 5, 2)
+    check(Path(str(live) + "-wal").stat().st_size > 0, "(the live database has rows only in its -wal)")
+    copy = w.tmp / "copies" / "carlink-predeploy-20261126-101500.db"
+    make_db(copy, 3)
+    copy_hash = sha(copy)
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really")
+    calls = w.calls()
+    check(code == 0 and "DONE: prod's database is" in out and "smoke PASS" in out, "restored, smoke PASS", out)
+    check(count(live) == 3, "the live database now holds the copy's 3 cases", str(count(live)))
+    con = sqlite3.connect(live)
+    mode, integrity = con.execute("pragma journal_mode").fetchone()[0], con.execute("pragma integrity_check").fetchone()[0]
+    con.close()
+    check(mode == "wal" and integrity == "ok", "... still in WAL mode, integrity ok", f"{mode} {integrity}")
+    safety = sorted((w.backup_home / "local").glob("carlink-prerestore-*.db"))
+    check(len(safety) == 1 and count(safety[0]) == 7,
+          "a safety copy of the database as it was, the -wal's rows included (7 cases)", repr(safety))
+    check("method=online-backup" in out or "restored (online-backup)" in out, "written in with SQLite's online backup API", out)
+    check(calls.index("docker stop carlink_api carlink_telegram_bot")
+          < calls.index("docker start carlink_api carlink_telegram_bot")
+          < calls.index("docker restart carlink_nginx")
+          < calls.index("curl http://127.0.0.1:8080/api/health"),
+          "api and bot stopped, then started, nginx restarted, then deploy.sh's smoke on production's port", calls)
+    check(re.search(r"docker logs --since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", calls) is not None,
+          "... the smoke reads the logs since the restart (--since)", calls)
+    check(sha(copy) == copy_hash, "the copy given is never changed")
+    check(not list(w.tmpdir.iterdir()), "no work copy left behind")
+    log = (w.home / "carlink-deploy.log").read_text(encoding="utf-8").strip().splitlines()[-1]
+    check("env=prod restore from=" in log and "safety_copy=" in log and "reports=3 integrity=ok smoke=pass" in log,
+          "a line in the deploy log", log)
+    rec = (w.prod / ".restored").read_text(encoding="utf-8")
+    check("smoke=pass" in rec and "reports=3" in rec and str(safety[0].name) in rec, "<clone>/.restored", rec)
+    check(f"--from {safety[0].as_posix()}" in out.replace("\\", "/") or "Undo: bash infra/restore.sh --env prod --from" in out,
+          "the undo command is printed (a restore from the safety copy)", out)
+
+    # Not running: nothing to stop, still restored.
+    copy2 = w.tmp / "copies" / "carlink-nightly-20261125-193000.db"
+    make_db(copy2, 6)
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy2), "--yes-really", MOCK_STATE="false 0")
+    # (The shim keeps saying "not running" after the start too, so the smoke
+    # that follows fails: exit 2, as it should.)
+    check(code == 2 and "docker stop" not in w.calls() and count(live) == 6 and "restored (" in out,
+          "containers not running: nothing stopped, restored all the same", out)
+
+    # A damaged live database: replaced as a file, its raw files kept.
+    for ext in ("-wal", "-shm"):
+        Path(str(live) + ext).unlink(missing_ok=True)
+    live.write_bytes(b"damaged beyond reading" * 500)
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really")
+    raws = sorted((w.backup_home / "local").glob("carlink-prerestore-*.db.raw"))
+    check(code == 0 and count(live) == 3 and raws and (raws[-1] / "carlink.db").read_bytes().startswith(b"damaged"),
+          "a live file too damaged to read: the copy replaces it; its raw files kept as the safety copy", out)
+
+    # A copy with its -wal beside it (taken with cp from a running database).
+    walcopy = w.tmp / "copies" / "cp-copy.db"
+    live_with_wal(walcopy, 4, 3)
+    code, out = run_restore(w, "--env", "prod", "--from", str(walcopy), "--yes-really")
+    check(code == 0 and count(live) == 7, "a copy with its -wal beside it: restored with the -wal's rows (7)", out)
+
+    # The smoke after the restore fails: exit 2, recorded.
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really", MOCK_LOGS="Traceback (most recent call last):")
+    check(code == 2 and "RESTORED, BUT THE SMOKE FAILED" in out and "smoke=fail" in (w.prod / ".restored").read_text(),
+          "restored but the smoke fails: exit 2, recorded, the undo printed", out)
+
+    # The database step fails after the stop: the containers start again.
+    for ext in ("", "-wal", "-shm"):
+        Path(str(live) + ext).unlink(missing_ok=True)
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really")
+    calls = w.calls()
+    check(code == 1 and "FAILED" in out and "docker start carlink_api carlink_telegram_bot" in calls
+          and calls.index("docker stop") < calls.index("docker start"),
+          "a failed database step: the stack is started again, exit 1", out)
+    check("restore=failed" in (w.home / "carlink-deploy.log").read_text(encoding="utf-8").strip().splitlines()[-1],
+          "... and the failure is in the deploy log")
+    make_db(live, 1)
+
+
+def restore_staging(w: World) -> None:
+    print("\n6. restore.sh: staging's drill (--snapshot, then a restore from it)")
+    st_vol = w.tmp / "carlink-staging_bot_data"
+    make_db(st_vol / "carlink.db", 2)
+    staging = {"MOCK_VOL_DIR": str(st_vol), "MOCK_VOL_PROJECT": "carlink-staging"}
+    code, out = run_restore(w, "--env", "staging", "--snapshot", **staging)
+    snaps = sorted((w.backup_home / "staging").glob("carlink-staging-*.db"))
+    check(code == 0 and len(snaps) == 1 and count(snaps[0]) == 2 and "restore it with: bash infra/restore.sh --env staging --from" in out,
+          "--snapshot: a checked copy of staging's database in its own folder", out)
+    check("docker stop" not in w.calls(), "... taken online, nothing stopped")
+    make_db(st_vol / "carlink.db", 5)  # "work done since": now 7 cases
+    code, out = run_restore(w, "--env", "staging", "--from", str(snaps[0]), **staging)
+    calls = w.calls()
+    check(code == 0 and count(st_vol / "carlink.db") == 2 and "docker stop carlink_staging_api" in calls
+          and "curl http://127.0.0.1:8081/api/health" in calls,
+          "staging restored from its own copy, staging's containers and port, smoke PASS",
+          " | ".join(line for line in calls.splitlines() if line.startswith(("docker stop", "docker start", "curl")))[-900:]
+          + f" || exit {code}, {count(st_vol / 'carlink.db')} cases, stop {'docker stop carlink_staging_api' in calls}, "
+          f"port {'curl http://127.0.0.1:8081/api/health' in calls}")
+    pre = sorted((w.backup_home / "staging").glob("carlink-staging-prerestore-*.db"))
+    check(len(pre) == 1 and count(pre[0]) == 7, "the safety copy goes to staging's folder (7 cases)", repr(pre))
+    check("carlink_api" not in calls.replace("carlink_api 2>", "") or "docker stop carlink_api" not in calls,
+          "production's containers are never stopped by a staging restore", calls)
+    check((w.staging / ".restored").exists() and not (w.prod / ".restored").read_text().count("env=staging"),
+          "the record is staging's own")
+
+
+def main() -> int:
+    for section in (backup_kinds, backup_retention, newest_pick):
+        try:
+            section()
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            FAILURES.append(f"{section.__name__} crashed: {type(exc).__name__}: {exc}")
+    w = restore_world()
+    for section in (restore_refusals, restore_prod, restore_staging):
+        try:
+            section(w)
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            FAILURES.append(f"{section.__name__} crashed: {type(exc).__name__}: {exc}")
+    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
+    for f in FAILURES:
+        print(f"  FAIL {f}")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

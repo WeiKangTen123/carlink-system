@@ -182,7 +182,21 @@ services:
   telegram-bot:
     <<: *bot-service
     container_name: ${CARLINK_NAME:-carlink}_telegram_bot
+    # One tag per release (infra/deploy.sh sets CARLINK_RELEASE to the
+    # commit's first 12 characters and keeps the last 3): a rollback starts
+    # the kept image instead of rebuilding. A bare `docker compose` without
+    # it would use (or build) :latest -- use deploy.sh / compose.sh.
+    image: ${CARLINK_NAME:-carlink}-telegram-bot:${CARLINK_RELEASE:-latest}
     command: ["python", "-m", "app.main", "--bot-only"]
+    # The database answers and storage is writable, from this container
+    # (app/ops/health.py, no HTTP: the bot serves none). `docker ps` shows
+    # "unhealthy"; deploy.sh's smoke fails on it. Docker doesn't restart it.
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops.health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     volumes:
       - bot_data:/app/storage
       - ../apps/bot-service/app:/app/app
@@ -192,7 +206,17 @@ services:
   api:
     <<: *bot-service
     container_name: ${CARLINK_NAME:-carlink}_api
+    image: ${CARLINK_NAME:-carlink}-api:${CARLINK_RELEASE:-latest}
     command: ["python", "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # GET /health/deep from inside the container (it answers nothing through
+    # nginx): the server answers, the database opens and takes the write
+    # lock, storage is writable (app/ops/health.py).
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops.health", "--http", "http://127.0.0.1:8000/health/deep"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     volumes:
       - bot_data:/app/storage
       - ../apps/bot-service/app:/app/app
@@ -217,6 +241,15 @@ services:
         - NEXT_PUBLIC_API_BASE_URL=/api
         - NEXT_PUBLIC_FILES_BASE_URL=
     container_name: ${CARLINK_NAME:-carlink}_dashboard
+    image: ${CARLINK_NAME:-carlink}-dashboard:${CARLINK_RELEASE:-latest}
+    # The sign-in page renders (node is in the image; the container's own
+    # address, which nginx uses too).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://'+require('os').hostname()+':3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     restart: always
     logging: *default-logging
     # Not published to the host either -- same reasoning as api's port,
@@ -232,6 +265,15 @@ services:
   nginx:
     image: nginx:alpine
     container_name: ${CARLINK_NAME:-carlink}_nginx
+    # /api/health through nginx (busybox wget is in the alpine image): fails
+    # too when nginx can't reach the api, e.g. after the api was recreated
+    # and nginx still has its old address (the 502s of 2026-10-20).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "10", "-O", "/dev/null", "http://127.0.0.1/api/health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
     restart: always
     logging: *default-logging
     ports:
@@ -262,6 +304,9 @@ services:
       context: ../tools/parts_mcp
       dockerfile: Dockerfile
     container_name: ${CARLINK_NAME:-carlink}_parts_worker
+    # No healthcheck: it serves nothing and idles without a token; a crash
+    # ends the container and the restart policy brings it back.
+    image: ${CARLINK_NAME:-carlink}-parts-worker:${CARLINK_RELEASE:-latest}
     restart: unless-stopped
     logging: *default-logging
     environment:

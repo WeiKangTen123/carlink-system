@@ -70,7 +70,13 @@ if [ $# -ge 1 ]; then
     FILE=$(readlink -f "$1" || true)
     [ -n "$FILE" ] && [ -f "$FILE" ] || die "no such file: $1"
 else
-    FILE=$(find "$LOCAL_DIR" -maxdepth 1 -name 'carlink-*.db' -printf '%p\n' 2>/dev/null | sort | tail -n 1 || true)
+    # The newest copy of any kind (carlink-nightly-/-weekly-/-predeploy-<UTC>.db,
+    # or the older carlink-<UTC>.db), by the time in its NAME: a plain sort of
+    # the names would put every "weekly" after every "predeploy".
+    FILE=$(find "$LOCAL_DIR" -maxdepth 1 -type f -name 'carlink-*.db' -printf '%f\n' 2>/dev/null |
+        sed -nE 's/^carlink-((nightly|weekly|predeploy)-)?([0-9]{8}-[0-9]{6})\.db$/\3 &/p' |
+        sort | tail -n 1 | cut -d' ' -f2 || true)
+    [ -z "$FILE" ] || FILE="$LOCAL_DIR/$FILE"
     [ -n "$FILE" ] || die "no local copy in $LOCAL_DIR (make one: sudo bash /opt/carlink-system/infra/backup.sh)"
 fi
 

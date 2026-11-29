@@ -8,8 +8,14 @@
 deploy.sh scrubbed is really gone -- plus <project dir>/.env (the shell wins,
 as in compose), drops services whose profiles aren't active
 (COMPOSE_PROFILES), and prints docker compose's JSON shape (container_name,
-long-form ports and volumes, named top-level volumes and networks). `build`
-and `up` exit with MOCK_BUILD_EXIT / MOCK_UP_EXIT; anything else exits 0.
+long-form ports and volumes, named top-level volumes and networks).
+`config --images` prints the active services' image names (as rendered:
+release tags from CARLINK_RELEASE). `build` exits with MOCK_BUILD_EXIT and,
+when it works, adds the built services' images to the image store
+(MOCK_IMAGE_STORE, one "name:tag" per line, which the docker shim reads).
+`up` exits with MOCK_UP_EXIT -- or 1 when CARLINK_RELEASE is
+MOCK_UP_FAIL_RELEASE -- and removes the MOCK_SLEPT marker (new containers).
+Anything else exits 0.
 """
 import json
 import os
@@ -20,7 +26,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compose_render as cr  # noqa: E402
 
 
+def render_active(files: list[str], project):
+    """The rendered config (compose_render) of the services whose profiles
+    are active, or 1 when it doesn't render (the message on stderr)."""
+    first_dir = (Path.cwd() / files[0]).parent
+    env = {}
+    dotenv = first_dir / ".env"
+    if dotenv.exists():
+        env.update(cr.read_env_file(dotenv))
+    env.update({k: v for k, v in os.environ.items()})
+    texts = [(str(Path.cwd() / f), (Path.cwd() / f).read_text(encoding="utf-8")) for f in files]
+    try:
+        r = cr.render(texts, env, project)
+    except cr.RenderError as exc:
+        print(f"error while interpolating: {exc}", file=sys.stderr)
+        return 1
+    active = {p.strip() for p in (env.get("COMPOSE_PROFILES") or "").split(",") if p.strip()}
+    r["services"] = {svc: body for svc, body in r["services"].items()
+                     if not (body.get("profiles") or []) or set(body.get("profiles") or []) & active}
+    return r
+
+
 def main(argv: list[str]) -> int:
+    # Plain "\n" line ends, as docker compose prints them (Windows Python
+    # would print "\r\n" into the shell's pipes).
+    sys.stdout.reconfigure(newline="\n")
     project, files, rest = None, [], []
     i = 0
     while i < len(argv):
@@ -39,24 +69,39 @@ def main(argv: list[str]) -> int:
         print("Docker Compose version v2.30.3")
         return 0
     if cmd == "build":
-        return int(os.environ.get("MOCK_BUILD_EXIT", "0"))
+        code = int(os.environ.get("MOCK_BUILD_EXIT", "0"))
+        if code == 0 and os.environ.get("MOCK_IMAGE_STORE"):
+            r = render_active(files, project)
+            if isinstance(r, int):
+                return r
+            store = Path(os.environ["MOCK_IMAGE_STORE"])
+            have = store.read_text(encoding="utf-8").split() if store.exists() else []
+            built = [b["image"] for b in r["services"].values() if b.get("build") and b.get("image")]
+            # LF endings: the docker shim greps this file.
+            store.write_text("".join(f"{name}\n" for name in dict.fromkeys(have + built)), encoding="utf-8",
+                             newline="\n")
+        return code
     if cmd == "up":
-        return int(os.environ.get("MOCK_UP_EXIT", "0"))
+        release = os.environ.get("CARLINK_RELEASE", "")
+        if release and release == os.environ.get("MOCK_UP_FAIL_RELEASE"):
+            return 1
+        code = int(os.environ.get("MOCK_UP_EXIT", "0"))
+        if code == 0 and os.environ.get("MOCK_SLEPT"):
+            Path(os.environ["MOCK_SLEPT"]).unlink(missing_ok=True)
+        return code
     if cmd != "config":
         return 0
-    first_dir = (Path.cwd() / files[0]).parent
-    env = {}
-    dotenv = first_dir / ".env"
-    if dotenv.exists():
-        env.update(cr.read_env_file(dotenv))
-    env.update({k: v for k, v in os.environ.items()})
-    texts = [(str(Path.cwd() / f), (Path.cwd() / f).read_text(encoding="utf-8")) for f in files]
-    try:
-        r = cr.render(texts, env, project)
-    except cr.RenderError as exc:
-        print(f"error while interpolating: {exc}", file=sys.stderr)
-        return 1
-    active = {p.strip() for p in (env.get("COMPOSE_PROFILES") or "").split(",") if p.strip()}
+    if "--images" in rest:
+        r = render_active(files, project)
+        if isinstance(r, int):
+            return r
+        for body in r["services"].values():
+            if body.get("image"):
+                print(body["image"])
+        return 0
+    r = render_active(files, project)
+    if isinstance(r, int):
+        return r
     out = {"name": r["name"], "services": {}, "volumes": {}, "networks": {}}
     prefix = r["name"] + "_"
     for full in r["volumes"]:
@@ -64,9 +109,6 @@ def main(argv: list[str]) -> int:
     for full in r["networks"]:
         out["networks"][full[len(prefix):]] = {"name": full}
     for svc, body in r["services"].items():
-        profiles = body.get("profiles") or []
-        if profiles and not (set(profiles) & active):
-            continue
         s = {"container_name": body.get("container_name"),
              "environment": {k: (v if v is not None else "") for k, v in (body.get("environment") or {}).items()}}
         ports = []
