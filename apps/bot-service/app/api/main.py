@@ -155,6 +155,14 @@ async def lifespan(app: FastAPI):
     # isn't one, and seals the canary the bot checks (ai/secretbox.py).
     secretbox.startup(create=True)
     Path(settings.storage_dir).mkdir(parents=True, exist_ok=True)
+    # C1: which switches this process reads with, once (ai/profile.py; each
+    # AI run's stamp carries the id too).
+    try:
+        from app.ai.profile import profile_id
+
+        logger.info("Detection profile: %s (python -m app.ai.profile --json lists its settings)", profile_id())
+    except Exception:
+        logger.exception("Couldn't make the detection profile")
     if settings.run_background_cleanup:
         from app.intake.cleanup import start_background_cleanup
 
@@ -2413,9 +2421,25 @@ def get_system_info(admin: CurrentUser = Depends(require_admin)) -> dict:
             # ai/quota_guard.py): this stack's lane, and today's requests per
             # model and lane on each key, by label; None if unreadable.
             "ai_quota": _ai_quota(),
+            # C1: the detection profile -- every setting that can change
+            # what the AI finds or suggests, by name, and its id (ai/
+            # profile.py). Names and values only: no key, token, URL or
+            # folder is ever in it. None if it can't be made.
+            "detection_profile": _detection_profile(),
         }
     finally:
         db.close()
+
+
+def _detection_profile() -> dict | None:
+    """System info's detection_profile: {id, values}. Never fails system info."""
+    try:
+        from app.ai.profile import profile
+
+        return profile()
+    except Exception:
+        logger.exception("System info: couldn't make the detection profile")
+        return None
 
 
 def _ai_quota() -> dict | None:

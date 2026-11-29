@@ -374,9 +374,29 @@ _DURATIONS = {"seconds", "ms", "waited_s", "signature_hash"}
 _BYTES = {"input_bytes"}
 
 
+def _without_c1(o):
+    """o without C1's deliberate additions (the detection profile, plans/
+    2026-11-26-system-check A1): each run-log try's prompt_sha / schema_sha,
+    and a knowledge stamp's profile / prompts. scripts/test_detection_
+    profile.py checks them, and that the requests are master's byte for byte."""
+    if isinstance(o, dict):
+        drop: tuple = ()
+        if "outcome" in o and "model" in o:
+            drop = ("prompt_sha", "schema_sha")
+        elif {"links", "models"} <= set(o):
+            drop = ("profile", "prompts")
+        return {k: _without_c1(v) for k, v in o.items() if k not in drop}
+    if isinstance(o, (list, tuple)):
+        return [_without_c1(v) for v in o]
+    return o
+
+
 def normalised(obj, ids: dict[str, str]):
     """obj as JSON with the run's ids as placeholders, times as "<t>",
-    durations as null and image bytes as "<image>"."""
+    durations as null and image bytes as "<image>". C1's additions are left
+    out (_without_c1)."""
+    obj = _without_c1(obj)
+
     def walk(o):
         if isinstance(o, dict):
             out = {}

@@ -2000,6 +2000,9 @@ export type AiAccuracyCase = {
   /** The models whose reading drafted the case, from the run log. */
   models: string[];
   version: number;
+  /** C1: the detection profile it was read under (12 hex); null for a case
+   * signed off before profiles were recorded. Absent from an older API. */
+  profile?: string | null;
   metrics: {
     damage?: Partial<AiAccuracyDamage> & { removed_parts?: string[]; added_parts?: string[] };
     annex_a?: Partial<AiAccuracyAnnex>;
@@ -2021,11 +2024,32 @@ export type AiAccuracy = {
   lines_removed_most: Array<{ line: string; cases: number }>;
   /** Whether signed-off cases teach the parts history, and how many have. */
   learning: { on: boolean; cases: number };
+  /** C1 (absent from an older API): the profile picked (null: every case),
+   * the running settings' profile, and the sums per profile over every
+   * case -- whichever is picked -- the most recently used first. */
+  profile?: string | null;
+  profile_now?: string | null;
+  profiles?: AiAccuracyProfile[];
 };
 
-/** Admin only, like AI usage. since: a Singapore date, YYYY-MM-DD. */
-export async function getAiAccuracy(since?: string): Promise<AiAccuracy> {
-  const query = since ? `?since=${encodeURIComponent(since)}` : "";
+/** One detection profile's cases summed (C1); profile null: the cases
+ * signed off before profiles were recorded. */
+export type AiAccuracyProfile = AiAccuracySums & {
+  profile: string | null;
+  first_signed_off_at: string;
+  last_signed_off_at: string;
+};
+
+/** ?profile= for the cases with no profile (before C1). */
+export const NO_PROFILE = "none";
+
+/** Admin only, like AI usage. since: a Singapore date, YYYY-MM-DD.
+ * profile: a detection profile id, or NO_PROFILE (C1). */
+export async function getAiAccuracy(since?: string, profile?: string): Promise<AiAccuracy> {
+  const params = new URLSearchParams();
+  if (since) params.set("since", since);
+  if (profile) params.set("profile", profile);
+  const query = params.toString() ? `?${params.toString()}` : "";
   const res = await apiFetch(`${API_BASE_URL}/admin/ai-accuracy${query}`, { cache: "no-store" }, { timeoutMs: 8000 });
   if (!res.ok) throw await apiError(res, "Failed to load AI accuracy");
   return res.json();
@@ -3168,7 +3192,15 @@ export type SystemInfo = {
    * Absent from an API older than round 3, which the screen treats the
    * same way -- it can't vouch for a backup it can't see. */
   last_backup?: LastBackup | null;
+  /** C1: every setting that can change what the AI finds or suggests, by
+   * name, and the id of them all (bot-service app/ai/profile.py). Names and
+   * values only -- never a key, token, URL or folder. Null when the API
+   * couldn't make it; absent from an older API. */
+  detection_profile?: DetectionProfile | null;
 };
+
+export type DetectionProfileValue = string | number | boolean | null;
+export type DetectionProfile = { id: string; values: Record<string, DetectionProfileValue> };
 
 export type LastBackup = {
   at: string;

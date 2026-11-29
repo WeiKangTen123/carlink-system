@@ -3,13 +3,15 @@
 import { useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ExternalLink, Gauge, Loader2 } from "lucide-react";
-import type {
-  AiAccuracy,
-  AiAccuracyLinkShadow,
-  AiAccuracySuggestionCounts,
-  AiAccuracySuggestions,
-  AiAccuracySums,
-  AiAccuracyTop,
+import {
+  NO_PROFILE,
+  type AiAccuracy,
+  type AiAccuracyLinkShadow,
+  type AiAccuracyProfile,
+  type AiAccuracySuggestionCounts,
+  type AiAccuracySuggestions,
+  type AiAccuracySums,
+  type AiAccuracyTop,
 } from "@/lib/api";
 import { formatSgtDate } from "@/lib/caseFields";
 import { getAiAccuracyAction } from "./ai-accuracy/actions";
@@ -34,6 +36,14 @@ function pct(share: number | null | undefined): string {
 
 function num(n: number | null | undefined): string {
   return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-SG") : "—";
+}
+
+/** A detection profile in the picker (C1): its id, how many cases, and
+ * whether the server runs it now. */
+function profileLabel(p: AiAccuracyProfile, now: string | null | undefined): string {
+  const cases = `${p.cases} case${p.cases === 1 ? "" : "s"}`;
+  if (!p.profile) return `No profile (before 29 Nov 2026) · ${cases}`;
+  return `${p.profile} · ${cases}${p.profile === now ? " · running now" : ""}`;
 }
 
 /** Our Ref, else the REF- name the report files use until one is issued. */
@@ -367,17 +377,21 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
   const [error, setError] = useState<string | null>(initialError);
   const [loading, setLoading] = useState(false);
   const [month, setMonth] = useState<string>(initial?.months[0]?.month ?? ALL);
+  // C1: the detection profile picked ("": every case; NO_PROFILE: the cases
+  // from before profiles were recorded). The API sums that profile's cases.
+  const [profile, setProfile] = useState<string>(initial?.profile ?? "");
 
-  const reload = async () => {
+  const load = async (picked: string) => {
     setLoading(true);
     setError(null);
     try {
-      const result = await getAiAccuracyAction();
+      const result = await getAiAccuracyAction(picked || undefined);
       if ("error" in result) {
         setError(result.error);
         return;
       }
       setAccuracy(result);
+      setProfile(picked);
       if (month !== ALL && !result.months.some((m) => m.month === month)) setMonth(result.months[0]?.month ?? ALL);
     } catch {
       setError("Couldn't load the AI accuracy. Check the connection and try again.");
@@ -385,6 +399,8 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
       setLoading(false);
     }
   };
+  const reload = () => load(profile);
+  const profiles = accuracy?.profiles ?? [];
 
   const picked = month === ALL ? null : accuracy?.months.find((m) => m.month === month) ?? null;
   const sums: AiAccuracySums | null = picked ?? accuracy?.totals ?? null;
@@ -415,6 +431,24 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
           </div>
           {accuracy && !empty && (
             <div className="ai-usage-days">
+              {profiles.length > 0 && (
+                <select
+                  aria-label="Detection profile"
+                  title="The switches the AI ran with (Settings > Company shows the running one's)"
+                  className="btn-secondary-modern"
+                  style={{ fontSize: 11, padding: "5px 10px", maxWidth: 260 }}
+                  value={profile}
+                  disabled={loading}
+                  onChange={(e) => void load(e.target.value)}
+                >
+                  <option value="">All detection profiles</option>
+                  {profiles.map((p) => (
+                    <option key={p.profile ?? NO_PROFILE} value={p.profile ?? NO_PROFILE}>
+                      {profileLabel(p, accuracy.profile_now)}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 aria-label="Month"
                 className="btn-secondary-modern"
@@ -518,6 +552,7 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
                     <th>Case</th>
                     <th>Car</th>
                     <th>Signed off</th>
+                    <th title="The detection profile: the switches the AI read the case with">Profile</th>
                     <th style={{ textAlign: "right" }} title="Parts on the AI's list">
                       Found
                     </th>
@@ -540,6 +575,12 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
                         </td>
                         <td style={{ whiteSpace: "nowrap" }} suppressHydrationWarning>
                           {formatSgtDate(c.signed_off_at)}
+                        </td>
+                        <td
+                          style={{ fontFamily: "var(--font-mono)", fontSize: 12, whiteSpace: "nowrap" }}
+                          title={c.profile ? `Detection profile ${c.profile}` : "Signed off before profiles were recorded"}
+                        >
+                          {c.profile || <span style={{ color: "var(--text-muted)" }}>—</span>}
                         </td>
                         <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{num(d.ai_found)}</td>
                         <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>
