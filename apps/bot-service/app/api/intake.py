@@ -870,8 +870,8 @@ def _render_case_pdf(report_id: str, user: CurrentUser) -> None:
         except (limits.RenderRefused, RenderBusy):
             return
         except Exception as exc:
-            # The case exists regardless; GET /reports/{id} and /download
-            # render a missing PDF on demand.
+            # The case exists regardless; GET /reports/{id}/download (the
+            # preview and the downloads) renders a missing PDF on demand.
             logger.error("Failed to render PDF for finalized intake %s: %s", report_id, exc)
             return
         report.pdf_path = pdf_path

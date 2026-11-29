@@ -117,3 +117,59 @@ def pair_lines(stored: list[dict], sent: list[dict], key: Callable[[str], object
                 out[i] = match
                 used.add(id(match))
     return out
+
+
+def _num(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _opt_num(value):
+    return None if value is None else _num(value)
+
+
+def table_signature(items) -> list:
+    """What a save of Annex A would overwrite, line by line and in order,
+    so a save can tell whether the table changed since the page started its
+    draft (PUT /reports/{id}/annex-a `base`, reviews of 29 Nov 2026): every
+    field the save takes from the page -- wording, condition, remark,
+    quantity, estimate, discount, nett, OEM part number, where the line came
+    from and its usual price, prefilled, stale, the part's-own-row mark, the
+    catalogue part (its suggestion and part number), the price's source and
+    confirm -- and the order of the lines. Not the line_id (a line a page
+    was given before the case's first write may come back with one) and
+    not worked-out figures (adjusted cost, item numbers, totals). Numbers
+    to the cent, so 1 and 1.0 agree."""
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        net = bool(it.get("is_net_item"))
+        qty = _num(it.get("qty"))
+        confirmed = it.get("price_confirmed")
+        ref = it.get("catalogue_ref") if isinstance(it.get("catalogue_ref"), dict) else {}
+        out.append((
+            " ".join(str(it.get("part_name") or "").split()),
+            " ".join(str(it.get("condition") or "").split()),
+            str(it.get("action") or ""),
+            qty if qty > 0 else 1.0,
+            str(it.get("qty_text") or "").strip(),
+            _num(it.get("workshop_est")),
+            0.0 if net else _num(it.get("discount_pct")),
+            net,
+            bool(it.get("stale")),
+            str(it.get("source_part") or ""),
+            str(it.get("origin") or ""),
+            str(it.get("price_source") or ""),
+            confirmed if isinstance(confirmed, bool) else None,
+            str(ref.get("suggestion_id") or ""),
+            str(ref.get("part_number") or ""),
+            str(it.get("oem_part_number") or "").strip(),
+            str(it.get("suggested_from") or ""),
+            _opt_num(it.get("usual_unit_price")),
+            bool(it.get("prefilled")),
+            bool(it.get("main")),
+        ))
+    return out

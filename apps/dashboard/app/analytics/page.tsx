@@ -14,6 +14,7 @@ import { caseTitle, daysOpen, isAwaitingSignOff } from "@/lib/caseFields";
 import { resolveRange, bucketReports, daysSinceMostRecent } from "@/lib/dateRange";
 import { TimelineBarChart } from "@/components/charts/TimelineBarChart";
 import { DateRangePicker, WidenRangeButton } from "@/components/DateRangePicker";
+import { LoadErrorBanner } from "@/components/LoadErrorBanner";
 
 const SEVERITY_META: { key: string; label: string; color: string }[] = [
   { key: "Severe", label: "Severe", color: "var(--chart-severe)" },
@@ -28,18 +29,23 @@ export default async function AnalyticsPage({
 }) {
   // The whole firm for anyone who sees every case; plain users their own.
   const [params, scope] = await Promise.all([searchParams, firmWideScope()]);
-  const [reports, analytics] = await Promise.all([
+  // A failed load is said so (a banner with Try again), never shown as
+  // empty charts ("No structured damage recorded yet").
+  const [loadedReports, loadedAnalytics] = await Promise.all([
     listReports(scope).catch((err) => {
       unstable_rethrow(err);
       console.warn("Failed to load reports for analytics:", err);
-      return [];
+      return null;
     }),
     getAnalyticsSummary(scope).catch((err) => {
       unstable_rethrow(err);
       console.warn("Failed to load analytics summary:", err);
-      return EMPTY_ANALYTICS_SUMMARY;
+      return null;
     }),
   ]);
+  const loadFailed = loadedReports === null || loadedAnalytics === null;
+  const reports = loadedReports ?? [];
+  const analytics = loadedAnalytics ?? EMPTY_ANALYTICS_SUMMARY;
 
   // Range comes from the URL so this stays a server component and a chosen
   // window is shareable. Buckets are real counts of created_at, daily up to
@@ -90,6 +96,8 @@ export default async function AnalyticsPage({
           </p>
         </div>
       </div>
+
+      {loadFailed && <LoadErrorBanner what="the analytics" detail="The figures below are incomplete until it does." />}
 
       {lowVolume && reports.length > 0 && (
         <div className="analytics-lowvolume-note">
