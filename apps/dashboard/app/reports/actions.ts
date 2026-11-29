@@ -34,6 +34,7 @@ import {
   listReports,
   listUsers,
   setCaseOwner,
+  setRetentionHold,
   ApiError,
   errorCode,
   limitMessage,
@@ -49,6 +50,7 @@ import {
   type AiUsage,
   type AiUsageDays,
   type CaseCounts,
+  type CaseRetention,
   type CoverPageRequest,
   type CoverPageResponse,
   type DamageItemPatch,
@@ -290,6 +292,18 @@ export async function decideReportSuggestionAction(reportId: string, body: Decid
  * API can't be reached, so the tables still render and stay editable. */
 export async function getTaxonomyAction(): Promise<Taxonomy> {
   return getTaxonomy();
+}
+
+/** The Case record's Data retention tick (admins). */
+export async function setRetentionHoldAction(id: string, hold: boolean): Promise<{ retention: CaseRetention | null } | { error: string }> {
+  try {
+    const retention = await setRetentionHold(id, hold);
+    revalidatePath(`/reports/${id}`);
+    return { retention };
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to change the retention hold" };
+  }
 }
 
 /** Returns the error (e.g. 403: only the signer or an admin may reopen)

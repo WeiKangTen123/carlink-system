@@ -99,6 +99,11 @@ _ADDED_COLUMNS = [
     # The knowledge stamp of an AI run (models.AiRun.knowledge; step 2B,
     # L-library D.3): None on the rows from before.
     ("ai_runs", "knowledge", "JSON"),
+    # The retention clean-up (app/reports/retention.py, owner 29 Nov 2026):
+    # an admin's hold on a case, and when an account was disabled.
+    ("reports", "retention_hold", "BOOLEAN"),
+    ("users", "disabled_at", "DATETIME"),
+    ("users", "anonymised_at", "DATETIME"),
 ]
 
 # Indexes added after their table first shipped. A failure (e.g. existing
@@ -163,6 +168,12 @@ _DATA_FIXES = [
     # The "request access" flow it held was replaced by open signup the
     # same day; requests are personal data with no further use (PDPA).
     "DROP TABLE IF EXISTS access_requests",
+    # Accounts disabled before users.disabled_at existed: their last change
+    # (never earlier than the disable) becomes the date the retention
+    # clean-up counts from, once -- so a later write to the row (a wrong
+    # password tried on it) can't keep moving it (reports/retention.py).
+    # Matches nothing once done: a disable since sets disabled_at itself.
+    "UPDATE users SET disabled_at = updated_at WHERE active = 0 AND disabled_at IS NULL",
 ]
 
 

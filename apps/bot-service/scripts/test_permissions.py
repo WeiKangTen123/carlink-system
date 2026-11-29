@@ -268,6 +268,9 @@ DECISIONS = {
     ("GET", "/admin/ai-accuracy"): ("admin", "?since=YYYY-MM-DD; what surveyors kept of the AI's drafts, per case and month; never a plate"),
     # Step 2B (app/api/observations.py; tested in scripts/test_part_observations.py).
     ("GET", "/admin/observations/summary"): ("admin", "?from=&to= Singapore dates; parts people added / removed / dismissed; counts only, no case, no name"),
+    # The data retention clean-up (app/api/retention.py; tested in scripts/test_retention.py).
+    ("GET", "/admin/retention"): ("admin", "mode, periods, caps and the last run's counts only: never an id, plate or name"),
+    ("PUT", "/reports/{report_id}/retention-hold"): ("admin", "an admin's hold: the clean-up leaves the case; 404 no case, 409 a draft"),
     # Stage 1 "My prices" (app/api/prices.py; tested in scripts/test_s1_prices.py).
     ("GET", "/admin/user-prices"): ("admin", "Stage 1 final model: everyone's own prices, with names, beside the shared default"),
     ("POST", "/admin/user-prices/{price_id}/promote"): ("admin", "Stage 1 final model: use one person's price for everyone -> book_prices row + history entry"),

@@ -138,6 +138,24 @@ def _privacy_url() -> str:
     return f"{settings.public_base_url.rstrip('/')}/privacy#public-reports"
 
 
+def _years(n: int) -> str:
+    return f"{n} year" if n == 1 else f"{n} years"
+
+
+def retention_line() -> str:
+    """How long a report is kept once it is a case, in plain words: the
+    owner's periods (29 Nov 2026; config.py retention_*_years, which the
+    retention clean-up, app/reports/retention.py, applies). Part of the
+    consent text only while the clean-up is on (public.retention_stated),
+    and then the consent version is public.CONSENT_VERSION_RETENTION; any
+    change to the wording is a new version."""
+    return (
+        "• Once your report becomes a case and is closed, we keep your name, phone number and location pin for "
+        f"{_years(settings.retention_public_reporter_years)}, then delete them. The rest of the case file is deleted "
+        f"{_years(settings.retention_case_years)} after the case is signed off.\n"
+    )
+
+
 def _consent_text(after_photo: bool) -> str:
     return (
         "Hello! This is Carlink, vehicle damage surveyors. You can send us a car accident or damage report here "
@@ -148,7 +166,8 @@ def _consent_text(after_photo: bool) -> str:
         "• Our staff may use Google's Gemini AI, which may process data outside Singapore, to read your photos and "
         "what you write. Messages here also pass through Telegram.\n"
         "• Reports we haven't taken up within 30 days are deleted. You can delete yours before then with /withdraw.\n"
-        "• Please don't send NRIC photos, and only include other people's details if the report needs them.\n\n"
+        + (retention_line() if public.retention_stated() else "")
+        + "• Please don't send NRIC photos, and only include other people's details if the report needs them.\n\n"
         f"Full notice and contact: {_privacy_url()}\n\n"
         + ("(I didn't keep the photos you sent. You can send them again in step 6.)\n\n" if after_photo else "")
         + "Do you agree?"
