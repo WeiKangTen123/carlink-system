@@ -9,9 +9,10 @@
    with prod-compose.render.json, the render of master's file (5ee5e03) taken
    before the staging work. Only the differences in EXPECTED_PROD_CHANGES may
    appear, each with its reason, plus the release's new switch lines
-   (EXPECTED_PROD_NEW_ENV), each added at config.py's default. With
-   PUBLIC_BASE_URL set (as a server's infra/.env may set it), only those
-   added switch lines. A deliberate change to
+   (EXPECTED_PROD_NEW_ENV), each added at config.py's default, and the
+   hardening (EXPECTED_PROD_HARDENING: caps, read-only code, pinned nginx).
+   With PUBLIC_BASE_URL set (as a server's infra/.env may set it), only
+   those added switch lines and the hardening. A deliberate change to
    production's compose updates the snapshot (or this list) in the same pull
    request, so the reviewer sees exactly what production will get.
 2. THE SHARED AI FOLDER OVERRIDE (docker-compose.ai-shared.yml) on top of
@@ -27,6 +28,7 @@
 Offline, no Docker, no real .env: only the repo's files and placeholders.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -93,6 +95,46 @@ EXPECTED_PROD_NEW_ENV = {
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
+# Hardening (owner, 26 Nov 2026; branch ops/harden): production's own memory
+# and CPU caps (the staging override keeps its smaller ones; the parts-worker
+# keeps its 512M), the bot-service code mounted read-only, and nginx pinned
+# by digest. Each may appear only with exactly this value -- nginx's image as
+# any tag pinned by a sha256 digest, so a Dependabot digest refresh needs no
+# change here.
+_CODE_RO = "bind:<repo>/apps/bot-service/app:/app/app:ro"
+
+
+def _caps(memory: str, cpus: str) -> dict:
+    return {"resources": {"limits": {"memory": memory, "cpus": cpus}}}
+
+
+EXPECTED_PROD_HARDENING = {
+    "services.api.deploy": _caps("4G", "2.0"),
+    "services.telegram-bot.deploy": _caps("2G", "1.5"),
+    "services.dashboard.deploy": _caps("1G", "1.0"),
+    "services.nginx.deploy": _caps("128M", "0.5"),
+    "services.api.volumes": ["volume:infra_bot_data:/app/storage", _CODE_RO, "volume:infra_ai_secrets:/app/secrets"],
+    "services.telegram-bot.volumes": ["volume:infra_bot_data:/app/storage", _CODE_RO,
+                                      "volume:infra_ai_secrets:/app/secrets:ro"],
+    "services.nginx.image": re.compile(r"nginx:[\w.-]+@sha256:[0-9a-f]{64}"),
+}
+
+
+def _hardening(difference) -> bool:
+    """One of the hardening changes, with exactly its value."""
+    path, _before, after = difference
+    want = EXPECTED_PROD_HARDENING.get(path)
+    if want is None:
+        return False
+    if isinstance(want, re.Pattern):
+        return isinstance(after, str) and want.fullmatch(after) is not None
+    return after == want
+
+
+def _check_hardening(found, label: str) -> None:
+    got = {d[0] for d in found if _hardening(d)}
+    check(got == set(EXPECTED_PROD_HARDENING), label, f"missing or different: {sorted(set(EXPECTED_PROD_HARDENING) - got)}")
+
 
 def _new_switch(difference) -> bool:
     """One of the release's new switch lines, added at its default."""
@@ -136,12 +178,16 @@ def prod_unchanged() -> None:
     env = dict(cr.PROD_ENV_DEFAULTS)
     after = render([cr.PROD_FILE], env)
     found = cr.diff(snapshot, after)
-    unexpected = [d for d in found if d[0] not in EXPECTED_PROD_CHANGES and not _new_switch(d)]
+    unexpected = [d for d in found if d[0] not in EXPECTED_PROD_CHANGES and not _new_switch(d) and not _hardening(d)]
     check(not unexpected, "with the prod env defaults, nothing differs but the expected PUBLIC_BASE_URL default"
-          " (and the release's new switch lines, added at their defaults)",
+          " (and the release's new switch lines, added at their defaults, and the hardening)",
           "; ".join(f"{p}: {b!r} -> {a!r}" for p, b, a in unexpected))
     _check_new_switches(found, f"api and telegram-bot each get the {len(EXPECTED_PROD_NEW_ENV)} new switch lines,"
                                " at their defaults (off / keep / drop / 3 / 2 / blank)")
+    _check_hardening(found, "hardening: caps api 4G/2, telegram-bot 2G/1.5, dashboard 1G/1, nginx 128M/0.5;"
+                            " the code read-only in api and telegram-bot; nginx pinned by digest")
+    check(after["services"]["parts-worker"].get("deploy") == {"resources": {"limits": {"memory": "512M"}}},
+          "parts-worker keeps its own 512M cap", repr(after["services"]["parts-worker"].get("deploy")))
     for path in EXPECTED_PROD_CHANGES:
         got = dict((p, a) for p, _, a in found).get(path)
         check(got == LIVE_URL, f"{path} defaults to the live address", repr(got))
@@ -163,10 +209,11 @@ def prod_unchanged() -> None:
     before_full = cr.render([(cr.PROD_FILE, _snapshot_source())], full) if _snapshot_source() else None
     if before_full is not None:
         found = cr.diff(before_full, render([cr.PROD_FILE], full))
-        others = [d for d in found if not _new_switch(d)]
+        others = [d for d in found if not _new_switch(d) and not _hardening(d)]
         check(not others, "with a full infra/.env (PUBLIC_BASE_URL set), production renders exactly as before"
-              " (but the release's new switch lines at their defaults)", repr(others[:3]))
+              " (but the release's new switch lines at their defaults, and the hardening)", repr(others[:3]))
         _check_new_switches(found, "with a full infra/.env: the same new switch lines, nothing else")
+        _check_hardening(found, "with a full infra/.env: the same hardening")
     else:
         print("    skip the full-.env comparison: no git history here (the snapshot check above still ran)")
 
@@ -292,6 +339,16 @@ def staging_stack() -> None:
               repr(cr.diff(b, a) + cr.diff(eb, ea))[:300])
     check(st["services"]["parts-worker"]["deploy"]["resources"]["limits"]["memory"] == "512M",
           "parts-worker keeps production's 512M cap")
+    # Production's own caps (hardening, 26 Nov) don't reach staging: the
+    # override's values win, unchanged.
+    staging_caps = {svc: (body.get("deploy") or {}).get("resources", {}).get("limits")
+                    for svc, body in st["services"].items()}
+    check(staging_caps == {"api": {"memory": "1536M", "cpus": "1.0"}, "telegram-bot": {"memory": "512M", "cpus": "0.5"},
+                           "dashboard": {"memory": "512M", "cpus": "0.5"}, "nginx": {"memory": "64M", "cpus": "0.25"},
+                           "parts-worker": {"memory": "512M", "cpus": "0.25"}},
+          "staging keeps its own caps, not production's", repr(staging_caps))
+    for svc in ("api", "telegram-bot"):
+        check(_CODE_RO in st["services"][svc]["volumes"], f"{svc}: staging runs the code read-only too, as production")
 
     for var, why in (("CARLINK_NAME", "production's container names"), ("NGINX_PORT", "production's port 8080")):
         try:

@@ -61,22 +61,26 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: apps/bot-service/requirements.txt
-      - name: Install requirements
-        run: python -m pip install -r requirements.txt
+      - name: Install requirements (the lock, as the api image does)
+        # requirements.txt is the hashed lock made from requirements.in:
+        # the tests run the exact versions the image installs.
+        run: python -m pip install --require-hashes -r requirements.txt
       - name: Install Chromium for PDF rendering (as the api image does)
         # test_pdf_safety renders real PDFs (escaping, no network fetches)
         # and fails without a browser; the other tests tolerate either.
         run: python -m playwright install --with-deps chromium
       - name: Run scripts/test_*.py and check_*.py (minus scripts/ci_skip.txt)
         run: python scripts/run_ci_tests.py --timeout 600
-      - name: Infra checks (production's compose render, deploy.sh, migration check; no Docker)
-        # PyYAML for the compose render only (not an app requirement);
-        # shellcheck is on the runner image.
+      - name: Infra checks (production's compose render, deploy.sh, migration check, build pins; no Docker)
+        # PyYAML for the compose render only (not an app requirement), from
+        # its own hashed lock (infra/tests/requirements.in says how it's
+        # made); shellcheck is on the runner image.
         run: |
-          python -m pip install pyyaml
+          python -m pip install --require-hashes -r ../../infra/tests/requirements.txt
           python ../../infra/tests/test_compose.py
           python ../../infra/tests/test_deploy.py
           python ../../infra/tests/test_migration_check.py
+          python ../../infra/tests/test_build_pins.py
 
   dashboard:
     name: dashboard
@@ -93,8 +97,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          # The dashboard image's version (apps/dashboard/Dockerfile: node:20-alpine).
-          node-version: "20"
+          # The dashboard image's line (apps/dashboard/Dockerfile:
+          # node:22-alpine, pinned by digest): the newest Node 22 LTS.
+          node-version: "22"
           cache: npm
           cache-dependency-path: apps/dashboard/package-lock.json
       - run: npm ci --no-audit --no-fund
@@ -107,10 +112,7 @@ jobs:
           NEXT_PUBLIC_FILES_BASE_URL: ""
         run: npx next build
       # The check scripts import lib/*.ts directly (type stripping), which
-      # needs Node 22.18+; Node 24 here.
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: "24"
+      # needs Node 22.18+: the same Node 22 as the build above.
       - name: Node checks (scripts/check-*.mjs)
         run: |
           status=0

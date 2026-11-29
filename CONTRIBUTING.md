@@ -61,14 +61,22 @@ Runbooks (deploy, backups, restore): [infra/README.md](infra/README.md).
 Backend (`apps/bot-service`, Python 3.11):
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.txt   # the lock: CI's and the image's versions (Linux)
 python -m playwright install chromium     # the PDF tests render real PDFs
 python scripts/run_ci_tests.py            # all tests, the way CI runs them
 python scripts/run_ci_tests.py test_auth  # just one
 ```
 
 The runner removes key variables and blocks outside traffic, so tests never
-reach Gemini or Telegram.
+reach Gemini or Telegram. On Windows the Linux lock doesn't install (it has
+no Windows-only packages such as colorama): use `pip install -r
+requirements.in` there.
+
+Python dependencies: edit `requirements.in` (the ranges), then re-make the
+lock `requirements.txt` with the command at the top of `requirements.in`, and
+commit both. Never edit the lock by hand. The same goes for
+`tools/parts_mcp/requirements-worker.in`. See infra/README.md "Pinned images
+and locked packages" for the base images.
 
 Dashboard (`apps/dashboard`; the check scripts need Node 22.18+):
 

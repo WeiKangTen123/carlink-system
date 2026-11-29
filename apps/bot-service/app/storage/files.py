@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import re
@@ -7,9 +8,73 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from PIL import Image
+
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# Photo sizes (review H1, 26 Nov 2026; owner, 29 Nov 2026: big photos are
+# accepted and made smaller, never refused for being big). Decoding a picture
+# costs width x height x 3-4 bytes whatever its file size, so every way in
+# (the website's uploads, the staff Telegram bot's image files, its full
+# detection, a filed case's save_photo) reads the size from the file's
+# HEADER first -- nothing decoded -- and then:
+#
+#   - a photo over MAX_PHOTO_PIXELS (a 108/200 MP phone mode, a panorama) is
+#     replaced at once by a copy of at most that many pixels, same aspect
+#     ratio, a JPEG at PHOTO_STORE_QUALITY keeping only the date taken (no
+#     GPS), as compress_original keeps it (shrink_oversized). That copy is
+#     the stored "original" from then on: nothing over MAX_PHOTO_PIXELS is
+#     ever stored, and the thumbnail and preview are made from it;
+#   - only a real bomb is refused, with PHOTO_TOO_LARGE (photo_bomb): over
+#     MAX_ACCEPTED_PIXELS, far beyond any camera, or over MAX_PHOTO_PIXELS
+#     from a file with fewer than one byte per MAX_PIXELS_PER_BYTE pixels (a
+#     600-byte file claiming 13,000 x 13,000; a real photo's file is many
+#     times bigger than that).
+#
+# Nothing here ever decodes a photo over MAX_PHOTO_PIXELS for a thumbnail,
+# preview or PDF image (too_large_to_process). HEIC follows the same rules:
+# pillow-heif reads the size from the container without decoding.
+MAX_PHOTO_PIXELS = 60_000_000
+MAX_ACCEPTED_PIXELS = 300_000_000
+MAX_PIXELS_PER_BYTE = 500
+PHOTO_TOO_LARGE = (
+    f"This photo is too large to process: it is over {MAX_ACCEPTED_PIXELS // 1_000_000} megapixels, "
+    "or its file is far too small for the size it claims (a damaged or made-up file). "
+    "Please send a smaller copy (most phones can share a photo at a reduced size)."
+)
+PHOTO_BUSY = "The server is busy resizing another large photo. Please send it again in a minute."
+PHOTO_UNREADABLE = "This photo couldn't be read to resize it. Please send it again, or a smaller copy."
+PHOTO_RESIZED = "Large photo resized to save space"
+# Pillow's own guard, for the whole process: a backstop for any code that
+# opens an image without asking first. Image.open warns above this many
+# pixels and refuses (DecompressionBombError) above twice as many, 600 MP --
+# its default was about 89 / 179 MP, which would have refused a 200 MP photo.
+Image.MAX_IMAGE_PIXELS = MAX_ACCEPTED_PIXELS
+# Making the smaller copy of a photo over MAX_PHOTO_PIXELS: one at a time per
+# process, each waiting at most BIG_DECODE_WAIT_SECONDS for its turn (then
+# PHOTO_BUSY, 503: the browser sends it again). A JPEG is decoded at a
+# reduced scale (Image.draft: 1/2, 1/4 or 1/8, the least reduction that
+# brings it to JPEG_DRAFT_MAX_PIXELS or under), so a 200 MP one never
+# decodes at full size. HEIC, PNG and WebP have no such mode: decoded whole,
+# which this one slot keeps to one at a time -- the largest accepted, 300 MP,
+# is ~0.9 GB as RGB (~1.8 GB at the peak of a HEIC's decode), inside the
+# api's 4 GB cap (infra/docker-compose.prod.yml).
+BIG_DECODE_CONCURRENCY = 1
+BIG_DECODE_WAIT_SECONDS = 90.0
+JPEG_DRAFT_MAX_PIXELS = 2 * MAX_PHOTO_PIXELS
+_BIG_SLOTS = threading.BoundedSemaphore(BIG_DECODE_CONCURRENCY)
+
+# At most this many photos decoded at once in a process for a thumbnail,
+# preview or PDF image (an upload, a /files request making a missing one, a
+# PDF render), so a burst of uploads can't multiply the memory peak (review
+# H1; compress_original has slots of its own, below). A photo that waits
+# longer than PHOTO_DECODE_WAIT_SECONDS for a turn gets no copy, as when its
+# decode fails: never a request held forever.
+PHOTO_DECODE_CONCURRENCY = 2
+PHOTO_DECODE_WAIT_SECONDS = 60.0
+_DECODE_SLOTS = threading.BoundedSemaphore(PHOTO_DECODE_CONCURRENCY)
 
 # iPhones shoot HEIC. Without this Pillow can't open it, so HEIC uploads got
 # no thumbnail or preview and showed as broken images (browsers can't
@@ -47,8 +112,10 @@ PHOTO_STORE_QUALITY = 85
 # Above this many pixels (read from the header, before anything is
 # decoded) the original is stored as sent: a 108-200 MP phone photo, or a
 # small file claiming huge dimensions, would take over a gigabyte to
-# re-encode (review M1, 24 Nov 2026). Today's phones shoot 12-50 MP.
-PHOTO_COMPRESS_MAX_PIXELS = 60_000_000
+# re-encode (review M1, 24 Nov 2026). Today's phones shoot 12-50 MP. (Since
+# 29 Nov such a photo never gets here: every way in makes it smaller first,
+# shrink_oversized, so this only guards a path that forgot to.)
+PHOTO_COMPRESS_MAX_PIXELS = MAX_PHOTO_PIXELS
 # At most this many originals decoded and re-encoded at once in a process
 # (the api's thread pool, the bot's threads), so a burst of uploads can't
 # multiply the memory peak. A photo that waits longer than
@@ -160,17 +227,236 @@ def pdf_image_path_for(photo_path: str) -> Path:
     return p.parent / f"{p.stem}_pdf.jpg"
 
 
+class _Bomb(Exception):
+    """Pillow refused the header itself (a decompression bomb)."""
+
+
+def _header_size(path) -> tuple[int, int] | None:
+    """(width, height) its header declares -- Image.open reads only the
+    header; nothing is decoded. None: not an image Pillow can open. _Bomb:
+    Pillow's own limit refused it (over twice Image.MAX_IMAGE_PIXELS), or
+    its warning (over MAX_IMAGE_PIXELS) was raised as an error because
+    warnings were turned into errors (-W error; review L2): a bomb either
+    way, never "unreadable"."""
+    try:
+        with Image.open(path) as im:
+            return im.size
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise _Bomb(str(exc)) from exc
+    except Exception:
+        return None
+
+
+def too_large_to_process(path, max_pixels: int | None = None) -> bool:
+    """Whether the photo at `path` is over MAX_PHOTO_PIXELS (or max_pixels,
+    a lower bar: the PDF's fallback, rendering/renderer.py), by the width
+    and height its header declares: nothing decoded. What thumbnails,
+    previews and PDF images ask before decoding (a stored photo is never
+    over MAX_PHOTO_PIXELS: shrink_oversized). True also for a bomb Pillow
+    refuses itself. False for a file Pillow can't open at all: refusing that
+    is not this check's job (photos.is_readable_image, the extension
+    checks). Never raises."""
+    limit = MAX_PHOTO_PIXELS if max_pixels is None else max_pixels
+    try:
+        size = _header_size(path)
+    except _Bomb:
+        logger.info("%s is too large to process (over Pillow's limit)", Path(str(path)).name)
+        return True
+    if size is None:
+        return False
+    if size[0] * size[1] > limit:
+        logger.info("%s is over %d pixels: %dx%d", Path(str(path)).name, limit, size[0], size[1])
+        return True
+    return False
+
+
+def photo_bomb(path) -> bool:
+    """Whether a photo that has just arrived is a bomb to refuse (with
+    PHOTO_TOO_LARGE) rather than a big photo to make smaller, by its header
+    only: over MAX_ACCEPTED_PIXELS (far beyond any camera), refused by
+    Pillow's own limit, or over MAX_PHOTO_PIXELS from a file with fewer
+    than one byte per MAX_PIXELS_PER_BYTE pixels -- a real photo's file is
+    many times bigger (a 200 MP phone JPEG is ~30 MB, ~7 pixels a byte).
+    False for a file Pillow can't open (other checks refuse it). Never
+    raises."""
+    name = Path(str(path)).name
+    try:
+        size = _header_size(path)
+        file_bytes = os.path.getsize(path)
+    except _Bomb:
+        logger.info("Refused %s: over Pillow's limit", name)
+        return True
+    except OSError:
+        return False
+    if size is None:
+        return False
+    pixels = size[0] * size[1]
+    if pixels > MAX_ACCEPTED_PIXELS:
+        logger.info("Refused %s: %dx%d is over %d pixels", name, size[0], size[1], MAX_ACCEPTED_PIXELS)
+        return True
+    if pixels > MAX_PHOTO_PIXELS and pixels > MAX_PIXELS_PER_BYTE * max(file_bytes, 1):
+        logger.info("Refused %s: %dx%d from a %d-byte file", name, size[0], size[1], file_bytes)
+        return True
+    return False
+
+
+class PhotoNotStored(Exception):
+    """A big photo that couldn't be made smaller (shrink_oversized): the
+    words for the user, and the HTTP status (503 busy: try again; 400 the
+    file can't be decoded)."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _fit(width: int, height: int, max_pixels: int) -> tuple[int, int]:
+    """The largest size of the same aspect ratio within max_pixels."""
+    scale = (max_pixels / (width * height)) ** 0.5
+    w, h = max(1, int(width * scale)), max(1, int(height * scale))
+    while w * h > max_pixels:  # rounding
+        w, h = (w - 1, h) if w >= h else (w, h - 1)
+    return w, h
+
+
+def _draft_reduction(width: int, height: int) -> int:
+    """For a JPEG: the least of 1, 2, 4, 8 that decodes it at
+    JPEG_DRAFT_MAX_PIXELS or under (8 at most)."""
+    for reduction in (1, 2, 4, 8):
+        if (width // reduction) * (height // reduction) <= JPEG_DRAFT_MAX_PIXELS:
+            return reduction
+    return 8
+
+
+_TURNS = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def shrink_oversized(path) -> Path | None:
+    """A photo over MAX_PHOTO_PIXELS, just arrived (and not a photo_bomb),
+    replaced by a copy of at most MAX_PHOTO_PIXELS (owner, 29 Nov 2026):
+    the same aspect ratio, turned upright by its EXIF (as the thumbnail and
+    preview are), a JPEG at PHOTO_STORE_QUALITY with its colour profile and
+    of its EXIF only the date taken (_date_only_exif, as compress_original:
+    no GPS). Written beside it and moved into place under the same name with
+    .jpg (a .jpeg keeps its name), the file as sent removed. Returns the new
+    path; None, the file untouched, when it isn't over MAX_PHOTO_PIXELS (or
+    isn't an image Pillow can open).
+
+    One at a time per process (BIG_DECODE_CONCURRENCY), a JPEG decoded at a
+    reduced scale (_draft_reduction). PhotoNotStored, the file as sent left
+    in place for the caller to delete: no turn within
+    BIG_DECODE_WAIT_SECONDS (PHOTO_BUSY, 503), or it can't be decoded
+    (PHOTO_UNREADABLE, 400). Blocking work: never on an event loop."""
+    path = Path(path)
+    try:
+        size = _header_size(path)
+    except _Bomb:
+        raise PhotoNotStored(PHOTO_TOO_LARGE, 413)
+    if size is None or size[0] * size[1] <= MAX_PHOTO_PIXELS:
+        return None
+    dest = path if path.suffix.lower() in _COMPRESS_SUFFIXES else path.with_suffix(".jpg")
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.shrink.tmp")
+    if not _BIG_SLOTS.acquire(timeout=BIG_DECODE_WAIT_SECONDS):
+        logger.warning("Couldn't resize %s: no free slot within %ss", path.name, BIG_DECODE_WAIT_SECONDS)
+        raise PhotoNotStored(PHOTO_BUSY, 503)
+    try:
+        with Image.open(path) as im:
+            width, height = im.size
+            exif = im.getexif()
+            kept_exif = _date_only_exif(exif) if exif else None
+            orientation = exif.get(0x0112) if exif else None
+            icc_profile = im.info.get("icc_profile")
+            if im.format in _COMPRESS_FORMATS:
+                reduction = _draft_reduction(width, height)
+                if reduction > 1:
+                    im.draft(None, (width // reduction, height // reduction))
+            im.load()
+            out = im
+            if out.mode not in ("RGB", "L", "RGBA", "LA"):
+                out = out.convert("RGB")
+                icc_profile = None  # it described the old colours (CMYK, say)
+            if out.width * out.height > MAX_PHOTO_PIXELS:
+                out = out.resize(_fit(out.width, out.height, MAX_PHOTO_PIXELS), Image.LANCZOS)
+            if out.mode not in ("RGB", "L"):
+                out = out.convert("RGB")
+            if orientation in _TURNS:
+                out = out.transpose(_TURNS[orientation])
+            if out is not im:
+                im.close()  # the decoded original freed before encoding the copy
+            out.info = {}
+            options = {"quality": PHOTO_STORE_QUALITY, "optimize": True, "progressive": True}
+            if icc_profile:
+                options["icc_profile"] = icc_profile
+            if kept_exif:
+                options["exif"] = kept_exif
+            out.save(tmp, "JPEG", **options)
+            del out
+        os.replace(tmp, dest)
+        if dest != path:
+            path.unlink(missing_ok=True)
+        logger.info("Resized %s (%dx%d) to at most %d pixels to save space", path.name, width, height,
+                    MAX_PHOTO_PIXELS)
+        return dest
+    except PhotoNotStored:
+        raise
+    except Exception as exc:
+        logger.warning("Couldn't resize %s: %s", path.name, exc)
+        raise PhotoNotStored(PHOTO_UNREADABLE, 400) from exc
+    finally:
+        _BIG_SLOTS.release()
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+class _NoDecodeSlot(RuntimeError):
+    """No free decode slot within PHOTO_DECODE_WAIT_SECONDS."""
+
+
+@contextlib.contextmanager
+def _decode_slot():
+    """One of the PHOTO_DECODE_CONCURRENCY slots, for the length of a decode.
+    _NoDecodeSlot when none frees up within PHOTO_DECODE_WAIT_SECONDS."""
+    if not _DECODE_SLOTS.acquire(timeout=PHOTO_DECODE_WAIT_SECONDS):
+        raise _NoDecodeSlot(f"no free decode slot within {PHOTO_DECODE_WAIT_SECONDS:g}s")
+    try:
+        yield
+    finally:
+        _DECODE_SLOTS.release()
+
+
+def _too_large_to_decode(photo_path: str, what: str) -> bool:
+    """generate_*'s own guard: a photo over MAX_PHOTO_PIXELS is never decoded
+    here, whichever way it came in (an old one, a path that didn't ask)."""
+    if not too_large_to_process(photo_path):
+        return False
+    logger.warning("No %s for %s: over %d pixels, not decoded", what, Path(photo_path).name, MAX_PHOTO_PIXELS)
+    return True
+
+
 def generate_pdf_image(photo_path: str) -> str | None:
     """Writes the 1600px JPEG the PDF embeds (see PDF_IMAGE_QUALITY). Returns
     its path, or None if one couldn't be produced -- never raises, same as
-    generate_preview."""
+    generate_preview. None too, with nothing decoded, for a photo over
+    MAX_PHOTO_PIXELS, and when no decode slot frees up in time
+    (PHOTO_DECODE_CONCURRENCY)."""
     try:
         from PIL import Image, ImageOps
 
         dest = pdf_image_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
             return str(dest)
-        with Image.open(photo_path) as im:
+        if _too_large_to_decode(photo_path, "PDF image"):
+            return None
+        # The slot is held until the decoded original is closed (the with
+        # statement closes Image.open's first).
+        with _decode_slot(), Image.open(photo_path) as im:
             im = ImageOps.exif_transpose(im)
             if im.mode != "RGB":
                 im = im.convert("RGB")
@@ -189,12 +475,17 @@ def generate_thumbnail(photo_path: str) -> str | None:
     Never raises: a thumbnail is an optimisation, and failing to make one
     must not stop a report being filed. Callers fall back to the original
     image, which is exactly the behaviour before thumbnails existed.
+
+    None too, with nothing decoded, for a photo over MAX_PHOTO_PIXELS, and
+    when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
         from PIL import Image, ImageOps
 
         dest = thumbnail_path_for(photo_path)
-        with Image.open(photo_path) as im:
+        if _too_large_to_decode(photo_path, "thumbnail"):
+            return None
+        with _decode_slot(), Image.open(photo_path) as im:
             # Phone photos carry EXIF rotation; without this the thumbnail
             # can come out sideways relative to the original.
             im = ImageOps.exif_transpose(im)
@@ -214,6 +505,9 @@ def generate_preview(photo_path: str) -> str | None:
 
     Reduces 15MB+ camera images into ~200KB WebP images, preventing browser tab
     OOM crashes and GPU VRAM exhaustion while retaining full forensic clarity.
+
+    None too, with nothing decoded, for a photo over MAX_PHOTO_PIXELS, and
+    when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
         from PIL import Image, ImageOps
@@ -221,8 +515,10 @@ def generate_preview(photo_path: str) -> str | None:
         dest = preview_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
             return str(dest)
+        if _too_large_to_decode(photo_path, "preview"):
+            return None
 
-        with Image.open(photo_path) as im:
+        with _decode_slot(), Image.open(photo_path) as im:
             im = ImageOps.exif_transpose(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
@@ -347,11 +643,15 @@ def photo_taken_at(photo_path) -> TakenAt | None:
     sent through an app that strips it, a PNG), a date before
     EARLIEST_TAKEN (a clock never set) or more than a day ahead of now, or
     a file Pillow can't read. HEIC too, through pillow-heif, when it
-    carries EXIF. Never raises."""
+    carries EXIF. A PNG only from an eXIf chunk before its pixels: Pillow
+    looks for a later one by decoding the whole picture, which a metadata
+    read must never do (a 60 MP+ PNG is accepted now). Never raises."""
     try:
         from PIL import Image
 
         with Image.open(photo_path) as im:
+            if im.format == "PNG" and "exif" not in im.info:
+                return None
             found = _taken_from(im.getexif())
         return found[0] if found else None
     except Exception as exc:
@@ -464,13 +764,26 @@ def save_photo(incident_id: str, source_path: str, index: int) -> str:
     ext = Path(source_path).suffix or ".jpg"
     dest = d / "photos" / f"photo_{index:02d}{ext}"
     shutil.copy(source_path, dest)
+    # Every way in has made a photo over MAX_PHOTO_PIXELS smaller already;
+    # one that came some other way (WhatsApp) is made smaller here, so no
+    # case stores one. One that can't be (a bomb, busy, undecodable) stays as
+    # sent: nothing below decodes it.
+    shrunk = None
+    if not photo_bomb(dest):
+        try:
+            shrunk = shrink_oversized(dest)
+        except PhotoNotStored as exc:
+            logger.warning("Kept %s as sent: %s", dest.name, exc.message)
+    if shrunk is not None:
+        dest = shrunk
     # The thumbnail and preview from the file as sent, then the original
     # compressed (settings.photo_store_compress): the preview -- what the AI
     # reads -- is the same either way. Not compressed when either failed:
-    # one made later would come from the compressed file.
+    # one made later would come from the compressed file. (A resized one is
+    # at PHOTO_STORE_QUALITY already.)
     thumb = generate_thumbnail(str(dest))
     preview = generate_preview(str(dest))
-    if thumb is not None and preview is not None:
+    if thumb is not None and preview is not None and shrunk is None:
         compress_original(str(dest))
     return str(dest)
 
