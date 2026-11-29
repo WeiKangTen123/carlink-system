@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { AlertTriangle, Save } from "lucide-react";
 import { SECTIONS, SECTION_TITLES, type CaseSection, type CaseStore } from "@/lib/caseState";
 
@@ -16,27 +16,62 @@ export function SaveAllBar({ store, onOpenSection }: { store: CaseStore; onOpenS
   // Also while "Save all and sign off" holds every tab (review M1).
   const busy = anySaving || savingAll || lockAll;
 
+  // The field last typed in, outside the bar: Save all turns every input
+  // off while it runs, which drops the focus, so it goes back there after
+  // (second review L8).
+  const lastField = useRef<HTMLElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const saveAllKeepingFocus = useCallback(async () => {
+    // The field in focus now (Ctrl+S while typing), else the last one typed
+    // in before the bar's button took the focus.
+    const active = document.activeElement;
+    const field = active instanceof HTMLElement && active.matches("input, textarea, select") ? active : lastField.current;
+    const label = field?.getAttribute("aria-label") ?? null;
+    await saveAll();
+    // After the inputs are on again. A saved table's rows are drawn anew, so
+    // the same field is found again by its label ("Line 4: condition").
+    window.setTimeout(() => {
+      const again = field && field.isConnected ? field : label ? document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`) : null;
+      if (again && !(again as HTMLInputElement).disabled) again.focus({ preventScroll: true });
+    }, 150);
+  }, [saveAll]);
+
+  // The last field of the page focused (not the bar's, not a dialog's),
+  // whether or not anything was unsaved yet.
+  useEffect(() => {
+    if (readOnly) return;
+    const onFocus = (e: FocusEvent) => {
+      const field = e.target;
+      if (!(field instanceof HTMLElement) || !field.matches("input, textarea, select")) return;
+      if (barRef.current?.contains(field) || field.closest('[role="dialog"], [aria-modal="true"], .record-drawer')) return;
+      lastField.current = field;
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, [readOnly]);
+
   // Ctrl+S / Cmd+S: Save all, never the browser's "Save page as".
   useEffect(() => {
     if (readOnly) return;
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return;
       e.preventDefault();
-      if (anyDirty && !busy) void saveAll();
+      if (anyDirty && !busy) void saveAllKeepingFocus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [readOnly, anyDirty, busy, saveAll]);
+  }, [readOnly, anyDirty, busy, saveAllKeepingFocus]);
 
   // A field that takes the focus under the bar (Tab, a click near the
-  // bottom of the screen) is scrolled up above it (review L9).
-  const barRef = useRef<HTMLDivElement | null>(null);
+  // bottom of the screen) is scrolled up above it (review L9) -- not one in
+  // a dialog or drawer, which sits over the page, not under the bar.
   useEffect(() => {
     if (readOnly || !anyDirty) return;
     const onFocus = (e: FocusEvent) => {
       const bar = barRef.current;
       const field = e.target;
       if (!bar || !(field instanceof HTMLElement) || bar.contains(field)) return;
+      if (field.closest('[role="dialog"], [aria-modal="true"], .record-drawer')) return;
       const barBox = bar.getBoundingClientRect();
       const box = field.getBoundingClientRect();
       if (box.bottom > barBox.top - 8 && box.top < barBox.bottom) window.scrollBy({ top: box.bottom - barBox.top + 16 });
@@ -69,7 +104,7 @@ export function SaveAllBar({ store, onOpenSection }: { store: CaseStore; onOpenS
           <kbd className="save-all-kbd" title="Ctrl+S (Cmd+S on a Mac) saves all">
             Ctrl+S
           </kbd>
-          <button type="button" className="btn-primary-modern save-all-btn" disabled={busy} onClick={() => void saveAll()}>
+          <button type="button" className="btn-primary-modern save-all-btn" disabled={busy} onClick={() => void saveAllKeepingFocus()}>
             <Save aria-hidden="true" style={{ width: 14, height: 14 }} /> {busy ? "Saving…" : unsaved.length > 1 ? `Save all (${unsaved.length})` : "Save all"}
           </button>
         </span>
