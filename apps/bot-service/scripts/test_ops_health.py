@@ -344,6 +344,32 @@ def smoke_command() -> None:
             time.sleep(0.2)
         if not check(any("Application startup complete" in x for x in lines), "uvicorn starts the api", "".join(lines)[-500:]):
             return
+        # A smoke account made by the first version (no stored id): adopted.
+        db = SessionLocal()
+        try:
+            first = User(email=smoke.SMOKE_EMAIL, username=smoke.SMOKE_USERNAME, name=smoke.SMOKE_NAME, role="user",
+                         password_hash=smoke.NO_PASSWORD, active=False)
+            db.add(first)
+            db.commit()
+            first_id = first.id
+        finally:
+            db.close()
+        code, out = run_smoke("--base", base, "--skip-pdf")
+        db = SessionLocal()
+        try:
+            mark = db.get(AppSetting, smoke.SMOKE_ID_KEY)
+            n = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).count()
+            check(code == 0 and mark is not None and mark.value == first_id and n == 1,
+                  "a smoke account made by the first version (no stored id, its unmatchable password): adopted, "
+                  "its id stored, no second account (second review N5)", out)
+            # Back to a fresh start for the clash test below.
+            db.delete(db.get(AppSetting, smoke.SMOKE_ID_KEY))
+            for s in db.query(AuthSession).filter(AuthSession.user_id == first_id).all():
+                db.delete(s)
+            db.delete(db.get(User, first_id))
+            db.commit()
+        finally:
+            db.close()
         # An account made before this release holds the smoke account's username.
         from app.auth.passwords import hash_password
         db = SessionLocal()
@@ -363,8 +389,10 @@ def smoke_command() -> None:
             made = db.query(User).filter(User.email == smoke.SMOKE_EMAIL).count()
         finally:
             db.close()
-        check(code == smoke.EXIT_ACCOUNT and "can't be used" in out and "not the release's" in out,
-              "an older account holds the username: the smoke exits 3 (an infrastructure problem, not the release's)", out)
+        check(code == smoke.EXIT_ACCOUNT and "can't be used" in out and "not the release's" in out
+              and "change its username" in out and "NOT rolled back" in out,
+              "an older account holds the username: the smoke exits 3, says what to rename and what that leaves unchecked",
+              out)
         check(kept == (True, True, "someone@example.com", "deploy-smoke") and made == 0,
               "... and never takes that account over, nor makes a second one", repr((kept, made)))
         db = SessionLocal()
@@ -507,18 +535,60 @@ def reserved_and_stack() -> None:
               repr(row and row.value))
     finally:
         db.close()
+    db = SessionLocal()
+    try:
+        origin = db.get(AppSetting, stack.ORIGIN_KEY)
+        check(origin is not None and origin.value == "production", "... and its origin, once: ops:origin = production",
+              repr(origin and origin.value))
+    finally:
+        db.close()
+    # Second review N9: this production database started in staging refuses to start there.
     os.environ["CARLINK_STACK"] = "staging"
     try:
-        stack.record_stack()
+        try:
+            stack.record_stack()
+            check(False, "a production database started in staging refuses to start (StackMismatch)")
+        except stack.StackMismatch as exc:
+            check("came from production" in str(exc) and "refusing to start" in str(exc),
+                  "a production database started in staging refuses to start, saying why (N9)", str(exc))
+        refused = False
+        try:
+            with TestClient(app):
+                pass
+        except stack.StackMismatch:
+            refused = True
+        check(refused, "... the api itself doesn't come up (its start-up raises)")
     finally:
         os.environ.pop("CARLINK_STACK", None)
     db = SessionLocal()
     try:
-        check(db.get(AppSetting, stack.STACK_KEY).value == "staging",
-              "a staging start marks it staging (what restore.sh reads to keep production's copies out of staging)")
+        check(db.get(AppSetting, stack.STACK_KEY).value == "production" and db.get(AppSetting, stack.ORIGIN_KEY).value == "production",
+              "... and nothing was re-marked (never quietly made a staging database)")
     finally:
         db.close()
-    stack.record_stack()
+    # A fresh staging database is marked staging, both marks.
+    import sqlite3
+    other = _tmp / "staging-fresh.db"
+    con = sqlite3.connect(other)
+    con.execute("create table app_settings (key varchar primary key, value varchar, updated_at datetime)")
+    con.commit()
+    con.close()
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    import app.reports.db as dbmod
+    real_session = dbmod.SessionLocal
+    dbmod.SessionLocal = sessionmaker(bind=create_engine(f"sqlite:///{other.as_posix()}"))
+    os.environ["CARLINK_STACK"] = "staging"
+    try:
+        stack.record_stack()
+        con = sqlite3.connect(other)
+        marks = dict(con.execute("select key, value from app_settings").fetchall())
+        con.close()
+        check(marks.get(stack.ORIGIN_KEY) == "staging" and marks.get(stack.STACK_KEY) == "staging",
+              "a staging database is marked staging (origin and stack): what restore.sh reads", repr(marks))
+    finally:
+        os.environ.pop("CARLINK_STACK", None)
+        dbmod.SessionLocal = real_session
 
 
 def main() -> int:

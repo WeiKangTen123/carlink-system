@@ -111,6 +111,13 @@ case "$1" in
     if [ "${3:-}" = carlink-staging_bot_data ] && [ -n "${MOCK_STAGING_VOL_DIR:-}" ]; then echo "$MOCK_STAGING_VOL_DIR"; exit 0; fi
     echo "$MOCK_VOL_DIR"
     exit 0 ;;
+  stop)
+    if [ -n "${MOCK_MARK_ON_STOP:-}" ] && [[ "$*" == *carlink_api* ]]; then
+        # A one-time data step of the failed release commits just before the stop.
+        "$MOCK_PY" -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert or replace into app_settings values ('upgrade:late_step_v1', '1')\"); c.commit()" \
+            "${MOCK_PROD_VOL_DIR:-$MOCK_VOL_DIR}/carlink.db"
+    fi
+    exit 0 ;;
   tag)
     # docker tag <src> <name:tag>: the new name stands for the same image.
     [ -z "${MOCK_TAG_FAIL:-}" ] || exit 1
@@ -175,7 +182,17 @@ else
 fi
 ''',
     "sleep": '#!/bin/bash\n[ "${1:-0}" -lt 60 ] 2>/dev/null || touch "${MOCK_SLEPT:-/dev/null}"\nexit 0\n',
-    "python3": '#!/bin/bash\nexport MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"\nexec "$MOCK_PY" "$@"\n',
+    # Windows Python needs C:/ paths for Git Bash's /tmp/... ones (deploy.sh's
+    # mktemp folders); on Linux the paths are passed as they are.
+    "python3": r'''#!/bin/bash
+args=()
+for a in "$@"; do
+    if [[ "$a" == /* ]] && [ -e "$a" ] && command -v cygpath >/dev/null 2>&1; then a=$(cygpath -m "$a"); fi
+    args+=("$a")
+done
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
+exec "$MOCK_PY" "${args[@]}"
+''',
 }
 
 # The test repo's backup.sh: says which one ran, and writes the record in the
@@ -282,7 +299,8 @@ class World:
             "HOME": str(self.home), "MOCK_LOG": str(self.log), "SHIMS": str(self.bin),
             "CARLINK_PROD_DIR": str(self.prod), "CARLINK_STAGING_DIR": str(self.staging),
             "CARLINK_AI_SHARED_DIR": str(self.shared), "CARLINK_DEPLOY_LOG": str(self.home / "carlink-deploy.log"),
-            "CARLINK_SMOKE_WAIT": "0", "CARLINK_SMOKE_SETTLE": "0", "CARLINK_REPO_SLUG": "carlink-system.git",
+            "CARLINK_SMOKE_WAIT": "0", "CARLINK_START_WAIT": "0", "CARLINK_SMOKE_SETTLE": "0",
+            "CARLINK_REPO_SLUG": "carlink-system.git",
             "MOCK_BACKUP_RAN": str(BACKUP_RAN),
             "MOCK_PROD_GEMINI": GEMINI, "MOCK_PROD_BOT": PROD_BOT,
             "MOCK_PY": Path(sys.executable).as_posix(),
@@ -908,7 +926,9 @@ def prod_db(w: World, marks=("upgrade:case_owners_v1",)) -> None:
     db.unlink(missing_ok=True)
     con = sqlite3.connect(db)
     con.execute("create table app_settings (key text primary key, value text)")
-    con.execute("create table reports (id integer primary key)")
+    con.execute("create table reports (id integer primary key, note text)")
+    con.execute("create table extra (id integer primary key)")
+    con.execute("create index ix_reports_note on reports (note)")
     con.executemany("insert into app_settings values (?, '1')", [(m,) for m in marks])
     con.commit()
     con.close()
@@ -1011,8 +1031,83 @@ def auto_rollback(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
     check(code == 5 and "unknown" in out and w.head("prod") == bad,
           "the data marks can't be read: not rolled back either (exit 5)", out)
+    check("data marks can't be read before the start" in out and "will NOT roll back by itself" in out,
+          "... and it says so loudly before the start, when it can't read them (second review N4)", out)
     prod_db(w)
     w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+
+    # Second review N1: additions to the schema still roll back, loudly.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SCHEMA_RELEASE=bad[:12],
+                      MOCK_SCHEMA_CHANGE="additive")
+    rec = w.record("prod")
+    check(code == 3 and w.head("prod") == w.M and "ADDED TO THE SCHEMA" in out and "table new_thing" in out
+          and "column reports.note2" in out and "index ix_new_thing" in out,
+          "a failed release that only ADDED tables, columns and indexes: rolled back, the additions listed (N1)", out)
+    check(rec.get("commit") == w.M and "additive" in rec.get("data", ""), "... recorded (data=additive ...)", repr(rec))
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SCHEMA_RELEASE=bad[:12],
+                      MOCK_SCHEMA_CHANGE="drop")
+    check(code == 5 and w.head("prod") == bad and "dropped" in out and "table extra dropped" in out,
+          "... one that DROPPED a table or an index: exit 5, not rolled back", out)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SCHEMA_RELEASE=bad[:12],
+                      MOCK_SCHEMA_CHANGE="retype")
+    check(code == 5 and "column reports.note changed" in out, "... one that CHANGED a column's type: exit 5", out)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+
+    # Second review N2: a one-time step that commits while the rollback is
+    # readied is seen: the new api and bot are stopped first, then checked.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_MARK_ON_STOP="1")
+    calls = w.calls()
+    check(code == 5 and w.head("prod") == bad and "new one-time steps: late_step_v1" in out,
+          "a data step that commits during the wait (before the stop): seen after the stop, exit 5 (N2)", out)
+    check(calls.index("docker stop carlink_api carlink_telegram_bot")
+          < calls.index("docker start carlink_api carlink_telegram_bot"),
+          "... the new api and bot stopped for the check, then started again (it keeps running)", calls)
+    check(calls.count("up -d --no-build") == 1, "... and the old release never started", calls)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
+    calls = w.calls()
+    ups = [m.start() for m in re.finditer("up -d --no-build", calls)]
+    stop = calls.index("docker stop carlink_api carlink_telegram_bot")
+    check(code == 3 and len(ups) == 2 and ups[0] < stop < ups[1] and "docker start carlink_api" not in calls,
+          "a clean rollback: the old release readied, the new api and bot stopped, the data checked, then the old one up", calls)
+
+    # Second review N7: after a failed release stays (exit 5), the next
+    # rollback goes to the last release that PASSED, not the failed one.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12])
+    check(code == 5 and w.record("prod").get("last_good") == w.M, "(a failed release kept: last_good= is M)", out)
+    prod_db(w)
+    bad2 = commit_on(w, "ops/bad2", w.M, {"BROKEN": "broken again\n", "README": "bad2\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad2, *lane)
+    rec = w.record("prod")
+    check(code == 3 and w.head("prod") == w.M and "the last one that passed" in out and rec.get("rolled_back_from") == bad2,
+          "the next failed release rolls back to the last GOOD one (M), never the failed one that ran", out)
+    deployed = w.prod / ".deployed"
+    text = deployed.read_text(encoding="utf-8")
+    deployed.write_text("".join(line + "\n" for line in text.splitlines()
+                                if not line.startswith(("last_good", "smoke="))) + "smoke=fail\n", encoding="utf-8")
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
+    check(code == 2 and "ROLLING BACK" not in out and "no earlier release is recorded as passing" in out,
+          "no release recorded as passing: a failed smoke doesn't roll back by itself (exit 2, says why)", out)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+
+    # Second review N10: the exit-5 commands can be pasted; nothing left of the copy.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12])
+    check(code == 5 and re.search(r'--fast-lane "rollback" --no-auto-rollback\n', out) is not None
+          and "this deploy made none (--no-backup)" in out,
+          "the exit-5 banner's commands end cleanly; with --no-backup it says there is no pre-deploy copy", out)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    tmpd = w.tmp / "tmpd"
+    tmpd.mkdir(exist_ok=True)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", bad, MOCK_BUILD_EXIT="1", TMPDIR=str(tmpd))
+    check(code == 1 and not list(tmpd.iterdir()), "a failed build: the copy of the commit (with infra/.env) is removed",
+          repr(list(tmpd.iterdir())))
 
     # Review M4: a record that can't be written never stops the rollback.
     logdir = w.tmp / "log-is-a-folder"
@@ -1051,6 +1146,12 @@ def auto_rollback(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, CARLINK_OPS_LIB=str(w.tmp / "ops-lib"))
     check(code == 0 and "v2-release" in installed.read_text(encoding="utf-8"),
           "going back to an older release never puts an older backup.sh there", out)
+    v2_broken = commit_on(w, "ops/v2-broken", w.M, {
+        "infra/backup.sh": "BACKUP_LAYOUT=v2\n" + BACKUP_SH.replace("__WHICH__", "v2-broken"),
+        "BROKEN": "fails its smoke\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", v2_broken, *lane, CARLINK_OPS_LIB=str(w.tmp / "ops-lib"))
+    check(code == 3 and "v2-release" in installed.read_text(encoding="utf-8"),
+          "a release that fails its smoke never installs its backup.sh (second review N10)", out)
     check(w.head("prod") == w.M and no_secret(out), "production back on M; no key or token shown")
 
 
