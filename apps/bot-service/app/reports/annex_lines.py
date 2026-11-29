@@ -126,15 +126,22 @@ def _num(value) -> float:
         return 0.0
 
 
+def _opt_num(value):
+    return None if value is None else _num(value)
+
+
 def table_signature(items) -> list:
-    """What a save of Annex A would overwrite, line by line, so a save can
-    tell whether the table changed since the page loaded it (PUT /reports/
-    {id}/annex-a `base`, review H1 of 29 Nov 2026): wording, condition,
-    remark, quantity, estimate, discount, nett, stale, where the line came
-    from and its price's source and confirm. Not the line_id (a line a page
-    was given before the case's first write may come back with one), not
-    worked-out figures (adjusted cost, totals) and not what only a page
-    shows. Order-free; numbers to the cent, so 1 and 1.0 agree."""
+    """What a save of Annex A would overwrite, line by line and in order,
+    so a save can tell whether the table changed since the page started its
+    draft (PUT /reports/{id}/annex-a `base`, reviews of 29 Nov 2026): every
+    field the save takes from the page -- wording, condition, remark,
+    quantity, estimate, discount, nett, OEM part number, where the line came
+    from and its usual price, prefilled, stale, the part's-own-row mark, the
+    catalogue part (its suggestion and part number), the price's source and
+    confirm -- and the order of the lines. Not the line_id (a line a page
+    was given before the case's first write may come back with one) and
+    not worked-out figures (adjusted cost, item numbers, totals). Numbers
+    to the cent, so 1 and 1.0 agree."""
     out = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -158,5 +165,11 @@ def table_signature(items) -> list:
             str(it.get("price_source") or ""),
             confirmed if isinstance(confirmed, bool) else None,
             str(ref.get("suggestion_id") or ""),
+            str(ref.get("part_number") or ""),
+            str(it.get("oem_part_number") or "").strip(),
+            str(it.get("suggested_from") or ""),
+            _opt_num(it.get("usual_unit_price")),
+            bool(it.get("prefilled")),
+            bool(it.get("main")),
         ))
-    return sorted(out, key=repr)
+    return out

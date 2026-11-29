@@ -152,9 +152,10 @@ def undo_my_price(price_id: int, user: CurrentUser = Depends(current_user)) -> d
 
 
 class ShownPrice(BaseModel):
-    """A line the person saw in the "Confirm these N prices?" list."""
+    """A line the person saw in the "Confirm these N prices?" list, at the
+    amount shown (required: no amount is never "any amount", review L5)."""
     line_id: Optional[str] = None
-    workshop_est: Optional[float] = None
+    workshop_est: float
 
 
 class ConfirmPrices(BaseModel):
@@ -199,8 +200,7 @@ def confirm_prices(report_id: str, body: Optional[ConfirmPrices] = None, user: C
             shown = {line.line_id: line.workshop_est for line in body.lines}
             same = len(shown) == len(body.lines) == len(waiting) and all(
                 row.get("line_id") in shown
-                and (shown[row.get("line_id")] is None
-                     or abs(float(row.get("workshop_est") or 0) - float(shown[row.get("line_id")])) < 0.005)
+                and abs(float(row.get("workshop_est") or 0) - float(shown[row.get("line_id")])) < 0.005
                 for row in waiting
             )
             if not same:
