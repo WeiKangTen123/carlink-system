@@ -304,11 +304,14 @@ curl -sI -H "Authorization: Bearer $tok" \
 CI builds no image: a base-image change is proved by its staging deploy
 (which builds), like any Dependabot docker PR.
 
-**Resource caps (production)**: api 3 GB / 2 CPUs, telegram-bot 2 GB / 1.5,
+**Resource caps (production)**: api 4 GB / 2 CPUs, telegram-bot 2 GB / 1.5,
 dashboard 1 GB / 1, nginx 128 MB / 0.5, parts-worker 512 MB (idle use is
 about 100, 100, 60 and 5 MB; PDF rendering and photo processing need the
-rest). At its cap the kernel stops that container only, never Solv, Xero or
-the other Carlink containers. Staging keeps its own, smaller caps
+rest -- the api's worst case, two renders and four photo decodes at once,
+is estimated at 2.5-3 GB; measure it on staging, whose 1.5 GB cap is the
+stricter test, and record the peak here). At its cap the kernel stops that
+container only, never Solv, Xero or the other Carlink containers. Staging
+keeps its own, smaller caps
 (`docker-compose.staging.yml`).
 
 ------

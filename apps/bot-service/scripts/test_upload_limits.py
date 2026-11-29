@@ -30,7 +30,12 @@ shared VM out of memory. Checked:
      the words, its temp file removed, the hourly count given back for an
      unvetted account; a normal one is kept; full detection
      (telegram_bridge.store_photos) skips an oversized one;
-  6. HEIC (pillow-heif) under the same rule, when this Pillow can write one.
+  6. HEIC (pillow-heif) under the same rule, when this Pillow can write one;
+  7. the PDF (rendering/renderer._to_data_uri): a photo with no PDF copy goes
+     in as itself only up to 20 MP by its header, else as a placeholder
+     ("Photo too large to include"), never its bytes; a real render with a
+     72 MP photo stays small. Section 1 also checks review L2: with
+     warnings turned into errors, a 60-120 MP photo is still "too large".
 
     python scripts/test_upload_limits.py
 """
@@ -44,6 +49,7 @@ import tempfile
 import threading
 import time
 import traceback
+import warnings
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -274,6 +280,16 @@ def header_section() -> None:
         check(False, "Pillow itself refuses 169 MP at open, anywhere in the process")
     except Image.DecompressionBombError:
         check(True, "Pillow itself refuses 169 MP at open, anywhere in the process")
+    # Review L2: with warnings turned into errors (-W error), Pillow's
+    # 60-120 MP warning is raised -- still "too large", never "unreadable".
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        check(files.too_large_to_process(SRC / "bomb.png") is True
+              and files.too_large_to_process(SRC / "claim9k.jpg") is True,
+              "warnings as errors: a 72 MP photo is still refused as too large")
+    check(files.too_large_to_process(SRC / "normal.jpg", 1_000_000) is True
+          and files.too_large_to_process(SRC / "normal.jpg", 2_000_000) is False,
+          "a lower bar can be asked for (max_pixels: the PDF's fallback)")
 
 
 def _old_preview_and_thumb(src: Path, out: Path) -> tuple[bytes, bytes]:
@@ -584,6 +600,63 @@ def heic_section() -> None:
           "a HEIC intake upload over the limit: 413 with the words", r.text[:200])
 
 
+def renderer_section() -> None:
+    import base64
+    import copy
+
+    from app.rendering import renderer
+    from render_sample import SAMPLE_CAR_REPORT
+
+    folder = _tmp / "pdf"
+    folder.mkdir()
+    check(renderer.ORIGINAL_FALLBACK_MAX_PIXELS == 20_000_000, "the original is embedded only up to 20 MP")
+    placeholder = renderer.TOO_LARGE_IMAGE_DATA_URI
+    svg = base64.b64decode(placeholder.split(",", 1)[1]).decode()
+    check(placeholder.startswith("data:image/svg+xml;base64,") and "Photo too large to include" in svg
+          and "See the case photos" in svg, "the placeholder says the photo is too large and where it is")
+
+    bomb = folder / "bomb.png"
+    bomb.write_bytes(BOMB_PNG)
+    with counted_loads() as loads:
+        got = renderer._to_data_uri(str(bomb))
+    check(got == placeholder and loads == [] and derived(bomb) == [],
+          "a 72 MP photo with no PDF copy: the placeholder, not its bytes; nothing decoded", (got[:40], loads))
+
+    normal = folder / "normal.jpg"
+    normal.write_bytes(photo_jpeg(seed=5))
+    got = renderer._to_data_uri(str(normal))
+    pdf_copy = files.pdf_image_path_for(str(normal))
+    check(got.startswith("data:image/jpeg;base64,") and pdf_copy.exists()
+          and base64.b64decode(got.split(",", 1)[1]) == pdf_copy.read_bytes(),
+          "a normal photo: its 1600 px PDF copy, as before")
+
+    # No decode slot in time: a small original still goes in as itself, a
+    # 30 MP one (under the upload limit, over the fallback's) does not.
+    small = folder / "small-noslot.jpg"
+    small.write_bytes(photo_jpeg(size=(800, 600), seed=6))
+    mid = folder / "mid-noslot.png"
+    mid.write_bytes(png_bytes(6000, 5000, body=False))
+    with mock.patch.object(files, "PHOTO_DECODE_WAIT_SECONDS", 0.2), held_decode_slots(2):
+        got_small = renderer._to_data_uri(str(small))
+        got_mid = renderer._to_data_uri(str(mid))
+    check(got_small.startswith("data:image/jpeg;base64,")
+          and base64.b64decode(got_small.split(",", 1)[1]) == small.read_bytes(),
+          "no slot in time, a small photo: the original itself, as before")
+    check(got_mid == placeholder, "no slot in time, a 30 MP photo: the placeholder")
+
+    # A real render: the PDF is made, small, with the placeholder in place.
+    out = folder / "report.pdf"
+    try:
+        renderer.render_pdf(copy.deepcopy(SAMPLE_CAR_REPORT), [str(bomb), str(normal)], str(out), unverified=False)
+    except Exception as exc:  # no Chromium on this machine: CI installs it
+        if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
+            print(f"    skip the real render: no Chromium here ({type(exc).__name__})")
+            return
+        raise
+    size = out.stat().st_size if out.exists() else 0
+    check(0 < size < 5_000_000, f"a report with the 72 MP photo renders ({size // 1024} KB)", size)
+
+
 def main_() -> int:
     init_db()
     for name, fn in (
@@ -594,6 +667,7 @@ def main_() -> int:
         ("4. the website's ways in", website_section),
         ("5. the staff Telegram bot", telegram_section),
         ("6. HEIC", heic_section),
+        ("7. the PDF never embeds an oversized original", renderer_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")

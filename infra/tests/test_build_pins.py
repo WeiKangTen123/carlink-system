@@ -11,12 +11,15 @@ base images pinned. Checked, offline, from the repo's files only:
    name:tag@sha256:<digest>. The dashboard's two stages use the same image,
    on an even (LTS) Node line no older than 22, and CI builds and checks on
    that same line.
-2. PYTHON LOCKS. apps/bot-service/requirements.txt and
-   tools/parts_mcp/requirements-worker.txt are locks made from their .in
-   files: every package at one exact version with at least one sha256, every
-   direct dependency of the .in in it (an exact pin in the .in at the same
-   version), and the Dockerfiles -- and CI, for the api's -- install them
-   with --require-hashes.
+2. PYTHON LOCKS. apps/bot-service/requirements.txt,
+   tools/parts_mcp/requirements-worker.txt and infra/tests/requirements.txt
+   are locks made from their .in files: only "name==version" lines (no URL,
+   VCS, extras, ranges or pip options), each with at least one sha256; every
+   direct dependency of the .in in it at a version its range allows; made for
+   the Python the image runs (the lock's --python-version = the Dockerfile's
+   FROM python:X.Y = the folder's .python-version; CI's for the infra
+   tests'). The Dockerfiles install them with --require-hashes, and every
+   pip install in CI is a hashed lock.
 3. RUN-TIME HARDENING. The dashboard runs as the image's "node" user, owning
    only .next; the api/bot image writes no .pyc, and production mounts its
    code read-only.
@@ -32,17 +35,31 @@ FAILURES: list[str] = []
 PASSED = [0]
 
 DOCKERFILES = ("apps/bot-service/Dockerfile", "apps/dashboard/Dockerfile", "tools/parts_mcp/Dockerfile")
-# (lock, its .in, the Dockerfile that installs it)
+# (lock, its .in, the Dockerfile that installs it -- None: CI only)
 LOCKS = (
     ("apps/bot-service/requirements.txt", "apps/bot-service/requirements.in", "apps/bot-service/Dockerfile"),
     ("tools/parts_mcp/requirements-worker.txt", "tools/parts_mcp/requirements-worker.in", "tools/parts_mcp/Dockerfile"),
+    ("infra/tests/requirements.txt", "infra/tests/requirements.in", None),
 )
 PINNED = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+CI_FILE = ".github/workflows/ci.yml"
+# The lines a lock may hold: a pin (an environment marker allowed), its
+# hashes, comments, blanks. Anything else -- "pkg @ https://...", "git+...",
+# "pkg[extra]==", a range, "-e", "--index-url" -- is refused.
+_PIN_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!_-]+(\s*;[^\\]+)?(\s*\\)?$")
+_HASH_LINE = re.compile(r"^\s+--hash=sha256:[0-9a-f]{64}(\s*\\)?$")
 
 try:
     import yaml
 except ImportError:  # pragma: no cover - reported in main()
     yaml = None
+
+try:  # CI's Python has pip's copy even when packaging itself isn't installed
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+except ImportError:  # pragma: no cover
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.version import Version
 
 
 def check(cond, label: str, detail: str = "") -> bool:
@@ -82,17 +99,38 @@ def lock_entries(rel: str) -> dict[str, tuple[str, int]]:
     return out
 
 
-def in_requirements(rel: str) -> dict[str, str | None]:
-    """{normalized name: exact version or None} of an .in file's lines."""
-    out: dict[str, str | None] = {}
+def in_requirements(rel: str) -> dict[str, Requirement]:
+    """{normalized name: its Requirement} of an .in file's lines."""
+    out: dict[str, Requirement] = {}
     for raw in text(rel).splitlines():
         line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(==\s*([^\s;]+))?", line)
-        if m:
-            out[norm(m.group(1))] = m.group(3)
+        if line:
+            req = Requirement(line)
+            out[norm(req.name)] = req
     return out
+
+
+def odd_lock_lines(rel: str) -> list[str]:
+    """A lock's lines that are neither a plain pin, a hash, a comment nor
+    blank (a URL, VCS or extras requirement, a range, a pip option)."""
+    return [line for line in text(rel).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+            and not _PIN_LINE.match(line) and not _HASH_LINE.match(line)]
+
+
+def lock_python(rel: str) -> str | None:
+    """The --python-version the lock's header says it was made for."""
+    m = re.search(r"--python-version[ =](\d+\.\d+)", "\n".join(text(rel).splitlines()[:4]))
+    return m.group(1) if m else None
+
+
+def image_python(dockerfile: str) -> str | None:
+    """X.Y of the Dockerfile's FROM python:X.Y-..."""
+    for image in from_images(dockerfile):
+        m = re.match(r"^python:(\d+\.\d+)", image)
+        if m:
+            return m.group(1)
+    return None
 
 
 def base_images() -> None:
@@ -127,18 +165,45 @@ def python_locks() -> None:
         unhashed = sorted(n for n, (_, hashes) in entries.items() if hashes == 0)
         check(entries and not unhashed, f"{lock}: {len(entries)} packages, each with an exact version and sha256",
               f"no hash: {unhashed}")
+        odd = odd_lock_lines(lock)
+        check(not odd, f"{lock}: only name==version pins and their hashes (no URL, VCS, extras, range or option)",
+              repr(odd[:5]))
         direct = in_requirements(source)
         missing = sorted(n for n in direct if n not in entries)
         check(not missing, f"{lock}: every direct dependency of {Path(source).name} is in the lock", repr(missing))
-        moved = sorted(f"{n}: .in {v} vs lock {entries[n][0]}" for n, v in direct.items()
-                       if v and n in entries and entries[n][0] != v)
-        check(not moved, f"{lock}: the .in's exact pins are the lock's versions", repr(moved))
-        installs = re.findall(r"pip install[^\n]*", text(dockerfile))
-        check(any("--require-hashes" in i and Path(lock).name in i for i in installs),
-              f"{dockerfile} installs {Path(lock).name} with --require-hashes", repr(installs))
-    ci_installs = re.findall(r"pip install[^\n]*requirements[^\n]*", text(".github/workflows/ci.yml"))
-    check(ci_installs and all("--require-hashes" in i and "requirements.txt" in i for i in ci_installs),
-          "CI installs the api's lock with --require-hashes (the tests run the image's versions)", repr(ci_installs))
+        outside = sorted(f"{n}: {req.specifier} vs lock {entries[n][0]}" for n, req in direct.items()
+                         if n in entries and not req.specifier.contains(Version(entries[n][0]), prereleases=True))
+        check(not outside, f"{lock}: each locked version is inside its {Path(source).name} range", repr(outside))
+
+        made_for = lock_python(lock)
+        if dockerfile is not None:
+            runs = image_python(dockerfile)
+            check(made_for and made_for == runs,
+                  f"{lock}: made for Python {made_for}, the image's ({dockerfile}: python:{runs})")
+            installs = re.findall(r"pip install[^\n]*", text(dockerfile))
+            check(any("--require-hashes" in i and Path(lock).name in i for i in installs),
+                  f"{dockerfile} installs {Path(lock).name} with --require-hashes", repr(installs))
+        else:
+            ci_python = re.findall(r'python-version:\s*"?(\d+\.\d+)', text(CI_FILE))
+            check(made_for and ci_python and all(v == made_for for v in ci_python),
+                  f"{lock}: made for Python {made_for}, CI's ({ci_python})")
+        pinned_python = REPO / Path(lock).parent / ".python-version"
+        if pinned_python.exists():
+            wanted = pinned_python.read_text(encoding="utf-8").strip()
+            check(wanted == made_for, f"{lock}: its folder's .python-version ({wanted}) is the lock's Python")
+
+    ci_installs = re.findall(r"pip install[^\n]*", text(CI_FILE))
+    locks = {Path(lock).as_posix() for lock, _, _ in LOCKS}
+
+    def hashed_lock(line: str) -> bool:
+        m = re.search(r"-r\s+(\S+)", line)
+        target = (REPO / "apps/bot-service" / m.group(1)).resolve() if m else None
+        return ("--require-hashes" in line and target is not None
+                and target.relative_to(REPO.resolve()).as_posix() in locks)
+
+    check(ci_installs and all(hashed_lock(i) for i in ci_installs),
+          "every pip install in CI is one of these locks, with --require-hashes (the tests run the image's versions)",
+          repr(ci_installs))
 
 
 def runtime() -> None:

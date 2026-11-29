@@ -109,7 +109,7 @@ def _caps(memory: str, cpus: str) -> dict:
 
 
 EXPECTED_PROD_HARDENING = {
-    "services.api.deploy": _caps("3G", "2.0"),
+    "services.api.deploy": _caps("4G", "2.0"),
     "services.telegram-bot.deploy": _caps("2G", "1.5"),
     "services.dashboard.deploy": _caps("1G", "1.0"),
     "services.nginx.deploy": _caps("128M", "0.5"),
@@ -184,7 +184,7 @@ def prod_unchanged() -> None:
           "; ".join(f"{p}: {b!r} -> {a!r}" for p, b, a in unexpected))
     _check_new_switches(found, f"api and telegram-bot each get the {len(EXPECTED_PROD_NEW_ENV)} new switch lines,"
                                " at their defaults (off / keep / drop / 3 / 2 / blank)")
-    _check_hardening(found, "hardening: caps api 3G/2, telegram-bot 2G/1.5, dashboard 1G/1, nginx 128M/0.5;"
+    _check_hardening(found, "hardening: caps api 4G/2, telegram-bot 2G/1.5, dashboard 1G/1, nginx 128M/0.5;"
                             " the code read-only in api and telegram-bot; nginx pinned by digest")
     check(after["services"]["parts-worker"].get("deploy") == {"resources": {"limits": {"memory": "512M"}}},
           "parts-worker keeps its own 512M cap", repr(after["services"]["parts-worker"].get("deploy")))
