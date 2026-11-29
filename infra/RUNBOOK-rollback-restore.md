@@ -2,7 +2,10 @@
 
 Plain steps for the two ways back. Run everything on the server as user
 `weika`, from the staging clone (`/opt/carlink-staging`), unless it says
-otherwise. Practise both on staging first (the drill at the end).
+otherwise, and **inside tmux** (`tmux new -s deploy`; after a dropped
+connection, `tmux attach -t deploy`): a deploy, its rollback or a restore
+must never stop half-way. Practise both on staging first (the drill at the
+end).
 
 ```
  Something is wrong after a deploy
@@ -31,22 +34,40 @@ A production deploy whose smoke check fails rolls back **by itself**
 |---|---|---|---|
 | 0 | `smoke: PASS` | the new release runs and passed | nothing |
 | 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines; roll back by hand if they come from the release (below) |
-| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, or a redeploy of the same commit | look at the FAIL lines; roll back by hand if needed |
-| 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the old one runs again and passes | tell the owner; fix the release; test again from the start |
+| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, a redeploy of the same commit, or no release recorded as passing to go back to | look at the FAIL lines; roll back by hand if needed |
+| 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the last good one runs again and passes. If it says `ADDED TO THE SCHEMA`, the failed release's new tables/columns/indexes stay in the database (harmless to the old code) | tell the owner; fix the release; test again from the start |
 | 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now: "By hand" below |
-| 5 | `... BUT THIS RELEASE CHANGED THE DATA` | the new release failed, and it had already changed the data: NOT rolled back | section 1b |
+| 5 | `... BUT THIS RELEASE CHANGED THE DATA` | the new release failed, and it had already changed the data: NOT rolled back; it keeps running | section 1b |
 
 What rolls back by itself: containers down or restarted, a container
 healthcheck "unhealthy", the in-container smoke (database, storage, signed-in
 pages, a PDF), the HTTP checks. Log lines alone never do: live users cause
 ERROR lines too.
 
+Before it rolls back, it readies the old release's images, **stops the new
+api and bot** (a one-time step still running is cut off, and SQLite undoes
+it), and compares the database with just before the new release started:
+
+| What it finds | What it does |
+|---|---|
+| nothing changed | rolls back |
+| only additions: new tables, new columns, new indexes | rolls back, and lists them loudly (older code ignores them; they stay) |
+| a new one-time step (`upgrade:*` mark), anything dropped or changed (a table, a column's type, an index), or it can't read the marks | NOT rolled back: the new api and bot start again, exit 5 (1b) |
+
+Not seen: a data fix that rewrites rows without a `_once` mark (a new
+`_DATA_FIXES` line, a new shape of the report JSON). Data changes must go
+through `_once` steps (`reports/db.py`), so this check sees them.
+
 The database is **not** restored by a rollback.
 
 ### By hand
 
 1. Find the commit to go back to, in `/opt/carlink-system/.deployed`:
-   - `previous=` is the release that ran **before the one running now**;
+   - `previous=` is where a rollback goes: the last release that passed
+     before the one running now;
+   - `last_good=` is the last release that passed its smoke (the running
+     one, when it did) -- after an exit 5 or 2, go there, not to the one
+     still running;
    - after an automatic rollback, `rolled_back_from=` is the release that
      **failed**: never deploy that one again by mistake.
 
@@ -77,11 +98,13 @@ Staging is the same with `--env staging` and no `--fast-lane`.
 ### 1b. When the release changed the data (exit 5)
 
 The release ran a **one-time data step** (an `upgrade:` mark is new in the
-database), or changed the **schema**, or the marks couldn't be read. Old
-code on new data can write wrong data that stays wrong (a later fixed
-release won't run the step again). So `deploy.sh` stopped without rolling
-back; the banner names the new steps and the pre-deploy copy. Tell the
-owner, then choose:
+database), or **dropped or changed** something in the schema, or the marks
+couldn't be read (the deploy warned about that before the start). Old code
+on new data can write wrong data that stays wrong (a later fixed release
+won't run the step again). So `deploy.sh` stopped without rolling back: the
+new release's api and bot were started again and keep running, and the
+banner names what changed, the last good release (`--ref` in its first
+command) and the pre-deploy copy. Tell the owner, then choose:
 
 - **Fix forward** (usually best): a fixed release, through staging as
   always. Production keeps running the failed release meanwhile.
@@ -100,10 +123,13 @@ owner, then choose:
 ### If the smoke says the smoke account can't be used
 
 `in-container smoke: the smoke account can't be used`: an account made
-before 26 Nov 2026 holds the username `deploy-smoke` or the email
-`deploy-smoke@carlink.invalid`. This is not the release's fault, and it never
-rolls back. In Settings > Users, change that account's username (and email,
-if it is that one), then `deploy.sh --env prod --smoke-only`.
+before 26 Nov 2026 (not by the smoke check) holds the username
+`deploy-smoke` or the email `deploy-smoke@carlink.invalid`; the lines above
+say which. This is not the release's fault, and it never rolls back -- but
+**until it is fixed the signed-in checks don't run**, so a release that
+breaks signing in would not be rolled back. In Settings > Users, change that
+account's username (or email, as the message says), then
+`deploy.sh --env prod --smoke-only`.
 
 ### What to check after a rollback
 

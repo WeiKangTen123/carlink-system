@@ -222,7 +222,9 @@ def backup_kinds() -> None:
     lock.write_text("")
     w.log.write_text("")
     code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=4)), CARLINK_DEPLOY_LOCK=str(lock))
-    check(code == 0 and "flock -n 8" in w.log.read_text(), "the nightly copy takes the deploy lock", w.log.read_text())
+    check(code == 0 and "flock -n 8" in w.log.read_text() and "flock -u 8" in w.log.read_text(),
+          "the nightly copy waits for the deploy lock, then lets go at once (it never holds it while copying: N8)",
+          w.log.read_text())
     w.log.write_text("")
     code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=4, hours=1)), CARLINK_DEPLOY_LOCK=str(lock), MOCK_FLOCK_N="1")
     check(code == 0 and "waiting for it" in out and "flock -w 1800 8" in w.log.read_text(),
@@ -306,7 +308,10 @@ def old_backup_over_new_pools() -> None:
         old = subprocess.run(["git", "-C", str(REPO), "show", f"{OLD_BACKUP_COMMIT}:infra/backup.sh"], check=True,
                              capture_output=True, text=True, encoding="utf-8").stdout
     except (subprocess.CalledProcessError, OSError):
-        print("    skip: this checkout has no history back to 94532da")
+        if os.environ.get("CI"):
+            check(False, "master's old backup.sh (94532da) is in the history (CI checks out with fetch-depth: 0)")
+        else:
+            print("    skip: this checkout has no history back to 94532da")
         return
     check("HOME_DIR=/root/.carlink-backup" in old and "tail -n +" in old, "(the old script with its one-pool prune)")
     w = BackupWorld()
@@ -511,9 +516,12 @@ def restore_prod(w: World) -> None:
     check(code == 0 and count(live) == 7, "a copy with its -wal beside it: restored with the -wal's rows (7)", out)
 
     # The smoke after the restore fails: exit 2, recorded.
-    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really", MOCK_LOGS="Traceback (most recent call last):")
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really", MOCK_HEALTH="unhealthy")
     check(code == 2 and "RESTORED, BUT THE SMOKE FAILED" in out and "smoke=fail" in (w.prod / ".restored").read_text(),
           "restored but the smoke fails: exit 2, recorded, the undo printed", out)
+    code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really", MOCK_LOGS="ERROR:app:a user's PDF failed")
+    check(code == 0 and "PASS WITH WARNINGS" in out and "smoke=logs" in (w.prod / ".restored").read_text(),
+          "restored, the smoke passing with warnings (log lines): exit 0, said loudly (second review N10)", out)
 
     # The database step fails after the stop: the containers start again.
     for ext in ("", "-wal", "-shm"):
@@ -586,6 +594,14 @@ def restore_guard(w: World) -> None:
     code, out = run_restore(w, "--env", "staging", "--from", str(unmarked), **staging)
     check(code == 1 and "can't tell whose copy" in out,
           "an unmarked copy outside staging's own folder: staging refuses it", out)
+    remarked = marked_db(w.tmp / "copies" / "remarked.db", 3, "staging")
+    con = sqlite3.connect(remarked)
+    con.execute("insert or replace into app_settings values ('ops:origin', 'production')")
+    con.commit()
+    con.close()
+    code, out = run_restore(w, "--env", "staging", "--from", str(remarked), **staging)
+    check(code == 1 and "it says so inside" in out,
+          "a production database once started in staging (re-marked 'staging'): its origin mark still refuses it (N9)", out)
     own = marked_db(w.tmp / "copies" / "staging-elsewhere.db", 4, "staging")
     code, out = run_restore(w, "--env", "staging", "--from", str(own), **staging)
     check(code == 0 and count(st_vol / "carlink.db") == 4 and "made in: staging" in out,

@@ -99,6 +99,24 @@ def main(argv: list[str]) -> int:
             con.execute("insert or replace into app_settings (key, value) values ('upgrade:test_step_v1', '1')")
             con.commit()
             con.close()
+        if code == 0 and release and release == os.environ.get("MOCK_SCHEMA_RELEASE"):
+            # The release's start changes the schema (MOCK_SCHEMA_CHANGE).
+            import sqlite3
+            db = Path(os.environ.get("MOCK_PROD_VOL_DIR") or os.environ["MOCK_VOL_DIR"]) / "carlink.db"
+            con = sqlite3.connect(db)
+            change = os.environ.get("MOCK_SCHEMA_CHANGE", "")
+            if change == "additive":
+                con.execute("create table new_thing (id integer primary key)")
+                con.execute("alter table reports add column note2 text")
+                con.execute("create index ix_new_thing on new_thing (id)")
+            elif change == "drop":
+                con.execute("drop table extra")
+            elif change == "retype":
+                con.executescript("create table reports_new (id integer primary key, note integer);"
+                                  "insert into reports_new select id, note from reports;"
+                                  "drop table reports; alter table reports_new rename to reports;")
+            con.commit()
+            con.close()
         return code
     if cmd != "config":
         return 0

@@ -136,19 +136,27 @@ Then the owner writes **"go"**.
    (`deploy.sh --env prod --smoke-only`). Never a bare `docker compose` for
    this.
 
+Run production deploys inside `tmux` (a dropped SSH connection mustn't stop
+one half-way, a rollback included).
+
 Exit codes: 0 = deployed, smoke PASS. 2 = deployed, but a smoke check
-failed (staging; production with `--no-auto-rollback`), or production passed
-every hard check with WARNINGS (log lines, the smoke account's name): look at
-the output, then `--smoke-only` again or roll back. **Production rolls back
-by itself** when a hard check fails (containers down or restarted,
-unhealthy, the in-container smoke, the HTTP checks; `up`; `nginx -t`) -- never
-for log lines alone: the previous release's images are readied, its commit
+failed (staging; production with `--no-auto-rollback`, or with no release
+recorded as passing to go back to), or production passed every hard check
+with WARNINGS (log lines, the smoke account's name): look at the output, then
+`--smoke-only` again or roll back. **Production rolls back by itself** when a
+hard check fails (containers down or restarted, unhealthy, the in-container
+smoke, the HTTP checks; `up`; `nginx -t`) -- never for log lines alone -- to
+the last release that passed: its images are readied, the new api and bot
+stopped, the database compared with just before the start, then (same, or
+only additions: new tables, columns, indexes -- listed loudly) its commit
 checked out and started, the smoke run again, both recorded -- exit 3 = back
 on the old release and it passes; exit 4 = the rollback failed too, act now.
 **Exit 5** = it failed, but the release had changed the data (a new one-time
-step `upgrade:*` or a schema change since just before its start): NOT rolled
-back, a person decides (`RUNBOOK-rollback-restore.md` 1b). The database is
-never restored by a rollback.
+step `upgrade:*`, anything dropped or changed in the schema, or marks that
+can't be read): NOT rolled back, the new release keeps running, a person
+decides (`RUNBOOK-rollback-restore.md` 1b). The database is never restored
+by a rollback. Data changes must go through `_once` steps (`reports/db.py`):
+a fix that rewrites rows with no mark isn't seen.
 
 **Images per release:** every built image is tagged with its commit
 (`carlink-api:<first 12 of the commit>`, staging's `carlink_staging-api:...`;
@@ -327,24 +335,40 @@ sudo bash /opt/carlink-system/infra/backup.sh
 ### Nightly cron line
 
 The cron line runs `/usr/local/lib/carlink/backup.sh`: a root-owned copy
-that `deploy.sh` installs after every production deploy from the release
-now running (only a v2 one; going back to an older release leaves it as it
-is). So the nightly copy never depends on which commit production's clone
-has checked out.
+that `deploy.sh` installs after every production deploy that passes its
+smoke, from the release now running (only a v2 one; going back to an older
+release, or a release that fails, leaves it as it is). So the nightly copy
+never depends on which commit production's clone has checked out. (This is
+a path outside `/opt/carlink-*`: the owner's OK, with the crontab edit.)
 
-In user `weika`'s crontab, which the Solv and Xero apps share: change only
-Carlink's line. 19:30 UTC is 03:30 in Malaysia. Once, after the first
-production deploy of 26 Nov 2026's ops changes (it installs the file):
+In user `weika`'s crontab, which the **Solv and Xero apps share: change only
+Carlink's line**, matched by its exact paths. 19:30 UTC is 03:30 in
+Malaysia. Once, after the first production deploy of 26 Nov 2026's ops
+changes (it installs the file), with the owner's OK:
 
 ```bash
-sudo ls -l /usr/local/lib/carlink/backup.sh                         # installed by that deploy
-crontab -l > ~/crontab-before-carlink-backup-$(date +%Y%m%d).txt   # keep a copy
-crontab -l | grep 'backup.sh'                                       # Carlink's line(s) to be replaced
-( crontab -l | grep -v 'infra/backup.sh' | grep -v '/usr/local/lib/carlink/backup.sh'
+# 0. the installed script, and sudo allows it without a password (the cron line uses sudo -n)
+sudo ls -l /usr/local/lib/carlink/backup.sh
+sudo -n -l | grep -E 'ALL|/usr/local/lib/carlink/backup.sh'   # an "(ALL) NOPASSWD: ALL" line, or this path
+# 1. a safety copy, named to the second (a second run the same day can't overwrite it)
+ts=$(date +%Y%m%d-%H%M%S); crontab -l > ~/crontab-before-carlink-backup-$ts.txt
+# 2. exactly the lines that go (Carlink's, by their full paths -- nothing of Solv's or Xero's)
+crontab -l | grep -nF -e '/opt/carlink-system/infra/backup.sh' -e '/usr/local/lib/carlink/backup.sh'
+# 3. the edit: those lines out, the new one in
+( crontab -l | grep -vF -e '/opt/carlink-system/infra/backup.sh' -e '/usr/local/lib/carlink/backup.sh'
   echo '30 19 * * * sudo -n bash /usr/local/lib/carlink/backup.sh >> "$HOME/carlink-backup.log" 2>&1'
 ) | crontab -
-crontab -l                                                          # the other apps' lines are unchanged
+# 4. must show only Carlink's line changed (one "<" old line, one ">" new line)
+diff ~/crontab-before-carlink-backup-$ts.txt <(crontab -l)
+# 5. no second Carlink backup elsewhere (it would run twice): both must print nothing
+sudo crontab -l 2>/dev/null | grep -F carlink
+sudo grep -rlF carlink /etc/cron.d /etc/crontab 2>/dev/null
+# 6. run the new line once by hand, then look for tonight's kind of copy
+sudo -n bash /usr/local/lib/carlink/backup.sh && sudo ls -l /root/.carlink-backup/local/v2/nightly/
 ```
+
+If step 4 shows anything else, put the copy back at once:
+`crontab ~/crontab-before-carlink-backup-$ts.txt`.
 
 The script needs root (it reads the Docker volume and writes under
 `/root`), hence `sudo -n`; the log is in weika's home, which the cron job

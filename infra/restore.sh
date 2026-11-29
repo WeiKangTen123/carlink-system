@@ -13,8 +13,8 @@
 #      private work folder, with its -wal if one sits next to it; there it
 #      must pass PRAGMA integrity_check and have Carlink's reports table.
 #      Whose copy it is comes from INSIDE it first: the stack the api marks
-#      in its database at every start (app_settings "ops:stack",
-#      app/ops/stack.py), then its name and folder. Staging refuses
+#      in its database (app_settings "ops:origin", written once, else
+#      "ops:stack"; app/ops/stack.py), then its name and folder. Staging refuses
 #      production's copies (staging never holds real data: owner's rule,
 #      PDPA) and any copy it can't place unless it is in staging's own
 #      folder; production refuses staging's. Never a file inside a Docker
@@ -45,7 +45,8 @@
 # <name>_telegram_bot; docker restart <name>_nginx. Everything written to the database after the copy was made is
 # lost: for production that is the owner's call.
 #
-# exit: 0 restored, smoke PASS (or --snapshot made); 1 refused, or failed
+# exit: 0 restored, smoke PASS -- or PASS with warnings (log lines), said
+# loudly -- (or --snapshot made); 1 refused, or failed
 # (read the message: nothing restored unless it says so); 2 restored, but the
 # smoke failed.
 #
@@ -212,7 +213,10 @@ elif cmd == "verify":
         con = sqlite3.connect(copy)
         try:
             has = con.execute("select 1 from sqlite_master where type = 'table' and name = 'app_settings'").fetchone()
-            row = con.execute("select value from app_settings where key = 'ops:stack'").fetchone() if has else None
+            # Where its data came from (ops:origin, never re-marked) first;
+            # else where it last ran (ops:stack).
+            row = (con.execute("select value from app_settings where key = 'ops:origin'").fetchone()
+                   or con.execute("select value from app_settings where key = 'ops:stack'").fetchone()) if has else None
         finally:
             con.close()
         stack = (row[0] if row else "") or "none"
@@ -437,9 +441,11 @@ say "started again: ${STOPPED[*]:-nothing, none was running}; nginx restarted"
 # deploy.sh takes the same lock.
 flock -u 9
 exec 9>&-
-SMOKE=fail
 say "smoke checks (deploy.sh --env $ENV_NAME --smoke-only --since $SINCE)"
-if bash "$HERE/deploy.sh" --env "$ENV_NAME" --smoke-only --since "$SINCE"; then SMOKE=pass; fi
+src=0
+bash "$HERE/deploy.sh" --env "$ENV_NAME" --smoke-only --since "$SINCE" || src=$?
+# 2: every hard check passed, with warnings (log lines) for a person to read.
+case "$src" in 0) SMOKE=pass ;; 2) SMOKE=logs ;; *) SMOKE=fail ;; esac
 
 # ------------------------------------------------------------------ 6. record
 log_line "restore from=$REAL safety_copy=$SAFETY method=$METHOD reports=$GOT integrity=ok smoke=$SMOKE$COUNT_NOTE"
@@ -460,6 +466,10 @@ undo="bash infra/restore.sh --env $ENV_NAME --from $SAFETY"
 [ "$ENV_NAME" != prod ] || undo+=" --yes-really"
 if [ "$SMOKE" = pass ]; then
     say "DONE: $ENV_NAME's database is $REAL ($GOT cases), smoke PASS. Undo: $undo"
+    exit 0
+fi
+if [ "$SMOKE" = logs ]; then
+    say "DONE: $ENV_NAME's database is $REAL ($GOT cases), smoke PASS WITH WARNINGS (above: read them). Undo: $undo"
     exit 0
 fi
 say "RESTORED, BUT THE SMOKE FAILED (above). Look now. Undo: $undo"

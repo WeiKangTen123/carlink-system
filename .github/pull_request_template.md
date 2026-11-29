@@ -27,10 +27,14 @@ VINs, phones, photos, IDs) into a PR: this repository is public.
 ## One-time data step (irreversible?)
 
 <!-- "none", or: what it changes, roughly how many rows, and whether it can be undone.
-A release with a data step or a schema change is never rolled back by itself:
-if its production smoke fails, deploy.sh stops with exit 5 and a person
-decides (infra/RUNBOOK-rollback-restore.md, 1b): fix forward, or roll the
-code back and restore the pre-deploy copy. -->
+Data changes only through a `_once` step (reports/db.py), never a bare
+_DATA_FIXES line or a new JSON shape with no mark: deploy.sh's rollback
+check only sees the marks and the schema. A release with a data step, or a
+schema change that drops or changes something, is never rolled back by
+itself: if its production smoke fails, deploy.sh stops with exit 5 and a
+person decides (infra/RUNBOOK-rollback-restore.md, 1b): fix forward, or roll
+the code back and restore the pre-deploy copy. Only additions (new tables,
+nullable columns, indexes) still roll back. -->
 
 ## Flags: names, staging value, production value
 

@@ -49,8 +49,9 @@
 #      the retention has run, and only if the copy is still there (it never
 #      names a file that isn't), then again after an upload.
 #   The nightly run waits (up to 30 minutes) while a deploy or a restore
-#   holds the deploy lock (~weika/.carlink-deploy.lock; CARLINK_DEPLOY_LOCK);
-#   deploy.sh's own --kind predeploy run doesn't (deploy.sh holds it).
+#   holds the deploy lock (~weika/.carlink-deploy.lock; CARLINK_DEPLOY_LOCK),
+#   then lets go of it at once (it never holds it while it copies);
+#   deploy.sh's own --kind predeploy run doesn't wait (deploy.sh holds it).
 #
 # Output goes to stdout/stderr only; the cron line decides where it is kept.
 #
@@ -146,6 +147,11 @@ if [ "$KIND" = nightly ]; then
             echo "backup: a deploy or a restore is running: waiting for it (up to 30 minutes)"
             flock -w 1800 8 || die "the deploy lock ($LOCK) was held for 30 minutes: no copy made (run it again later)"
         fi
+        # Second review N8: only waited for, never held -- a deploy that
+        # starts during the copy is harmless (an online backup; pre-deploy
+        # copies have their own folder), and mustn't be refused.
+        flock -u 8
+        exec 8<&-
     fi
 fi
 

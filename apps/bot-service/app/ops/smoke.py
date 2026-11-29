@@ -130,31 +130,56 @@ class SmokeAccountProblem(RuntimeError):
     """The smoke account can't be made or used: not the release's fault."""
 
 
+def _remember(db, mark, user) -> None:
+    from app.reports.models import AppSetting
+
+    if mark is None:
+        db.add(AppSetting(key=SMOKE_ID_KEY, value=user.id))
+    else:
+        mark.value = user.id
+
+
 def _find_account(db):
     """The smoke account by its stored id; made (disabled) when there is none
-    yet -- unless its username or email already belongs to another account,
-    which it never takes over."""
-    from app.auth.core import audit, username_taken
+    yet. An account holding its email or username is taken as it only when
+    its stored password is NO_PASSWORD -- only this code ever stores that
+    (signup and admins always store a scrypt hash), so it was made here, by
+    a first version that didn't keep the id. Any other holder is never
+    taken over: SmokeAccountProblem, naming what to rename."""
+    from sqlalchemy import or_
+
+    from app.auth.core import audit
     from app.reports.models import AppSetting, User
 
     mark = db.get(AppSetting, SMOKE_ID_KEY)
     user = db.get(User, mark.value) if mark is not None and mark.value else None
     if user is not None:
         return user
-    other = db.query(User).filter(User.email == SMOKE_EMAIL).first()
-    if other is not None or username_taken(db, SMOKE_USERNAME):
+    holders = db.query(User).filter(or_(User.email == SMOKE_EMAIL, User.username == SMOKE_USERNAME)).all()
+    ours = [u for u in holders if u.password_hash == NO_PASSWORD]
+    others = [u for u in holders if u.password_hash != NO_PASSWORD]
+    if others:
+        clash = "; ".join(
+            (f"the account with the email {SMOKE_EMAIL}: change its email" if u.email == SMOKE_EMAIL else "")
+            + (" and " if u.email == SMOKE_EMAIL and u.username == SMOKE_USERNAME else "")
+            + (f"the account with the username {SMOKE_USERNAME}: change its username" if u.username == SMOKE_USERNAME else "")
+            for u in others)
         raise SmokeAccountProblem(
-            f"an account this check didn't make holds the username {SMOKE_USERNAME} or the email {SMOKE_EMAIL}; "
-            "rename it in Settings > Users (infra/RUNBOOK-rollback-restore.md), then run the smoke again")
+            f"in Settings > Users, {clash} (it was made before 26 Nov 2026 reserved these); then run the smoke "
+            "again. Until then the signed-in checks don't run, so a release that breaks signing in is NOT rolled back")
+    if ours:
+        user = ours[0]
+        _remember(db, mark, user)
+        audit(db, None, "user_updated",
+              detail=f"{SMOKE_EMAIL}: the deploy smoke check's own account (made by its first version), now known by its id")
+        db.commit()
+        return user
     user = User(email=SMOKE_EMAIL, username=SMOKE_USERNAME, name=SMOKE_NAME, role="user",
                 password_hash=NO_PASSWORD, active=False, must_change_password=False,
                 sees_all_cases=False, ai_company_key_allowed=False, may_sign_off=False)
     db.add(user)
     db.flush()
-    if mark is None:
-        db.add(AppSetting(key=SMOKE_ID_KEY, value=user.id))
-    else:
-        mark.value = user.id
+    _remember(db, mark, user)
     audit(db, None, "user_created",
           detail=f"{SMOKE_EMAIL} (user, disabled): the deploy smoke check's own account; no password signs it in")
     db.commit()
