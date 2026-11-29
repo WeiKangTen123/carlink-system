@@ -38,6 +38,7 @@ import { PartPicker } from "@/components/PartPicker";
 import { presetFromPhoto, presetFromZone, type PartPick, type PickerPreset } from "@/lib/partPicker";
 import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
 import { CoverPageFields } from "@/components/CoverPageFields";
+import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
 import { aiReadFrom, coverFormFrom, parseDepth, type AiRead, type CoverForm, type CoverFormKey } from "@/lib/coverForm";
 import { DOCUMENT_KINDS, PHOTO_KIND_LABELS, photoForReference, type IntakePhoto } from "@/lib/intake";
@@ -677,6 +678,8 @@ export function ReviewStep({
             damage={damage}
             aiNotes={ai.notes}
           />
+          {/* Another case with this plate: a warning, never a block. */}
+          <SamePlateWarning plate={cover.plate_number} exclude={draftId} />
         </section>
 
         <section className="card intake-panel">

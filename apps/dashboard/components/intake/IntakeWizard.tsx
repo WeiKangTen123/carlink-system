@@ -9,8 +9,10 @@ import { AiFixLink } from "@/components/AiFixLink";
 import { CaseNotFound } from "@/components/CaseNotFound";
 import { canViewAllCases, useCurrentUser } from "@/components/CurrentUser";
 import { PublicSenderCard } from "@/components/inbox/PublicSenderCard";
+import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
+import { useLeaveGuard } from "@/lib/leaveGuard";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -339,33 +341,12 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // Leaving mid-upload loses the rest of the queue (the File objects only
   // exist in this page), and leaving with unsaved edits loses those. The
   // browser's own prompt covers closing the tab and reloading; in-app links
-  // (sidebar, breadcrumbs, "Back to cases") never fire
-  // beforeunload, so those clicks are caught here too.
+  // (sidebar, breadcrumbs, "Back to cases") never fire beforeunload, so
+  // those clicks are caught too (lib/leaveGuard.ts, shared with the case
+  // page).
   const uploading = uploads.some((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying");
   const unsafeToLeave = uploading || dirty;
-  useEffect(() => {
-    if (!unsafeToLeave) return;
-    const beforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    const linkClick = (e: MouseEvent) => {
-      const link = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!link || link.target === "_blank" || link.getAttribute("href")?.startsWith("#")) return;
-      if (new URL(link.href, window.location.href).origin !== window.location.origin) return;
-      const why = uploading ? "Photos are still uploading" : "You have unsaved changes";
-      if (!window.confirm(`${why}. Leave this page anyway?`)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-    window.addEventListener("beforeunload", beforeUnload);
-    document.addEventListener("click", linkClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", beforeUnload);
-      document.removeEventListener("click", linkClick, true);
-    };
-  }, [unsafeToLeave, uploading]);
+  useLeaveGuard(unsafeToLeave, `${uploading ? "Photos are still uploading" : "You have unsaved changes"}. Leave this page anyway?`);
 
   // A hidden tab may be discarded or closed without warning; push unsaved
   // edits and deletes still inside their undo window out first. keepalive
@@ -1176,6 +1157,10 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           </button>
         </div>
       )}
+
+      {/* Before File case: another case with this plate is a warning,
+          never a block. */}
+      {step === 4 && state && !filing && <SamePlateWarning plate={data.vehicle_info?.plate_number} exclude={draftId} />}
 
       {step === 4 && state && (
         <PartiesStep

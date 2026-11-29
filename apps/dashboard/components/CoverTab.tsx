@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { RotateCcw, Save } from "lucide-react";
 import type { DamageSummaryItem, ReportDetail } from "@/lib/api";
@@ -14,6 +14,7 @@ import { ConfirmAiButton } from "./FieldReviewControls";
 import { ReviewProgress } from "./ReviewProgress";
 import { ImpactSketch } from "./ImpactSketch";
 import { LockedNote, SavedNote, UnsavedNote } from "./SaveNotes";
+import { SamePlateWarning } from "./SamePlateWarning";
 
 /** Tab 2, Cover page: the firm's six sections (components/CoverPageFields.tsx),
  * the impact sketch under section 5, and Save / Discard. Owns report_id,
@@ -56,19 +57,28 @@ export function CoverTab({
   const shownReview = useMemo(() => (reviewed ? withStates(reviewed, views) : null), [reviewed, views]);
   const canReview = Boolean(fieldReview && !readOnly);
 
-  const handleSave = async () => {
-    if (coverLocked) return;
+  /** Saves the cover page; false when the API refused it (the error shows
+   * under the form and on the Save all bar). */
+  const handleSave = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
+    if (coverLocked) return false;
     store.setStatus("cover", "saving");
     const res = await saveCoverPageAction(report.id, coverRequestFrom(cover, coverBaseline, tyresSaved));
     if ("error" in res) {
       store.setStatus("cover", "error", res.error);
-      return;
+      return false;
     }
     // The API's answer replaces the form, so what is shown is what was kept.
     store.applySaved("cover", res);
     // The plate and workshop show elsewhere on the page too.
-    router.refresh();
+    if (refresh) router.refresh();
+    return true;
   };
+  // The Save all bar and "Save all and sign off" run this same Save.
+  const { registerSaver } = store;
+  useEffect(() => {
+    registerSaver("cover", handleSave);
+    return () => registerSaver("cover", null);
+  });
 
   const handleDiscard = () => {
     if (coverLocked || !confirm("Discard your unsaved changes to the cover page?")) return;
@@ -116,6 +126,9 @@ export function CoverTab({
         damage={damageEntries}
         aiNotes={ai.notes}
       />
+
+      {/* Another case with this plate: a warning, never a block. */}
+      {!readOnly && <SamePlateWarning plate={cover.plate_number} exclude={report.id} />}
 
       {!readOnly && (
         <div className="annex-edit-bar">

@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Tag, Undo2, X } from "lucide-react";
-import type { RememberedPrice } from "@/lib/api";
+import { CheckCheck, Tag, Undo2, X } from "lucide-react";
+import type { AnnexAPartItem, RememberedPrice } from "@/lib/api";
 import { confirmAnnexAPricesAction, undoMyPricesAction } from "@/app/reports/actions";
 import { sumRows } from "@/lib/annexRows";
 import type { CaseStore } from "@/lib/caseState";
-import { priceTag, rememberedToastText, undoneText, type PriceFacts } from "@/lib/prices";
+import { formatAmount } from "@/lib/pastReports";
+import { priceTag, rememberedToastText, sourceWord, undoneText, type PriceFacts } from "@/lib/prices";
 
 /** Stage 1 ("My prices" and price safety) on a case: the source tag beside
  * an Annex A price, the toast after a save remembered prices, and "Confirm
@@ -88,6 +89,114 @@ export function RememberedPricesToast({ toast, onClose }: { toast: PriceToastSta
       {phase === "offer" && (
         <span key={toast.version} className="intake-toast-timer" style={{ animationDuration: `${PRICE_TOAST_MS}ms` }} aria-hidden="true" />
       )}
+    </div>
+  );
+}
+
+/** One line "Confirm all prices (N)" would confirm, as the dialog lists it. */
+export type ConfirmPriceLine = { key: string; no: number } & Pick<AnnexAPartItem, "part_name" | "qty" | "qty_text" | "workshop_est" | "price_source">;
+
+/** "Confirm all prices (N)" first shows the N lines and their amounts
+ * (owner, 26 Nov 2026): the sign-off needs each price filled in for the
+ * person checked against the workshop's quote, and one click confirming
+ * money nobody looked at made that check a habit. [Confirm these N] then
+ * confirms them; Cancel, Escape or a click outside changes nothing. */
+export function ConfirmPricesDialog({
+  lines,
+  busy,
+  savesFirst,
+  onConfirm,
+  onCancel,
+}: {
+  lines: ConfirmPriceLine[];
+  busy: boolean;
+  /** Annex A has unsaved changes, which are saved first. */
+  savesFirst: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    confirmRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
+  const n = lines.length;
+  const total = lines.reduce((acc, l) => acc + (l.workshop_est || 0), 0);
+  return (
+    <div className="modal-backdrop" onClick={() => !busy && onCancel()}>
+      <div
+        className="modal-card confirm-prices-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-prices-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="confirm-prices-title" style={{ fontSize: 16, fontWeight: 800, margin: "0 0 4px" }}>
+          Confirm {n === 1 ? "this price" : `these ${n} prices`}?
+        </h3>
+        <p className="setup-note" style={{ margin: "0 0 10px" }}>
+          {n === 1 ? "It was" : "They were"} filled in for you, not typed. Confirm only if {n === 1 ? "it matches" : "they match"} the workshop&apos;s
+          quote; otherwise type the quoted price on the line.
+          {savesFirst ? " Your unsaved Annex A changes are saved first." : ""}
+        </p>
+        <div className="confirm-prices-scroll">
+          <table className="confirm-prices-table">
+            <thead>
+              <tr>
+                <th>Line</th>
+                <th>Part</th>
+                <th style={{ textAlign: "center" }}>Qty</th>
+                <th style={{ textAlign: "right" }}>W/shop Est.</th>
+                <th>From</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l) => (
+                <tr key={l.key}>
+                  <td style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>{l.no}</td>
+                  <td style={{ fontWeight: 600 }}>{l.part_name}</td>
+                  <td style={{ textAlign: "center", fontFamily: "var(--font-mono)" }}>{l.qty_text || (l.qty ? String(l.qty) : "1")}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{l.workshop_est > 0 ? formatAmount(l.workshop_est) : "—"}</td>
+                  <td style={{ color: "var(--text-muted)" }}>{sourceWord(l.price_source)}</td>
+                </tr>
+              ))}
+            </tbody>
+            {n > 1 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={3} style={{ textAlign: "right" }}>
+                    Total
+                  </td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{formatAmount(total)}</td>
+                  <td />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
+          <button type="button" className="btn-secondary-modern" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            ref={confirmRef}
+            type="button"
+            className="btn-primary-modern"
+            onClick={onConfirm}
+            disabled={busy}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+          >
+            <CheckCheck aria-hidden="true" style={{ width: 14, height: 14 }} />
+            {busy ? "Confirming…" : n === 1 ? "Confirm this price" : `Confirm these ${n}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

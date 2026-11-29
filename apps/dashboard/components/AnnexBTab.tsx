@@ -251,18 +251,27 @@ export function AnnexBTab({
     store.discard("annexB");
   };
 
-  const handleSaveAnnexB = async () => {
-    if (annexBLocked) return;
+  /** Saves the table; false when the API refused it (the error shows under
+   * the table and on the Save all bar). */
+  const handleSaveAnnexB = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
+    if (annexBLocked) return false;
     store.setStatus("annexB", "saving");
     const res = await saveAnnexBAction(report.id, annexBItems.map(fromLabourRow));
     if ("error" in res) {
       store.setStatus("annexB", "error", res.error);
-      return;
+      return false;
     }
     // The API's answer replaces the table: numbered, without blank lines.
     store.applySaved("annexB", res);
-    router.refresh();
+    if (refresh) router.refresh();
+    return true;
   };
+  // The Save all bar and "Save all and sign off" run this same Save.
+  const { registerSaver } = store;
+  useEffect(() => {
+    registerSaver("annexB", handleSaveAnnexB);
+    return () => registerSaver("annexB", null);
+  });
 
   // The Summary block uses the tables as last saved -- what the PDF and the
   // workbook print.

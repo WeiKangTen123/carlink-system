@@ -19,6 +19,7 @@ import type {
   TyreCondition,
 } from "./api";
 import { coverFormFrom, text, type CoverForm } from "./coverForm";
+import { samePath, useLeaveGuard } from "./leaveGuard";
 import {
   annexSignature,
   fromAnnexRow,
@@ -47,7 +48,30 @@ export const SECTION_NAMES: Record<CaseSection, string> = {
   annexC: "Annex C",
 };
 
-const SECTIONS: CaseSection[] = ["cover", "annexA", "annexB", "annexC"];
+/** How a section is named on the Save all bar: as its tab is. */
+export const SECTION_TITLES: Record<CaseSection, string> = {
+  cover: "Cover page",
+  annexA: "Annex A",
+  annexB: "Annex B",
+  annexC: "Annex C",
+};
+
+/** The order Save all saves in: the tabs' own order. */
+export const SECTIONS: CaseSection[] = ["cover", "annexA", "annexB", "annexC"];
+
+/** A tab's own Save, as the Save all bar runs it: true when it saved,
+ * false when it didn't (the API refused it, the connection failed, or the
+ * draft can't be sent as it is) -- the section's status then carries the
+ * reason, shown on the tab and on the bar. refresh: false while Save all
+ * saves several, which fetches the case once at the end. */
+export type SectionSaver = (opts?: { refresh?: boolean }) => Promise<boolean>;
+
+/** What Save all did: the sections that weren't saved, in words on the bar. */
+export type SaveAllResult = { ok: boolean; failed: CaseSection[] };
+
+/** Said when a section with changes has no Save to run (its tab was never
+ * opened, which typing there would have done). */
+const NO_SAVER = "This tab couldn't be saved from here: open it and use its Save button.";
 
 type State = {
   data: ReportData;
@@ -173,12 +197,22 @@ export type CaseStore = {
   discard: (section: CaseSection) => void;
   /** The sections with unsaved changes, in words, for a guard message. */
   unsavedSections: () => string[];
+  /** Each editable tab hands its own Save here (null when it unmounts), so
+   * the Save all bar and "Save all and sign off" run exactly what its Save
+   * button runs. */
+  registerSaver: (section: CaseSection, save: SectionSaver | null) => void;
+  /** Saves every section with unsaved changes, in the tabs' order (cover
+   * page, Annex A, B, C), each with its own Save. One refusing doesn't stop
+   * the rest; each keeps its error. Then the case is fetched once. */
+  saveAll: () => Promise<SaveAllResult>;
+  /** Save all is running. */
+  savingAll: boolean;
 };
 
 /** The case page's store. `report` is the server's latest; when it changes
  * (router.refresh after a save, a reopen) only clean sections are re-based
  * on it, so nothing typed is lost. */
-export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore {
+export function useCaseState(report: ReportDetail, readOnly: boolean, onSavedAll?: () => void): CaseStore {
   const [s, setS] = useState<State>(() => initialState(report.data));
 
   // A fresh report from the server: server truth and the clean sections
@@ -228,16 +262,14 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
   const anyDirty = SECTIONS.some((k) => dirty[k]);
   const anySaving = SECTIONS.some((k) => s.status[k].save === "saving");
 
-  // Leaving the page (reload, another URL) with unsaved changes asks first.
-  useEffect(() => {
-    if (!anyDirty) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [anyDirty]);
+  // Leaving the page with unsaved changes asks first: a reload, closing the
+  // tab, and (since 26 Nov 2026) in-app links -- the sidebar, breadcrumbs,
+  // "Back to cases" -- naming what would be lost. The case's own ?tab=
+  // links stay on the page and keep the drafts, so they don't ask.
+  const unsavedText = SECTIONS.filter((k) => dirty[k])
+    .map((k) => SECTION_NAMES[k])
+    .join(", ");
+  useLeaveGuard(anyDirty, `You have unsaved changes to ${unsavedText}. Leave this page anyway? They will be lost.`, samePath);
 
   const setCover = useCallback((patch: Partial<CoverForm>) => setS((prev) => ({ ...prev, cover: { ...prev.cover, ...patch } })), []);
   const setAnnexA = useCallback((update: (rows: AnnexRow[]) => AnnexRow[]) => setS((prev) => ({ ...prev, annexA: update(prev.annexA) })), []);
@@ -367,6 +399,50 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
 
   const unsavedSections = useCallback(() => SECTIONS.filter((k) => dirty[k]).map((k) => SECTION_NAMES[k]), [dirty]);
 
+  // ---- Save all ----------------------------------------------------------------
+  const savers = useRef<Partial<Record<CaseSection, SectionSaver>>>({});
+  const registerSaver = useCallback((section: CaseSection, save: SectionSaver | null) => {
+    if (save) savers.current[section] = save;
+    else delete savers.current[section];
+  }, []);
+  const [savingAll, setSavingAll] = useState(false);
+  const savingAllRef = useRef(false);
+  const onSavedAllRef = useRef(onSavedAll);
+  useEffect(() => {
+    onSavedAllRef.current = onSavedAll;
+  });
+  const saveAll = useCallback(async (): Promise<SaveAllResult> => {
+    const todo = SECTIONS.filter((k) => dirty[k]);
+    if (savingAllRef.current || todo.length === 0) return { ok: todo.length === 0, failed: [] };
+    savingAllRef.current = true;
+    setSavingAll(true);
+    const failed: CaseSection[] = [];
+    try {
+      for (const section of todo) {
+        // Looked up each time: a save re-renders the tabs, which hand in
+        // their Save again with the latest draft.
+        const save = savers.current[section];
+        if (!save) {
+          setStatus(section, "error", NO_SAVER);
+          failed.push(section);
+          continue;
+        }
+        let saved = false;
+        try {
+          saved = await save({ refresh: false });
+        } catch {
+          setStatus(section, "error", "Couldn't reach the server. Check the connection and try again.");
+        }
+        if (!saved) failed.push(section);
+      }
+    } finally {
+      savingAllRef.current = false;
+      setSavingAll(false);
+    }
+    if (failed.length < todo.length) onSavedAllRef.current?.();
+    return { ok: failed.length === 0, failed };
+  }, [dirty, setStatus]);
+
   return {
     data: s.data,
     readOnly,
@@ -393,5 +469,8 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
     applyDamageItems,
     discard,
     unsavedSections,
+    registerSaver,
+    saveAll,
+    savingAll,
   };
 }

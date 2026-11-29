@@ -2639,6 +2639,32 @@ export async function countInbox(): Promise<InboxCount> {
   };
 }
 
+/** A case with the same plate (GET /reports/same-plate), for the
+ * duplicate-plate warning on the New case wizard and the Cover page. */
+export type SamePlateCase = {
+  id: string;
+  /** Our Ref, or null until issued (and on a draft). */
+  report_id: string | null;
+  plate_number: string | null;
+  status: string;
+  signed_off: boolean;
+  created_at: string;
+  owner: Owner | null;
+};
+
+/** The cases this person may list whose plate is `plate` (case, spaces and
+ * hyphens aside), newest first, at most 5, `exclude` (the case being
+ * edited) left out. Fewer than 3 characters: none, and the API isn't
+ * asked. Asked straight from the browser: a warning, never a block. */
+export async function samePlateCases(plate: string, exclude?: string | null, signal?: AbortSignal): Promise<SamePlateCase[]> {
+  const query = new URLSearchParams({ plate });
+  if (exclude) query.set("exclude", exclude);
+  const res = await apiFetch(`${API_BASE_URL}/reports/same-plate?${query}`, { cache: "no-store", signal }, { timeoutMs: 8000 });
+  if (!res.ok) throw await apiError(res, "Couldn't check the plate");
+  const body = await res.json();
+  return Array.isArray(body?.matches) ? (body.matches as SamePlateCase[]).filter((m) => m && typeof m.id === "string") : [];
+}
+
 /** Null for 404: no such report, not a public one (inbox_gone), or not one
  * this account may open. */
 export async function getInboxItem(id: string): Promise<InboxDetail | null> {
