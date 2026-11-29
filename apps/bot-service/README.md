@@ -24,7 +24,7 @@ Requires Python 3.11+.
 cd apps/bot-service
 python -m venv .venv
 .venv\Scripts\activate          # Windows
-pip install -r requirements.txt
+pip install -r requirements.in  # the ranges; Linux uses the hashed lock requirements.txt (--require-hashes)
 playwright install chromium     # one-time, for PDF rendering
 copy .env.example .env          # then fill in TELEGRAM_BOT_TOKEN and GEMINI_API_KEY
 ```
