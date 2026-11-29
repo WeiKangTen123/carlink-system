@@ -322,7 +322,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
       </div>
 
       {opened.detection && (
-        <div style={tabPanelStyle("detection")}>
+        <div data-case-panel="detection" style={tabPanelStyle("detection")}>
           {/* The selection the map, the suggestions and the parts table
               share lives in the tab (useDamageSelection). */}
           <DamageDetectionTab
@@ -342,22 +342,22 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
         </div>
       )}
       {opened.cover && (
-        <div style={tabPanelStyle("cover")}>
+        <div data-case-panel="cover" style={tabPanelStyle("cover")}>
           <CoverTab report={report} store={store} canEdit={perms.edit} isSignedOff={isSignedOff} damageEntries={damageEntries} fieldReview={fieldReview} />
         </div>
       )}
       {opened.annexA && (
-        <div style={tabPanelStyle("annexA")}>
+        <div data-case-panel="annexA" style={tabPanelStyle("annexA")}>
           <AnnexATab report={report} store={store} canEdit={perms.edit} isSignedOff={isSignedOff} onOpenCover={() => showTab("cover")} />
         </div>
       )}
       {opened.annexB && (
-        <div style={tabPanelStyle("annexB")}>
+        <div data-case-panel="annexB" style={tabPanelStyle("annexB")}>
           <AnnexBTab report={report} store={store} canEdit={perms.edit} isSignedOff={isSignedOff} active={opened.annexB} />
         </div>
       )}
       {opened.annexC && (
-        <div style={tabPanelStyle("annexC")}>
+        <div data-case-panel="annexC" style={tabPanelStyle("annexC")}>
           <AnnexCTab
             report={report}
             store={store}

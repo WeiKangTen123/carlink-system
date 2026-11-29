@@ -43,14 +43,28 @@ function pushUnsavedEntry(): void {
   window.history.pushState({ ...state, [UNSAVED_ENTRY]: true }, "", window.location.href);
 }
 
+/** Whether this browser tab has an earlier page to go back to, where the
+ * browser can say (the Navigation API's canGoBack); null where it can't. */
+export function canGoBack(): boolean | null {
+  const nav = (window as Window & { navigation?: { canGoBack?: unknown } }).navigation;
+  return nav && typeof nav.canGoBack === "boolean" ? nav.canGoBack : null;
+}
+
+/** How long after "Leave" a page still showing means Back had nowhere to
+ * go (a browser without canGoBack): the guards are armed again. */
+export const REARM_AFTER_MS = 500;
+
 /** Back / Forward asks while `active` (see the module note). Our own entry
  * is tracked here, not by its mark: Next replaces the current entry's state
  * on every refresh. */
 function useBrowserBackGuard(active: boolean, message: string): void {
   const messageRef = useRef(message);
+  const activeRef = useRef(active);
   useEffect(() => {
     messageRef.current = message;
+    activeRef.current = active;
   });
+  const mounted = useRef(false);
   // Our entry is in the history, right above the page's own.
   const pushed = useRef(false);
   // A popstate we caused ourselves (taking our entry off): not the person's.
@@ -71,6 +85,7 @@ function useBrowserBackGuard(active: boolean, message: string): void {
   }, [active]);
 
   useEffect(() => {
+    mounted.current = true;
     const onPop = (e: PopStateEvent) => {
       if (ownPop.current) {
         ownPop.current = false;
@@ -79,16 +94,35 @@ function useBrowserBackGuard(active: boolean, message: string): void {
       // Not ours to ask about: no unsaved work, or a #fragment (no state).
       if (!pushed.current || e.state === null) return;
       // Back from our entry: still on this page, one entry down.
-      if (window.confirm(messageRef.current)) {
-        pushed.current = false;
-        leaveOnPurpose();
-        window.history.back();
-      } else {
+      if (!window.confirm(messageRef.current)) {
         pushUnsavedEntry();
+        return;
       }
+      // Nothing behind this page (opened in a new tab): there is nowhere to
+      // go, so nothing is switched off -- the guards stay armed for the
+      // unsaved work still on the page (third review L1).
+      if (canGoBack() === false) {
+        pushUnsavedEntry();
+        return;
+      }
+      pushed.current = false;
+      leaveOnPurpose();
+      const here = window.location.href;
+      window.history.back();
+      // A browser that can't say: still here, at the same address, a moment
+      // later means Back went nowhere -- arm the guards again.
+      window.setTimeout(() => {
+        if (!mounted.current || !activeRef.current || pushed.current || window.location.href !== here) return;
+        leavingOnPurpose = false;
+        pushUnsavedEntry();
+        pushed.current = true;
+      }, REARM_AFTER_MS);
     };
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("popstate", onPop);
+    };
   }, []);
 }
 
