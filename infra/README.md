@@ -260,6 +260,64 @@ annotated order. In short:
 
 ------
 
+## Pinned images and locked packages
+
+What a build installs is fixed in git (owner's rule: versions locked with
+hashes, base images pinned), so the images production builds from a commit
+hold the same packages as the ones staging tested from it.
+`infra/tests/test_build_pins.py` (CI) keeps it that way.
+
+| What | Where | Pinned by |
+|---|---|---|
+| api + bot Python packages | `apps/bot-service/requirements.txt`, the lock made from `requirements.in` | exact versions + sha256, `pip install --require-hashes` (image and CI) |
+| parts-worker Python packages | `tools/parts_mcp/requirements-worker.txt`, from `requirements-worker.in` | the same |
+| base images | the `FROM` lines of the three Dockerfiles | `tag@sha256:digest` |
+| nginx | `docker-compose.prod.yml` `image:` | `tag@sha256:digest` |
+| dashboard npm packages | `apps/dashboard/package-lock.json` | `npm ci` (integrity hashes) |
+
+Not pinned: the Debian/Alpine packages the Dockerfiles install
+(`apt-get install`, `playwright install --with-deps`) take the distribution's
+current security updates at build time. Chromium itself is the one the
+pinned `playwright` version names.
+
+**A lock**: change the `.in` file, then re-make the lock with the `uv pip
+compile ... --generate-hashes` command written at the top of that `.in`
+(Linux, the image's Python), and commit both. Dependabot's pip PRs re-make
+`apps/bot-service/requirements.txt` the same way.
+
+**A digest**: Dependabot's `docker` / `docker-compose` PRs refresh them
+weekly. By hand, take the tag's current digest and paste it after the `@`
+(the dashboard has the same image on two `FROM` lines):
+
+```bash
+docker buildx imagetools inspect python:3.11-slim        # the "Digest:" line
+# without Docker (any shell with curl and python3):
+img=library/python tag=3.11-slim
+tok=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$img:pull" \
+      | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+curl -sI -H "Authorization: Bearer $tok" \
+     -H "Accept: application/vnd.oci.image.index.v1+json" \
+     -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+     "https://registry-1.docker.io/v2/$img/manifests/$tag" | grep -i docker-content-digest
+```
+
+CI builds no image: a base-image change is proved by its staging deploy
+(which builds), like any Dependabot docker PR.
+
+**Resource caps (production)**: api 4 GB / 2 CPUs, telegram-bot 2 GB / 1.5,
+dashboard 1 GB / 1, nginx 128 MB / 0.5, parts-worker 512 MB (idle use is
+about 100, 100, 60 and 5 MB; PDF rendering and photo processing need the
+rest -- the api's worst case, two renders and four photo decodes at once,
+is estimated at 2.5-3 GB, plus one big photo being made smaller (over 60 MP,
+one at a time: up to ~1.8 GB for a 300 MP HEIC, a few hundred MB for a
+200 MP phone JPEG, which is decoded at half size); measure it on staging,
+whose 1.5 GB cap is the stricter test, and record the peak here). At its cap the kernel stops that
+container only, never Solv, Xero or the other Carlink containers. Staging
+keeps its own, smaller caps
+(`docker-compose.staging.yml`).
+
+------
+
 ## Backups (production only)
 
 `backup.sh` makes a checked SQLite copy of the live database

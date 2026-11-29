@@ -136,11 +136,15 @@ from app.reports.taxonomy import (
 from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, SignOffInfo
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    PHOTO_TOO_LARGE,
+    PhotoNotStored,
     generate_preview,
     generate_thumbnail,
+    photo_bomb,
     remove_incident_dirs,
     report_pdf_path,
     save_photo,
+    shrink_oversized,
     tmp_dir,
     to_preview_url,
     to_public_url,
@@ -948,7 +952,10 @@ def _photo_exts(photos: list[UploadFile]) -> list[str]:
 
 def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUser) -> list[str]:
     """Saves them to storage/tmp as u{user id}-{random}{ext} (_temp_prefix),
-    25MB each at most (413) -- all or none."""
+    25MB each at most (413), no bomb (storage/files.photo_bomb, by the
+    header: 413), and one over MAX_PHOTO_PIXELS replaced by its smaller copy
+    (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
+    -- all or none."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -962,6 +969,14 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                     status_code=413,
                     detail=f"File '{photo.filename}' exceeds maximum allowed size of 25MB.",
                 )
+            if photo_bomb(dest):
+                raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+            try:
+                shrunk = shrink_oversized(dest)
+            except PhotoNotStored as exc:
+                raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
+            if shrunk is not None:
+                saved_paths[-1] = str(shrunk)
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)

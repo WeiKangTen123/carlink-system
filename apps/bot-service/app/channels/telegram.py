@@ -134,7 +134,17 @@ from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
 from app.reports.schema import SignOffInfo
 from app.rendering.renderer import BOT_RENDER_SLOT_WAIT_SECONDS, render_pdf
-from app.storage.files import disk_space_low, remove_incident_dirs, report_pdf_path, save_photo
+from app.storage.files import (
+    PHOTO_RESIZED,
+    PHOTO_TOO_LARGE,
+    PhotoNotStored,
+    disk_space_low,
+    photo_bomb,
+    remove_incident_dirs,
+    report_pdf_path,
+    save_photo,
+    shrink_oversized,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1213,14 +1223,36 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         dest = _new_temp_path(ext)
         await _download(doc, dest, user)
+        # An image FILE keeps its full size (a Telegram "photo" is scaled
+        # down to 2560 px). A bomb (storage/files.photo_bomb, by its header)
+        # is dropped before anything decodes it (review H1); a photo over
+        # MAX_PHOTO_PIXELS is replaced by its smaller copy (owner, 29 Nov). One
+        # dropped, or that can't be made smaller now, is given back to the
+        # hourly count as a failed download is.
+        refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
+        shrunk = None
+        if refusal is None:
+            try:
+                shrunk = await asyncio.to_thread(shrink_oversized, dest)
+            except PhotoNotStored as exc:
+                refusal = exc.message
+        if refusal is not None:
+            dest.unlink(missing_ok=True)
+            if user.unvetted:
+                limits.photo_uploads.refund(user.id)
+            await update.message.reply_text(refusal)
+            return
+        if shrunk is not None:
+            dest = shrunk
         session.photo_paths.append(str(dest))
 
         caption = (update.message.caption or "").strip()
         if caption:
             session.pending_edits.append(caption)
 
+        resized = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if shrunk is not None else ""
         await update.message.reply_text(
-            f"📄 Evidence document received: {doc.file_name or 'file'}. Added to case."
+            f"📄 Evidence document received: {doc.file_name or 'file'}. Added to case.{resized}"
         )
         if session.stage == Stage.AWAITING_CONFIRMATION:
             await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
