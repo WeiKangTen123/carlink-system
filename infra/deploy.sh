@@ -7,12 +7,18 @@
 #   bash infra/deploy.sh --env prod    --ref <commit>     # only what staging tested
 #   bash infra/deploy.sh --env prod    --ref <commit> --fast-lane "<why>"
 #   bash infra/deploy.sh --env prod|staging --ref <x> --dry-run   # every check, no change
-#   bash infra/deploy.sh --env prod|staging --smoke-only          # the checks again, no change
+#   bash infra/deploy.sh --env prod|staging --ref <x> --rebuild   # build even if <x>'s images are kept
+#   bash infra/deploy.sh --env prod --ref <x> --no-auto-rollback  # a failed smoke leaves <x> running
+#   bash infra/deploy.sh --env prod|staging --smoke-only [--since <UTC time>]  # the checks again
 #   bash infra/deploy.sh --env prod|staging --compose -- <docker compose args>
 #                                     # by hand, right project and files (= infra/compose.sh)
 #
 #   production  /opt/carlink-system   compose project "infra"            127.0.0.1:8080
 #   staging     /opt/carlink-staging  compose project "carlink-staging"  127.0.0.1:8081
+#   exit: 0 PASS; 1 refused / nothing started; 2 deployed, a smoke check failed;
+#   3 production failed its smoke and was ROLLED BACK (the old release passes);
+#   4 production failed its smoke and the rollback failed too: look NOW.
+#   Roll back / restore by hand: infra/RUNBOOK-rollback-restore.md
 #
 # Each stack has its OWN clone (the bot-service code is bind-mounted into
 # its containers, so a shared checkout would change what production runs).
@@ -24,22 +30,40 @@
 #      the files staging last deployed and passed its smoke checks with
 #      (/opt/carlink-staging/.deployed), or --fast-lane "<why>" (a small
 #      urgent non-AI fix, owner's OK in chat), which is logged.
-#   3. production only: a backup first (sudo bash infra/backup.sh of this
-#      checkout, else of the release; local copy at least; it never runs for
-#      staging), and its record must be newer than the moment it started --
-#      or --no-backup, loudly.
+#   3. production only: a backup first (sudo bash infra/backup.sh --kind
+#      predeploy of this checkout, else of the release; local copy at least;
+#      it never runs for staging), and its record must be newer than the
+#      moment it started -- or --no-backup, loudly.
 #   4. the RENDERED config is checked (docker compose config): project,
 #      container names, the one published port, volume names, the AI lane,
 #      and -- staging -- that no token is production's. Then the images are
-#      BUILT; a failed check or build puts the previous checkout back, so the
-#      bind-mounted code always matches the running images. Then up -d;
-#      nginx -t in a throwaway container, then a restart of nginx.
+#      BUILT, tagged with the commit (<name>-<service>:<first 12 of the
+#      commit>, CARLINK_RELEASE) -- or, when that commit's images are still
+#      kept from an earlier deploy (a rollback, a redeploy), started as they
+#      are, with no build (--rebuild builds anyway; a commit from before the
+#      tags always builds). A failed check or build puts the previous
+#      checkout back, so the bind-mounted code always matches the running
+#      images. Then up -d; nginx -t in a throwaway container, then a restart
+#      of nginx (also after a failed up: recreated containers have new
+#      addresses). The release images of the stack's last 3 deploys are kept
+#      (CARLINK_KEEP_IMAGES), older tags removed.
 #   5. smoke checks: health, 401s when signed out, the worker route 404,
-#      every container running and not restarted since the deploy, no
-#      Traceback/ERROR in the logs since `up`, no Telegram token in any log;
-#      staging: signups closed, the public address asks for the password,
-#      production mounts the shared AI folder. Then <clone>/.deployed and a
-#      line in ~/carlink-deploy.log. Exit 2 = deployed, a smoke check failed.
+#      /login, every container running and not restarted since the deploy,
+#      each container's healthcheck "healthy", the in-container smoke
+#      (python -m app.ops.smoke: database quick_check, storage, a signed-in
+#      /api/auth/me, /api/reports and /reports through nginx as the disabled
+#      smoke account, a PDF from a made-up report), no Traceback/ERROR in the
+#      logs since `up`, no Telegram token in any log; staging: signups
+#      closed, the public address serves the sign-in page, production mounts
+#      the shared AI folder. Then a second look after 2 minutes (restarts,
+#      health, logs; CARLINK_SMOKE_RECHECK). Then <clone>/.deployed and a
+#      line in ~/carlink-deploy.log, both with the image ids.
+#   6. a failed smoke (or a failed up / nginx -t): staging stops with exit 2.
+#      PRODUCTION ROLLS BACK AT ONCE (the owner's rule): the previous commit
+#      is checked out again and its kept images started (built only if they
+#      are gone), smoke again, both runs recorded; exit 3 (back, smoke PASS)
+#      or 4 (the rollback failed too). The database is not restored: that is
+#      infra/restore.sh, by hand. --no-auto-rollback: exit 2 instead.
 #
 # Compose runs with a CLEAN environment: every variable the compose files
 # read, and COMPOSE_*, are unset first, so nothing exported in the shell
@@ -57,7 +81,9 @@
 # restart start version ls -- no down / rm / kill / stop / volume / build
 # (use deploy.sh), no -v / --volumes / --build / -V. After up / restart /
 # start it checks the rendered config first and restarts nginx afterwards
-# (recreated containers have new addresses; nginx would answer 502).
+# (recreated containers have new addresses; nginx would answer 502). Its
+# images are the checked-out commit's (CARLINK_RELEASE = its first 12), so a
+# by-hand `up -d` recreates nothing just for the image.
 #
 # Deployment history: 34.41.243.25 (GCP e2-micro, original) -> 47.84.130.79
 # -> 104.154.133.164 (GCP xero-automation; deleted 2026-11-04 with its
@@ -69,7 +95,8 @@
 # Settings for odd setups and the tests (infra/tests/test_deploy.py):
 # CARLINK_PROD_DIR, CARLINK_STAGING_DIR, CARLINK_AI_SHARED_DIR,
 # CARLINK_DEPLOY_LOG, CARLINK_SMOKE_WAIT (s, 120), CARLINK_SMOKE_SETTLE (s,
-# 30), CARLINK_REPO_SLUG.
+# 30), CARLINK_SMOKE_RECHECK (s, 120; 0 = no second look), CARLINK_KEEP_IMAGES
+# (releases kept per stack, 3), CARLINK_REPO_SLUG.
 # ==============================================================================
 set -euo pipefail
 
@@ -79,6 +106,8 @@ AI_SHARED_DIR=${CARLINK_AI_SHARED_DIR:-/opt/carlink-ai-shared}
 DEPLOY_LOG=${CARLINK_DEPLOY_LOG:-$HOME/carlink-deploy.log}
 SMOKE_WAIT=${CARLINK_SMOKE_WAIT:-120}
 SMOKE_SETTLE=${CARLINK_SMOKE_SETTLE:-30}
+SMOKE_RECHECK=${CARLINK_SMOKE_RECHECK:-120}
+KEEP_IMAGES=${CARLINK_KEEP_IMAGES:-3}
 REPO_SLUG=${CARLINK_REPO_SLUG:-WeiKangTen123/carlink-system}
 PROD_URL=https://carlink.34-16-92-98.sslip.io
 STAGING_URL=https://carlink-staging.34-16-92-98.sslip.io
@@ -93,7 +122,7 @@ warn() { printf 'deploy: WARNING: %s\n' "$*" >&2; }
 die() { printf 'deploy: REFUSED: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -107,6 +136,11 @@ DRY_RUN=0
 SMOKE_ONLY=0
 COMPOSE_ONLY=0
 ALLOW_UNSHARED_PROD=0
+REBUILD=0
+AUTO_ROLLBACK=1
+NO_AUTO_ROLLBACK_SET=0
+SINCE=
+RELEASE_TAG=
 COMPOSE_ARGS=()
 [ "$#" -gt 0 ] || usage
 while [ "$#" -gt 0 ]; do
@@ -120,6 +154,10 @@ while [ "$#" -gt 0 ]; do
         --dry-run) DRY_RUN=1; shift ;;
         --smoke-only) SMOKE_ONLY=1; shift ;;
         --allow-unshared-prod) ALLOW_UNSHARED_PROD=1; shift ;;
+        --rebuild) REBUILD=1; shift ;;
+        --no-auto-rollback) AUTO_ROLLBACK=0; NO_AUTO_ROLLBACK_SET=1; shift ;;
+        --since) [ "$#" -ge 2 ] || die "--since needs a UTC time (2026-11-26T10:00:00Z)"; SINCE=$2; shift 2 ;;
+        --since=*) SINCE=${1#--since=}; shift ;;
         --compose) COMPOSE_ONLY=1; shift; [ "${1:-}" = "--" ] && shift; COMPOSE_ARGS=("$@"); break ;;
         -h | --help) usage ;;
         # A typo must never quietly deploy something else, or skip a check.
@@ -144,7 +182,17 @@ else
     [ -z "$REF" ] || die "--ref is for a deploy, not with --smoke-only / --compose"
     [ "$DRY_RUN" = 0 ] || die "--dry-run is for a deploy"
     [ "$FAST_LANE_SET" = 0 ] && [ "$NO_BACKUP" = 0 ] || die "--fast-lane / --no-backup are for a deploy"
+    [ "$REBUILD" = 0 ] && [ "$NO_AUTO_ROLLBACK_SET" = 0 ] || die "--rebuild / --no-auto-rollback are for a deploy"
 fi
+if [ -n "$SINCE" ]; then
+    [ "$SMOKE_ONLY" = 1 ] || die "--since is for --smoke-only (a deploy checks the logs since its own up)"
+    [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+        die "--since needs a UTC time like 2026-11-26T10:00:00Z, not '$SINCE'"
+fi
+[ "$NO_AUTO_ROLLBACK_SET" = 0 ] || [ "$ENV_NAME" = prod ] || die "--no-auto-rollback is for production (staging never rolls back by itself)"
+[[ "$SMOKE_RECHECK" =~ ^[0-9]+$ ]] || die "CARLINK_SMOKE_RECHECK must be a number of seconds"
+[[ "$KEEP_IMAGES" =~ ^[0-9]+$ ]] && [ "$KEEP_IMAGES" -ge 2 ] ||
+    die "CARLINK_KEEP_IMAGES must be 2 or more (the running release and the one before it)"
 if [ "$FAST_LANE_SET" = 1 ]; then
     [ "$ENV_NAME" = prod ] || die "--fast-lane is for production (staging has no tree check)"
     [ -n "${FAST_LANE// /}" ] || die "--fast-lane needs the reason (it goes in the deploy log)"
@@ -227,6 +275,9 @@ dc() {
         cd "$DIR"
         for v in $vars; do unset "$v"; done
         export CARLINK_AI_SHARED_DIR="$AI_SHARED_DIR"
+        # The release tag of the images (the commit's first 12): set here
+        # only, never from the shell or infra/.env.
+        [ -z "$RELEASE_TAG" ] || export CARLINK_RELEASE="$RELEASE_TAG"
         if [ "$ENV_NAME" = prod ]; then
             [ -z "${PROD_GEMINI_API_KEY:-}" ] || export GEMINI_API_KEY="$PROD_GEMINI_API_KEY"
             [ -z "${PROD_TELEGRAM_BOT_TOKEN:-}" ] || export TELEGRAM_BOT_TOKEN="$PROD_TELEGRAM_BOT_TOKEN"
@@ -383,9 +434,13 @@ restart_nginx() {
     if ! docker run --rm --network "${PROJECT}_default" \
             -v "$DIR/infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro" nginx:alpine nginx -t -q; then
         docker exec "${NAME}_nginx" nginx -s reload || true
-        die "infra/nginx.conf fails nginx -t -- nginx keeps its old config. Fix it, then: docker restart ${NAME}_nginx"
+        warn "infra/nginx.conf fails nginx -t -- nginx keeps its old config (reloaded, so it finds the recreated containers). Fix it, then: docker restart ${NAME}_nginx"
+        return 1
     fi
-    docker restart "${NAME}_nginx" >/dev/null
+    if ! docker restart "${NAME}_nginx" >/dev/null; then
+        warn "docker restart ${NAME}_nginx failed"
+        return 1
+    fi
     say "restarted ${NAME}_nginx (it finds the recreated containers)"
 }
 
@@ -393,6 +448,9 @@ restart_nginx() {
 [ -d "$DIR/.git" ] || die "no git clone at $DIR (first setup: infra/README.md)"
 ENV_FILE="$DIR/infra/.env"
 compose_files
+# The images of what is checked out now (by-hand compose, the checks of the
+# current checkout); a deploy sets the new commit's.
+RELEASE_TAG=$(git -C "$DIR" rev-parse HEAD 2>/dev/null | cut -c1-12 || true)
 
 if [ "$ENV_NAME" = staging ]; then
     prod_real=$(real_dir "$PROD_DIR" || true)
@@ -430,7 +488,7 @@ if [ "$COMPOSE_ONLY" = 1 ]; then
             render_check || die "the rendered config isn't $ENV_NAME's (above): nothing started"
             dc "${COMPOSE_ARGS[@]}"
             # Review H2: recreated containers have new addresses.
-            restart_nginx
+            restart_nginx || die "nginx wasn't restarted (above)"
             ;;
         *) dc "${COMPOSE_ARGS[@]}" ;;
     esac
@@ -449,6 +507,16 @@ smoke_ok() { printf 'deploy:   ok    %s\n' "$*"; }
 
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "http://127.0.0.1:$PORT$1" || true; }
 
+# Masks anything shaped like a token or a key, and indents for the output.
+masked() { sed -E "s/$TOKEN_RE/<token>/g; s/$GKEY_RE/<key>/g; s/^/deploy:          /"; }
+
+# A command with a time limit, where `timeout` exists.
+limited() {
+    local seconds=$1
+    shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi
+}
+
 # "name=count ..." of each running container of the stack: the restart
 # counts right after the deploy (review L3: RestartCount counts since the
 # container was made, so an unchanged container that once restarted would
@@ -461,8 +529,115 @@ restart_counts() {
     printf '%s' "$out"
 }
 
+# The stack's containers that must run.
+smoke_services() {
+    local services="api dashboard nginx" profiles
+    if [ "$ENV_NAME" = prod ]; then
+        services="$services telegram_bot parts_worker"
+    else
+        profiles=$(env_value "$ENV_FILE" COMPOSE_PROFILES)
+        [[ ",$profiles," != *",telegram,"* ]] || services="$services telegram_bot"
+        [[ ",$profiles," != *",catalogue,"* ]] || services="$services parts_worker"
+    fi
+    printf '%s' "$services"
+}
+
+# Each container running, and not restarted since the deploy.
+check_containers() {
+    local baseline=$1 svc name state running count base
+    for svc in $(smoke_services); do
+        name="${NAME}_$svc"
+        state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$name" 2>/dev/null || echo "missing x")
+        running=${state%% *}
+        count=${state##* }
+        base=$(printf '%s\n' $baseline | sed -n "s/^$name=//p")
+        [[ "$base" =~ ^[0-9]+$ ]] || base=0
+        if [ "$running" = true ] && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -le "$base" ]; then
+            smoke_ok "$name running, not restarted since the deploy"
+        else
+            smoke_fail "$name: running=$running, restarts $count (was $base after the deploy)"
+        fi
+    done
+}
+
+# A container's healthcheck state: healthy, unhealthy, starting, or none
+# (no healthcheck: a release from before them, or the parts worker).
+health_of() {
+    docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null || echo missing
+}
+
+# Every container that has a healthcheck must say "healthy" (Docker shows it
+# in `docker ps`, but never restarts an unhealthy one). Waits up to
+# SMOKE_WAIT while one is still "starting" (its first probe).
+check_health() {
+    local svc name st pending waited=0
+    while :; do
+        pending=
+        for svc in $(smoke_services); do
+            [ "$(health_of "${NAME}_$svc")" != starting ] || pending+=" $svc"
+        done
+        { [ -z "$pending" ] || [ "$waited" -ge "$SMOKE_WAIT" ]; } && break
+        sleep 5
+        waited=$((waited + 5))
+    done
+    for svc in $(smoke_services); do
+        name="${NAME}_$svc"
+        st=$(health_of "$name")
+        case "$st" in
+            healthy) smoke_ok "$name healthy (its container healthcheck)" ;;
+            none | missing) ;;  # no healthcheck; a missing container fails above
+            *)
+                smoke_fail "$name: its healthcheck says '$st'$([ "$st" = starting ] && echo " after ${SMOKE_WAIT}s")"
+                docker inspect -f '{{if .State.Health}}{{range .State.Health.Log}}{{.Output}}{{end}}{{end}}' "$name" 2>/dev/null |
+                    tail -n 3 | cut -c1-200 | masked || true
+                ;;
+        esac
+    done
+}
+
+# No Traceback / ERROR line in the logs since `since`, and no Telegram token
+# in any log.
+check_logs() {
+    local since=$1 svc name n
+    for svc in api dashboard telegram_bot; do
+        name="${NAME}_$svc"
+        docker inspect "$name" >/dev/null 2>&1 || continue
+        n=$(docker logs --since "$since" "$name" 2>&1 | grep -cE 'Traceback|(^|[^A-Za-z])ERROR([^A-Za-z]|$)' || true)
+        if [ "${n:-0}" = 0 ]; then
+            smoke_ok "$name log clean since $since"
+        else
+            smoke_fail "$name: $n Traceback/ERROR line(s) since $since (first lines below)"
+            docker logs --since "$since" "$name" 2>&1 | grep -E 'Traceback|(^|[^A-Za-z])ERROR([^A-Za-z]|$)' |
+                head -n 5 | masked || true
+        fi
+        n=$(docker logs "$name" 2>&1 | grep -cE "$TOKEN_RE" || true)
+        if [ "${n:-0}" = 0 ]; then smoke_ok "$name: no Telegram token in its log"; else smoke_fail "$name: a Telegram token is in its log ($n line(s); not shown)"; fi
+    done
+}
+
+# The deeper checks, inside the api container (app/ops/smoke.py): database
+# quick_check and write lock, storage, a signed-in /api/auth/me, /api/reports
+# and /reports through nginx as the disabled smoke account (a session made
+# and deleted there, never shown), and a PDF printed by its Chromium from a
+# made-up report. No AI, no real case. A release from before the command
+# (a rollback to an older commit) skips it.
+check_in_container() {
+    local name="${NAME}_api" out rc=0
+    if [ ! -f "$DIR/apps/bot-service/app/ops/smoke.py" ]; then
+        say "  in-container smoke: skipped (this release has no app/ops/smoke.py)"
+        return 0
+    fi
+    out=$(limited 300 docker exec "$name" python -m app.ops.smoke 2>&1) || rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" | head -n 40 | masked
+    if [ "$rc" = 0 ]; then
+        smoke_ok "in-container smoke: database, storage, signed-in pages, a PDF (python -m app.ops.smoke)"
+    else
+        smoke_fail "in-container smoke (python -m app.ops.smoke in $name) exited $rc (lines above)"
+    fi
+}
+
 smoke() {
-    local since=$1 baseline=$2 svc name state running count base body= code n services profiles waited=0 mounts
+    local since=$1 baseline=$2 body= code waited=0 mounts robots
     SMOKE_FAILS=0
     say "smoke checks on 127.0.0.1:$PORT ($ENV_NAME)"
     while :; do
@@ -483,44 +658,16 @@ smoke() {
     done
     code=$(http_code /api/catalogue-worker/claim)
     if [ "$code" = 404 ]; then smoke_ok "worker route 404 from outside"; else smoke_fail "/api/catalogue-worker/claim answered $code (want 404)"; fi
+    code=$(http_code /api/health/deep)
+    if [ "$code" = 404 ]; then smoke_ok "/api/health/deep 404 from outside (inside only)"; else smoke_fail "/api/health/deep answered $code through nginx (want 404: it is the container's own check)"; fi
     code=$(http_code /login)
     if [ "$code" = 200 ]; then smoke_ok "/login 200"; else smoke_fail "/login answered $code (want 200)"; fi
 
-    services="api dashboard nginx"
-    if [ "$ENV_NAME" = prod ]; then
-        services="$services telegram_bot parts_worker"
-    else
-        profiles=$(env_value "$ENV_FILE" COMPOSE_PROFILES)
-        [[ ",$profiles," != *",telegram,"* ]] || services="$services telegram_bot"
-        [[ ",$profiles," != *",catalogue,"* ]] || services="$services parts_worker"
-    fi
-    for svc in $services; do
-        name="${NAME}_$svc"
-        state=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$name" 2>/dev/null || echo "missing x")
-        running=${state%% *}
-        count=${state##* }
-        base=$(printf '%s\n' $baseline | sed -n "s/^$name=//p")
-        [[ "$base" =~ ^[0-9]+$ ]] || base=0
-        if [ "$running" = true ] && [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -le "$base" ]; then
-            smoke_ok "$name running, not restarted since the deploy"
-        else
-            smoke_fail "$name: running=$running, restarts $count (was $base after the deploy)"
-        fi
-    done
-    for svc in api dashboard telegram_bot; do
-        name="${NAME}_$svc"
-        docker inspect "$name" >/dev/null 2>&1 || continue
-        n=$(docker logs --since "$since" "$name" 2>&1 | grep -cE 'Traceback|(^|[^A-Za-z])ERROR([^A-Za-z]|$)' || true)
-        if [ "${n:-0}" = 0 ]; then
-            smoke_ok "$name log clean since $since"
-        else
-            smoke_fail "$name: $n Traceback/ERROR line(s) since $since (first lines below)"
-            docker logs --since "$since" "$name" 2>&1 | grep -E 'Traceback|(^|[^A-Za-z])ERROR([^A-Za-z]|$)' |
-                head -n 5 | sed -E "s/$TOKEN_RE/<token>/g; s/$GKEY_RE/<key>/g; s/^/deploy:          /" || true
-        fi
-        n=$(docker logs "$name" 2>&1 | grep -cE "$TOKEN_RE" || true)
-        if [ "${n:-0}" = 0 ]; then smoke_ok "$name: no Telegram token in its log"; else smoke_fail "$name: a Telegram token is in its log ($n line(s); not shown)"; fi
-    done
+    check_containers "$baseline"
+    check_in_container
+    check_health
+    check_logs "$since"
+
     body=$(curl -s --max-time 10 "http://127.0.0.1:$PORT/api/auth/signup" || true)
     if [ "$ENV_NAME" = staging ]; then
         if [[ "$body" == *'"open":false'* || "$body" == *'"open": false'* ]]; then
@@ -556,6 +703,23 @@ smoke() {
     return 1
 }
 
+# The owner's gate: 0 restarts. Errors that start after the first minutes
+# (a crash loop, a background job) show here: restarts, health and the logs
+# again, SMOKE_RECHECK seconds later. After a deploy only.
+late_check() {
+    local since=$1 baseline=$2
+    [ "$SMOKE_RECHECK" -gt 0 ] || return 0
+    SMOKE_FAILS=0
+    say "second look in ${SMOKE_RECHECK}s: restarts, health, logs since up"
+    sleep "$SMOKE_RECHECK"
+    check_containers "$baseline"
+    check_health
+    check_logs "$since"
+    if [ "$SMOKE_FAILS" = 0 ]; then say "second look: PASS"; return 0; fi
+    say "second look: FAIL ($SMOKE_FAILS)"
+    return 1
+}
+
 write_record() {
     local file="$DIR/.deployed" tmp
     tmp="$file.tmp.$$"
@@ -576,12 +740,18 @@ write_record() {
         echo "compose=${FILES[*]}"
         echo "allow_unshared_prod=$ALLOW_UNSHARED_PROD"
         echo "restarts=$RESTARTS"
+        echo "release=$RELEASE_TAG"
+        echo "build=$BUILD"
+        echo "up=$UP_STATE"
+        echo "nginx=$NGINX_STATE"
+        echo "images=$IMAGES"
+        echo "rolled_back_from=$ROLLED_BACK_FROM"
     } >"$tmp"
     mv "$tmp" "$file"
 }
 
 if [ "$SMOKE_ONLY" = 1 ]; then
-    since=$(record_value "$DIR" up_at)
+    since=${SINCE:-$(record_value "$DIR" up_at)}
     since=${since:-$(record_value "$DIR" at)}
     since=${since:-10m}
     if smoke "$since" "$(record_value "$DIR" restarts)"; then SMOKE=pass; else SMOKE=fail; fi
@@ -712,12 +882,15 @@ fi
 if [ "$DRY_RUN" = 1 ]; then
     say "dry run: every check passed; nothing changed. A real run would now:"
     if [ "$ENV_NAME" = prod ]; then
-        if [ "$NO_BACKUP" = 1 ]; then say "  - skip the backup (--no-backup)"; else say "  - sudo bash infra/backup.sh (this checkout's, else the release's), and check its record is new"; fi
+        if [ "$NO_BACKUP" = 1 ]; then say "  - skip the backup (--no-backup)"; else say "  - sudo bash infra/backup.sh --kind predeploy (this checkout's, else the release's), and check its record is new"; fi
     fi
-    say "  - git -C $DIR checkout --detach $SHA; check the rendered config; build"
-    say "    (a failed check or build puts $ROLLBACK back)"
+    say "  - git -C $DIR checkout --detach $SHA; check the rendered config; start the kept images of ${SHA:0:12}"
+    say "    if it has them, else build them (a failed check or build puts $ROLLBACK back)"
     say "  - docker compose -p $PROJECT ${FILES[*]} up -d; nginx -t; restart ${NAME}_nginx"
-    say "  - smoke checks on 127.0.0.1:$PORT, then $DIR/.deployed and $DEPLOY_LOG"
+    say "  - smoke checks on 127.0.0.1:$PORT and a second look after ${SMOKE_RECHECK}s, then $DIR/.deployed and $DEPLOY_LOG"
+    if [ "$ENV_NAME" = prod ] && [ "$AUTO_ROLLBACK" = 1 ]; then
+        say "  - if the smoke fails: back to $ROLLBACK at once (its kept images), smoke again"
+    fi
     exit 0
 fi
 
@@ -735,17 +908,18 @@ if [ "$ENV_NAME" = prod ]; then
         # first (reviewed, already running here); if it fails, the release's
         # own (it doesn't depend on where it sits) -- so a release that FIXES
         # the backup (the first deploy of D1's) deploys, and a rollback to an
-        # older commit backs up with today's script.
+        # older commit backs up with today's script. --kind predeploy keeps
+        # these copies in their own pool (an older backup.sh ignores it).
         backup_dir=$(mktemp -d)
         backup_ok=0
         started_s=$(date -u +%s)
         say "backing up first (this checkout's backup.sh; local copy at least)"
-        if [ -f "$DIR/infra/backup.sh" ] && sudo bash "$DIR/infra/backup.sh"; then
+        if [ -f "$DIR/infra/backup.sh" ] && sudo bash "$DIR/infra/backup.sh" --kind predeploy; then
             backup_ok=1
         elif git -C "$DIR" show "$SHA:infra/backup.sh" >"$backup_dir/backup.sh" 2>/dev/null; then
             warn "this checkout's backup.sh failed or is missing: trying the release's (backup.sh of $SHA)"
             started_s=$(date -u +%s)
-            sudo bash "$backup_dir/backup.sh" && backup_ok=1
+            sudo bash "$backup_dir/backup.sh" --kind predeploy && backup_ok=1
         fi
         rm -rf "$backup_dir"
         [ "$backup_ok" = 1 ] ||
@@ -764,8 +938,170 @@ if [ "$ENV_NAME" = prod ]; then
     fi
 fi
 
+# ------------------------------------------------------------------ release images (A4)
+# Each built image is tagged with its commit (docker-compose.prod.yml:
+# image: <CARLINK_NAME>-<service>:${CARLINK_RELEASE}), and the images of the
+# stack's last $KEEP_IMAGES deploys are kept, so going back to one of them
+# starts its images again: no build, no download, the same packages.
+
+# The release-tagged images the checked-out compose files name (none for a
+# commit from before the tags: those always build).
+release_images() {
+    { dc config --images 2>/dev/null || true; } | tr -d '\r' | grep -E ":${RELEASE_TAG}\$" | sort -u || true
+}
+
+# 0 when every image of this release is still here.
+images_kept() {
+    local imgs img
+    mapfile -t imgs < <(release_images)
+    [ "${#imgs[@]}" -gt 0 ] || return 1
+    for img in "${imgs[@]}"; do
+        docker image inspect "$img" >/dev/null 2>&1 || return 1
+    done
+}
+
+# The image ids the stack's containers run: "api=<12> dashboard=<12> ...".
+image_ids() {
+    local svc id out=
+    for svc in api dashboard nginx telegram_bot parts_worker; do
+        id=$(docker inspect -f '{{.Image}}' "${NAME}_$svc" 2>/dev/null || true)
+        id=${id#sha256:}
+        [ -z "$id" ] || out+="$svc=${id:0:12} "
+    done
+    printf '%s' "${out% }"
+}
+
+# Keeps the release tags of the running commit, the previous one, and the
+# stack's last deploys in the deploy log, up to $KEEP_IMAGES; removes this
+# stack's other 12-character release tags. Nothing else is touched: other
+# stacks' images, other tags, images a container uses (docker refuses).
+keep_release_images() {
+    local keep=() c k tag repo svc found removed=0 logged=
+    [ ! -f "$DEPLOY_LOG" ] || logged=$(grep -E " env=$ENV_NAME commit=[0-9a-f]{40} " "$DEPLOY_LOG" |
+        sed -E 's/.* commit=([0-9a-f]{12}).*/\1/' | tac || true)
+    for c in "${SHA:0:12}" "${ROLLBACK:0:12}" $logged; do
+        [ "${#keep[@]}" -lt "$KEEP_IMAGES" ] || break
+        found=0
+        for k in "${keep[@]}"; do [ "$k" != "$c" ] || found=1; done
+        [ "$found" = 1 ] || keep+=("$c")
+    done
+    for svc in api telegram-bot dashboard parts-worker; do
+        repo="${NAME}-$svc"
+        while read -r tag; do
+            [[ "$tag" =~ ^[0-9a-f]{12}$ ]] || continue
+            found=0
+            for k in "${keep[@]}"; do [ "$k" != "$tag" ] || found=1; done
+            [ "$found" = 0 ] || continue
+            if docker image rm "$repo:$tag" >/dev/null 2>&1; then
+                removed=$((removed + 1))
+            else
+                warn "couldn't remove the old image $repo:$tag (in use?): left"
+            fi
+        done < <(docker image ls --format '{{.Tag}}' "$repo" 2>/dev/null || true)
+    done
+    say "release images kept: ${keep[*]} (the last $KEEP_IMAGES of $ENV_NAME); $removed older tag(s) removed"
+}
+
+# Starts the checked-out release: up, then nginx -- restarted even after a
+# failed up (review L1: what was recreated has a new address). Sets UP_STATE,
+# NGINX_STATE, UP_AT, RESTARTS, IMAGES.
+start_release() {
+    UP_STATE=ok
+    NGINX_STATE=ok
+    say "starting ($PROJECT, release $RELEASE_TAG)"
+    if ! dc up -d --no-build; then
+        UP_STATE=failed
+        warn "docker compose up failed (above): the stack may be half-updated"
+    fi
+    restart_nginx || NGINX_STATE=failed
+    UP_AT=$(now_utc)
+    RESTARTS=$(restart_counts)
+    IMAGES=$(image_ids)
+}
+
+# Smoke after a start; SMOKE=pass|fail. Not run when up or nginx failed.
+smoke_release() {
+    local with_second_look=$1
+    if [ "$UP_STATE" != ok ] || [ "$NGINX_STATE" != ok ]; then
+        SMOKE=fail
+        say "smoke: FAIL (not run: up=$UP_STATE, nginx=$NGINX_STATE)"
+    elif smoke "$UP_AT" "$RESTARTS" && { [ "$with_second_look" = 0 ] || late_check "$UP_AT" "$RESTARTS"; }; then
+        SMOKE=pass
+    else
+        SMOKE=fail
+    fi
+}
+
+# .deployed and a line in the deploy log, whatever happened (review L1).
+record_deploy() {
+    write_record
+    printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s release=%s build=%s up=%s nginx=%s images="%s"%s%s\n' \
+        "$DEPLOYED_AT" "$ENV_NAME" "$SHA" "$TREE" "$REF" "${USER:-$(id -un)}" "$ROLLBACK" "$SMOKE" \
+        "${BACKUP_NOTE%% *}" "$RELEASE_TAG" "$BUILD" "$UP_STATE" "$NGINX_STATE" "$IMAGES" \
+        "${FAST_LANE:+ fast_lane=\"$FAST_LANE\"}" "${ROLLED_BACK_FROM:+ rolled_back_from=$ROLLED_BACK_FROM}" >>"$DEPLOY_LOG"
+}
+
+banner() {
+    local line
+    printf 'deploy: %s\n' "=========================================================================="
+    for line in "$@"; do printf 'deploy: %s\n' "$line"; done
+    printf 'deploy: %s\n' "=========================================================================="
+}
+
+# Production's automatic rollback failed: as loud as it gets, a line in the
+# log, exit 4.
+rollback_failed() {
+    banner "AUTO-ROLLBACK FAILED: $*" \
+        "PRODUCTION MAY BE BROKEN. By hand: bash infra/deploy.sh --env prod --ref $SHA --fast-lane \"rollback\"" \
+        "(infra/RUNBOOK-rollback-restore.md)" >&2
+    printf '%s env=%s auto-rollback=failed from=%s to=%s reason="%s" by=%s\n' "$(now_utc)" "$ENV_NAME" \
+        "$ROLLED_BACK_FROM" "$SHA" "$*" "${USER:-$(id -un)}" >>"$DEPLOY_LOG"
+    exit 4
+}
+
+# The owner's rule (gate 7): production that fails its smoke goes back to
+# the previous release at once. Its code is checked out again (the api/bot
+# code is bind-mounted), its kept images started (built only when they are
+# gone), and the smoke run again. The database is NOT restored.
+auto_rollback() {
+    ROLLED_BACK_FROM=$SHA
+    banner "PRODUCTION FAILED ITS SMOKE ON ${SHA:0:12}: ROLLING BACK TO ${ROLLBACK:0:12} NOW" >&2
+    SHA=$ROLLBACK
+    ROLLBACK=$ROLLED_BACK_FROM
+    REF=auto-rollback
+    FAST_LANE="automatic rollback: the smoke of ${ROLLED_BACK_FROM:0:12} failed"
+    DEPLOYED_AT=$(now_utc)
+    TREE=$(git -C "$DIR" rev-parse "$SHA^{tree}") || rollback_failed "no tree for $SHA"
+    git -C "$DIR" checkout --quiet --detach "$SHA" || rollback_failed "git checkout of $SHA failed"
+    compose_files
+    RELEASE_TAG=${SHA:0:12}
+    render_check || rollback_failed "the rendered config of $SHA isn't production's (above)"
+    if images_kept; then
+        BUILD=reused
+        say "starting the kept images of $RELEASE_TAG (no build)"
+    else
+        BUILD=built
+        warn "no kept images for $RELEASE_TAG (older than the tags, or removed): building it"
+        dc build || rollback_failed "the build of $SHA failed"
+    fi
+    start_release
+    smoke_release 0
+    record_deploy
+    if [ "$SMOKE" = pass ]; then
+        banner "ROLLED BACK: production runs $SHA again, smoke PASS." \
+            "${ROLLED_BACK_FROM} failed its smoke (above): fix it and test again from the start." \
+            "The database was NOT restored. If that release ran a one-time data step, see infra/RUNBOOK-rollback-restore.md." \
+            "Check again in 5 minutes: bash infra/deploy.sh --env prod --smoke-only" >&2
+        exit 3
+    fi
+    banner "ROLLED BACK TO $SHA, BUT ITS SMOKE FAILED TOO -- PRODUCTION NEEDS SOMEONE NOW" \
+        "(infra/RUNBOOK-rollback-restore.md)" >&2
+    exit 4
+}
+
 # ------------------------------------------------------------------ deploy
 DEPLOYED_AT=$(now_utc)
+ROLLED_BACK_FROM=
 put_back() {
     git -C "$DIR" checkout --quiet --detach "$ROLLBACK"
     warn "$DIR is back on $ROLLBACK (the running containers were not touched)"
@@ -775,58 +1111,65 @@ git -C "$DIR" checkout --quiet --detach "$SHA"
 # The release's own compose files decide (production: the shared AI override
 # only when this commit has it).
 compose_files
+RELEASE_TAG=${SHA:0:12}
 
 if ! render_check; then
     put_back
     die "the rendered config of $SHA isn't $ENV_NAME's (above): nothing was started"
 fi
 # Review M4: the images first. If the build fails, the old checkout goes
-# back, so the bind-mounted code always matches the images that run.
-say "building ($PROJECT)"
-if ! dc build; then
-    put_back
-    die "docker compose build failed on $SHA (see above); nothing was started"
+# back, so the bind-mounted code always matches the images that run. A
+# commit whose images are kept (a rollback, a redeploy) needs no build.
+if [ "$REBUILD" = 0 ] && images_kept; then
+    BUILD=reused
+    say "the images of $RELEASE_TAG are kept from an earlier deploy: starting them, no build (--rebuild to build)"
+else
+    BUILD=built
+    say "building ($PROJECT, release $RELEASE_TAG)"
+    if ! dc build; then
+        put_back
+        die "docker compose build failed on $SHA (see above); nothing was started"
+    fi
 fi
-say "starting ($PROJECT)"
-if ! dc up -d --no-build; then
-    say "ROLLBACK: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"')"
-    die "docker compose up failed; the stack may be half-updated (see above)"
-fi
-restart_nginx
-UP_AT=$(now_utc)
-RESTARTS=$(restart_counts)
+start_release
 
-if [ "$ENV_NAME" = staging ]; then
-    # Staging never takes signups (owner decision D3). The seed script's
-    # switch refuses any stack but staging (CARLINK_STACK).
-    docker exec "${NAME}_api" python scripts/seed_staging.py --close-signups-only ||
-        warn "couldn't close signups on staging (this commit has no scripts/seed_staging.py?)"
-elif ! docker exec "${NAME}_api" python -m app.auth.manage list-users 2>/dev/null | grep -q " admin "; then
-    warn "no admin account yet -- create one (it asks for a password):"
-    warn "  docker exec -it ${NAME}_api python -m app.auth.manage create-user --email you@example.com --name \"Your Name\" --role admin"
+if [ "$UP_STATE" = ok ]; then
+    if [ "$ENV_NAME" = staging ]; then
+        # Staging never takes signups (owner decision D3). The seed script's
+        # switch refuses any stack but staging (CARLINK_STACK).
+        docker exec "${NAME}_api" python scripts/seed_staging.py --close-signups-only ||
+            warn "couldn't close signups on staging (this commit has no scripts/seed_staging.py?)"
+    elif ! docker exec "${NAME}_api" python -m app.auth.manage list-users 2>/dev/null | grep -q " admin "; then
+        warn "no admin account yet -- create one (it asks for a password):"
+        warn "  docker exec -it ${NAME}_api python -m app.auth.manage create-user --email you@example.com --name \"Your Name\" --role admin"
+    fi
 fi
 
 # Build cache: pruned only when the disk is getting full (a cold cache makes
-# every build download everything again); dangling images always. A prune
-# that fails (another one running) never stops the smoke and the record
-# (review L2).
+# every build download everything again). Release images: the last
+# $KEEP_IMAGES of this stack. Then images with no tag at all (`image prune
+# -f` never touches a tagged image, so the kept ones stay). A prune that
+# fails (another one running) never stops the smoke and the record (review
+# L2).
 DISK_USE_PCT=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9' || true)
 if [ "${DISK_USE_PCT:-0}" -ge 70 ]; then
     say "disk at ${DISK_USE_PCT}% -- pruning the build cache too"
     docker builder prune -af >/dev/null || warn "docker builder prune failed (ignored)"
 fi
+keep_release_images || warn "keeping the release images failed (ignored)"
 docker image prune -f >/dev/null || warn "docker image prune failed (ignored)"
 
 # ------------------------------------------------------------------ smoke + record
-if smoke "$UP_AT" "$RESTARTS"; then SMOKE=pass; else SMOKE=fail; fi
-write_record
-printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s%s\n' \
-    "$DEPLOYED_AT" "$ENV_NAME" "$SHA" "$TREE" "$REF" "${USER:-$(id -un)}" "$ROLLBACK" "$SMOKE" \
-    "${BACKUP_NOTE%% *}" "${FAST_LANE:+ fast_lane=\"$FAST_LANE\"}" >>"$DEPLOY_LOG"
+smoke_release 1
+record_deploy
 
 say "$ENV_NAME now runs $SHA ($URL). Record: $DIR/.deployed; log: $DEPLOY_LOG"
-say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"')"
 if [ "$SMOKE" != pass ]; then
+    if [ "$ENV_NAME" = prod ] && [ "$AUTO_ROLLBACK" = 1 ] && [ "$ROLLBACK" != "$SHA" ]; then
+        auto_rollback
+    fi
+    say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"')"
     say "DEPLOYED, BUT A SMOKE CHECK FAILED (above). Look, then: bash infra/deploy.sh --env $ENV_NAME --smoke-only, or roll back."
     exit 2
 fi
+say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"') (its images are kept: no build)"

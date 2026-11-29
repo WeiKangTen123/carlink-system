@@ -33,6 +33,24 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
+
+class _QuietHealthProbes(logging.Filter):
+    """Drops uvicorn's access line for a passing health probe: the
+    containers' healthchecks ask every half minute (infra/
+    docker-compose.prod.yml), which would bury the real requests in the log.
+    A failing probe (any status but 200) is still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            path, status = str(args[2]).split("?", 1)[0], args[4]
+            if path in ("/health", "/health/deep") and status == 200:
+                return False
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietHealthProbes())
+
 from app.ai import keys as own_keys
 from app.ai import quota_guard
 from app.ai import runs as run_log
@@ -98,7 +116,8 @@ from app.reports import accuracy, annex_lines, knowledge, observations, owners, 
 from app.parts import catalogue
 from app.parts import learn
 from app.parts.prefill import item_key, item_source, sync_annex_a, unpriced_rows
-from app.reports.db import SessionLocal, init_db
+from app.ops import health as ops_health
+from app.reports.db import SessionLocal, db_url, init_db
 from app.reports.filing import PHOTO_INDEX_KEYS, ai_read_for
 from app.reports.review import (
     list_counts,
@@ -344,6 +363,20 @@ def _scoped(query, user: CurrentUser, requested: str | None):
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@app.get("/health/deep")
+def health_deep(request: Request) -> JSONResponse:
+    """The database answers and storage is writable (app/ops/health.py):
+    the api container's own healthcheck. Only from inside the container --
+    through nginx it doesn't exist -- and cached for a few seconds, so it
+    can't be used to load the server. 503 when a check fails."""
+    if not ops_health.is_local(request.client.host if request.client else None, request.headers):
+        raise HTTPException(status_code=404)
+    result = ops_health.deep_status(ops_health.sqlite_path(db_url), settings.storage_dir)
+    if result["status"] != "ok":
+        logger.warning("Deep health check failed: %s", result["checks"])
+    return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
 
 
 def _attention_fields(

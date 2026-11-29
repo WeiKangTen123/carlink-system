@@ -78,16 +78,46 @@ case "$1" in
       "printenv TELEGRAM_BOT_TOKEN") [ -n "${MOCK_PROD_BOT:-}" ] && { echo "$MOCK_PROD_BOT"; exit 0; }; exit 1 ;;
       "printenv CATALOGUE_WORKER_TOKEN") exit 1 ;;
       *list-users*) echo "1 owner@example.com admin"; exit 0 ;;
+      *app.ops.smoke*)
+        # Fails while production's clone has the BROKEN marker (a release
+        # whose smoke fails), or with MOCK_INSMOKE_EXIT.
+        if [ "$name" = carlink_api ] && [ -f "$CARLINK_PROD_DIR/BROKEN" ]; then
+            echo "smoke: FAIL  sign-in: GET /api/auth/me through nginx: answered 502"; exit 1
+        fi
+        [ -z "${MOCK_INSMOKE_OUT:-}" ] || printf '%s\n' "$MOCK_INSMOKE_OUT"
+        exit "${MOCK_INSMOKE_EXIT:-0}" ;;
       *GEMINI_SHARED_QUOTA_DIR*) exit "${MOCK_CONTAINER_SHARED:-0}" ;;
       *) exit 0 ;;
     esac ;;
   inspect)
     if [[ "$*" == *Mounts* ]]; then echo "${MOCK_PROD_MOUNTS-/app/storage /app/app /app/secrets /app/ai-shared}"; exit 0; fi
-    if [[ "$*" == *State.Running* ]]; then echo "${MOCK_STATE:-true 0}"; exit 0; fi
+    late=0; [ -f "${MOCK_SLEPT:-/nonexistent}" ] && late=1
+    if [[ "$*" == *'{{.Image}}'* ]]; then echo "sha256:${MOCK_IMAGE_ID:-0123456789abcdef0123456789}"; exit 0; fi
+    if [[ "$*" == *State.Health.Log* ]]; then echo "health: HTTP 503 {\"database\": \"fail: database is locked\"}"; exit 0; fi
+    if [[ "$*" == *State.Health* ]]; then
+        if [ "$late" = 1 ] && [ -n "${MOCK_HEALTH_LATE:-}" ]; then echo "$MOCK_HEALTH_LATE"; else echo "${MOCK_HEALTH:-healthy}"; fi
+        exit 0
+    fi
+    if [[ "$*" == *State.Running* ]]; then
+        if [ "$late" = 1 ] && [ -n "${MOCK_STATE_LATE:-}" ]; then echo "$MOCK_STATE_LATE"; else echo "${MOCK_STATE:-true 0}"; fi
+        exit 0
+    fi
     if [[ "$*" == *RestartCount* ]]; then echo "${MOCK_RESTARTS:-0}"; exit 0; fi
     exit 0 ;;
-  volume) [ "${2:-}" = inspect ] && echo "$MOCK_VOL_DIR"; exit 0 ;;
-  builder | image) exit "${MOCK_PRUNE_EXIT:-0}" ;;
+  volume)
+    [ "${2:-}" = inspect ] || exit 0
+    if [[ "$*" == *Labels* ]]; then echo "${MOCK_VOL_PROJECT-infra}"; else echo "$MOCK_VOL_DIR"; fi
+    exit 0 ;;
+  builder) exit "${MOCK_PRUNE_EXIT:-0}" ;;
+  image)
+    store=${MOCK_IMAGE_STORE:-/nonexistent}; touch "$store" 2>/dev/null || true
+    case "${2:-}" in
+      prune) exit "${MOCK_PRUNE_EXIT:-0}" ;;
+      inspect) grep -qxF -- "${!#}" "$store" ;;
+      ls) repo=${!#}; grep -E "^${repo}:" "$store" | sed "s/^${repo}://" || true; exit 0 ;;
+      rm) grep -vxF -- "${!#}" "$store" > "$store.new" || true; mv "$store.new" "$store"; exit 0 ;;
+      *) exit 0 ;;
+    esac ;;
   logs) [ -n "${MOCK_LOGS:-}" ] && printf '%s\n' "$MOCK_LOGS"; exit 0 ;;
   run) exit "${MOCK_NGINX_T_EXIT:-0}" ;;
   ps) echo "${MOCK_PS:-carlink_staging_api}"; exit 0 ;;
@@ -100,6 +130,7 @@ for a in "$@"; do case "$a" in http*) url=$a ;; '%{http_code}') code_only=1 ;; e
 echo "curl $url" >> "$MOCK_LOG"
 case "$url" in
   */api/health) code=200; body='{"status":"ok"}' ;;
+  */api/health/deep) code=${MOCK_DEEP_CODE:-404}; body= ;;
   */api/auth/me | */api/reports | */api/system/info) code=401; body='{"detail":"Not signed in."}' ;;
   */api/catalogue-worker/claim) code=404; body= ;;
   https://*/login) code=${MOCK_PUBLIC_CODE:-200}; body='<html>' ;;
@@ -129,7 +160,7 @@ else
     printf 'Use%%\n 20%%\n'
 fi
 ''',
-    "sleep": '#!/bin/bash\nexit 0\n',
+    "sleep": '#!/bin/bash\n[ "${1:-0}" -lt 60 ] 2>/dev/null || touch "${MOCK_SLEPT:-/dev/null}"\nexit 0\n',
     "python3": '#!/bin/bash\nexport MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"\nexec "$MOCK_PY" "$@"\n',
 }
 
@@ -152,7 +183,7 @@ class World:
             p.chmod(0o755)
         self.infra = self.tmp / "script"
         self.infra.mkdir()
-        for name in ("deploy.sh", "compose.sh", "../apps/bot-service/scripts/bench/run_bench.sh"):
+        for name in ("deploy.sh", "compose.sh", "restore.sh", "../apps/bot-service/scripts/bench/run_bench.sh"):
             text = (REPO / "infra" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
             name = Path(name).name
             (self.infra / name).write_text(text, encoding="utf-8", newline="\n")
@@ -190,6 +221,11 @@ class World:
             text = (REPO / "infra" / name).read_text(encoding="utf-8").replace("\r\n", "\n")
             (work / "infra" / name).write_text(text, encoding="utf-8", newline="\n")
         (work / ".gitignore").write_text("infra/.env\n.deployed\n")
+        # The in-container smoke command (its presence is what deploy.sh looks
+        # for; the docker shim answers for it).
+        ops = work / "apps" / "bot-service" / "app" / "ops"
+        ops.mkdir(parents=True)
+        (ops / "smoke.py").write_text("# app/ops/smoke.py stand-in\n")
         self.git("add", "-A", cwd=work)
         self.git("commit", "-q", "-m", "A", cwd=work)
         self.A = self.git("rev-parse", "HEAD", cwd=work)
@@ -224,6 +260,7 @@ class World:
 
     def run(self, script: str, *args, **mock) -> tuple[int, str]:
         self.log.write_text("")
+        (self.tmp / "slept").unlink(missing_ok=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CARLINK_", "MOCK_", "COMPOSE_"))
                and k not in ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN")}
         env.update({
@@ -236,6 +273,7 @@ class World:
             "MOCK_PY": Path(sys.executable).as_posix(),
             "MOCK_FAKE_COMPOSE": (REPO / "infra" / "tests" / "fake_compose.py").as_posix(),
             "MOCK_VOL_DIR": str(self.vol), "MOCK_RENDER_OUT": str(self.render_out),
+            "MOCK_IMAGE_STORE": str(self.tmp / "images.txt"), "MOCK_SLEPT": str(self.tmp / "slept"),
         })
         for k, v in mock.items():
             if v is None:
@@ -288,9 +326,16 @@ def options(w: World) -> None:
         (["--env", "staging", "--ref", "x;rm"], "is not a commit, branch or tag name"),
         (["--env", "staging", "--smoke-only", "--ref", "x"], "--ref is for a deploy"),
         (["--env", "staging", "--smoke-only", "--compose", "ps"], "don't go together"),
+        (["--env", "staging", "--ref", "feat/x", "--no-auto-rollback"], "--no-auto-rollback is for production"),
+        (["--env", "staging", "--smoke-only", "--rebuild"], "are for a deploy"),
+        (["--env", "prod", "--smoke-only", "--no-auto-rollback"], "are for a deploy"),
+        (["--env", "staging", "--ref", "feat/x", "--since", "2026-11-26T10:00:00Z"], "--since is for --smoke-only"),
+        (["--env", "staging", "--smoke-only", "--since", "yesterday"], "needs a UTC time"),
     ):
         code, out = w.run("deploy.sh", *args)
         check(code == 1 and words in out, f"refused: {' '.join(args)}", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", CARLINK_KEEP_IMAGES="1")
+    check(code == 1 and "CARLINK_KEEP_IMAGES must be 2 or more" in out, "refused: keeping fewer than 2 releases", out)
     code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_UID="0")
     check(code == 1 and "not root" in out, "refused as root", out)
     check("checkout" not in w.calls() and w.head("staging") == w.A, "  ... nothing ran, nothing checked out")
@@ -660,9 +705,246 @@ def bench_lane(w: World) -> None:
           out + w.calls())
 
 
+# ---------------------------------------------------------------- ops safety (26 Nov 2026)
+
+def commit_on(w: World, branch: str, base: str, files: dict | None = None, remove=()) -> str:
+    """A commit on a new branch from base, pushed; its sha."""
+    work = w.tmp / "work"
+    w.git("checkout", "-q", "-B", branch, base, cwd=work)
+    for rel, text in (files or {}).items():
+        path = work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    for rel in remove:
+        w.git("rm", "-q", rel, cwd=work)
+    w.git("add", "-A", cwd=work)
+    w.git("commit", "-q", "-m", branch, cwd=work)
+    sha = w.git("rev-parse", "HEAD", cwd=work)
+    w.git("push", "-q", "-f", "origin", branch, cwd=work)
+    return sha
+
+
+def images(w: World) -> set:
+    store = w.tmp / "images.txt"
+    return set(store.read_text(encoding="utf-8").split()) if store.exists() else set()
+
+
+def drop_images(w: World, suffix: str, prefix: str = "") -> None:
+    store = w.tmp / "images.txt"
+    keep = [i for i in store.read_text(encoding="utf-8").split() if not (i.endswith(suffix) and i.startswith(prefix))]
+    store.write_text("".join(f"{i}\n" for i in keep), encoding="utf-8", newline="\n")
+
+
+def builds(calls: str) -> int:
+    """How many `docker compose ... build` ran (not `up --no-build`)."""
+    return len(re.findall(r"^docker compose .* build$", calls, re.M))
+
+
+def last_log_lines(w: World, n: int = 1) -> list[str]:
+    return (w.home / "carlink-deploy.log").read_text(encoding="utf-8").strip().splitlines()[-n:]
+
+
+def release_images(w: World) -> None:
+    print("\n10. release images: one tag per commit, the last 3 kept, reused without a build (A4)")
+    w.write_env("staging")
+    c1 = commit_on(w, "ops/c1", w.A, {"README": "c1\n"})
+    c2 = commit_on(w, "ops/c2", w.A, {"README": "c2\n"})
+    c3 = commit_on(w, "ops/c3", w.A, {"README": "c3\n"})
+    w.C3 = c3
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c1)
+    calls, st = w.calls(), images(w)
+    check(code == 0 and builds(calls) == 1 and f"carlink_staging-api:{c1[:12]}" in st
+          and f"carlink_staging-dashboard:{c1[:12]}" in st,
+          "a new commit is built, its images tagged <name>-<service>:<first 12 of the commit>", out + repr(sorted(st)))
+    check(f"carlink_staging-telegram-bot:{c1[:12]}" not in st, "... only what staging runs (no bot: its profile is off)")
+    check(not any(i.startswith("carlink-") and i.endswith(c1[:12]) for i in st), "... never under production's names")
+    rec = w.record("staging")
+    check(rec.get("release") == c1[:12] and rec.get("build") == "built" and rec.get("up") == "ok"
+          and rec.get("nginx") == "ok" and rec.get("images", "").startswith("api=") and rec.get("rolled_back_from") == "",
+          ".deployed: release, build=built, up=ok, nginx=ok, the image ids", repr(rec))
+    last = last_log_lines(w)[0]
+    check(f"commit={c1}" in last and f"release={c1[:12]}" in last and "build=built" in last and 'images="api=' in last,
+          "the deploy log line has the release, the build and the image ids", last)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c2)
+    check(code == 0 and builds(w.calls()) == 1, "another commit: built", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c1)
+    check(code == 0 and builds(w.calls()) == 0 and "kept from an earlier deploy: starting them, no build" in out
+          and w.record("staging").get("build") == "reused",
+          "back to a kept commit: its images started, no build (build=reused)", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c1, "--rebuild")
+    check(code == 0 and builds(w.calls()) == 1 and w.record("staging").get("build") == "built",
+          "--rebuild builds even so", out)
+    drop_images(w, f"-api:{c1[:12]}")
+    w.run("deploy.sh", "--env", "staging", "--ref", c2)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c1)
+    check(code == 0 and builds(w.calls()) == 1 and f"carlink_staging-api:{c1[:12]}" in images(w),
+          "a kept image gone (pruned by hand): built again, as before", out)
+    prod_tags = {i for i in images(w) if i.startswith("carlink-")}
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c3)
+    st = images(w)
+    check(code == 0 and "release images kept:" in out
+          and all(f"carlink_staging-api:{c[:12]}" in st for c in (c1, c2, c3))
+          and f"carlink_staging-api:{w.B[:12]}" not in st and f"carlink_staging-dashboard:{w.B[:12]}" not in st,
+          "the last 3 releases of staging kept (c3, c1, c2), an older one's tags removed", out + repr(sorted(st)))
+    check(prod_tags <= st, "... production's release images untouched by staging's clean-up", repr(sorted(prod_tags - st)))
+    calls = w.calls()
+    check("docker image prune -f" in calls and calls.index("docker image rm") < calls.index("docker image prune -f"),
+          "old tags removed first, then only untagged images pruned (a kept tag is never pruned)", calls)
+
+    # A commit from before the tags (no CARLINK_RELEASE in its compose): always built.
+    text = (REPO / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    untagged = "".join(line for line in text.splitlines(keepends=True) if "CARLINK_RELEASE" not in line)
+    u = commit_on(w, "ops/untagged", w.A, {"infra/docker-compose.prod.yml": untagged},
+                  remove=["apps/bot-service/app/ops/smoke.py"])
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", u)
+    code2, out2 = w.run("deploy.sh", "--env", "staging", "--ref", u)
+    check(code == 0 and code2 == 0 and builds(w.calls()) == 1 and "kept from an earlier deploy" not in out2,
+          "a commit from before the tags builds every time (nothing to start)", out2)
+    check("in-container smoke: skipped (this release has no app/ops/smoke.py)" in out2,
+          "... and a release without app/ops/smoke.py skips the in-container smoke", out2)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", c3)
+    check(code == 0 and builds(w.calls()) == 0, "staging back on c3 (kept: no build)", out)
+
+
+def health_and_inner_smoke(w: World) -> None:
+    print("\n11. smoke: container healthchecks, the in-container smoke, the second look (A3)")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only")
+    calls = w.calls()
+    check(code == 0 and "carlink_staging_api healthy (its container healthcheck)" in out
+          and "carlink_staging_nginx healthy" in out and "carlink_staging_dashboard healthy" in out,
+          "each container's healthcheck must say healthy", out)
+    check("docker exec carlink_staging_api python -m app.ops.smoke" in calls
+          and "in-container smoke: database, storage, signed-in pages, a PDF" in out,
+          "the in-container smoke runs in staging's api (python -m app.ops.smoke)", out)
+    check("/api/health/deep 404 from outside (inside only)" in out, "/api/health/deep is not reachable through nginx")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_HEALTH="unhealthy")
+    check(code == 1 and "its healthcheck says 'unhealthy'" in out and "database is locked" in out,
+          "an unhealthy container fails the smoke, with its last probe's words", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_HEALTH="starting")
+    check(code == 1 and "says 'starting' after 0s" in out, "still 'starting' after the wait: fails", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_HEALTH="none")
+    check(code == 0 and "healthy (its container healthcheck)" not in out,
+          "no healthcheck (an older release): nothing to check, no failure", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_INSMOKE_EXIT="1",
+                      MOCK_INSMOKE_OUT=f"smoke: FAIL  pdf: Chromium crashed\nsmoke: noise {STAGING_BOT}")
+    check(code == 1 and "python -m app.ops.smoke in carlink_staging_api) exited 1" in out
+          and "pdf: Chromium crashed" in out and STAGING_BOT not in out and "<token>" in out,
+          "a failing in-container smoke fails the smoke; its lines are shown, a token masked", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_DEEP_CODE="200")
+    check(code == 1 and "/api/health/deep answered 200 through nginx" in out,
+          "/api/health/deep answering through nginx fails the smoke", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", "--since", "2026-11-26T10:00:00Z")
+    check(code == 0 and "logs --since 2026-11-26T10:00:00Z" in w.calls() and "log clean since 2026-11-26T10:00:00Z" in out,
+          "--smoke-only --since: the logs from that time (restore.sh uses it)", out)
+
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, MOCK_STATE_LATE="true 1")
+    check(code == 2 and "second look in 120s" in out and "second look: FAIL" in out
+          and "restarts 1 (was 0 after the deploy)" in out and w.record("staging").get("smoke") == "fail",
+          "a restart that shows only in the second look (2 minutes later) fails the deploy", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, MOCK_HEALTH_LATE="unhealthy")
+    check(code == 2 and "second look: FAIL" in out and "says 'unhealthy'" in out,
+          "... so does a container that turns unhealthy", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, CARLINK_SMOKE_RECHECK="0")
+    check(code == 0 and "second look" not in out, "CARLINK_SMOKE_RECHECK=0: no second look", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3)
+    check(code == 0 and "second look: PASS" in out and w.record("staging").get("smoke") == "pass",
+          "a clean deploy passes the second look too", out)
+
+
+def failed_start_records(w: World) -> None:
+    print("\n12. a failed up or nginx -t still restarts nginx and leaves a record (review L1)")
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, MOCK_UP_EXIT="1")
+    calls = w.calls()
+    rec = w.record("staging")
+    check(code == 2 and "docker compose up failed" in out and "smoke: FAIL (not run: up=failed" in out,
+          "staging: a failed up is a failed deploy (exit 2), smoke not run", out)
+    check("docker restart carlink_staging_nginx" in calls
+          and calls.index("up -d --no-build") < calls.index("docker restart carlink_staging_nginx"),
+          "... nginx restarted anyway (what was recreated has a new address)", calls)
+    check(rec.get("up") == "failed" and rec.get("smoke") == "fail" and rec.get("commit") == w.C3,
+          "... .deployed says up=failed, smoke=fail", repr(rec))
+    check("up=failed" in last_log_lines(w)[0] and "smoke=fail" in last_log_lines(w)[0], "... and so does the deploy log")
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, MOCK_NGINX_T_EXIT="1")
+    check(code == 2 and "fails nginx -t" in out and w.record("staging").get("nginx") == "failed"
+          and "nginx=failed" in last_log_lines(w)[0],
+          "a new nginx.conf failing nginx -t: recorded (nginx=failed), exit 2 -- no longer a silent stop", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3)
+    check(code == 0, "staging fine again", out)
+
+
+def auto_rollback(w: World) -> None:
+    print("\n13. production rolls back by itself when its smoke fails (H2, gate 7)")
+    lane = ["--fast-lane", "test", "--no-backup"]
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M, "production on M (its images kept)", out)
+    check("(its images are kept: no build)" in out, "the rollback hint says the old images are kept", out)
+    bad = commit_on(w, "ops/bad", w.M, {"BROKEN": "the in-container smoke fails while this is checked out\n"})
+    good = commit_on(w, "ops/good", w.M, {"README": "good\n"})
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
+    calls = w.calls()
+    rec = w.record("prod")
+    check(code == 3 and w.head("prod") == w.M and f"ROLLING BACK TO {w.M[:12]} NOW" in out
+          and f"ROLLED BACK: production runs {w.M} again, smoke PASS" in out,
+          "a failed smoke: back to the previous commit at once, its smoke passes, exit 3", out)
+    check(builds(calls) == 1 and calls.count("up -d --no-build") == 2 and f"starting the kept images of {w.M[:12]} (no build)" in out,
+          "... the old release's kept images started: no build for the rollback", calls)
+    check(rec.get("commit") == w.M and rec.get("rolled_back_from") == bad and rec.get("previous") == bad
+          and rec.get("ref") == "auto-rollback" and rec.get("build") == "reused" and rec.get("smoke") == "pass"
+          and rec.get("fast_lane", "").startswith("automatic rollback"),
+          ".deployed: M again, rolled_back_from the bad commit, smoke pass", repr(rec))
+    lines = last_log_lines(w, 2)
+    check(f"commit={bad}" in lines[0] and "smoke=fail" in lines[0]
+          and f"commit={w.M}" in lines[1] and f"rolled_back_from={bad}" in lines[1] and "smoke=pass" in lines[1],
+          "the deploy log has both: the failed deploy, then the rollback", "\n".join(lines))
+    check("The database was NOT restored" in out, "... and says the database was not restored")
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, "--no-auto-rollback", *lane)
+    check(code == 2 and w.head("prod") == bad and "ROLLING BACK" not in out and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out,
+          "--no-auto-rollback: the failed release stays, exit 2 (as before)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and builds(w.calls()) == 0 and w.head("prod") == w.M, "a rollback by hand to a kept commit: no build", out)
+
+    drop_images(w, f":{w.M[:12]}", prefix="carlink-")
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
+    check(code == 3 and w.head("prod") == w.M and f"no kept images for {w.M[:12]}" in out and builds(w.calls()) == 1,
+          "the old release's images gone: the rollback builds it (the fallback), still exit 3", out)
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_LOGS="Traceback (most recent call last):")
+    check(code == 4 and "BUT ITS SMOKE FAILED TOO" in out and w.head("prod") == w.M
+          and w.record("prod").get("smoke") == "fail",
+          "the rolled-back release fails its smoke too: exit 4, as loud as it gets", out)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane, MOCK_STATE_LATE="true 1")
+    check(code == 3 and "second look: FAIL" in out and w.head("prod") == w.M,
+          "a restart in the second look (2 minutes on) rolls production back too", out)
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane, MOCK_UP_FAIL_RELEASE=good[:12])
+    calls = w.calls()
+    ups = [m.start() for m in re.finditer("up -d --no-build", calls)]
+    check(code == 3 and w.head("prod") == w.M and len(ups) == 2
+          and ups[0] < calls.index("docker restart carlink_nginx") < ups[1],
+          "a failed up on production: nginx restarted anyway, recorded, rolled back", out + calls)
+    check(any(f"commit={good}" in line and "up=failed" in line for line in last_log_lines(w, 3)),
+          "... the failed up is in the deploy log", "\n".join(last_log_lines(w, 3)))
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, MOCK_INSMOKE_EXIT="1")
+    check(code == 2 and "ROLLING BACK" not in out,
+          "a redeploy of the running commit that fails: nothing to go back to, exit 2", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0, "production fine again", out)
+
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, "--fast-lane", "test", MOCK_OLD_BACKUP_BROKEN="0")
+    check(code == 0 and "backup.sh --kind predeploy" in w.calls() and w.head("prod") == good,
+          "the pre-deploy backup is asked for as --kind predeploy (its own pool, A1)", out + w.calls())
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M and no_secret(out), "production back on M; no key or token shown")
+
+
 def static_checks() -> None:
     print("\n0. bash -n, shellcheck")
-    for name in ("deploy.sh", "compose.sh", "migration_check.sh"):
+    for name in ("deploy.sh", "compose.sh", "migration_check.sh", "backup.sh", "restore.sh", "restore_test.sh"):
         path = REPO / "infra" / name
         if not path.exists():
             continue
@@ -694,7 +976,8 @@ def main() -> int:
     static_checks()
     w = World()
     for section in (options, staging_refusals, staging_deploy, prod_checks, prod_deploy, smoke_failures, compose_wrapper,
-                    env_parsing, bench_lane):
+                    env_parsing, bench_lane, release_images, health_and_inner_smoke, failed_start_records,
+                    auto_rollback):
         try:
             section(w)
         except Exception as exc:

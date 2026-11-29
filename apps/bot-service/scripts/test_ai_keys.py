@@ -1319,6 +1319,10 @@ def uvicorn_logging() -> None:
         need(any("Application startup complete" in line for line in lines), "uvicorn starts the api", "".join(lines)[-400:])
         r = httpx.get(f"http://127.0.0.1:{port}/health", timeout=10)
         check(r.status_code == 200, "GET /health", str(r.status_code))
+        # A request whose access line is kept (a passing health probe's is
+        # dropped: app/api/main._QuietHealthProbes, scripts/test_ops_health.py).
+        r = httpx.get(f"http://127.0.0.1:{port}/auth/me", timeout=10)
+        check(r.status_code == 401, "GET /auth/me signed out", str(r.status_code))
         time.sleep(0.5)
     finally:
         proc.terminate()
@@ -1332,7 +1336,8 @@ def uvicorn_logging() -> None:
           "the app's own INFO lines now show under uvicorn, once each", out[-600:])
     check(out.count("Application startup complete") == 1 and out.count("Uvicorn running on") == 1,
           "uvicorn's own lines aren't doubled", out[-600:])
-    check(out.count('"GET /health HTTP/1.1" 200') == 1, "nor its access log line", out[-600:])
+    check(out.count('"GET /auth/me HTTP/1.1" 401') == 1, "nor its access log lines", out[-600:])
+    check('"GET /health HTTP/1.1" 200' not in out, "a passing health probe leaves no access line", out[-600:])
 
 
 # ------------------------------------------------------------- other processes
