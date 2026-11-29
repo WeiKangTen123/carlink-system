@@ -19,6 +19,17 @@ import type {
   TyreCondition,
 } from "./api";
 import { coverFormFrom, text, type CoverForm } from "./coverForm";
+import { samePath, useLeaveGuard } from "./leaveGuard";
+import { ANNEX_A_CHANGED, runSaveAll, type SaveAllResult as RunResult, type SectionSaver } from "./saveAll";
+import {
+  annexASaveBase,
+  discardAnnexA,
+  editAnnexA,
+  keepMyAnnexALines,
+  refusedAnnexA,
+  savedAnnexA,
+  serverAnnexA,
+} from "./annexADraft";
 import {
   annexSignature,
   fromAnnexRow,
@@ -47,7 +58,25 @@ export const SECTION_NAMES: Record<CaseSection, string> = {
   annexC: "Annex C",
 };
 
-const SECTIONS: CaseSection[] = ["cover", "annexA", "annexB", "annexC"];
+/** How a section is named on the Save all bar: as its tab is. */
+export const SECTION_TITLES: Record<CaseSection, string> = {
+  cover: "Cover page",
+  annexA: "Annex A",
+  annexB: "Annex B",
+  annexC: "Annex C",
+};
+
+/** The order Save all saves in: the tabs' own order. */
+export const SECTIONS: CaseSection[] = ["cover", "annexA", "annexB", "annexC"];
+
+/** A tab's own Save, as the Save all bar runs it (lib/saveAll.ts): true
+ * saved, false refused (the section's status carries why, shown on the tab
+ * and on the bar), "busy" when the tab was doing something of its own. */
+export type { SectionSaver } from "./saveAll";
+export { ANNEX_A_CHANGED } from "./saveAll";
+
+/** What Save all did: the sections that weren't saved, in words on the bar. */
+export type SaveAllResult = RunResult<CaseSection>;
 
 type State = {
   data: ReportData;
@@ -57,9 +86,12 @@ type State = {
   tyresSaved: TyreCondition | null;
   annexA: AnnexRow[];
   annexABaseline: AnnexAPartItem[];
-  /** The server's Annex A rows changed (a part was changed on tab 1) while
-   * Annex A had unsaved lines: the draft was left alone, Discard shows the
-   * new rows. */
+  /** The server's Annex A when the person started the unsaved draft; null
+   * with no draft. Every Annex A save sends it as `base` (lib/annexADraft.ts). */
+  annexADraftBase: AnnexAPartItem[] | null;
+  /** Sticky: the server's Annex A changed under the unsaved draft (a part
+   * changed on tab 1, a refused save). Only "Keep my lines", "Take the new
+   * table" or a save clear it (lib/annexADraft.ts). */
   annexAChangedUnderDraft: boolean;
   annexB: LabourRow[];
   annexBBaseline: AnnexBLabourItem[];
@@ -97,6 +129,7 @@ function initialState(data: ReportData): State {
     tyresSaved: data.vehicle_info?.tyres ?? null,
     annexA: annexA.map(toAnnexRow),
     annexABaseline: annexA,
+    annexADraftBase: null,
     annexAChangedUnderDraft: false,
     annexB: annexB.map(toLabourRow),
     annexBBaseline: annexB,
@@ -148,7 +181,16 @@ export type CaseStore = {
   tyresSaved: TyreCondition | null;
   annexA: AnnexRow[];
   annexABaseline: AnnexAPartItem[];
+  /** Unsaved Annex A lines whose server table changed under them (sticky,
+   * lib/annexADraft.ts): Save all and Confirm prices leave Annex A alone,
+   * and its own Save waits, until the person keeps their lines or takes
+   * the new table. */
   annexAChangedUnderDraft: boolean;
+  /** What an Annex A save sends as `base`: the server's table when the
+   * draft was started (the API refuses the save if it changed since). */
+  annexASaveBase: AnnexAPartItem[];
+  /** "Keep my lines": the person saw the new table and keeps theirs. */
+  keepMyAnnexALines: () => void;
   annexB: LabourRow[];
   annexBBaseline: AnnexBLabourItem[];
   annexC: AnnexCDraft;
@@ -173,12 +215,37 @@ export type CaseStore = {
   discard: (section: CaseSection) => void;
   /** The sections with unsaved changes, in words, for a guard message. */
   unsavedSections: () => string[];
+  /** Each editable tab hands its own Save here (null when it unmounts), so
+   * the Save all bar and "Save all and sign off" run exactly what its Save
+   * button runs. */
+  registerSaver: (section: CaseSection, save: SectionSaver | null) => void;
+  /** Saves every section with unsaved changes, in the tabs' order (cover
+   * page, Annex A, B, C), each with its own Save (lib/saveAll.ts). One
+   * refusing doesn't stop the rest; each keeps its error. Never Annex A
+   * while the server rebuilt it under its unsaved lines (review H1): that
+   * one fails with ANNEX_A_CHANGED until a person looks at Annex A. */
+  saveAll: () => Promise<SaveAllResult>;
+  /** Save all is running. */
+  savingAll: boolean;
+  /** Every tab's inputs and Save buttons are off: Save all, or "Save all
+   * and sign off" (review M1), is running. */
+  lockAll: boolean;
+  /** "Save all and sign off" holds lockAll from its first save until the
+   * sign-off answers. */
+  setSigningLock: (on: boolean) => void;
+  /** How many edits were typed into the drafts so far: a sign-off compares
+   * it before and after saving, and stops if anything was typed between. */
+  editCount: () => number;
+  /** The Annex A save was refused because the server's table changed (409
+   * annex_a_changed): the table as it is now becomes the baseline under
+   * the unsaved lines, flagged, with the error. */
+  applyAnnexAChanged: (current: AnnexAInfo | null | undefined) => void;
 };
 
 /** The case page's store. `report` is the server's latest; when it changes
  * (router.refresh after a save, a reopen) only clean sections are re-based
  * on it, so nothing typed is lost. */
-export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore {
+export function useCaseState(report: ReportDetail, readOnly: boolean, onSavedAll?: () => void): CaseStore {
   const [s, setS] = useState<State>(() => initialState(report.data));
 
   // A fresh report from the server: server truth and the clean sections
@@ -195,14 +262,15 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
         next.coverBaseline = fresh.coverBaseline;
         next.tyresSaved = fresh.tyresSaved;
       }
-      // Rows that didn't change keep their React keys, so the inputs don't
-      // remount (and lose focus) on every router.refresh().
-      if (!isDirty(prev, "annexA", readOnly)) {
-        const same = annexSignature(fresh.annexABaseline) === annexSignature(prev.annexABaseline);
-        next.annexA = same ? prev.annexA : fresh.annexA;
-        next.annexABaseline = same ? prev.annexABaseline : fresh.annexABaseline;
-        next.annexAChangedUnderDraft = false;
-      }
+      // Annex A follows the rules of lib/annexADraft.ts: a clean table follows
+      // the server (unchanged rows keep their React keys, so inputs don't
+      // remount on every router.refresh()); unsaved lines stay, and the flag
+      // goes on if the server's table moved away from where they started.
+      const a = serverAnnexA(next, fresh.annexABaseline, readOnly);
+      next.annexA = a.annexA;
+      next.annexABaseline = a.annexABaseline;
+      next.annexADraftBase = a.annexADraftBase;
+      next.annexAChangedUnderDraft = a.annexAChangedUnderDraft;
       if (!isDirty(prev, "annexB", readOnly)) {
         const same = labourSignature(fresh.annexBBaseline) === labourSignature(prev.annexBBaseline);
         next.annexB = same ? prev.annexB : fresh.annexB;
@@ -228,21 +296,35 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
   const anyDirty = SECTIONS.some((k) => dirty[k]);
   const anySaving = SECTIONS.some((k) => s.status[k].save === "saving");
 
-  // Leaving the page (reload, another URL) with unsaved changes asks first.
-  useEffect(() => {
-    if (!anyDirty) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [anyDirty]);
+  // Leaving the page with unsaved changes asks first: a reload, closing the
+  // tab, in-app links -- the sidebar, breadcrumbs, "Back to cases" -- and
+  // the browser's Back / Forward (second review, 29 Nov 2026), naming what
+  // would be lost. The case's own ?tab= links stay on the page and keep
+  // the drafts, so they don't ask. Nothing is kept anywhere else.
+  const unsavedText = SECTIONS.filter((k) => dirty[k])
+    .map((k) => SECTION_NAMES[k])
+    .join(", ");
+  useLeaveGuard(anyDirty, `You have unsaved changes to ${unsavedText}. Leave anyway? They will be lost.`, samePath, { browserBack: true });
 
-  const setCover = useCallback((patch: Partial<CoverForm>) => setS((prev) => ({ ...prev, cover: { ...prev.cover, ...patch } })), []);
-  const setAnnexA = useCallback((update: (rows: AnnexRow[]) => AnnexRow[]) => setS((prev) => ({ ...prev, annexA: update(prev.annexA) })), []);
-  const setAnnexB = useCallback((update: (rows: LabourRow[]) => LabourRow[]) => setS((prev) => ({ ...prev, annexB: update(prev.annexB) })), []);
-  const setAnnexC = useCallback((patch: Partial<AnnexCDraft>) => setS((prev) => ({ ...prev, annexC: { ...prev.annexC, ...patch } })), []);
+  // Counted at the time of each edit (a person typing), for editCount.
+  const edits = useRef(0);
+  const setCover = useCallback((patch: Partial<CoverForm>) => {
+    edits.current += 1;
+    setS((prev) => ({ ...prev, cover: { ...prev.cover, ...patch } }));
+  }, []);
+  const setAnnexA = useCallback((update: (rows: AnnexRow[]) => AnnexRow[]) => {
+    edits.current += 1;
+    setS((prev) => editAnnexA(prev, update));
+  }, []);
+  const setAnnexB = useCallback((update: (rows: LabourRow[]) => LabourRow[]) => {
+    edits.current += 1;
+    setS((prev) => ({ ...prev, annexB: update(prev.annexB) }));
+  }, []);
+  const setAnnexC = useCallback((patch: Partial<AnnexCDraft>) => {
+    edits.current += 1;
+    setS((prev) => ({ ...prev, annexC: { ...prev.annexC, ...patch } }));
+  }, []);
+  const editCount = useCallback(() => edits.current, []);
 
   const setStatus = useCallback(
     (section: CaseSection, save: SaveState, error: string | null = null) =>
@@ -276,13 +358,10 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
           case "annexA": {
             const r = res as { annex_a: AnnexAInfo; annex_c?: AnnexCInfo };
             const items = r.annex_a?.items || [];
-            let next: State = {
-              ...prev,
-              data: { ...prev.data, annex_a: r.annex_a, ...(r.annex_c ? { annex_c: r.annex_c } : {}) },
-              annexA: items.map(toAnnexRow),
-              annexABaseline: items,
-              annexAChangedUnderDraft: false,
-            };
+            let next: State = savedAnnexA(
+              { ...prev, data: { ...prev.data, annex_a: r.annex_a, ...(r.annex_c ? { annex_c: r.annex_c } : {}) } },
+              items
+            );
             if (r.annex_c) next = takeAnnexC(next, r.annex_c, readOnly);
             return saved(next);
           }
@@ -318,24 +397,25 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
     (res: DamageItemsResponse) => {
       setS((prev) => {
         const items = res.annex_a?.items || prev.annexABaseline;
-        const annexADirty = isDirty(prev, "annexA", readOnly);
-        let next: State = {
-          ...prev,
-          data: {
-            ...prev.data,
-            damage_summary: res.damage_summary,
-            // Kept in step, or a removed last part would come back through
-            // the page's damaged_parts fallback and the next Remove 404.
-            damaged_parts: res.damaged_parts ?? res.damage_summary.map((i) => i.part),
-            ...(res.annex_a ? { annex_a: res.annex_a } : {}),
-            ...(res.annex_c ? { annex_c: res.annex_c } : {}),
+        // Unsaved Annex A lines are never overwritten by the machine, and
+        // once the table moved under them the flag stays on, whatever later
+        // tab-1 answers carry (lib/annexADraft.ts serverAnnexA).
+        let next: State = serverAnnexA(
+          {
+            ...prev,
+            data: {
+              ...prev.data,
+              damage_summary: res.damage_summary,
+              // Kept in step, or a removed last part would come back through
+              // the page's damaged_parts fallback and the next Remove 404.
+              damaged_parts: res.damaged_parts ?? res.damage_summary.map((i) => i.part),
+              ...(res.annex_a ? { annex_a: res.annex_a } : {}),
+              ...(res.annex_c ? { annex_c: res.annex_c } : {}),
+            },
           },
-          annexABaseline: items,
-          // Unsaved Annex A lines are never overwritten by the machine: the
-          // new rows wait behind Discard.
-          annexA: annexADirty ? prev.annexA : items.map(toAnnexRow),
-          annexAChangedUnderDraft: annexADirty && annexSignature(items) !== annexSignature(prev.annexABaseline),
-        };
+          items,
+          readOnly
+        );
         if (res.annex_c) next = takeAnnexC(next, res.annex_c, readOnly);
         return next;
       });
@@ -345,14 +425,14 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
 
   const discard = useCallback((section: CaseSection) => {
     setS((prev) => {
-      const next: State = { ...prev, status: { ...prev.status, [section]: { save: "idle", error: null } } };
+      let next: State = { ...prev, status: { ...prev.status, [section]: { save: "idle", error: null } } };
       switch (section) {
         case "cover":
           next.cover = prev.coverBaseline;
           break;
         case "annexA":
-          next.annexA = prev.annexABaseline.map(toAnnexRow);
-          next.annexAChangedUnderDraft = false;
+          // Also "Take the new table" after a change under the draft.
+          next = discardAnnexA(next);
           break;
         case "annexB":
           next.annexB = prev.annexBBaseline.map(toLabourRow);
@@ -367,6 +447,60 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
 
   const unsavedSections = useCallback(() => SECTIONS.filter((k) => dirty[k]).map((k) => SECTION_NAMES[k]), [dirty]);
 
+  // ---- Save all ----------------------------------------------------------------
+  const savers = useRef<Partial<Record<CaseSection, SectionSaver>>>({});
+  const registerSaver = useCallback((section: CaseSection, save: SectionSaver | null) => {
+    if (save) savers.current[section] = save;
+    else delete savers.current[section];
+  }, []);
+  const [savingAll, setSavingAll] = useState(false);
+  const [signingLock, setSigningLock] = useState(false);
+  const savingAllRef = useRef(false);
+  const onSavedAllRef = useRef(onSavedAll);
+  // The state as last rendered, for what Save all checks between saves.
+  const latest = useRef(s);
+  useEffect(() => {
+    onSavedAllRef.current = onSavedAll;
+    latest.current = s;
+  });
+  const saveAll = useCallback(async (): Promise<SaveAllResult> => {
+    const todo = SECTIONS.filter((k) => dirty[k]);
+    if (savingAllRef.current || todo.length === 0) return { ok: todo.length === 0, failed: [] };
+    savingAllRef.current = true;
+    setSavingAll(true);
+    let result: SaveAllResult = { ok: false, failed: todo };
+    try {
+      result = await runSaveAll(todo, {
+        saverOf: (k) => savers.current[k],
+        // Review H1: the server rebuilt Annex A under these lines (a part
+        // changed on tab 1). Only a person on the Annex A tab, with its
+        // warning in front of them, chooses to keep them.
+        blocked: (k) => (k === "annexA" && latest.current.annexAChangedUnderDraft ? ANNEX_A_CHANGED : null),
+        setError: (k, message) => setStatus(k, "error", message),
+        titleOf: (k) => SECTION_TITLES[k],
+      });
+    } finally {
+      savingAllRef.current = false;
+      setSavingAll(false);
+    }
+    // Each save's own server action already refreshes the page
+    // (revalidatePath); this one makes sure the case is fetched again
+    // after the last of them.
+    if (result.failed.length < todo.length) onSavedAllRef.current?.();
+    return result;
+  }, [dirty, setStatus]);
+
+  const applyAnnexAChanged = useCallback((current: AnnexAInfo | null | undefined) => {
+    setS((prev) => ({
+      ...refusedAnnexA({ ...prev, data: current ? { ...prev.data, annex_a: current } : prev.data }, current?.items),
+      status: { ...prev.status, annexA: { save: "error", error: ANNEX_A_CHANGED } },
+    }));
+  }, []);
+
+  const keepMine = useCallback(() => {
+    setS((prev) => ({ ...keepMyAnnexALines(prev), status: { ...prev.status, annexA: { save: "idle", error: null } } }));
+  }, []);
+
   return {
     data: s.data,
     readOnly,
@@ -375,7 +509,9 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
     tyresSaved: s.tyresSaved,
     annexA: s.annexA,
     annexABaseline: s.annexABaseline,
-    annexAChangedUnderDraft: s.annexAChangedUnderDraft,
+    annexAChangedUnderDraft: s.annexAChangedUnderDraft && dirty.annexA,
+    annexASaveBase: annexASaveBase(s),
+    keepMyAnnexALines: keepMine,
     annexB: s.annexB,
     annexBBaseline: s.annexBBaseline,
     annexC: s.annexC,
@@ -393,5 +529,12 @@ export function useCaseState(report: ReportDetail, readOnly: boolean): CaseStore
     applyDamageItems,
     discard,
     unsavedSections,
+    registerSaver,
+    saveAll,
+    savingAll,
+    lockAll: savingAll || signingLock,
+    setSigningLock,
+    editCount,
+    applyAnnexAChanged,
   };
 }
