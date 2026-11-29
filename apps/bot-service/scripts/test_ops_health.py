@@ -388,7 +388,13 @@ def smoke_command() -> None:
             proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
-    check(not any("Traceback" in x for x in lines), "the api logged no Traceback", "".join(lines)[-800:])
+    # Windows' asyncio prints a traceback when a client drops a kept-alive
+    # connection (ConnectionResetError, WinError 10054): the event loop's
+    # noise on this OS, not the app's. Any other traceback fails.
+    text = "".join(lines)
+    real = [chunk for chunk in text.split("Traceback")[1:]
+            if "ConnectionResetError" not in chunk.split("\nINFO:", 1)[0]]
+    check(not real, "the api logged no Traceback (Windows' connection-reset noise aside)", text[-800:])
 
 
 def main() -> int:
