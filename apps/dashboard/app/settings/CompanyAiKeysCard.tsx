@@ -19,10 +19,24 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState("");
+  // The list couldn't be loaded: said so, never shown as "Not set up" (which
+  // invited adding a second copy of a key that is there).
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const refresh = async () => {
-    const result = await listLlmKeysAction();
-    setKeys("error" in result ? [] : result.keys);
+    let result: Awaited<ReturnType<typeof listLlmKeysAction>>;
+    try {
+      result = await listLlmKeysAction();
+    } catch {
+      result = { error: "Couldn't reach the server." };
+    }
+    if ("error" in result) {
+      setLoadError(result.error);
+      setKeys(null);
+      return;
+    }
+    setLoadError(null);
+    setKeys(result.keys);
   };
 
   useEffect(() => {
@@ -46,7 +60,14 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
     refresh();
   };
 
-  const handleRemove = async (id: string) => {
+  const handleRemove = async (k: LlmKey) => {
+    // One mis-click used to stop the AI for everyone on the company key.
+    const others = (keys?.length ?? 0) > 1 || envKeyConfigured;
+    const warning = others
+      ? "The AI moves to the other company key."
+      : "People on the company AI key lose the AI until another key is added.";
+    if (!confirm(`Remove the company AI key ••••${k.last4}${k.label ? ` (${k.label})` : ""}? ${warning} Make sure you have the key saved somewhere if you may need it again.`)) return;
+    const id = k.id;
     setRemoving(id);
     setError("");
     const result = await deleteLlmKeyAction(id);
@@ -56,6 +77,11 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
   };
 
   const hasAny = (keys?.length ?? 0) > 0 || envKeyConfigured;
+  const status = loadError
+    ? { ok: false, label: "Couldn't load keys", fail: true }
+    : keys === null
+      ? { ok: false, label: "Checking…" }
+      : { ok: hasAny, label: hasAny ? "Configured" : "Not set up" };
 
   return (
     <SetupCard
@@ -66,7 +92,7 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
       helpUrl="https://aistudio.google.com/apikey"
       helpLabel="Get a Gemini API key at Google AI Studio"
       testKey="llm"
-      status={{ ok: hasAny, label: hasAny ? "Configured" : "Not set up" }}
+      status={status}
     >
       <p className="setup-note">
         Add more than one key for extra headroom — when one key&apos;s quota runs out, the next is used
@@ -76,7 +102,14 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
 
       {error && <div className="setup-error">{error}</div>}
 
-      {keys === null ? (
+      {loadError ? (
+        <div className="setup-error" role="alert" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span>Couldn&apos;t load the company keys, so this can&apos;t say whether one is set up. Nothing was changed. {loadError}</span>
+          <button type="button" className="btn-secondary-modern" style={{ fontSize: 11, padding: "4px 10px" }} onClick={() => void refresh()}>
+            Try again
+          </button>
+        </div>
+      ) : keys === null ? (
         <p className="setup-note" style={{ marginTop: 0 }}>Loading keys…</p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
@@ -94,7 +127,7 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
                 type="button"
                 className="btn-secondary-modern"
                 style={{ fontSize: 11, padding: "4px 10px", color: "var(--danger, #ef4444)" }}
-                onClick={() => handleRemove(k.id)}
+                onClick={() => void handleRemove(k)}
                 disabled={removing === k.id}
               >
                 {removing === k.id ? "…" : "Remove"}

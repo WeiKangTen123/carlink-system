@@ -236,6 +236,7 @@ DECISIONS = {
     ("DELETE", "/auth/me/telegram"): ("self", "P5: disconnect; history entry telegram_unlinked"),
 
     ("GET", "/reports"): ("signed-in", "?scope=mine|all|unassigned; plain users mine only (else 403 scope_not_allowed)"),
+    ("GET", "/reports/same-plate"): ("signed-in", "duplicate-plate warning: GET /reports' list rule (plain users their own only), read only"),
     ("POST", "/reports"): ("signed-in", "owner = caller; temp_photo_paths only the caller's u{id}- files"),
     ("POST", "/intake"): ("signed-in", "owner = caller; 5 open drafts per person, staff exempt from the shared 30 (B2)"),
     ("GET", "/analytics/summary"): ("signed-in", "follows the list scope"),

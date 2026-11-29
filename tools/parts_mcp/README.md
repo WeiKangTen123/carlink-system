@@ -151,7 +151,8 @@ looked up there. Copying it saves those requests; it is not needed.
 ## On a PC (development)
 
 From the repository's `tools` folder, with the parts venv
-(`requirements-worker.txt` plus `mcp` and `pytest`):
+(`requirements-worker.in` plus `mcp` and `pytest`; the image installs the
+hashed lock `requirements-worker.txt` made from it, see the `.in`'s header):
 
 ```powershell
 cd <repo>\tools

@@ -199,9 +199,22 @@ services:
       # A start-up data step (init_db) may hold the database for minutes:
       # failed probes until then don't count.
       start_period: 300s
+    # Caps, so one runaway container can't starve Solv, Xero or the rest of
+    # Carlink on this shared VM (4 vCPU, 16 GB): at the cap the kernel stops
+    # this container, not its neighbours. About 100 MB when idle; photos
+    # (decoded one or two at a time, storage/files.py) and the PDF's Chromium
+    # need the headroom. The staging override sets its own, smaller caps.
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "1.5"
     volumes:
       - bot_data:/app/storage
-      - ../apps/bot-service/app:/app/app
+      # The code, read-only: nothing writes under app/ at run time (the
+      # image sets PYTHONDONTWRITEBYTECODE, so no __pycache__ either), and a
+      # bug in the container can't rewrite the source on the host.
+      - ../apps/bot-service/app:/app/app:ro
       # Read-only: the bot only reads the secret the api makes.
       - ai_secrets:/app/secrets:ro
 
@@ -221,9 +234,22 @@ services:
       # init_db (and any one-time data step) runs before the api answers:
       # up to 5 minutes before a failed probe counts.
       start_period: 300s
+    # Caps (see telegram-bot above): about 100 MB when idle; two Chromium
+    # PDF renders at once plus photo decodes (two thumbnail/preview slots
+    # and two compress slots, up to ~400 MB each at 60 MP) need the headroom,
+    # about 2.5-3 GB at worst by estimate; and one big photo made smaller at
+    # a time (storage/files.shrink_oversized: up to ~1.8 GB for a 300 MP
+    # HEIC, a few hundred MB for a 108/200 MP phone JPEG). 4 GB, to be
+    # measured on staging (infra/README.md "Resource caps").
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: "2.0"
     volumes:
       - bot_data:/app/storage
-      - ../apps/bot-service/app:/app/app
+      # The code, read-only (see telegram-bot above).
+      - ../apps/bot-service/app:/app/app:ro
       # The api makes the secret on its first start, and never replaces it.
       # Without this volume's file, own AI keys are off ("lost" in System
       # info) until it's put back or reset (see infra/backup.sh); company
@@ -256,6 +282,12 @@ services:
       start_period: 60s
     restart: always
     logging: *default-logging
+    # Caps (see telegram-bot above): about 60 MB when idle.
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "1.0"
     # Not published to the host either -- same reasoning as api's port,
     # plus this avoids clashing with anything else already using 3000 on a
     # shared host.
@@ -267,7 +299,11 @@ services:
       - api
 
   nginx:
-    image: nginx:alpine
+    # Pinned by digest as well as tag (owner's rule: base images pinned):
+    # nginx 1.31.10 mainline on Alpine, the image "nginx:alpine" was on
+    # 26 Nov 2026. Dependabot's docker-compose updates move it in their own
+    # PRs; by hand: infra/README.md "Pinned images".
+    image: nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     container_name: ${CARLINK_NAME:-carlink}_nginx
     # /api/health through nginx (busybox wget is in the alpine image): fails
     # too when nginx can't reach the api, e.g. after the api was recreated
@@ -280,6 +316,12 @@ services:
       start_period: 30s
     restart: always
     logging: *default-logging
+    # Caps (see telegram-bot above): about 5 MB when idle.
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.5"
     ports:
       # Host-side port is configurable (NGINX_PORT) so this can run
       # alongside another app/nginx already on 80 on a shared host.

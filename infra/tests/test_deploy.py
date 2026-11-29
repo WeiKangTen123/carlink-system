@@ -488,6 +488,9 @@ def staging_deploy(w: World) -> None:
     check("sudo" not in calls, "no backup, no sudo for staging", calls)
     check("--network carlink-staging_default" in calls and "docker restart carlink_staging_nginx" in calls,
           "nginx -t on staging's network, then staging's nginx restarted")
+    pinned = re.search(r"^\s*image: (nginx\S+)", (REPO / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8"),
+                       re.M).group(1)
+    check(f" {pinned} nginx -t -q" in calls, f"nginx -t runs with the compose file's pinned nginx ({pinned[:24]}...)", calls)
     check("seed_staging.py --close-signups-only" in calls, "signups closed on every staging deploy")
     check("127.0.0.1:8081/api/health" in calls and "127.0.0.1:8080" not in calls, "smoke checks on 8081 only", calls)
     check("infra" not in re.findall(r"-p (\S+)", calls), "never -p infra")

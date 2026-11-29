@@ -10,7 +10,7 @@ import {
 } from "@/lib/api";
 import { ReportsClient } from "./ReportsClient";
 
-type LoadedList = { reports: ReportSummary[]; scope: CaseScope | null; notice: string | null };
+type LoadedList = { reports: ReportSummary[]; scope: CaseScope | null; notice: string | null; failed?: boolean };
 
 /** The cases for ?scope= (null: the API's default -- All for admins, My
  * cases for everyone else). Someone who may only see their own cases and
@@ -25,7 +25,8 @@ async function loadReports(scope: CaseScope | null): Promise<LoadedList> {
       return { ...own, notice: messageForCode("scope_not_allowed") };
     }
     console.warn("Failed to load reports:", err);
-    return { reports: [], scope, notice: null };
+    // Said on the page ("Couldn't load your cases"), never "No cases yet".
+    return { reports: [], scope, notice: null, failed: true };
   }
 }
 
@@ -38,5 +39,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       return null;
     }),
   ]);
-  return <ReportsClient initialReports={list.reports} initialAnalytics={analytics} scope={list.scope} notice={list.notice} />;
+  return (
+    <ReportsClient initialReports={list.reports} initialAnalytics={analytics} scope={list.scope} notice={list.notice} loadFailed={Boolean(list.failed)} />
+  );
 }
