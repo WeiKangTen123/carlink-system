@@ -43,7 +43,13 @@ Hostile files (review D2 H1-H3): every parser works in one output buffer
 MAX_CHUNKS), inflates PNG text only for the two keywords it reads and at
 most MAX_INFLATED in all, and checks HEIF's item locations (field sizes,
 MAX_ITEMS, MAX_EXTENTS, no overlap, nothing past the file) before it reads
-any item; at most CLEAN_CONCURRENCY files are cleaned at once.
+any item; at most CLEAN_CONCURRENCY files are cleaned at once. EXIF is
+read from at most files.MAX_EXIF bytes, here and wherever the photo
+module reads it (files.capped_exif, files.upright; review D2-fixes H1). A
+HEIF item's data outside "mdat" is never zeroed: such a file is
+re-encoded, and a last check makes sure every byte a picture uses is as
+it was (D2-fixes M1). A website upload waits at most
+REQUEST_WAIT_SECONDS for a slot, then is refused as busy (503).
 
 A file none of those can clean (an unsupported HEIF layout, a TIFF or GIF
 under a photo's name, a broken JPEG...) is replaced by a clean re-encode --
@@ -79,6 +85,12 @@ REENCODE_QUALITY = 95
 # How long a re-encode waits for one of the decode slots (files.
 # _DECODE_SLOTS) before giving up: long, as giving up stores the location.
 REENCODE_WAIT_SECONDS = 600.0
+# A website upload waits at most this long for either slot (review D2-fixes
+# H1: never an api worker thread held without end); past it the upload is
+# refused as busy (PHOTO_CLEAN_BUSY, 503: the browser sends it again), never
+# stored with its location.
+REQUEST_WAIT_SECONDS = 60.0
+PHOTO_CLEAN_BUSY = "The server is busy with other photos. Please send it again in a minute."
 # Files cleaned at once in a process (each holds about 2-3 times its size).
 CLEAN_CONCURRENCY = 2
 _CLEAN_SLOTS = threading.BoundedSemaphore(CLEAN_CONCURRENCY)
@@ -92,6 +104,8 @@ _MAX_TEXT = 1024 * 1024
 # HEIF item locations: items, and extents per item (a phone writes one or a few).
 MAX_ITEMS = 4096
 MAX_EXTENTS = 64
+# EXIF items rewritten in one HEIF (an iPhone's has one; one per image).
+MAX_EXIF_ITEMS = 64
 
 # How each strip_metadata call ended, by kind (no names): "clean" (nothing
 # to remove), "cleaned", "reencoded", "not-cleaned:<why>".
@@ -105,25 +119,30 @@ class _CantClean(Exception):
     """This file can't be cleaned as it is; args[0] is the kind, for the log."""
 
 
-def _kept(exif: bytes | None, xmp: bytes | None) -> bytes | None:
-    """The kept EXIF (files.kept_exif) from what the file carried: its EXIF
-    for the date and the Orientation, and -- as Pillow's getexif does when
-    the EXIF has no Orientation -- its XMP's tiff:Orientation, so the photo
-    shows as before."""
+def _xmp_turn(xmp: bytes | None) -> int | None:
+    """The XMP's tiff:Orientation, as Pillow's getexif reads it when the
+    EXIF has none. Searched once per file (review D2-fixes M2)."""
+    match = _XMP_ORIENTATION.search(xmp) if xmp else None
+    return int(match[2]) if match else None
+
+
+def _kept(exif: bytes | None, xmp_turn: int | None) -> bytes | None:
+    """The kept EXIF (files.kept_exif) from what the file carried: at most
+    files.MAX_EXIF bytes of its EXIF (review D2-fixes H1: Pillow decodes a
+    tag's values with no limit) for the date and the Orientation, else the
+    XMP's turn (_xmp_turn), so the photo shows as before."""
     loaded = Image.Exif()
     if exif:
         try:
-            loaded.load(exif)
+            loaded.load(bytes(exif[:files.MAX_EXIF]))
         except Exception:
             loaded = Image.Exif()
     try:
         orientation = loaded.get(_ORIENTATION)
     except Exception:
         orientation = None
-    if orientation is None and xmp:
-        match = _XMP_ORIENTATION.search(xmp)
-        if match:
-            orientation = int(match[2])
+    if orientation is None:
+        orientation = xmp_turn
     return files.kept_exif(loaded, orientation)
 
 
@@ -140,6 +159,7 @@ _XMP_ID = b"http://ns.adobe.com/xap/1.0/\x00"
 # The 0xFF that starts a marker inside a scan's data: not a stuffed 0xFF00,
 # not a restart marker, not a fill byte.
 _SCAN_MARKER = re.compile(rb"\xff(?=[^\x00\xd0-\xd7\xff])")
+_FILL = re.compile(rb"\xff+")
 
 
 def _scan_end(data: bytes, pos: int) -> int:
@@ -155,6 +175,7 @@ def _clean_jpeg(data: bytes) -> bytearray:
     out = bytearray(b"\xff\xd8")
     exif_at = None  # where the kept EXIF goes: after the leading JFIF, as Pillow writes it
     exifs: list[bytes] = []
+    exif_bytes = 0
     xmp = None
     pos, segments = 2, 0
     while pos < n:
@@ -163,8 +184,7 @@ def _clean_jpeg(data: bytes) -> bytearray:
             raise _CantClean("jpeg-too-many-segments")
         if data[pos] != 0xFF:
             raise _CantClean("jpeg-stray-bytes")  # a decoder would skip them: re-encoded instead
-        while pos + 1 < n and data[pos + 1] == 0xFF:
-            pos += 1  # fill bytes before a marker
+        pos = _FILL.match(data, pos).end() - 1  # fill bytes before a marker, at C speed (L3)
         if pos + 1 >= n:
             break
         marker = data[pos + 1]
@@ -191,7 +211,9 @@ def _clean_jpeg(data: bytes) -> bytearray:
                 break  # metadata cut off: dropped, and nothing follows it
             if marker == 0xE1:
                 if data.startswith(b"Exif\x00\x00", pos + 4):
-                    exifs.append(data[pos + 4:end])
+                    if exif_bytes < files.MAX_EXIF:  # no more is read (_kept; L5)
+                        exifs.append(data[pos + 4:end])
+                        exif_bytes += end - pos - 4
                 elif data.startswith(_XMP_ID, pos + 4):
                     xmp = data[pos + 4 + len(_XMP_ID):end]  # the last, as Pillow reads it
             elif (marker == 0xE0  # JFIF
@@ -212,7 +234,7 @@ def _clean_jpeg(data: bytes) -> bytearray:
             pos = stop
     # EXIF split over several APP1 segments: joined, as Pillow does.
     exif = exifs[0] + b"".join(e[6:] for e in exifs[1:]) if exifs else None
-    new_exif = _kept(exif, xmp)
+    new_exif = _kept(exif, _xmp_turn(xmp))
     if new_exif:
         at = len(out) if exif_at is None else exif_at
         out[at:at] = b"\xff\xe1" + (len(new_exif) + 2).to_bytes(2, "big") + new_exif
@@ -240,14 +262,14 @@ def _png_text(ctype: bytes, body: bytes, limit: int) -> bytes:
     at most `limit` bytes inflated."""
     rest = body.partition(b"\x00")[2]
     if ctype == b"tEXt":
-        return rest
+        return rest[:limit]
     if ctype == b"zTXt":
         return _inflate(rest[1:], limit)
     compressed = rest[:1] == b"\x01"
     rest = rest[2:]
     _language, _, rest = rest.partition(b"\x00")
     _translated, _, text = rest.partition(b"\x00")
-    return _inflate(text, limit) if compressed else text
+    return _inflate(text, limit) if compressed else text[:limit]
 
 
 def _png_chunk(ctype: bytes, body: bytes) -> bytes:
@@ -285,7 +307,7 @@ def _clean_png(data: bytes) -> bytearray:
         try:
             if ctype == b"eXIf":
                 if exif is None:
-                    exif = data[pos + 8:pos + 8 + length]
+                    exif = data[pos + 8:pos + 8 + min(length, files.MAX_EXIF)]
             elif ctype in (b"tEXt", b"zTXt", b"iTXt") and inflated < MAX_INFLATED:
                 # The keyword first (1-79 bytes): only these two are read.
                 stop = data.find(b"\x00", pos + 8, min(pos + 8 + 80, end))
@@ -302,7 +324,7 @@ def _clean_png(data: bytes) -> bytearray:
         pos = end
     if after_header is None:
         raise _CantClean("png-header")
-    tiff = _tiff(_kept(exif or raw, xmp))
+    tiff = _tiff(_kept(exif or raw, _xmp_turn(xmp)))
     if tiff:
         out[after_header:after_header] = _png_chunk(b"eXIf", tiff)  # before the pixels, where Pillow reads it
     return out
@@ -349,7 +371,7 @@ def _clean_webp(data: bytes) -> bytearray:
         if end > riff_end + 1:  # metadata cut off (the last pad byte may be missing)
             break
         if fourcc == b"EXIF" and exif is None:
-            exif = data[pos + 8:pos + 8 + size]
+            exif = data[pos + 8:pos + 8 + min(size, files.MAX_EXIF)]
         elif fourcc == b"XMP ":
             xmp = data[pos + 8:pos + 8 + size]
         pos = end
@@ -358,7 +380,7 @@ def _clean_webp(data: bytes) -> bytearray:
     if first == b"VP8X":
         if len(out) < 12 + 18:
             raise _CantClean("webp-short-header")
-        tiff = _tiff(_kept(exif, xmp))
+        tiff = _tiff(_kept(exif, _xmp_turn(xmp)))
         out[20] &= ~(_VP8X_EXIF | _VP8X_XMP) & 0xFF
         if tiff:
             out[20] |= _VP8X_EXIF
@@ -410,8 +432,8 @@ def _heif_items(data: bytes, start: int, end: int) -> dict[int, tuple[bytes, byt
     version = data[start]
     pos = start + 4 + (2 if version == 0 else 4)
     items = {}
-    for btype, _box, body, box_end in _boxes(data, pos, end):
-        if len(items) >= MAX_ITEMS:
+    for count, (btype, _box, body, box_end) in enumerate(_boxes(data, pos, end), start=1):
+        if count > MAX_ITEMS:  # every child counts, infe or not (review D2-fixes L4)
             raise _CantClean("heif-items")
         if btype != b"infe":
             continue
@@ -509,7 +531,11 @@ def _clean_heif(data: bytes) -> bytearray:
     meta = next((box for box in top if box[0] == b"meta"), None)
     if meta is None:
         raise _CantClean("heif-no-meta")
-    children = {btype: (body, end) for btype, _start, body, end in _boxes(data, meta[2] + 4, meta[3])}
+    children = {}
+    for count, (btype, _start, body, end) in enumerate(_boxes(data, meta[2] + 4, meta[3]), start=1):
+        if count > MAX_ITEMS:
+            raise _CantClean("heif-meta-boxes")
+        children[btype] = (body, end)
     if b"iinf" not in children or b"iloc" not in children:
         raise _CantClean("heif-no-items")
     items = _heif_items(data, *children[b"iinf"])
@@ -549,65 +575,138 @@ def _clean_heif(data: bytes) -> bytearray:
             jobs[item_id] = ("xmp" if _is_xml(content_type) else "other", spans(item_id))
     if sum(b - a for _job, item_spans in jobs.values() for a, b in item_spans) > n:
         raise _CantClean("heif-iloc")
-    xmps = [b"".join(data[a:b] for a, b in item_spans) for job, item_spans in jobs.values() if job == "xmp"]
+    if sum(job == "exif" for job, _spans in jobs.values()) > MAX_EXIF_ITEMS:
+        raise _CantClean("heif-exif-items")
+    view = memoryview(data)
+    first_xmp = next((item_spans for job, item_spans in jobs.values() if job == "xmp"), None)
+    xmp_turn = _xmp_turn(_whole(view, first_xmp)) if first_xmp else None  # once (M2)
     out = bytearray(data)
     for job, item_spans in jobs.values():
-        old = b"".join(data[a:b] for a, b in item_spans)
-        if not old:
+        total = sum(b - a for a, b in item_spans)
+        if not total:
             continue  # no data in this file: nothing to clean
         if job == "exif":
             # 4 bytes: how far after them the TIFF header is (Pillow-heif's
-            # reading: an offset past the end means right after them).
-            skip = 4 + int.from_bytes(old[:4], "big") if len(old) >= 4 else len(old)
-            if skip >= len(old) - 4:
-                skip = min(4, len(old))
-            kept = _kept(old[skip:] if skip < len(old) else None, xmps[0] if xmps else None)
-            new = b"\x00\x00\x00\x06" + (kept or Image.Exif().tobytes())  # Apple's layout: b"Exif\0\0", the TIFF
+            # reading: an offset past the end means right after them). At
+            # most files.MAX_EXIF of it is read (D2-fixes H1).
+            skip = 4 + int.from_bytes(_logical(view, item_spans, 0, 4), "big") if total >= 4 else total
+            if skip >= total - 4:
+                skip = min(4, total)
+            exif = _logical(view, item_spans, skip, skip + files.MAX_EXIF) if skip < total else None
+            new = b"\x00\x00\x00\x06" + (_kept(exif, xmp_turn) or Image.Exif().tobytes())  # Apple's layout
+            if len(new) > total:
+                raise _CantClean("heif-exif-grows")
+            _fill(out, item_spans, _ZEROS)
+            _place(out, item_spans, 0, new)
         elif job == "xmp":
-            room = len(old) - len(_EMPTY_XMP_HEAD) - len(_EMPTY_XMP_TAIL)
-            new = _EMPTY_XMP_HEAD + b" " * room + _EMPTY_XMP_TAIL if room >= 0 else b" " * len(old)
+            _fill(out, item_spans, _SPACES)
+            if total >= len(_EMPTY_XMP_HEAD) + len(_EMPTY_XMP_TAIL):
+                _place(out, item_spans, 0, _EMPTY_XMP_HEAD)
+                _place(out, item_spans, total - len(_EMPTY_XMP_TAIL), _EMPTY_XMP_TAIL)
         else:
-            new = b""
-        if len(new) > len(old):
-            raise _CantClean("heif-exif-grows")
-        new += b"\x00" * (len(old) - len(new))
-        at = 0
-        for first, last in item_spans:
-            out[first:last] = new[at:at + last - first]
-            at += last - first
+            _fill(out, item_spans, _ZEROS)
 
     # Everything else (review D2 M1): what no item uses is zeroed in "mdat";
     # any other top-level box -- a motion photo's video ("mpvd"), "uuid",
     # "free", "moov" -- is zeroed in place (made "free") when the picture's
     # data comes after it, else dropped with anything after the last box.
     used = []
-    for method, reference, extents in where.values():
-        if method == 0 and reference == 0:
+    for method, _reference, extents in where.values():
+        if method == 0:  # whatever its data reference ("this file" by a dref too: review D2-fixes M1)
             used += [(offset, n if length == 0 else min(offset + length, n)) for offset, length in extents]
     used = _merged([(a, b) for a, b in used if a < b])
     needed_until = max([b for _a, b in used] + [meta[3]])
     if bad_at is not None and bad_at < needed_until:
         raise _CantClean("heif-box")
-    result = bytearray()
+    for btype, start, _body, end in top:
+        if btype not in (b"ftyp", b"meta", b"mdat") and any(a < end and b > start for a, b in used):
+            raise _CantClean("heif-data-outside-mdat")  # a picture's data in another box: re-encoded
+    keep = []
     for btype, start, body, end in top:
-        if btype in (b"ftyp", b"meta"):
-            result += out[start:end]
-        elif btype == b"mdat":
+        if btype == b"mdat":
             at = body
             for first, last in used:
                 if last <= at or first >= end:
                     continue
                 if first > at:
-                    out[at:first] = bytes(first - at)
+                    _fill(out, [(at, first)], _ZEROS)
                 at = max(at, last)
             if at < end:
-                out[at:end] = bytes(end - at)
-            result += out[start:end]
-        elif start < needed_until:
+                _fill(out, [(at, end)], _ZEROS)
+        elif btype not in (b"ftyp", b"meta"):
+            if start >= needed_until:
+                continue  # dropped: nothing the picture needs follows it
             out[start + 4:start + 8] = b"free"
-            out[body:end] = bytes(end - body)
-            result += out[start:end]
+            _fill(out, [(body, end)], _ZEROS)
+        keep.append((start, end))
+    # The last guard: every byte a picture uses, but the items rewritten, is as it was.
+    rewritten = _merged([span for _job, item_spans in jobs.values() for span in item_spans])
+    if any(memoryview(out)[a:b] != view[a:b] for a, b in _minus(used, rewritten)):
+        raise _CantClean("heif-picture-changed")
+    if keep and keep[0][0] == 0 and keep[-1][1] == n and all(x[1] == y[0] for x, y in zip(keep, keep[1:])):
+        return out  # nothing dropped: no second copy
+    result = bytearray()
+    for a, b in keep:
+        result += memoryview(out)[a:b]
     return result
+
+
+_ZEROS = bytes(65536)
+_SPACES = b" " * 65536
+
+
+def _logical(view, spans: list[tuple[int, int]], start: int, stop: int) -> bytes:
+    """Bytes [start, stop) of an item stored in `spans` (only those are copied)."""
+    out = bytearray()
+    at = 0
+    for a, b in spans:
+        lo, hi = max(start - at, 0), min(stop - at, b - a)
+        if lo < hi:
+            out += view[a + lo:a + hi]
+        at += b - a
+        if at >= stop:
+            break
+    return bytes(out)
+
+
+def _whole(view, spans: list[tuple[int, int]]):
+    """An item's bytes: a view when it is in one piece (no copy)."""
+    if len(spans) == 1:
+        return view[spans[0][0]:spans[0][1]]
+    return _logical(view, spans, 0, sum(b - a for a, b in spans))
+
+
+def _fill(out: bytearray, spans: list[tuple[int, int]], block: bytes) -> None:
+    """Every byte in spans set to block's byte, a block at a time (no file-sized temporary)."""
+    for a, b in spans:
+        for i in range(a, b, len(block)):
+            out[i:min(i + len(block), b)] = block[:min(len(block), b - i)]
+
+
+def _place(out: bytearray, spans: list[tuple[int, int]], start: int, chunk: bytes) -> None:
+    """chunk written at logical position `start` of an item stored in spans."""
+    at = 0
+    for a, b in spans:
+        lo, hi = max(start - at, 0), min(start + len(chunk) - at, b - a)
+        if lo < hi:
+            out[a + lo:a + hi] = chunk[at + lo - start:at + hi - start]
+        at += b - a
+
+
+def _minus(ranges: list[tuple[int, int]], holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """ranges without the parts in holes (both merged and sorted)."""
+    out = []
+    for first, last in ranges:
+        at = first
+        for a, b in holes:
+            if b <= at or a >= last:
+                continue
+            if a > at:
+                out.append((at, a))
+            at = max(at, b)
+        if at < last:
+            out.append((at, last))
+    return out
 
 
 # ------------------------------------------------------------- the switch
@@ -653,13 +752,32 @@ def _write(path: Path, data) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _where(path: Path) -> str:
+    """Where the file is, for a backfill to find it (review D2-fixes L1):
+    its path under storage_dir -- the case or temp folder and the random
+    file id, never a name someone gave it."""
+    try:
+        return path.resolve().relative_to(Path(files.settings.storage_dir).resolve()).as_posix()
+    except (ValueError, OSError):
+        return path.name
+
+
 def _not_cleaned(path: Path, why: str) -> Path:
     OUTCOMES[f"not-cleaned:{why}"] += 1
-    logger.error("Photo metadata NOT removed (%s): the file is stored as it came", why)
+    logger.error("Photo metadata NOT removed (%s): %s is stored as it came", why, _where(path))
     return path
 
 
-def _reencode(path: Path) -> Path:
+def _busy(path: Path, refuse: bool) -> Path:
+    """No slot in time: a website upload is refused as busy (503); anything
+    else is stored as it came, logged and counted (_not_cleaned)."""
+    if refuse:
+        OUTCOMES["busy-refused"] += 1
+        raise files.PhotoNotStored(PHOTO_CLEAN_BUSY, 503)
+    return _not_cleaned(path, "busy")
+
+
+def _reencode(path: Path, wait: float = REENCODE_WAIT_SECONDS, refuse_when_busy: bool = False) -> Path:
     """The fallback: a JPEG at REENCODE_QUALITY, turned upright by its EXIF
     (as the thumbnail and preview are), its colour profile kept, of its EXIF
     only the date (files.kept_exif), named .jpg (a .jpeg keeps its name),
@@ -667,7 +785,6 @@ def _reencode(path: Path) -> Path:
     smaller copy, which keeps the same (owner, 29 Nov 2026). The file as it
     is, logged and counted, only when it can't be: a bomb, Pillow can't
     open it, no decode slot within REENCODE_WAIT_SECONDS."""
-    from PIL import ImageOps
 
     if files.too_large_to_process(path):
         if files.photo_bomb(path):
@@ -682,13 +799,13 @@ def _reencode(path: Path) -> Path:
         return smaller
     dest = path if path.suffix.lower() in (".jpg", ".jpeg") else path.with_suffix(".jpg")
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.meta.tmp")
-    if not files._DECODE_SLOTS.acquire(timeout=REENCODE_WAIT_SECONDS):
-        return _not_cleaned(path, "busy")
+    if not files._DECODE_SLOTS.acquire(timeout=wait):
+        return _busy(path, refuse_when_busy)
     try:
         with Image.open(path) as im:
-            kept = files.kept_exif(im.getexif())
+            kept = files.kept_exif(files.capped_exif(im))
             icc_profile = im.info.get("icc_profile")
-            ImageOps.exif_transpose(im, in_place=True)  # no second full-size copy
+            files.upright(im, in_place=True)  # no second full-size copy; EXIF read capped (H1)
             out = im
             if out.mode not in ("RGB", "L"):
                 if out.mode in ("CMYK", "YCbCr", "LAB", "HSV"):
@@ -716,7 +833,7 @@ def _reencode(path: Path) -> Path:
             pass
 
 
-def strip_metadata(path, *, reencode: bool = True) -> Path:
+def strip_metadata(path, *, reencode: bool = True, wait: float | None = None) -> Path:
     """Cleans the photo at `path` in place (see the module's docstring):
     of its metadata only the date taken and, where its pixels aren't
     turned, its Orientation. Returns its path -- a new one (.jpg) only when
@@ -724,10 +841,16 @@ def strip_metadata(path, *, reencode: bool = True) -> Path:
     not written. reencode=False: a file that can't be cleaned as it is is
     left alone (the public bot's download: nothing there decodes a
     stranger's file before its format is checked, review H4; the copy kept
-    is cleaned by public._store_photos). Blocking work: never on an event
-    loop. The ways in call it only on a file Pillow can open."""
+    is cleaned by public._store_photos). wait: a website upload's bound
+    (REQUEST_WAIT_SECONDS) on waiting for a clean or decode slot; past it,
+    files.PhotoNotStored(PHOTO_CLEAN_BUSY, 503) -- the one exception this
+    raises. None: the bots' REENCODE_WAIT_SECONDS. Blocking work: never on
+    an event loop. The ways in call it only on a file Pillow can open."""
     path = Path(path)
-    with _CLEAN_SLOTS:
+    limit = REENCODE_WAIT_SECONDS if wait is None else wait
+    if not _CLEAN_SLOTS.acquire(timeout=limit):
+        return _busy(path, wait is not None)
+    try:
         try:
             data = path.read_bytes()
         except OSError as exc:
@@ -749,9 +872,11 @@ def strip_metadata(path, *, reencode: bool = True) -> Path:
             OUTCOMES["cleaned"] += 1
             return path
         del data
+    finally:
+        _CLEAN_SLOTS.release()
     if not reencode:
         OUTCOMES[f"left:{failed}"] += 1
         logger.info("Photo metadata: a file couldn't be cleaned as it is (%s); left for its later check", failed)
         return path
     logger.warning("Photo metadata: a file couldn't be cleaned as it is (%s); storing a clean re-encode", failed)
-    return _reencode(path)
+    return _reencode(path, limit, wait is not None)

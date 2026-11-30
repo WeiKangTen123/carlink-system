@@ -683,10 +683,10 @@ def awkward_section() -> None:
     with captured_logs() as logs:
         _, left = cleaned_copy("fake.jpg", fake)
     after = sum(v for k, v in photo_metadata.OUTCOMES.items() if k.startswith("not-cleaned:"))
-    check(left.read_bytes() == fake and after == before + 1 and any("NOT removed" in m for m in logs)
-          and not any("fake" in m for m in logs),
-          "not a picture at all (a JPEG start, then nothing): left, and recorded as NOT cleaned, by kind only "
-          "(the ways in refuse such a file first)", logs)
+    check(left.read_bytes() == fake and after == before + 1
+          and any("NOT removed" in m and "fake.jpg" in m for m in logs),
+          "not a picture at all (a JPEG start, then nothing): left, and logged as NOT cleaned with where it is "
+          "(its storage path: a random id), so a backfill can find it (the ways in refuse such a file first)", logs)
 
     # L1: an EXIF split over two APP1 segments (Pillow joins them): the date is kept.
     tiff = full_exif().tobytes()[6:]
@@ -1195,6 +1195,141 @@ def hostile_section() -> None:
           "WhatsApp: a download that isn't a picture is refused and removed")
 
 
+# ------------------------------------------------------------- 8. EXIF bombs, HEIF layouts, busy
+
+
+def exif_bomb(size: int, *, in_orientation: bool = False) -> bytes:
+    """EXIF (Exif header first) of about `size` bytes, one tag holding it all
+    (review D2-fixes H1): a RATIONAL ExposureTime in the Exif IFD (decoded
+    by any date read), or a SHORT Orientation in IFD0 (decoded by any turn)."""
+    n = size // 8
+    if in_orientation:
+        ifd0 = (1).to_bytes(2, "little") + (0x0112).to_bytes(2, "little") + (3).to_bytes(2, "little")
+        ifd0 += (n * 4).to_bytes(4, "little") + (26).to_bytes(4, "little") + bytes(4)
+        return b"Exif\x00\x00II*\x00" + (8).to_bytes(4, "little") + ifd0 + b"\x06\x00" * (n * 4)
+    ifd0 = (1).to_bytes(2, "little") + (0x8769).to_bytes(2, "little") + (4).to_bytes(2, "little")
+    ifd0 += (1).to_bytes(4, "little") + (26).to_bytes(4, "little") + bytes(4)
+    sub = (1).to_bytes(2, "little") + (0x829A).to_bytes(2, "little") + (5).to_bytes(2, "little")
+    sub += n.to_bytes(4, "little") + (44).to_bytes(4, "little") + bytes(4)
+    return b"Exif\x00\x00II*\x00" + (8).to_bytes(4, "little") + ifd0 + sub + (b"\x01\x00\x00\x00" * 2) * n
+
+
+def _app1s(exif: bytes) -> bytes:
+    """exif as consecutive APP1 "Exif" segments (Pillow joins them)."""
+    tiff, step, out = exif[6:], 65000, b""
+    for at in range(0, len(tiff), step):
+        out += _segment(0xE1, b"Exif\x00\x00" + tiff[at:at + step])
+    return out
+
+
+def _heif_items_file(exifs: list[bytes], xmp: bytes | None = None, extra: list[tuple[int, bytes, int]] = ()) -> bytes:
+    """A HEIF skeleton whose mdat holds the given Exif items (a zero offset, then the TIFF), an XMP
+    item, and `extra` (item type, data, data reference) items; iloc v1 with 4-byte offsets and lengths."""
+    payloads = [(b"Exif", b"\x00\x00\x00\x00" + e[6:], 0) for e in exifs]
+    if xmp is not None:
+        payloads.append((b"mime", xmp, 0))
+    payloads += list(extra)
+
+    def build(mdat_at: int) -> bytes:
+        entries, items, at = [], b"", mdat_at + 8
+        for i, (kind, data, ref) in enumerate(payloads, start=1):
+            entries.append(_infe(i, kind, b"application/rdf+xml" if kind == b"mime" else b""))
+            items += i.to_bytes(2, "big") + b"\x00\x00" + ref.to_bytes(2, "big") + (1).to_bytes(2, "big")
+            items += at.to_bytes(4, "big") + len(data).to_bytes(4, "big")
+            at += len(data)
+        iloc = _full(b"iloc", 1, b"\x44\x00" + len(payloads).to_bytes(2, "big") + items)
+        return _heif(entries, iloc, b"".join(d for _k, d, _r in payloads))
+
+    skeleton = build(0)
+    return build(len(skeleton) - 8 - sum(len(d) for _k, d, _r in payloads))
+
+
+def bombs_section() -> None:
+    size = 8 * 2**20
+    bomb, turn_bomb = exif_bomb(size), exif_bomb(size, in_orientation=True)
+    plain = plain_jpeg_bytes()
+    eoi = plain.rindex(b"\xff\xd9")
+    chunk = photo_metadata._png_chunk
+    png_bomb = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (1).to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0]))
+                + chunk(b"IDAT", zlib.compress(b"\x00" * 4)) + chunk(b"eXIf", bomb[6:]) + chunk(b"IEND", b""))
+    webp = io.BytesIO()
+    picture((64, 48)).save(webp, "WEBP", exif=bomb)
+    for label, data in (
+        ("JPEG, an 8 MB EXIF tag after the first scan", plain[:eoi] + _app1s(bomb) + plain[eoi:]),
+        ("JPEG, an 8 MB EXIF tag before the scan", _after_app0(plain, _app1s(bomb))),
+        ("JPEG, an 8 MB Orientation tag", _after_app0(plain, _app1s(turn_bomb))),
+        ("PNG, an 8 MB eXIf after IDAT", png_bomb),
+        ("WebP, an 8 MB EXIF chunk", webp.getvalue()),
+        ("HEIC, an 8 MB EXIF in an item that isn't the first", _heif_items_file([full_exif().tobytes(), bomb])),
+        ("JPEG, 9,000 EXIF segments of 1 KB after the scan (D2-fixes L5)",
+         plain[:eoi] + _segment(0xE1, b"Exif\x00\x00" + b"\x00" * 1024) * 9000 + plain[eoi:]),
+    ):
+        _bounded(f"{label} (D2-fixes H1)", data, refused=False)
+
+    # What Pillow itself reads before the clean, capped too: the date (photo_taken_at) and the turn (thumbnail).
+    path = put("bomb-before-scan.jpg", _after_app0(plain, _app1s(bomb)))
+    t0 = time.perf_counter()
+    files.photo_taken_at(path)
+    thumb = files.generate_thumbnail(str(path))
+    took = time.perf_counter() - t0
+    check(took < 3 and thumb, f"photo_taken_at and the thumbnail of a JPEG with an 8 MB EXIF tag: {took:.2f}s")
+    path = put("bomb-turn.jpg", _after_app0(plain_jpeg_bytes(), _app1s(turn_bomb)))
+    t0 = time.perf_counter()
+    preview = files.generate_preview(str(path))
+    took = time.perf_counter() - t0
+    check(took < 3 and preview, f"the preview of a JPEG with an 8 MB Orientation tag: {took:.2f}s")
+
+    # M2: many EXIF items and a big XMP: the XMP searched once.
+    small = full_exif().tobytes()
+    big_xmp = b"<x:xmpmeta>" + b" " * (8 * 2**20) + b'tiff:Orientation="6"</x:xmpmeta>'
+    _bounded("HEIC, 60 EXIF items and an 8 MB XMP (D2-fixes M2)", _heif_items_file([small] * 60, big_xmp),
+             refused=False)
+    _bounded("HEIC, 900 EXIF items and an 8 MB XMP (D2-fixes M2)", _heif_items_file([small] * 900, big_xmp),
+             refused=True)
+
+    # M1: a picture's data outside mdat, or behind a data reference, is never zeroed.
+    picture_data = b"PICTURE-DATA-" * 100
+    data = _heif_items_file([small], extra=[(b"hvc1", picture_data, 1)])
+    cleaned = bytes(photo_metadata.clean_bytes(data))
+    at = data.index(picture_data)
+    check(cleaned[at:at + len(picture_data)] == picture_data and b"SyntheticCam" not in cleaned,
+          "HEIC: an item's data behind a data reference (dref 1, 'this file') is kept byte for byte; the EXIF cleaned")
+    if HEIC:
+        whole = heic_with_everything()
+        mdat = whole.index(b"mdat") - 4
+        for kind in (b"free", b"uuid"):
+            moved = whole[:mdat + 4] + kind + whole[mdat + 8:]
+            try:
+                photo_metadata.clean_bytes(moved)
+                why = None
+            except photo_metadata._CantClean as exc:
+                why = exc.args[0]
+            original, stored = cleaned_copy(f"in-{kind.decode()}.heic", moved)
+            ok, detail = is_clean(stored) if stored.suffix == ".jpg" else (stored.read_bytes() == moved, "left")
+            check(why == "heif-data-outside-mdat" and ok,
+                  f"HEIC with its picture in a top-level '{kind.decode()}' box: not zeroed; re-encoded clean "
+                  "(or left whole if it can't be decoded)", (why, stored.name, detail))
+
+    # The busy bound on a website upload: a 503, nothing kept, never a dirty photo.
+    who = SimpleNamespace(id="busy")
+    held = [photo_metadata._CLEAN_SLOTS.acquire(timeout=5) for _ in range(photo_metadata.CLEAN_CONCURRENCY)]
+    try:
+        with mock.patch.object(main, "REQUEST_WAIT_SECONDS", 0.2):
+            try:
+                main._save_temp_photos([UploadFile(file=io.BytesIO(jpeg_with_everything()), filename="b.jpg")],
+                                       [".jpg"], who)
+                status = 200
+            except main.HTTPException as exc:
+                status = exc.status_code
+    finally:
+        for got in held:
+            if got:
+                photo_metadata._CLEAN_SLOTS.release()
+    left = [p for p in files.tmp_dir().iterdir() if p.name.startswith("ubusy-")]
+    check(status == 503 and not left, "a website upload with every clean slot busy past its bound: 503, nothing kept",
+          (status, left))
+
+
 # ------------------------------------------------------------- 6. old photos
 
 
@@ -1225,6 +1360,7 @@ def main_() -> int:
         ("5. the compression switch on", switch_on_section),
         ("6. old photos are not touched", old_photos_section),
         ("7. hostile files: bounded time and memory, refused at the ways in", hostile_section),
+        ("8. EXIF bombs, HEIF layouts, the busy bound (review D2-fixes)", bombs_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")

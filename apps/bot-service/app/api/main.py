@@ -150,7 +150,7 @@ from app.storage.files import (
     to_public_url,
     to_thumbnail_url,
 )
-from app.storage.photo_metadata import strip_metadata
+from app.storage.photo_metadata import REQUEST_WAIT_SECONDS, strip_metadata
 
 
 @asynccontextmanager
@@ -980,11 +980,11 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                 raise HTTPException(status_code=400, detail=f"'{photo.filename}' isn't a readable photo.")
             try:
                 shrunk = shrink_oversized(dest)
+                if shrunk is not None:
+                    saved_paths[-1] = str(shrunk)
+                saved_paths[-1] = str(strip_metadata(saved_paths[-1], wait=REQUEST_WAIT_SECONDS))
             except PhotoNotStored as exc:
                 raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
-            if shrunk is not None:
-                saved_paths[-1] = str(shrunk)
-            saved_paths[-1] = str(strip_metadata(saved_paths[-1]))
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)
