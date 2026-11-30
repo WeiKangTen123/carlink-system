@@ -206,6 +206,9 @@ for _name, _mod in list(sys.modules.items()):
 # A new endpoint fails check_route_table() until its decision is recorded here.
 DECISIONS = {
     ("GET", "/health"): ("public", "load balancer check"),
+    # The api container's healthcheck (app/ops/health.py; scripts/test_ops_health.py):
+    # 404 unless asked from inside the container (never through nginx).
+    ("GET", "/health/deep"): ("public", "local requests only, else 404; database + storage; cached 5 s"),
     ("POST", "/auth/login"): ("public", ""),
     ("POST", "/auth/logout"): ("public", "a stale cookie can always be cleared; also sends Clear-Site-Data (B2)"),
     ("GET", "/auth/signup"): ("public", "are signups open?"),

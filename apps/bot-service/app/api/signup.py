@@ -51,6 +51,7 @@ from app.api.auth import (
 )
 from app.auth.chat_links import end_chat_links
 from app.auth.core import (
+    RESERVED_EMAIL,
     SESSION_COOKIE,
     CurrentUser,
     audit,
@@ -60,6 +61,7 @@ from app.auth.core import (
     me_dict,
     normalize_email,
     record_login,
+    reserved_email,
     token_hash,
     utc_now,
 )
@@ -193,6 +195,8 @@ def signup(body: SignupIn, request: Request, response: Response):
             return _field_error(issue[0], "username", issue[1])
         if not _EMAIL.fullmatch(email):
             return _field_error(400, "email", "That doesn't look like an email address.")
+        if reserved_email(email):
+            return _field_error(400, "email", RESERVED_EMAIL)
         if db.query(User).filter(User.email == email).first():
             return _field_error(409, "email", "There's already an account with that email. Sign in instead.")
         # An admin is expecting this person to come in through their link

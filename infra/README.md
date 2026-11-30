@@ -17,11 +17,13 @@ the Solv and Xero apps) runs two Carlink stacks, each from its own clone:
 | `deploy.sh` | the deploy of either stack (`--env prod\|staging --ref <commit>`) |
 | `compose.sh` | by-hand `docker compose` for one stack, with the right project and files |
 | `migration_check.sh` | a release's database set-up on a throwaway copy (sandbox) |
-| `backup.sh` | production backup: local copy, optional offsite copy |
+| `backup.sh` | production backup: local copy (nightly / weekly / pre-deploy pools), optional offsite copy |
+| `restore.sh` | the real restore of a copy into a stack (`--env staging\|prod`), and staging's `--snapshot` |
 | `restore_test.sh` | test restore of a backup into a throwaway volume (changes nothing) |
+| `RUNBOOK-rollback-restore.md` | plain steps: roll back a deploy, restore a backup, what to check, the staging drill |
 | `nginx.conf` | the nginx inside each stack |
 | `host-nginx/` | copies of the host nginx sites (`carlink-app.conf`, `carlink-staging.conf`) |
-| `tests/` | offline checks (CI): production's compose render, `deploy.sh`, the migration check |
+| `tests/` | offline checks (CI): production's compose render, `deploy.sh`, the migration check, `backup.sh` retention and `restore.sh` |
 
 ------
 
@@ -104,7 +106,7 @@ signups, runs the smoke checks and writes `/opt/carlink-staging/.deployed`
 
 | # | Staging checklist | Who | Pass when |
 |---|---|---|---|
-| S | Smoke on staging: health, 401s signed out, worker route 404, `/login`, containers running and not restarted since the deploy, logs clean since `up`, no token in a log, signups closed, https serves `/login` with a robots.txt that keeps search engines out, production still mounts the shared AI folder | `deploy.sh` (again any time: `--smoke-only`; after 5 minutes for restarts) | `smoke: PASS` -- don't use staging (no trial) until the https address serves `/login` |
+| S | Smoke on staging: health, 401s signed out, worker route and `/api/health/deep` 404 from outside, `/login`, containers running and not restarted since the deploy, every container healthcheck `healthy`, the in-container smoke (`python -m app.ops.smoke`: database quick_check and write lock, storage, signed-in `/api/auth/me`, `/api/reports` and `/reports` through nginx as the disabled smoke account, a PDF from a made-up report), logs clean since `up`, no token in a log, signups closed, https serves `/login` with a robots.txt that keeps search engines out, production still mounts the shared AI folder; then a second look 2 minutes later (restarts, health, logs) | `deploy.sh` (again any time: `--smoke-only`) | `smoke: PASS` and `second look: PASS` -- don't use staging (no trial) until the https address serves `/login` |
 | C1 | Sign in; Settings pages open | owner | works |
 | C2 | New case: upload photos (the seed's placeholders via `--images-out`, or a non-customer photo set), detection, edit parts, file, sign off | owner | works, nothing odd |
 | C3 | PDF and Excel download | owner | open and look right |
@@ -134,22 +136,68 @@ Then the owner writes **"go"**.
    (`deploy.sh --env prod --smoke-only`). Never a bare `docker compose` for
    this.
 
-Exit 2 from deploy.sh = deployed, but a smoke check failed: look at the
-output, then `--smoke-only` again or roll back.
+Run production deploys inside `tmux` (a dropped SSH connection mustn't stop
+one half-way, a rollback included).
+
+Exit codes: 0 = deployed, smoke PASS. 2 = deployed, but a smoke check
+failed (staging; production with `--no-auto-rollback`, or with no release
+recorded as passing to go back to), or production passed every hard check
+with WARNINGS (log lines, the smoke account's name): look at the output, then
+`--smoke-only` again or roll back. **Production rolls back by itself** when a
+hard check fails (containers down or restarted, unhealthy, the in-container
+smoke, the HTTP checks; `up`; `nginx -t`) -- never for log lines alone -- to
+the last release that passed: its images are readied, the new api and bot
+stopped (whatever their state, and checked to be stopped), the database
+compared with just before the start, then (same, or only additions: new
+tables, columns, plain indexes, views -- listed loudly) its commit checked
+out and started, the smoke run again, both recorded -- exit 3 = back on the
+old release and it passes; exit 4 = the rollback failed too, act now.
+**Exit 5** = it failed, but the release had changed the data (a new one-time
+step `upgrade:*`; anything dropped or changed in the schema; a new UNIQUE
+index or trigger on a table that was there; a table rebuilt), or that can't
+be told (a container that won't stop, marks that can't be read): NOT rolled
+back, what was running runs again, a person decides
+(`RUNBOOK-rollback-restore.md` 1b). Wherever it doesn't roll back by itself
+(exit 2, 4) it prints a `data:` line, and 1b's advice instead of a rollback
+command when the data changed. Every production start keeps the data's
+fingerprint from just before it (`<clone>/.data-before-<commit>.json`, the
+last 3). A deploy of any other release compares with its own (when it ran
+before) or the running release's, and refuses when the data changed in a
+way that release doesn't know: its code doesn't name the one-time step,
+UNIQUE index or trigger (a release from before it, or a revert); 1b's "go
+back" adds `--data-changed-ok`. Going back, it first stops the running api
+and bot and checks again. `restore.sh` removes these fingerprints. The
+database is never restored by a rollback. Data changes must go through
+`_once` steps (`reports/db.py`): a fix that rewrites rows with no mark isn't
+seen. **Rehearse all of this on staging** with `--rehearse-rollback`
+(`RUNBOOK-rollback-restore.md` section 3): staging then does the same, on
+its own volume and containers only.
+
+**Images per release:** every built image is tagged with its commit
+(`carlink-api:<first 12 of the commit>`, staging's `carlink_staging-api:...`;
+`CARLINK_RELEASE`, set by `deploy.sh` and `compose.sh` only). The last 3
+releases of each stack are kept; a deploy of a kept commit (a rollback, a
+redeploy) starts its images with no build (`--rebuild` builds anyway). A
+commit from before 26 Nov 2026 has no tags and always builds. `.deployed` and
+the deploy log record `release=`, `build=built|reused` and the image ids.
 
 ### Roll back
 
-- **Code** (about 5 minutes): `bash infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback"`
+- **Code** (about a minute with its kept images, else a rebuild of about
+  5): `bash infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback"`
   (`previous=` in `/opt/carlink-system/.deployed`, or the deploy log). The
-  database keeps any new columns; older code ignores them.
+  database keeps any new columns; older code ignores them. It refuses when
+  the running release changed the data since it started (then 1b of the
+  runbook). Step by step, with what to check after:
+  `RUNBOOK-rollback-restore.md`.
 - **After rolling forward again** past a rollback to before step 2B (part
   observations): older code does not drop a case's observations when it is
   reopened or deleted, so run
   `docker exec carlink_api python scripts/backfill_part_observations.py --apply`
   once (a dry run first without `--apply`; counts only).
 - **Data**: only when data is damaged or a one-time data step must be undone
-  -- restore the pre-deploy backup ("Backups" below). Everything written
-  since is lost: the owner's call.
+  -- restore the pre-deploy backup with `restore.sh` ("Backups" below).
+  Everything written since is lost: the owner's call.
 - **Staging**: `deploy.sh --env staging --ref <anything>`; to reset its data,
   `bash infra/compose.sh staging down -v` (staging's volumes only:
   `carlink-staging_*`), deploy again, seed again.
@@ -321,9 +369,26 @@ keeps its own, smaller caps
 ## Backups (production only)
 
 `backup.sh` makes a checked SQLite copy of the live database
-(`/root/.carlink-backup/local/carlink-<UTC time>.db`, root-only) and keeps
-the newest 14. It runs every night from cron and before every production
-deploy (`deploy.sh` stops if it fails). It refuses any volume other than
+(`/root/.carlink-backup/local/v2/<kind>/carlink-<kind>-<UTC time>.db`,
+root-only). It runs every night from cron (`nightly`, the default) and
+before every production deploy (`deploy.sh` passes `--kind predeploy`; it
+stops if the backup fails). Each kind keeps its own pool, in its own folder,
+so a busy release week no longer pushes the nightly copies out:
+
+| Folder and name | Kept |
+|---|---|
+| `local/v2/nightly/carlink-nightly-<UTC>.db` | the newest 30 |
+| `local/v2/weekly/carlink-weekly-<UTC>.db` | one per ISO week (a copy of its first nightly), 12 weeks |
+| `local/v2/predeploy/carlink-predeploy-<UTC>.db` | the newest 20 |
+
+The copy just made and the newest of each kind are never deleted, whatever
+the clock says. The pools are in `v2/` because a `backup.sh` from before
+26 Nov 2026 keeps only the newest 14 `local/carlink-*.db` and deletes the
+rest: it never looks into a subfolder. The older `local/carlink-<UTC
+time>.db` copies stay where they are (an older backup.sh still prunes those
+to 14), `restore.sh`'s `local/v2/prerestore/` safety copies and anything
+else are never touched. The nightly run waits up to 30 minutes while a
+deploy or a restore holds the deploy lock. It refuses any volume other than
 production's `infra_bot_data`, so a staging stack is never backed up and
 never writes to the backup folder or bucket.
 
@@ -334,7 +399,9 @@ PDFs are not in the local copy; they are only mirrored when a bucket is set.
 
 The record of the last run is `.last_backup` in the data volume (`at`,
 `reports`, `local_path`, `uploaded`, `bucket`); the api shows it in
-Settings > Company (it never sends `local_path`).
+Settings > Company (it never sends `local_path`). A `--kind predeploy` run
+also writes the same to `.last_predeploy`, which `deploy.sh` reads (a
+nightly copy made at the same moment can't take its place).
 
 ### Run it by hand
 
@@ -344,21 +411,46 @@ sudo bash /opt/carlink-system/infra/backup.sh
 
 ### Nightly cron line
 
-In user `weika`'s crontab, which the Solv and Xero apps share: change only
-Carlink's line. 19:30 UTC is 03:30 in Malaysia.
+The cron line runs `/usr/local/lib/carlink/backup.sh`: a root-owned copy
+that `deploy.sh` installs after every production deploy that passes its
+smoke, from the release now running (only a v2 one; going back to an older
+release, or a release that fails, leaves it as it is). So the nightly copy
+never depends on which commit production's clone has checked out. (This is
+a path outside `/opt/carlink-*`: the owner's OK, with the crontab edit.)
+
+In user `weika`'s crontab, which the **Solv and Xero apps share: change only
+Carlink's line**, matched by its exact paths. 19:30 UTC is 03:30 in
+Malaysia. Once, after the first production deploy of 26 Nov 2026's ops
+changes (it installs the file), with the owner's OK:
 
 ```bash
-crontab -l > ~/crontab-before-carlink-backup-$(date +%Y%m%d).txt   # keep a copy
-crontab -l | grep 'infra/backup.sh'                                 # Carlink's line(s) to be replaced
-( crontab -l | grep -v 'infra/backup.sh'
-  echo '30 19 * * * sudo -n bash /opt/carlink-system/infra/backup.sh >> "$HOME/carlink-backup.log" 2>&1'
+# 0. the installed script, and sudo allows it without a password (the cron line uses sudo -n)
+sudo ls -l /usr/local/lib/carlink/backup.sh
+sudo -n -l | grep -E 'ALL|/usr/local/lib/carlink/backup.sh'   # an "(ALL) NOPASSWD: ALL" line, or this path
+# 1. a safety copy, named to the second (a second run the same day can't overwrite it)
+ts=$(date +%Y%m%d-%H%M%S); crontab -l > ~/crontab-before-carlink-backup-$ts.txt
+# 2. exactly the lines that go (Carlink's, by their full paths -- nothing of Solv's or Xero's)
+crontab -l | grep -nF -e '/opt/carlink-system/infra/backup.sh' -e '/usr/local/lib/carlink/backup.sh'
+# 3. the edit: those lines out, the new one in
+( crontab -l | grep -vF -e '/opt/carlink-system/infra/backup.sh' -e '/usr/local/lib/carlink/backup.sh'
+  echo '30 19 * * * sudo -n bash /usr/local/lib/carlink/backup.sh >> "$HOME/carlink-backup.log" 2>&1'
 ) | crontab -
-crontab -l                                                          # the other apps' lines are unchanged
+# 4. must show only Carlink's line changed (one "<" old line, one ">" new line)
+diff ~/crontab-before-carlink-backup-$ts.txt <(crontab -l)
+# 5. no second Carlink backup elsewhere (it would run twice): both must print nothing
+sudo crontab -l 2>/dev/null | grep -F carlink
+sudo grep -rlF carlink /etc/cron.d /etc/crontab 2>/dev/null
+# 6. run the new line once by hand, then look for tonight's kind of copy
+sudo -n bash /usr/local/lib/carlink/backup.sh && sudo ls -l /root/.carlink-backup/local/v2/nightly/
 ```
+
+If step 4 shows anything else, put the copy back at once:
+`crontab ~/crontab-before-carlink-backup-$ts.txt`.
 
 The script needs root (it reads the Docker volume and writes under
 `/root`), hence `sudo -n`; the log is in weika's home, which the cron job
-can write. Check it the next morning: `tail ~/carlink-backup.log`.
+can write. Check it the next morning: `tail ~/carlink-backup.log` (and
+`sudo ls /root/.carlink-backup/local/v2/nightly/`).
 
 ### Settings
 
@@ -369,7 +461,12 @@ the usual place):
 | Name | Default | Meaning |
 |---|---|---|
 | `BACKUP_BUCKET` | not set | bucket for the offsite copy; unset = local copy only |
-| `BACKUP_KEEP_LOCAL` | `14` | how many local copies to keep |
+| `BACKUP_KEEP_NIGHTLY` | `30` | nightly copies kept |
+| `BACKUP_KEEP_WEEKLY` | `12` | weekly copies kept (one per ISO week) |
+| `BACKUP_KEEP_PREDEPLOY` | `20` | pre-deploy copies kept |
+
+(`BACKUP_KEEP_LOCAL`, the single pool of 14 before 26 Nov 2026, is no longer
+read.)
 
 Exit codes: 0 = local copy made and checked (and uploaded, when a bucket is
 set); 1 = anything else (no local copy, a refused volume, a bucket set
@@ -379,8 +476,8 @@ without credentials, or a failed upload). Each error says which.
 
 ```bash
 sudo bash /opt/carlink-system/infra/backup.sh          # a fresh copy, so the counts match
-sudo bash /opt/carlink-system/infra/restore_test.sh    # newest local copy
-sudo bash /opt/carlink-system/infra/restore_test.sh /tmp/carlink-<time>.db   # or a given copy
+sudo bash /opt/carlink-system/infra/restore_test.sh    # newest local copy (by the time in its name)
+sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/nightly/carlink-nightly-<time>.db   # or a given copy
 ```
 
 It copies the backup into a new throwaway Docker volume (in a container with
@@ -396,16 +493,29 @@ then (e.g. monthly).
 ### Real restore (the owner's call: everything written since the copy is lost)
 
 ```bash
-sudo bash /opt/carlink-system/infra/backup.sh          # first, a copy of the current state
-VOL=$(docker volume inspect infra_bot_data --format '{{.Mountpoint}}')
-docker stop carlink_api carlink_telegram_bot
-sudo cp /root/.carlink-backup/local/carlink-<time>.db "$VOL/carlink.db"
-sudo rm -f "$VOL/carlink.db-wal" "$VOL/carlink.db-shm"
-docker start carlink_api carlink_telegram_bot
+bash /opt/carlink-staging/infra/restore.sh --env prod \
+    --from /root/.carlink-backup/local/v2/predeploy/carlink-predeploy-<time>.db --yes-really
 ```
 
+As user weika, inside tmux (it uses sudo for the root-only files). It
+checks the copy first (integrity, Carlink's tables, and whose copy it is:
+the stack the api marks in its database at every start, app_settings
+`ops:stack`; nothing changes if it fails), takes the deploy lock, stops
+`carlink_api` and `carlink_telegram_bot`, keeps a safety copy of the current
+database (`local/v2/prerestore/carlink-prerestore-<time>.db`), writes the
+copy in with SQLite's online backup (the WAL handled; a file too damaged for
+that is replaced instead; a busy one stops it), checks the result, starts
+the containers, restarts nginx and runs `deploy.sh --smoke-only`. It prints the undo (a
+restore from the safety copy) and records the restore in
+`~/carlink-deploy.log` and `/opt/carlink-system/.restored`. Staging: `--env
+staging` (it refuses production's copies -- by the mark inside, the name or
+the folder -- any copy it can't place outside its own folder, and any file
+inside a Docker volume); `--env staging --snapshot` makes
+a copy of staging's database in `/root/.carlink-backup/staging/` for the
+drill. The steps and the checks after: `RUNBOOK-rollback-restore.md`.
+
 From the bucket (when one is set):
-`gcloud storage cp gs://<bucket>/db/carlink-<time>.db /tmp/` first. Own AI
+`gcloud storage cp gs://<bucket>/db/carlink-nightly-<time>.db /tmp/` first. Own AI
 keys need `ai-keys.secret` from `infra_ai_secrets` when moving servers (see
 the header of `backup.sh`).
 
@@ -452,8 +562,8 @@ gcloud storage ls gs://$BUCKET/db/ --account=$ACCOUNT
 ```
 
 Then a test restore from the bucket copy: `gcloud storage cp` one
-`db/carlink-<time>.db` to the server's `/tmp` and run
-`sudo bash infra/restore_test.sh /tmp/carlink-<time>.db`.
+`db/carlink-<kind>-<time>.db` to the server's `/tmp` and run
+`sudo bash infra/restore_test.sh /tmp/carlink-<kind>-<time>.db`.
 
 From then on a failed upload makes `backup.sh` exit 1, so deploys stop until
 it is fixed (`deploy.sh --no-backup` overrides, loudly). To go back to
