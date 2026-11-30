@@ -175,6 +175,11 @@ x-bot-service: &bot-service
     # strict). Defaults are config.py's: today's behaviour byte for byte.
     - INTAKE_SORTER_HINTS=${INTAKE_SORTER_HINTS:-off}
     - INTAKE_INTACT_RULE=${INTAKE_INTACT_RULE:-old}
+    # Personal-data retention (owner, 29 Nov 2026; app/reports/retention.py):
+    # off / dry_run (counts only, Settings > Company > Data retention) / on.
+    # Only the api runs it (the cleanup sweep); default off = config.py's:
+    # nothing of it runs, as before.
+    - RETENTION_CLEANUP=${RETENTION_CLEANUP:-off}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 
