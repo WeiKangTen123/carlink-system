@@ -17,9 +17,9 @@ the owner's periods of 29 Nov 2026 (settings.retention_*_years).
                              stays. A discarded report is already deleted at
                              once (public.delete_submission), so nothing of
                              it is left to blank
-    disabled accounts        anonymised 1 year after they were disabled
-                             (or after a later write to the row:
-                             changed_since_disable): "Deleted user #<id>",
+    disabled accounts        anonymised 1 year after they were last
+                             disabled (changed_since_disable): "Deleted
+                             user #<id>",
                              no sign-in possible, no profile, sessions,
                              links or keys, and its emails, usernames,
                              names and Telegram gone from the history's
@@ -235,7 +235,16 @@ def is_pin(when_where) -> bool:
     return isinstance(when_where, str) and when_where.strip().startswith(PIN_PREFIX)
 
 
-_PIN_VALUES = re.compile(re.escape(PIN_PREFIX) + r"\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)")
+# The bot's own pin, exactly as channels/telegram_public writes it
+# (f"{lat:.5f}, {lon:.5f}"). The when/where answer is free text, so a typed
+# "Location pin: 1, 2" is blanked as a pin but never becomes a pattern:
+# "1...2" would match all sorts of numbers in the case.
+_PIN_VALUES = re.compile(re.escape(PIN_PREFIX) + r" (-?\d{1,3}\.\d{5}), (-?\d{1,3}\.\d{5})")
+# Never scrubbed for a pin's copies: the sign-off as signed (the drawn
+# signature is a data: URL) and the photo list.
+_SCRUB_SKIP_KEYS = ("sign_off", "photo_index")
+# A data: URL or a stored file's path: never a place someone wrote.
+_NOT_TEXT = re.compile(r"^(?:data:|\S+\.(?:jpe?g|png|webp|heic|gif|pdf|xlsx)$)", re.IGNORECASE)
 
 
 def _number_forms(text: str) -> list[str]:
@@ -258,8 +267,8 @@ def _number_forms(text: str) -> list[str]:
 def pin_pattern(when_where) -> re.Pattern | None:
     """The shared pin's own coordinates in any text, at 2 or more decimals
     (_number_forms), the latitude then the longitude; None when when_where
-    isn't a pin with coordinates."""
-    found = _PIN_VALUES.search(when_where) if is_pin(when_where) else None
+    isn't the bot's own pin (_PIN_VALUES: 5 decimals each)."""
+    found = _PIN_VALUES.fullmatch(when_where.strip()) if is_pin(when_where) else None
     if found is None:
         return None
     lat, lon = ("|".join(re.escape(f) for f in _number_forms(v)) for v in found.groups())
@@ -269,13 +278,18 @@ def pin_pattern(when_where) -> re.Pattern | None:
 def _scrub_strings(value, pattern: re.Pattern):
     """value (a case's data, its AI draft, or any part of them) with every
     match of pattern in its texts replaced by PIN_REMOVED. Returns (value,
-    texts changed); keys are never changed."""
+    texts changed); keys are never changed, nor the sign-off, the photo
+    list, a data: URL or a file's path (_SCRUB_SKIP_KEYS, _NOT_TEXT)."""
     if isinstance(value, str):
+        if _NOT_TEXT.match(value):
+            return value, 0
         new = pattern.sub(PIN_REMOVED, value)
         return new, int(new != value)
     if isinstance(value, dict):
         n = 0
         for key, item in value.items():
+            if key in _SCRUB_SKIP_KEYS:
+                continue
             value[key], m = _scrub_strings(item, pattern)
             n += m
         return value, n
@@ -309,20 +323,34 @@ def disabled_since(user: User) -> datetime | None:
     return naive_utc(user.disabled_at) or naive_utc(user.updated_at)
 
 
-# A write to the account this soon after disabled_at is the disable's own
-# request (api/auth._disable stamps disabled_at; updated_at follows at the
-# flush, a moment later).
+# A history entry this soon after disabled_at is the disable's own
+# (api/auth._disable stamps disabled_at, then writes "user_disabled").
 DISABLE_SLACK = timedelta(minutes=1)
+# What every version writes when an admin enables or disables an account:
+# "<email>" or "<email>; <what happened to its open cases>".
+_ENABLE_DISABLE = ("user_disabled", "user_enabled")
 
 
-def changed_since_disable(user: User) -> bool:
-    """The account was written to after its disabled_at: a version without
-    disabled_at (master, after a rollback) may have enabled it and disabled
-    it again since, so disabled_at is not trusted. Any later write counts
-    -- an admin's edit, a wrong password tried on it -- and the year then
-    starts again from that write (restamp): later, never earlier."""
-    at, last = naive_utc(user.disabled_at), naive_utc(user.updated_at)
-    return at is not None and last is not None and last > at + DISABLE_SLACK
+def changed_since_disable(db, user: User) -> datetime | None:
+    """When the account was last enabled or disabled after its disabled_at,
+    by the history; None when it wasn't. A version without disabled_at
+    (master, after a rollback) may have enabled it and disabled it again
+    without moving the date: the year then counts from that later entry
+    (restamp) -- later, never earlier. Only an enable or a disable counts:
+    nothing else written to the row (a wrong password typed for it, an
+    admin's edit) moves the date, so no one can put the anonymising off.
+    Matched by the account's email now, which only it can have held since
+    disabled_at (an email changed since then is itself in the history as a
+    change, not as a disable)."""
+    at = naive_utc(user.disabled_at)
+    if at is None or not user.email:
+        return None
+    latest = db.query(func.max(AuditEntry.created_at)).filter(
+        AuditEntry.action.in_(_ENABLE_DISABLE),
+        or_(AuditEntry.detail == user.email, AuditEntry.detail.like(f"{_like(user.email)};%", escape="\\")),
+        AuditEntry.created_at > at + DISABLE_SLACK,
+    ).scalar()
+    return naive_utc(latest)
 
 
 # ------------------------------------------------------------ the plan
@@ -338,8 +366,9 @@ class Plan:
     reporters_due: int = 0
     accounts: list[str] = field(default_factory=list)
     accounts_due: int = 0
-    # Due by a disabled_at the row was written after (changed_since_disable):
-    # skipped, and an "on" run starts their year again from that write.
+    # Due by a disabled_at the history has a later enable or disable for
+    # (changed_since_disable): skipped, and an "on" run dates the year from
+    # that.
     restamp: list[str] = field(default_factory=list)
     history: list[int] = field(default_factory=list)
     history_due: int = 0
@@ -450,7 +479,7 @@ def make_plan(db, now: datetime | None = None) -> Plan:
         since = disabled_since(u)
         if not is_due(since, settings.retention_disabled_account_years, now):
             continue
-        if changed_since_disable(u):
+        if changed_since_disable(db, u):
             plan.skipped["account_changed"] += 1
             restamp.append((since, u.id))
         else:
@@ -735,7 +764,7 @@ def _literal(token: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _email_re(emails: set[str]) -> re.Pattern | None:
+def _email_re(emails) -> re.Pattern | None:
     """Any of these emails as a whole address, any case: never inside a
     longer one ("ob@x.com" in "bob@x.com")."""
     if not emails:
@@ -744,75 +773,164 @@ def _email_re(emails: set[str]) -> re.Pattern | None:
     return re.compile(rf"(?<![\w.+-])(?:{alts})(?![\w-]|\.\w)", re.IGNORECASE)
 
 
-def _identity(db, user: User) -> tuple[set[str], set[str], set[str]]:
-    """(emails, usernames, names) the account has had: its own, and those an
-    admin's or its own change replaced, read from the history entries that
-    recorded the change -- each starts with the email the account had then
-    ("ada@x.com: email: 'old@x.com' -> 'ada@x.com'")."""
-    emails = {user.email.lower()} if user.email else set()
-    usernames = {user.username} if user.username else set()
-    names = {user.name.strip()} if (user.name or "").strip() else set()
-    looked: set[str] = set()
-    while emails - looked:
-        new = emails - looked
-        looked |= new
-        rows = db.query(AuditEntry.detail).filter(
-            AuditEntry.action.in_(_ACCOUNT_CHANGES),
-            or_(*(AuditEntry.detail.like(f"{_like(e)}: %", escape="\\") for e in new)),
-        )
-        for (detail,) in rows:
-            for field_name, before, after in _CHANGE.findall(detail or ""):
-                into = {"email": emails, "username": usernames, "name": names}.get(field_name)
-                if into is None:
-                    continue
-                for value in (_literal(before), _literal(after)):
-                    if value:
-                        into.add(value.lower() if field_name == "email" else value)
-    return emails, usernames, names
+# An invite is written before the account exists: links last at most 7 days
+# (auth/links.EXPIRY_CHOICES), so the address an account was made with is
+# the account's from up to that long before.
+INVITE_BEFORE = timedelta(days=7, minutes=1)
+Windows = dict[str, list[tuple[datetime, datetime | None]]]
 
 
-def _scrub_history(db, user_id: str, identity: tuple[set, set, set]) -> int:
-    """The account's email, username, name and Telegram as the history
+@dataclass
+class Held:
+    """What an account was called, and when: each email, username and name
+    with the times it had it ([from, to]; to None: until now). An address
+    or a username is one account's only for a time: before and after, the
+    same text is someone else's."""
+    emails: Windows
+    usernames: Windows
+    names: Windows
+
+
+def _held_then(windows: list, at: datetime | None) -> bool:
+    return at is not None and any(start <= at and (end is None or at <= end) for start, end in windows)
+
+
+def _taken(db, column, value: str, user_id: str) -> bool:
+    return db.query(User.id).filter(column == value, User.id != user_id).first() is not None
+
+
+def _account_changes(db, email: str, since: datetime, until: datetime | None) -> list[tuple[datetime, str]]:
+    """The profile changes recorded while this email was the account's: they
+    start with it ("ada@x.com: name: 'A' -> 'B'")."""
+    query = db.query(AuditEntry.created_at, AuditEntry.detail).filter(
+        AuditEntry.action.in_(_ACCOUNT_CHANGES), AuditEntry.detail.like(f"{_like(email)}: %", escape="\\"),
+        AuditEntry.created_at >= since)
+    if until is not None:
+        query = query.filter(AuditEntry.created_at <= until)
+    return [(naive_utc(at), detail or "") for at, detail in query]
+
+
+def _first_start(db, email: str, created: datetime) -> datetime:
+    """Since when the address the account was made with is its own: up to
+    INVITE_BEFORE before the account (its invite), but never before the
+    moment someone else's change moved them off that address."""
+    start = created - INVITE_BEFORE
+    left = db.query(func.max(AuditEntry.created_at)).filter(
+        AuditEntry.action.in_(_ACCOUNT_CHANGES), AuditEntry.detail.like(f"%email: '{_like(email)}' -> %", escape="\\"),
+        AuditEntry.created_at >= start, AuditEntry.created_at < created - DISABLE_SLACK).scalar()
+    return max(start, naive_utc(left)) if left is not None else start
+
+
+def _timeline(current: str | None, changes: list[tuple[datetime, str, str]], start: datetime) -> Windows:
+    """The values a field had and when, walking its recorded changes back
+    from the value it has now; a change that doesn't lead to the value then
+    held is someone else's and is skipped."""
+    windows: Windows = {}
+    value, end = current, None
+    for at, before, after in sorted(changes, key=lambda c: c[0], reverse=True):
+        if after != value:
+            continue
+        if value:
+            windows.setdefault(value, []).append((at, end))
+        value, end = before, at
+    if value:
+        windows.setdefault(value, []).append((start, end))
+    return windows
+
+
+def _identity(db, user: User) -> Held:
+    """What the account was called, and when (Held), from its row and the
+    history. Its emails go back along the recorded changes that moved it
+    from one address to the next ("new: email: 'old' -> 'new'"), each one
+    its own only between those changes; an address someone else holds now
+    is not followed (nor scrubbed). Its usernames and names come from the
+    changes recorded while one of its addresses was its own; a username
+    someone else holds now is left out."""
+    created = naive_utc(user.created_at) or datetime(1970, 1, 1)
+    emails: Windows = {}
+    email, end = (user.email or "").lower(), None
+    for _ in range(50):
+        if not email:
+            break
+        arrived = None
+        for at, detail in sorted(_account_changes(db, email, created - DISABLE_SLACK, end), key=lambda c: c[0],
+                                 reverse=True):
+            for field_name, before, after in _CHANGE.findall(detail):
+                if field_name == "email" and (_literal(after) or "").lower() == email and _literal(before):
+                    arrived = (at, _literal(before).lower())
+                    break
+            if arrived:
+                break
+        if arrived is None:
+            emails.setdefault(email, []).append((_first_start(db, email, created), end))
+            break
+        emails.setdefault(email, []).append((arrived[0], end))
+        email, end = arrived[1], arrived[0]
+        if _taken(db, User.email, email, user.id):
+            break
+    usernames, names = [], []
+    for address, windows in emails.items():
+        for start, until in windows:
+            for at, detail in _account_changes(db, address, start, until):
+                for field_name, before, after in _CHANGE.findall(detail):
+                    into = {"username": usernames, "name": names}.get(field_name)
+                    if into is not None:
+                        into.append((at, _literal(before), _literal(after)))
+    start = created - DISABLE_SLACK
+    held_usernames = {u: w for u, w in _timeline(user.username, usernames, start).items()
+                      if not _taken(db, User.username, u, user.id)}
+    return Held(emails, held_usernames, _timeline((user.name or "").strip() or None, names, start))
+
+
+def _scrub_history(db, user_id: str, held: Held) -> int:
+    """The account's emails, usernames, names and Telegram as the history
     entries' texts copied them, replaced with "deleted user #<id>" /
-    "Deleted user #<id>" (the name column is renamed by anonymise_account):
+    "Deleted user #<id>" (the name column is renamed by anonymise_account),
+    each only in an entry written while the account had it (Held):
 
-        an entry about the account (its email in it): every email it has
-            had; the values of a profile change ("name changed"); a
+        an entry about the account (one of its addresses in it): the
+            address; the values of a profile change ("name changed"); a
             Telegram entry's whole text (its @username, name and id)
         any entry: "Assigned to <name> (@<username>)" (reports/owners.
-            assigned_detail), and "invited by <name>" when no other account
-            has that name
+            assigned_detail), "(@<username>)" and "@<username>'s own key"
+            (the AI key refusals); "Assigned to <name>" and "invited by
+            <name>" when no other account has that name now
 
     Other people's names, emails and handles stay (whole addresses and
     @usernames only). Returns how many entries changed."""
-    emails, usernames, names = identity
     anon_email, anon_name = anonymised_email(user_id), anonymised_name(user_id)
-    by_email = _email_re(emails)
-    alone = {n for n in names if not db.query(User.id).filter(User.name == n, User.id != user_id).first()}
-    wanted = [AuditEntry.detail.like(f"%{_like(e)}%", escape="\\") for e in emails]
-    wanted += [AuditEntry.detail.like(f"%(@{_like(u)})%", escape="\\") for u in usernames]
-    wanted += [AuditEntry.detail.like(f"%invited by {_like(n)}", escape="\\") for n in alone]
+    by_email = {e: _email_re([e]) for e in held.emails}
+    alone = {n for n in held.names if not _taken(db, User.name, n, user_id)}
+    wanted = [AuditEntry.detail.like(f"%{_like(e)}%", escape="\\") for e in held.emails]
+    wanted += [AuditEntry.detail.like(f"%@{_like(u)}%", escape="\\") for u in held.usernames]
+    wanted += [AuditEntry.detail.like(f"%{what} {_like(n)}%", escape="\\") for n in alone
+               for what in ("invited by", "Assigned to")]
     if not wanted:
         return 0
     changed = 0
     for entry in db.query(AuditEntry).filter(or_(*wanted)):
+        at = naive_utc(entry.created_at)
         before = entry.detail or ""
-        about = bool(by_email and by_email.search(before))
-        if about and (entry.action or "").startswith("telegram_"):
+        mine = [e for e, pattern in by_email.items() if _held_then(held.emails[e], at) and pattern.search(before)]
+        usernames = [u for u, w in held.usernames.items() if _held_then(w, at)]
+        names = sorted((n for n, w in held.names.items() if _held_then(w, at)), key=len, reverse=True)
+        if mine and (entry.action or "").startswith("telegram_"):
             after = f"{anon_email}: {TELEGRAM_REMOVED}"
         else:
             after = before
-            if about:
+            if mine:
                 after = _CHANGE.sub(lambda m: f"{m.group(1)} changed", after)
-                after = by_email.sub(anon_email, after)
-            for n in sorted(names, key=len, reverse=True):
-                for u in usernames:
+                after = _email_re(mine).sub(anon_email, after)
+            for u in usernames:
+                for n in names:
                     after = after.replace(f"Assigned to {n} (@{u})", f"Assigned to {anon_name}")
-            for n in alone:
-                if after.endswith(f"invited by {n}"):
-                    after = after[: -len(n)] + anon_name
+                after = after.replace(f"(@{u})", f"({anon_name})").replace(f" @{u}'s own key", f" {anon_name}'s own key")
+            for n in names:
+                if n in alone:
+                    after = re.sub(rf"(Assigned to |invited by ){re.escape(n)}(?=$| from the public inbox)",
+                                   lambda m: m.group(1) + anon_name, after)
         if after != before:
-            entry.detail = after[:500]
+            entry.detail = after
             changed += 1
     return changed
 
@@ -870,25 +988,26 @@ def _scrub_cases(db, user_id: str, case_ids: list[str], username: str | None) ->
     return changed
 
 
-def _restamp(db, user_id: str) -> None:
-    """disabled_at becomes the account's last change (changed_since_disable),
-    updated_at set to itself so its onupdate doesn't move it on again."""
-    db.execute(update(User).where(User.id == user_id).values(disabled_at=User.updated_at, updated_at=User.updated_at)
+def _restamp(db, user_id: str, when: datetime) -> None:
+    """disabled_at becomes the later enable or disable (changed_since_disable),
+    updated_at set to itself so its onupdate doesn't move."""
+    db.execute(update(User).where(User.id == user_id).values(disabled_at=when, updated_at=User.updated_at)
                .execution_options(synchronize_session=False))
 
 
 def restamp_disabled(user_id: str, now: datetime) -> bool:
-    """An "on" run's answer to an account changed since its disabled_at
-    (Plan.restamp): its year starts again from that change. False when it
-    no longer applies (enabled, anonymised, or not changed). Commits."""
+    """An "on" run's answer to an account enabled or disabled again after
+    its disabled_at (Plan.restamp): its year counts from that. False when
+    it no longer applies (enabled, anonymised, or nothing later). Commits."""
     db = SessionLocal()
     try:
         _lock_user(db, user_id)
         user = db.get(User, user_id)
-        if user is None or user.active or is_anonymised(user) or not changed_since_disable(user):
+        later = None if user is None or user.active or is_anonymised(user) else changed_since_disable(db, user)
+        if later is None:
             db.rollback()
             return False
-        _restamp(db, user_id)
+        _restamp(db, user_id, later)
         db.commit()
         return True
     except Exception:
@@ -904,8 +1023,9 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
     and none of them left in the history's texts or the case data
     (_scrub_history, _scrub_cases) -- but for what a signed report printed.
     The row stays, so its cases and their history still point at it.
-    False when it was no longer due (enabled again meanwhile, or written to
-    since its disabled_at: then that write starts its year again). Commits."""
+    False when it was no longer due (enabled again meanwhile, or enabled
+    and disabled again since its disabled_at: its year then counts from
+    that). Commits."""
     case_ids = _cases_naming(user_id)
     db = SessionLocal()
     try:
@@ -915,11 +1035,13 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
                 or not is_due(disabled_since(user), settings.retention_disabled_account_years, now)):
             db.rollback()
             return False
-        if changed_since_disable(user):
-            _restamp(db, user_id)
+        later = changed_since_disable(db, user)
+        if later is not None:
+            _restamp(db, user_id, later)
             db.commit()
             return False
-        identity = _identity(db, user)
+        held = _identity(db, user)
+        current_email = user.email
         username = f"deleted-{user_id}"
         user.email = anonymised_email(user_id)
         user.name = anonymised_name(user_id)
@@ -939,7 +1061,7 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
         # Its email, username, name and Telegram in the history's texts, and
         # who signed and checked in its cases' data. What a signed report
         # printed (its sign-off's name, licence and signature) stays.
-        _scrub_history(db, user_id, identity)
+        _scrub_history(db, user_id, held)
         _scrub_cases(db, user_id, case_ids, user.username)
         # The name as the history and the catalogue rows copied it at the
         # time: their cases now say who as "Deleted user #<id>".
@@ -954,7 +1076,8 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
                               (UserAiKey, UserAiKey.user_id)):
             db.query(model).filter(column == user_id).delete(synchronize_session=False)
         db.query(AccountLink).filter(
-            or_(AccountLink.user_id == user_id, AccountLink.email.in_(sorted(identity[0])))
+            # Its own, never an address it gave up: that may be someone else's now.
+            or_(AccountLink.user_id == user_id, AccountLink.email == current_email)
         ).delete(synchronize_session=False)
         audit(db, None, ACTIONS["account"], detail=(
             f"Account #{user_id} anonymised {settings.retention_disabled_account_years} year(s) "

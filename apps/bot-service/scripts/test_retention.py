@@ -37,9 +37,12 @@ Checked:
       the ids it deleted); files counted and removed outside the write lock
   14. anonymising scrubs the account's emails, usernames, names and Telegram
       from the history's texts and the case data, never other people's
-  15. a disable date the row was written after is not trusted (rollback)
+  15. a disable date the history shows a later enable or disable for is not
+      trusted (a rollback); a wrong password typed for it moves nothing
   16. a shared pin's coordinates at 2-5 decimals, in every text of the case
   17. 29 February history cut-offs, a non-UTC sign-off, the plan's columns
+  18. an address that changed hands: another person who holds (or held) one
+      of the leaver's addresses keeps their history and links untouched
 
 Offline: a temporary STORAGE_DIR and database, the PDF render a stub, no AI
 (nothing here calls it), every outside connection refused.
@@ -97,7 +100,7 @@ def _offline_connect(sock, address):
 socket.socket.connect = _offline_connect
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import event, select  # noqa: E402
+from sqlalchemy import event, or_, select  # noqa: E402
 
 import app.api.main as main  # noqa: E402
 from app import config as config_module  # noqa: E402
@@ -215,15 +218,17 @@ PASSWORD_HASH = hash_password(PASSWORD)
 
 
 def add_user(*, name="Surveyor Lim", role="user", active=True, disabled_at=None, updated_at=None,
-             license_number="LIC-1234") -> str:
+             license_number="LIC-1234", email=None, created_at=None) -> str:
     """updated_at: the row's last change; by default the disable's, as
-    api/auth._disable leaves it (a later one is changed_since_disable)."""
+    api/auth._disable leaves it. created_at: 10 years ago unless given (the
+    history's account entries count only from then: retention._identity)."""
     db = SessionLocal()
     try:
         n = _next()
-        u = User(email=f"person{n}@example.com", username=f"person{n}", name=f"{name} {n}", role=role,
+        u = User(email=email or f"person{n}@example.com", username=f"person{n}", name=f"{name} {n}", role=role,
                  password_hash=PASSWORD_HASH, active=active, disabled_at=disabled_at, license_number=license_number,
                  qualifications="BEng", firm_name="Example Adjusters", may_sign_off=True)
+        u.created_at = created_at or years_ago(10)
         if updated_at is None and disabled_at is not None:
             updated_at = disabled_at
         if updated_at is not None:
@@ -634,9 +639,12 @@ def check_dry_run() -> dict:
     check(report["history"] == {"due": 1, "this_run": 1}, "history entries: 1", str(report["history"]))
     check(report["held"] == {"cases": 1, "public_reporters": 0}, "held: 1 case", str(report["held"]))
     text = json.dumps(report)
-    secrets_in = [s for s in [*ids.values(), extra_case, "SXX", "Reporter Person", "+659", "person", "Lim", "@example"]
-                  if isinstance(s, str) and s in text]
-    check(not secrets_in, "the report holds no id, plate, name, phone or email", str(secrets_in))
+    # Said by kind only: the check's own output never repeats a value.
+    probes = {"a case or account id": [*ids.values(), extra_case], "a plate": ["SXX"],
+              "a reporter's name": ["Reporter Person"], "a phone": ["+659"], "an email or username": ["person", "@example"],
+              "a surveyor's name": ["Lim"]}
+    kinds_found = sorted(kind for kind, probe in probes.items() if any(isinstance(v, str) and v in text for v in probe))
+    check(not kinds_found, "the report holds no id, plate, name, phone or email", "found: " + ", ".join(kinds_found))
     stored = json.loads(get(AppSetting, retention.REPORT_KEY).value)
     check(stored == report, "the stored report is the one returned")
     check(retention.run(NOW + timedelta(hours=6)) is None and dump()["app_settings"] == after["app_settings"],
@@ -954,8 +962,11 @@ def check_accounts() -> None:
     ac.patch(f"/users/{target}", json={"active": False})
     db = SessionLocal()
     try:
-        # Disabled 2 years ago, and not written to since.
+        # Disabled 2 years ago (its enables and disables in the history with
+        # it), and not written to since.
         db.get(User, target).disabled_at = db.get(User, target).updated_at = years_ago(2)
+        db.query(AuditEntry).filter(AuditEntry.action.in_(("user_disabled", "user_enabled"))).update(
+            {"created_at": years_ago(2)}, synchronize_session=False)
         db.commit()
     finally:
         db.close()
@@ -979,7 +990,7 @@ def check_accounts() -> None:
         with engine.begin() as conn:
             conn.execute(User.__table__.update().where(User.__table__.c.id == target).values(active=False))
     check(all(c in (401, 422) for c in codes), "no sign-in with its old email, old username, new username or new "
-          "email and its real password, even enabled", str(codes))
+          "email and its real password, even enabled")
     r = ac.patch(f"/users/{target}", json={"active": True})
     check(r.status_code == 409 and r.json().get("code") == "account_anonymised" and not get(User, target).active,
           "PATCH to enable it: 409 account_anonymised, still disabled", r.text[:200])
@@ -1141,8 +1152,9 @@ def check_privacy_text() -> None:
           and "{years(kept.case_years)} after the case is signed off" in page
           and "it is kept like our other case files, with your name, phone number and what you wrote." in page,
           "the dashboard's /privacy states the public reporter periods when the API sends them, the old text otherwise")
-    check("{years(kept.disabled_account_years)} after an account is disabled (or after its last change, if that is later)"
-          in page, "... and for disabled accounts (from their last change, if later)")
+    check("{years(kept.disabled_account_years)} after an account was last disabled" in page
+          and "another account has the same name" in page and "an email address that another account has now" in page,
+          "... and for disabled accounts (from the last disable), with what stays")
     check(page.count("reopened or held for a claim or dispute") == 2 and "if our records don&apos;t show when it was closed"
           in page and "keep the name, licence and signature as printed" in page,
           "... with the exceptions: reopened, held, no closing date; what a signed report printed")
@@ -1326,6 +1338,16 @@ def check_leftovers() -> None:
     report = retention.run(NOW + DAY * 3, force=True)
     check(report["failed"] == 0 and not files_for(rid), "... the next run's sweep removes it", str(files_for(rid)))
 
+    # A case the clean-up deleted yesterday whose row is back (restored
+    # from a backup): the sweep leaves its folders and its history alone.
+    back = add_case(signed_at=years_ago(3))
+    add_history(created_at=NOW + DAY * 3, report_id=back, action=retention.ACTIONS["case"], detail="Deleted")
+    entries = [(e.id, e.action) for e in history_of(back)]
+    report = retention.run(NOW + DAY * 4, force=True)
+    check(report["failed"] == 0 and len(files_for(back)) == CASE_FILES and [(e.id, e.action) for e in history_of(back)]
+          == entries and len(entries) >= 3, "a deleted case whose row is back: its files and history untouched by the sweep",
+          f"{len(files_for(back))} files, {len(history_of(back))} entries")
+
 
 # ---------------------------------------------------------------- 14. an account's traces (M2)
 
@@ -1337,6 +1359,14 @@ def check_account_traces() -> None:
     admin = add_user(role="admin", name="Admin")
     leaver = add_user(name="Ada Leaver", active=False, disabled_at=years_ago(2))
     other = add_user(name="Bob Other")
+    # Someone else is called what the leaver used to be called.
+    namesake = add_user(name="Namesake")
+    db = SessionLocal()
+    try:
+        db.get(User, namesake).name = "Ada Old"
+        db.commit()
+    finally:
+        db.close()
     lv, ot = get(User, leaver), get(User, other)
     email, uname, name = lv.email, lv.username, lv.name
     anon_email, anon_name = f"deleted user #{leaver}", f"Deleted user #{leaver}"
@@ -1371,10 +1401,20 @@ def check_account_traces() -> None:
                       f"Assigned to {anon_name} from the public inbox · TG-270301-0001"),
             "invited": (None, other, "invite_accepted", f"{ot.email} (user), invited by {name}",
                         f"{ot.email} (user), invited by {anon_name}"),
+            "assigned_plain": (other_case, admin, "assigned", f"Assigned to {name}", f"Assigned to {anon_name}"),
+            "assigned_plain_inbox": (other_case, admin, "assigned", f"Assigned to {name} from the public inbox · TG-1",
+                                     f"Assigned to {anon_name} from the public inbox · TG-1"),
+            "company_key": (None, admin, "ai_key_refused", f"company key ...1234 is @{uname}'s own key",
+                            f"company key ...1234 is {anon_name}'s own key"),
+            "own_key": (None, other, "ai_key_refused", f"key ...5678 is another account's key (@{uname})",
+                        f"key ...5678 is another account's key ({anon_name})"),
+            "long": (None, admin, "user_disabled", f"{email}; " + "z" * 600, f"{anon_email}; " + "z" * 600),
             # Other people's: as they were.
             "longer_email": (None, admin, "user_updated", f"x{email}: role: 'user' -> 'admin'", None),
             "theirs": (other_case, admin, "assigned", f"Assigned to {ot.name} (@{ot.username})", None),
             "their_telegram": (None, other, "telegram_linked", f"{ot.email}: Telegram @ada_tg2 · Someone, id 888", None),
+            # A name another account has now, without a username: whose it is can't be told.
+            "namesake": (other_case, admin, "assigned", "Assigned to Ada Old", None),
         }
         ids = {}
         for key, (report_id, by, action, detail, _) in rows.items():
@@ -1386,7 +1426,7 @@ def check_account_traces() -> None:
         db.add(ChatLinkCode(user_id=leaver, code_hash="h" * 64, expires_at=NOW + DAY))
         db.add(AccountLink(purpose="invite", token_hash="t-inv", email="newbie@example.com", user_id=None, created_by=leaver,
                            created_by_name=name, expires_at=NOW + DAY))
-        db.add(AccountLink(purpose="reset", token_hash="t-old", email=old_email, user_id=None, created_by=admin,
+        db.add(AccountLink(purpose="reset", token_hash="t-old", email=old_email, user_id=leaver, created_by=admin,
                            expires_at=NOW + DAY))
         job = CatalogueJob(report_id=other_case, payload={}, status="done")
         db.add(job)
@@ -1407,7 +1447,7 @@ def check_account_traces() -> None:
             check(e.detail == want, f"  history '{key}': {'as it was' if after is None else repr(want)}", repr(e.detail))
         check({e.user_name for e in db.query(AuditEntry).filter(AuditEntry.user_id == leaver)} == {anon_name},
               "  the entries it wrote name it 'Deleted user #id'")
-        details = " ".join(e.detail or "" for e in db.query(AuditEntry) if e.id != ids["longer_email"])
+        details = " ".join(e.detail or "" for e in db.query(AuditEntry) if e.id not in (ids["longer_email"], ids["namesake"]))
         check(email not in details and old_email not in details.lower() and "ada_tg " not in details and "777001" not in details
               and f"@{uname})" not in details and "Ada Old" not in details and name not in details,
               "  no history entry holds its emails, usernames, names or Telegram any more")
@@ -1422,7 +1462,7 @@ def check_account_traces() -> None:
         check(not db.query(ChatLinkCode).filter(ChatLinkCode.user_id == leaver).count(), "its Telegram codes deleted")
         links = {link.token_hash: link for link in db.query(AccountLink)}
         check(set(links) == {"t-inv"} and links["t-inv"].created_by_name == anon_name,
-              "links to its old email deleted; an invite it made kept, made by 'Deleted user #id'", str(sorted(links)))
+              "its own links deleted (by its id); an invite it made kept, made by 'Deleted user #id'", str(sorted(links)))
         check(db.query(CatalogueSuggestion).filter(CatalogueSuggestion.decided_by_id == leaver).one().decided_by == anon_name,
               "a catalogue suggestion it decided: renamed")
     finally:
@@ -1434,35 +1474,52 @@ def check_account_traces() -> None:
 # ---------------------------------------------------------------- 15. a disable date written to since (L2)
 
 
+def _enable_disable(user_id: str, action: str, at: datetime) -> None:
+    """A "user_disabled" / "user_enabled" history entry for the account, as
+    every version writes it ("<email>" or "<email>; ...")."""
+    email = get(User, user_id).email
+    add_history(created_at=at, action=action, detail=email if action == "user_enabled" else f"{email}; 0 open cases")
+
+
 def check_disable_date() -> None:
-    section("15. a disable date the account was written to after (a rollback to master) is not trusted")
+    section("15. a disable date the history shows a later enable or disable for (a rollback to master)")
     wipe()
     set_mode("dry_run")
-    changed = add_user(active=False, disabled_at=years_ago(2), updated_at=NOW - DAY * 30)
+    # Re-enabled and disabled again on master after a rollback: disabled_at
+    # still says 2 years, the history says 30 days.
+    again = add_user(active=False, disabled_at=years_ago(2))
+    _enable_disable(again, "user_enabled", NOW - DAY * 31)
+    _enable_disable(again, "user_disabled", NOW - DAY * 30)
     same = add_user(active=False, disabled_at=years_ago(2))
-    flushed = add_user(active=False, disabled_at=years_ago(2), updated_at=years_ago(2) + timedelta(seconds=5))
+    _enable_disable(same, "user_disabled", years_ago(2) + timedelta(seconds=5))  # the disable's own entry
+    # Written to since, but never enabled or disabled again: an admin's edit,
+    # a wrong password typed for it. Neither moves its year.
+    edited = add_user(active=False, disabled_at=years_ago(2), updated_at=NOW - DAY * 10)
+    add_history(created_at=NOW - DAY * 10, action="user_updated",
+                detail=f"{get(User, edited).email}: name: 'Edited Person' -> 'Edited Person 2'")
     before = dump()
     report = retention.run(NOW)
     check(report["accounts"] == {"due": 2, "this_run": 2} and report["skipped"]["account_changed"] == 1,
-          "dry run: written to since (30 days ago): skipped and counted; its disable's own flush (5 s later) is not a change",
-          str((report["accounts"], report["skipped"])))
+          "dry run: disabled again 30 days ago: skipped and counted; the disable's own entry (5 s later) and an "
+          "edit are not", str((report["accounts"], report["skipped"])))
     check(set(diff(before, dump())) == {"app_settings"}, "... and nothing written but the report")
     set_mode("on")
     retention.run(NOW, force=True)
-    row = get(User, changed)
+    row = get(User, again)
     check(not retention.is_anonymised(row) and retention.naive_utc(row.disabled_at) == NOW - DAY * 30
-          and retention.naive_utc(row.updated_at) == NOW - DAY * 30,
-          "on: not anonymised; its year starts again from that change (updated_at unmoved)",
+          and retention.naive_utc(row.updated_at) == years_ago(2),
+          "on: not anonymised; its year counts from the later disable (updated_at unmoved)",
           f"{row.disabled_at} {row.updated_at}")
-    check(retention.is_anonymised(get(User, same)) and retention.is_anonymised(get(User, flushed)),
-          "... the others anonymised")
+    check(retention.is_anonymised(get(User, same)) and retention.is_anonymised(get(User, edited)),
+          "... the others anonymised, the edited one too")
     report = retention.run(NOW + DAY, force=True)
     check(report["skipped"]["account_changed"] == 0 and report["accounts"]["due"] == 0
-          and not retention.is_anonymised(get(User, changed)), "the next day: not due (counted from the change)")
+          and not retention.is_anonymised(get(User, again)), "the next day: not due (counted from the later disable)")
     retention.run(retention.add_years(NOW - DAY * 30, 1), force=True)
-    check(retention.is_anonymised(get(User, changed)), "a year after that change: anonymised")
+    check(retention.is_anonymised(get(User, again)), "a year after that disable: anonymised")
 
-    # Written to between the plan and the act: a wrong password tried on it.
+    # A wrong password typed for it between the plan and the act writes the
+    # row (failed_logins), but puts nothing off: no one can delay it.
     late = add_user(active=False, disabled_at=years_ago(2))
     db = SessionLocal()
     try:
@@ -1470,13 +1527,27 @@ def check_disable_date() -> None:
     finally:
         db.close()
     check(plan.accounts == [late], "  (the plan has it)")
+    stamp = get(User, late).updated_at
     TestClient(main.app, base_url=BASE).post("/auth/login", json={"email": get(User, late).email, "password": "wrong"})
+    check(get(User, late).updated_at != stamp, "  (the wrong password wrote the row)")
     done, failed = retention._act(plan, NOW)
-    row = get(User, late)
+    check(failed == 0 and done["accounts"] == 1 and retention.is_anonymised(get(User, late)),
+          "a wrong password typed for it doesn't put the anonymising off")
+
+    # Disabled again between the plan and the act: re-checked under the lock.
+    racing = add_user(active=False, disabled_at=years_ago(2))
+    db = SessionLocal()
+    try:
+        plan = retention.make_plan(db, NOW)
+    finally:
+        db.close()
+    check(plan.accounts == [racing], "  (the plan has it)")
+    _enable_disable(racing, "user_disabled", NOW - DAY)
+    done, failed = retention._act(plan, NOW)
+    row = get(User, racing)
     check(failed == 0 and done["accounts"] == 0 and not retention.is_anonymised(row)
-          and retention.naive_utc(row.disabled_at) > NOW - DAY,
-          "a write after the plan: re-checked under the lock, not anonymised, its year started again",
-          str(row.disabled_at))
+          and retention.naive_utc(row.disabled_at) == NOW - DAY,
+          "disabled again after the plan: not anonymised, its year counts from then", str(row.disabled_at))
 
     stale = add_user(active=True, disabled_at=years_ago(3))
     init_db()
@@ -1496,6 +1567,9 @@ def check_pin_copies() -> None:
         check(not pattern.search(text), f"not another number pair: {text!r}")
     check(retention.pin_pattern("Yesterday 3pm, Orchard Rd") is None and retention.pin_pattern(None) is None,
           "no pin, no pattern")
+    check(all(retention.pin_pattern(typed) is None for typed in ("Location pin: 1, 2", "Location pin: 1.3, 103.8",
+                                                                 "Location pin: 1.3052, 103.8319 near the MRT")),
+          "a typed 'Location pin: ...' that isn't the bot's own (5 decimals each, nothing more): no pattern")
 
     wipe()
     set_mode("on")
@@ -1506,7 +1580,10 @@ def check_pin_copies() -> None:
         data = copy.deepcopy(r.data)
         data.update(location="Near 1.31, 103.83", people_involved=[{"name": "Driver B", "notes": "stood at 1.3052, 103.8319"}],
                     witnesses="Seen near 1.305, 103.832; another at 2.11, 104.55",
-                    annex_a=[{"item": "Bumper", "amount": "1.31"}])
+                    annex_a=[{"item": "Bumper", "amount": "1.31"}],
+                    photo_index=[{"part": "seen at 1.31, 103.83"}], evidence="incidents/2027/04/x/1.31,103.83.jpg")
+        # Never touched: the sign-off as signed, and a data: URL.
+        data["sign_off"].update(remarks="Inspected at 1.31, 103.83", signature_data_url="data:image/png;base64,1.31,103.83")
         r.data = data
         r.ai_draft = {**r.ai_draft, "witnesses": "near 1.31, 103.83"}
         db.get(PublicSubmission, rid).statement = "I was at 1.3052, 103.8319 when it hit me."
@@ -1515,7 +1592,8 @@ def check_pin_copies() -> None:
         db.close()
     retention.run(NOW, force=True)
     r, sub = get(Report, rid), get(PublicSubmission, rid)
-    every = json.dumps(r.data) + json.dumps(r.ai_draft) + (sub.statement or "")
+    kept_as_is = {k: r.data[k] for k in ("sign_off", "photo_index", "evidence")}
+    every = json.dumps({k: v for k, v in r.data.items() if k not in kept_as_is}) + json.dumps(r.ai_draft) + (sub.statement or "")
     check(not any(s in every for s in ("1.31, 103.83", "1.3052, 103.8319", "1.305, 103.832", PIN_COORDS)),
           "the pin's coordinates gone from the location, people involved, witnesses, AI draft and statement",
           every[:400])
@@ -1523,6 +1601,36 @@ def check_pin_copies() -> None:
           and r.data["annex_a"][0]["amount"] == "1.31" and sub.statement.startswith("I was at (location pin removed)"),
           "... the rest of each text, another place's coordinates and a lone number kept",
           json.dumps({"location": r.data["location"], "witnesses": r.data["witnesses"], "statement": sub.statement}))
+    check(kept_as_is["sign_off"]["remarks"] == "Inspected at 1.31, 103.83"
+          and kept_as_is["sign_off"]["signature_data_url"] == "data:image/png;base64,1.31,103.83"
+          and kept_as_is["photo_index"] == [{"part": "seen at 1.31, 103.83"}]
+          and kept_as_is["evidence"] == "incidents/2027/04/x/1.31,103.83.jpg",
+          "... never the sign-off as signed (its drawn signature), the photo list or a file's path", json.dumps(kept_as_is))
+
+    # A reporter who typed "Location pin: 1, 2": blanked as a pin, but no
+    # "1...2" in the case is taken for it.
+    rid = add_case(signed_at=years_ago(2), channel=public.PUBLIC_CHANNEL, pin=False, files=False)
+    db = SessionLocal()
+    try:
+        sub = db.get(PublicSubmission, rid)
+        sub.when_where = "Location pin: 1, 2"
+        sub.statement = "Car 1 hit car 2 at the lights."
+        r = db.get(Report, rid)
+        data = copy.deepcopy(r.data)
+        data.update(description="Vehicle 1 rear-ended vehicle 2 at the junction.",
+                    remarks="Annex A item 1, item 2 and item 3 agreed.", annex_a=[{"item": "Clip x 1, bolt x 2"}])
+        data["sign_off"]["signature_data_url"] = "data:image/png;base64,iVBORw0KGgo1AAb+2Cc"
+        r.data = data
+        db.commit()
+        typed = copy.deepcopy(data)
+    finally:
+        db.close()
+    retention.run(NOW + DAY, force=True)
+    r, sub = get(Report, rid), get(PublicSubmission, rid)
+    same = {k: r.data[k] == typed[k] for k in ("description", "remarks", "annex_a", "sign_off")}
+    check(all(same.values()) and sub.statement == "Car 1 hit car 2 at the lights." and sub.when_where is None
+          and r.data["reporter_name"] is None, "a typed 'Location pin: 1, 2': blanked with the name and phone, and every "
+          "other number in the case, the statement and the signature as they were", str(same))
 
 
 # ---------------------------------------------------------------- 17. dates, and what the plan loads (L9, L10)
@@ -1572,11 +1680,132 @@ def check_dates_and_plan() -> None:
           "the plan reads the few JSON values it needs (json_extract), never a case's whole data or AI draft")
 
 
+# ---------------------------------------------------------------- 18. an address that changed hands (N-M1)
+
+
+def check_address_changed_hands() -> None:
+    section("18. anonymising a leaver never touches who holds, or held, one of its addresses at another time")
+    wipe()
+    set_mode("on")
+    # The review's case, through the API: Ada's address corrected by an
+    # admin, the old one given to Bob, who is still here.
+    admin = add_user(role="admin", name="Admin")
+    ac = client_for(admin)
+    ada = add_user(name="Ada Tan")
+    old = get(User, ada).email
+    check(ac.patch(f"/users/{ada}", json={"email": "ada.new@example.com"}).status_code == 200, "  (Ada's address corrected)")
+    r = ac.post("/users", json={"email": old, "role": "user", "username": "boblee", "name": "Bob Lim"})
+    check(r.status_code == 200, "  (Bob made with the address Ada gave up)", r.text[:200])
+    bob = r.json()["user"]["id"]
+    check(ac.patch(f"/users/{bob}", json={"name": "Bob Lee"}).status_code == 200, "  (Bob renamed)")
+    case = add_case(signed_at=NOW - DAY * 10, owner_id=bob, files=False)
+    db = SessionLocal()
+    try:
+        db.add(AuditEntry(report_id=case, user_id=bob, user_name="Bob Lee (@boblee)", action="signed_off",
+                          detail=f"{old}; no items open", created_at=NOW - DAY * 10))
+        db.add(AuditEntry(report_id=case, user_id=admin, user_name="Admin", action="assigned",
+                          detail="Assigned to Bob Lee (@boblee)", created_at=NOW - DAY * 11))
+        db.add(AuditEntry(user_id=bob, user_name="Bob Lee (@boblee)", action="telegram_linked",
+                          detail=f"{old}: Telegram @bob_tg · Bob, id 999001", created_at=NOW - DAY * 9))
+        db.add(AuditEntry(user_id=bob, user_name="Bob Lee (@boblee)", action="invite_accepted",
+                          detail="carol@example.com (user), invited by Bob Lee", created_at=NOW - DAY * 8))
+        db.add(AccountLink(purpose="reset", token_hash="bob-reset", email=old, user_id=bob, created_by=admin,
+                           created_by_name="Admin", expires_at=NOW + DAY))
+        db.commit()
+    finally:
+        db.close()
+    check(ac.patch(f"/users/{ada}", json={"active": False}).status_code == 200, "  (Ada leaves)")
+    with engine.begin() as conn:  # ... and is past her year (her disable's entry with it)
+        conn.execute(User.__table__.update().where(User.__table__.c.id == ada)
+                     .values(disabled_at=years_ago(2), updated_at=years_ago(2)))
+        conn.execute(AuditEntry.__table__.update().where(AuditEntry.__table__.c.action == "user_disabled")
+                     .values(created_at=years_ago(2)))
+    db = SessionLocal()
+    try:
+        bobs = {e.id: e.detail for e in db.query(AuditEntry).filter(
+            or_(AuditEntry.user_id == bob, AuditEntry.detail.contains(old), AuditEntry.detail.contains("boblee")))}
+        ada_change = db.query(AuditEntry).filter(AuditEntry.detail.like("ada.new@example.com: email:%")).one().id
+    finally:
+        db.close()
+    report = retention.run(NOW, force=True)
+    check(report["accounts"]["this_run"] == 1 and retention.is_anonymised(get(User, ada)), "Ada is anonymised")
+    db = SessionLocal()
+    try:
+        after = {i: db.get(AuditEntry, i).detail for i in bobs}
+        changed = [i for i in bobs if after[i] != bobs[i] and i != ada_change]
+        check(len(bobs) >= 6 and not changed,
+              "Bob's history (his account, sign-off, Telegram, renames, invite, assignment) exactly as it was",
+              f"{len(changed)} of {len(bobs)} entries changed")
+        check(db.get(AuditEntry, ada_change).detail == f"deleted user #{ada}: email changed",
+              "Ada's own change of address: 'email changed' (neither address shown)", db.get(AuditEntry, ada_change).detail)
+        check(db.query(AccountLink).filter(AccountLink.token_hash == "bob-reset").count() == 1, "Bob's reset link kept")
+        bob_row = db.get(User, bob)
+        check(bob_row.email == old and bob_row.name == "Bob Lee" and bob_row.active, "Bob's account untouched")
+    finally:
+        db.close()
+
+    # Time-boxed: a shared mailbox Carol gave up, then Ada had, then gave up
+    # too (nobody holds it now). Only the entries from Ada's own time with
+    # it are hers.
+    wipe()
+    set_mode("on")
+    shared = "surveyor@example.com"
+    carol = add_user(name="Carol Lim", email="carol.now@example.com", created_at=years_ago(6))
+    ada = add_user(name="Ada Tan", email="ada.final@example.com", active=False, disabled_at=years_ago(2),
+                   created_at=years_ago(6))
+    rows = {
+        # Carol's time with the mailbox (as it was afterwards).
+        "carol_arrives": (years_ago(6) + DAY * 10, "user_updated", f"{shared}: email: 'carol.first@example.com' -> '{shared}'",
+                          None),
+        "carol_signs": (years_ago(5), "signed_off", f"{shared}; no items open", None),
+        "carol_leaves": (years_ago(5) + DAY * 100, "user_updated", f"carol.now@example.com: email: '{shared}' -> "
+                         "'carol.now@example.com'; name: 'Carol L' -> 'Carol Lim'", None),
+        # Ada's.
+        "ada_first": (years_ago(6) + DAY * 20, "account_locked", "ada.first@example.com",
+                      f"deleted user #{ada}"),
+        "ada_arrives": (years_ago(4), "user_updated", f"{shared}: email: 'ada.first@example.com' -> '{shared}'",
+                        f"deleted user #{ada}: email changed"),
+        "ada_signs": (years_ago(4) + DAY * 100, "signed_off", f"{shared}; no items open", f"deleted user #{ada}; no items open"),
+        "ada_leaves": (years_ago(3), "user_updated", f"ada.final@example.com: email: '{shared}' -> 'ada.final@example.com'",
+                       f"deleted user #{ada}: email changed"),
+        # After Ada: an invite to the mailbox for someone new, never taken up.
+        "next_invite": (years_ago(2) - DAY * 30, "invite_created", f"{shared} as user", None),
+    }
+    ids = {key: add_history(created_at=at, action=action, detail=detail) for key, (at, action, detail, _) in rows.items()}
+    db = SessionLocal()
+    try:
+        # The mailbox's open invite for the next person, and one for Ada's
+        # address now (never taken up).
+        db.add(AccountLink(purpose="invite", token_hash="next-invite", email=shared, user_id=None, created_by="u-admin",
+                           created_by_name="Admin", expires_at=NOW + DAY))
+        db.add(AccountLink(purpose="invite", token_hash="ada-invite", email="ada.final@example.com", user_id=None,
+                           created_by="u-admin", created_by_name="Admin", expires_at=NOW + DAY))
+        db.commit()
+    finally:
+        db.close()
+    retention.run(NOW, force=True)
+    check(retention.is_anonymised(get(User, ada)), "Ada is anonymised")
+    db = SessionLocal()
+    try:
+        links = sorted(link.token_hash for link in db.query(AccountLink))
+    finally:
+        db.close()
+    check(links == ["next-invite"], "links: the one to its address now deleted; one to an address it gave up kept",
+          str(links))
+    for key, (_, _, before, want) in rows.items():
+        got = get(AuditEntry, ids[key]).detail
+        check(got == (before if want is None else want),
+              f"  '{key}': {'as it was (not Ada' + chr(39) + 's time with the address)' if want is None else 'scrubbed'}",
+              repr(got))
+    check(get(User, carol).email == "carol.now@example.com", "Carol untouched")
+
+
 def main_() -> int:
     init_db()
     steps = (check_defaults, check_off_is_master, check_rules, check_dry_run, check_on, check_cap, check_recheck,
              check_schedule, check_accounts, check_api, check_privacy_text, check_reopen_races, check_leftovers,
-             check_account_traces, check_disable_date, check_pin_copies, check_dates_and_plan)
+             check_account_traces, check_disable_date, check_pin_copies, check_dates_and_plan,
+             check_address_changed_hands)
     for step in steps:
         try:
             step()

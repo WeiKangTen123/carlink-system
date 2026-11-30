@@ -34,8 +34,9 @@ function LastRun({ run }: { run: RetentionRun }) {
   const verb = dry ? "in the next run" : "done in this run";
   const held = (run.held?.cases ?? 0) + (run.held?.public_reporters ?? 0);
   const skipped = (run.skipped?.reopened ?? 0) + (run.skipped?.in_progress ?? 0) + (run.skipped?.no_sign_off_date ?? 0);
-  // Accounts written to after they were disabled: their year starts again
-  // from that change (app/reports/retention.changed_since_disable).
+  // Accounts the history shows enabled or disabled again after their
+  // disable date: their year counts from that later entry
+  // (app/reports/retention.changed_since_disable).
   const changed = run.skipped?.account_changed ?? 0;
   return (
     <>
@@ -48,7 +49,7 @@ function LastRun({ run }: { run: RetentionRun }) {
       <Row label="Old history entries to delete" value={dueLine(run.history.due, run.history.this_run, verb)} />
       <Row label="Held or skipped" value={`${held} held, ${skipped} skipped (reopened, in progress or no sign-off date)`} />
       {changed > 0 && (
-        <Row label="Accounts changed after disabling" value={`${changed}: counted again from that change`} />
+        <Row label="Accounts disabled again later" value={`${changed}: counted from the later disable`} />
       )}
       {(run.failed ?? 0) > 0 && <Row label="Failed" value={`${run.failed} (see the server log)`} />}
     </>
