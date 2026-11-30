@@ -47,8 +47,9 @@ settings.retention_cleanup:
               what an overlapping render or download left of the cases it
               deleted in the last LEFTOVER_DAYS (sweep_leftovers).
 
-Never touched: a case on hold (Report.retention_hold, the admin's tick on
-the case record), one not signed off (open, reopened, in progress), one
+Never touched: the deploy smoke check's own account (smoke_account_ids); a
+case on hold (Report.retention_hold, the admin's tick on the case record),
+one not signed off (open, reopened, in progress), one
 signed off whose history says it was reopened since, one with an intake
 session, one whose sign-off date can't be read. Ages count from the sign-off
 (or the disable, for an account), never from creation; a period is over on
@@ -353,6 +354,21 @@ def changed_since_disable(db, user: User) -> datetime | None:
     return naive_utc(latest)
 
 
+def smoke_account_ids(db) -> set[str]:
+    """The deploy smoke check's own account (app/ops/smoke.py): kept
+    disabled, enabled for a few seconds by every deploy -- never a person's,
+    and never anonymised or counted here. By the id the smoke stores
+    (app_settings SMOKE_ID_KEY), and by its reserved .invalid address too,
+    so a missing setting changes nothing. (Its toggling writes neither
+    disabled_at nor an enable or disable entry; the start-up data fix dates
+    it like any disabled account, which is why it is skipped by name.)"""
+    from app.ops.smoke import SMOKE_EMAIL, SMOKE_ID_KEY
+
+    row = db.get(AppSetting, SMOKE_ID_KEY)
+    ids = {row.value.strip()} if row is not None and (row.value or "").strip() else set()
+    return ids | {uid for (uid,) in db.query(User.id).filter(User.email == SMOKE_EMAIL)}
+
+
 # ------------------------------------------------------------ the plan
 
 
@@ -473,8 +489,9 @@ def make_plan(db, now: datetime | None = None) -> Plan:
 
     accounts: list[tuple[datetime, str]] = []
     restamp: list[tuple[datetime, str]] = []
+    smoke = smoke_account_ids(db)
     for u in db.query(User).filter(User.active.is_(False)).all():
-        if is_anonymised(u):
+        if is_anonymised(u) or u.id in smoke:
             continue
         since = disabled_since(u)
         if not is_due(since, settings.retention_disabled_account_years, now):
@@ -1003,7 +1020,8 @@ def restamp_disabled(user_id: str, now: datetime) -> bool:
     try:
         _lock_user(db, user_id)
         user = db.get(User, user_id)
-        later = None if user is None or user.active or is_anonymised(user) else changed_since_disable(db, user)
+        later = (None if user is None or user.active or is_anonymised(user) or user_id in smoke_account_ids(db)
+                 else changed_since_disable(db, user))
         if later is None:
             db.rollback()
             return False
@@ -1031,7 +1049,7 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
     try:
         _lock_user(db, user_id)
         user = db.get(User, user_id)
-        if (user is None or user.active or is_anonymised(user)
+        if (user is None or user.active or is_anonymised(user) or user_id in smoke_account_ids(db)
                 or not is_due(disabled_since(user), settings.retention_disabled_account_years, now)):
             db.rollback()
             return False
