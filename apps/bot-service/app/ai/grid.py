@@ -87,10 +87,12 @@ def draw_grid(data: bytes):
     two light lines each way and each cell's label in its top-left corner.
     White lines over a faint dark edge, so they read on paint of any colour
     without hiding the scratch under them."""
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    from PIL import Image, ImageDraw, ImageFont
 
     with Image.open(BytesIO(data)) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGB")
+        from app.storage.files import upright
+
+        image = upright(opened).convert("RGB")
     width, height = image.size
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)

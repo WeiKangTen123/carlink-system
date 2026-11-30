@@ -114,10 +114,10 @@ def _cut(data: bytes, box: list[int], dest: Path) -> bool:
     (crop_window). The box is on the image the sorter was sent -- the
     preview, turned upright by its EXIF (storage/files.generate_preview) --
     so the original is turned the same way before it is cut."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     with Image.open(io.BytesIO(data)) as opened:
-        image = ImageOps.exif_transpose(opened)
+        image = _files.upright(opened)
         window = crop_window(box, image.width, image.height)
         if window is None:
             return False

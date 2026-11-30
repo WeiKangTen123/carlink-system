@@ -813,18 +813,19 @@ def review_section() -> None:
     check(peak[0] == 2 and len(results) == 6 and all(r is not None for r in results) and all_slots_free(),
           "6 photos at once: at most 2 re-encoded at a time, all 6 compressed", (peak[0], results))
 
-    # M1: the turn in place, no extra full-size copy.
+    # M1: the turn in place, no extra full-size copy (files.upright: exif_transpose
+    # with its EXIF read capped, review D2-fixes H1).
     calls = []
-    real_transpose = ImageOps.exif_transpose
+    real_upright = files.upright
 
     def spy(image, **kw):
         calls.append(kw)
-        return real_transpose(image, **kw)
+        return real_upright(image, **kw)
 
     turned = fresh("in-place.jpg")
-    with compress("on"), mock.patch.object(ImageOps, "exif_transpose", spy):
+    with compress("on"), mock.patch.object(files, "upright", spy):
         files.compress_original(str(turned))
-    check(calls == [{"in_place": True}], "exif_transpose(in_place=True)", calls)
+    check(calls == [{"in_place": True}], "upright(in_place=True)", calls)
     with Image.open(turned) as im:
         check(im.size == (1000, 1500), "... and the picture is still turned upright", im.size)
 

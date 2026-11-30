@@ -71,7 +71,7 @@ from app.storage.files import (
     report_pdf_path,
     shrink_oversized,
 )
-from app.storage.photo_metadata import strip_metadata
+from app.storage.photo_metadata import REQUEST_WAIT_SECONDS, strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -433,7 +433,11 @@ def upload_intake_photo(
         # Its location and other metadata removed, the date kept, whatever
         # settings.photo_store_compress says (owner decision D7, review M4).
         # The pixels are untouched, so the preview below is the same.
-        dest = strip_metadata(dest)
+        try:
+            dest = strip_metadata(dest, wait=REQUEST_WAIT_SECONDS)
+        except PhotoNotStored as exc:  # no slot in time: busy, the browser sends it again
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
         size = dest.stat().st_size
         # The thumbnail and the preview (what the AI reads: intake/photos.
         # ai_input_path) are made from the file AS SENT (or its resized

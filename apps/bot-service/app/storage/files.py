@@ -334,6 +334,56 @@ _TURNS = {
     5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
     8: Image.Transpose.ROTATE_90,
 }
+# The most EXIF read here (review D2-fixes H1): Pillow decodes a tag's
+# values when asked, with no limit -- one 20 MB RATIONAL tag is ~400 MB and
+# 10-18 s of CPU. A camera's EXIF is a few KB (one JPEG APP1 holds 64 KB).
+MAX_EXIF = 256 * 1024
+_XMP_TURN = re.compile(rb'tiff:Orientation(="|>)([0-9])')
+
+
+def capped_exif(im) -> "Image.Exif":
+    """im's EXIF as Pillow's getexif reads it -- its EXIF block, else its
+    XMP's tiff:Orientation -- but from at most MAX_EXIF bytes of the block.
+    No EXIF block of its own (a PNG's raw profile, a TIFF's tags): Pillow's
+    own getexif, whose sources its own limits bound. Never raises."""
+    raw = im.info.get("exif")
+    if raw is None:
+        try:
+            return im.getexif()
+        except Exception:
+            return Image.Exif()
+    exif = Image.Exif()
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            exif.load(bytes(raw[:MAX_EXIF]))
+        except Exception:
+            exif = Image.Exif()
+    if 0x0112 not in exif:
+        xmp = im.info.get("XML:com.adobe.xmp") or im.info.get("xmp")
+        if isinstance(xmp, str):
+            xmp = xmp.encode("utf-8", "ignore")
+        match = _XMP_TURN.search(xmp) if isinstance(xmp, (bytes, bytearray)) else None
+        if match:
+            exif[0x0112] = int(match[2])
+    return exif
+
+
+def upright(im, *, in_place: bool = False):
+    """ImageOps.exif_transpose, its turn read with capped_exif: the same
+    pixels. A new image (a copy when nothing turns), or im turned in place
+    (None). Its info is left as it was: nothing here writes it."""
+    im.load()
+    try:
+        orientation = capped_exif(im).get(0x0112, 1)
+    except Exception:
+        orientation = 1
+    method = _TURNS.get(orientation) if isinstance(orientation, int) else None
+    if in_place:
+        if method is not None:
+            im.im = im.im.transpose(method)
+            im._size = im.im.size
+        return None
+    return im.transpose(method) if method is not None else im.copy()
 
 
 def shrink_oversized(path) -> Path | None:
@@ -367,7 +417,7 @@ def shrink_oversized(path) -> Path | None:
     try:
         with Image.open(path) as im:
             width, height = im.size
-            exif = im.getexif()
+            exif = capped_exif(im)
             kept_exif = _date_only_exif(exif) if exif else None
             orientation = exif.get(0x0112) if exif else None
             icc_profile = im.info.get("icc_profile")
@@ -447,7 +497,7 @@ def generate_pdf_image(photo_path: str) -> str | None:
     MAX_PHOTO_PIXELS, and when no decode slot frees up in time
     (PHOTO_DECODE_CONCURRENCY)."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = pdf_image_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
@@ -457,7 +507,7 @@ def generate_pdf_image(photo_path: str) -> str | None:
         # The slot is held until the decoded original is closed (the with
         # statement closes Image.open's first).
         with _decode_slot(), Image.open(photo_path) as im:
-            im = ImageOps.exif_transpose(im)
+            im = upright(im)
             if im.mode != "RGB":
                 im = im.convert("RGB")
             im.thumbnail((PDF_IMAGE_MAX_EDGE, PDF_IMAGE_MAX_EDGE), Image.LANCZOS)
@@ -482,7 +532,7 @@ def generate_thumbnail(photo_path: str) -> str | None:
     when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = thumbnail_path_for(photo_path)
         if _too_large_to_decode(photo_path, "thumbnail"):
@@ -490,7 +540,7 @@ def generate_thumbnail(photo_path: str) -> str | None:
         with _decode_slot(), Image.open(photo_path) as im:
             # Phone photos carry EXIF rotation; without this the thumbnail
             # can come out sideways relative to the original.
-            im = ImageOps.exif_transpose(im)
+            im = upright(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE), Image.LANCZOS)
@@ -513,7 +563,7 @@ def generate_preview(photo_path: str) -> str | None:
     when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = preview_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
@@ -522,7 +572,7 @@ def generate_preview(photo_path: str) -> str | None:
             return None
 
         with _decode_slot(), Image.open(photo_path) as im:
-            im = ImageOps.exif_transpose(im)
+            im = upright(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)
@@ -668,7 +718,7 @@ def photo_taken_at(photo_path) -> TakenAt | None:
         with Image.open(photo_path) as im:
             if im.format == "PNG" and "exif" not in im.info:
                 return None
-            found = _taken_from(im.getexif())
+            found = _taken_from(capped_exif(im))
         return found[0] if found else None
     except Exception as exc:
         logger.warning("Could not read when %s was taken: %s", Path(str(photo_path)).name, exc)
@@ -712,7 +762,7 @@ def compress_original(photo_path: str) -> int | None:
         return None
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         before = path.stat().st_size
         with Image.open(path) as im:
@@ -734,13 +784,13 @@ def compress_original(photo_path: str) -> int | None:
                 return None
             try:
                 raw_exif = im.info.get("exif") or b""
-                kept_exif = _date_only_exif(im.getexif()) if raw_exif else None
+                kept_exif = _date_only_exif(capped_exif(im)) if raw_exif else None
                 # Anything of the original's EXIF beyond the date we keep.
                 meta_to_drop = bool(raw_exif) and raw_exif != kept_exif
                 icc_profile = im.info.get("icc_profile")
                 # In place: no second full-size copy when there is nothing
                 # to turn (a turn still needs the turned image once).
-                ImageOps.exif_transpose(im, in_place=True)
+                upright(im, in_place=True)
                 out = im
                 if out.mode not in ("RGB", "L"):
                     out = out.convert("RGB")
