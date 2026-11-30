@@ -43,6 +43,8 @@ Checked:
   17. 29 February history cut-offs, a non-UTC sign-off, the plan's columns
   18. an address that changed hands: another person who holds (or held) one
       of the leaver's addresses keeps their history and links untouched
+  19. the deploy smoke check's account (app/ops/smoke.py) is never anonymised
+      nor counted, by its stored id or its reserved address
 
 Offline: a temporary STORAGE_DIR and database, the PDF render a stub, no AI
 (nothing here calls it), every outside connection refused.
@@ -1800,12 +1802,59 @@ def check_address_changed_hands() -> None:
     check(get(User, carol).email == "carol.now@example.com", "Carol untouched")
 
 
+# ---------------------------------------------------------------- 19. the deploy smoke account
+
+
+def check_smoke_account() -> None:
+    from app.ops.smoke import SMOKE_EMAIL, SMOKE_ID_KEY
+
+    section("19. the deploy smoke check's own account is never anonymised nor counted")
+    for stored in (True, False):
+        how = "its id stored" if stored else "no id stored (its reserved address)"
+        wipe()
+        set_mode("dry_run")
+        # Disabled 3 years ago, as the start-up data fix would date it.
+        smoke = add_user(name="Deploy smoke check (automatic)", email=SMOKE_EMAIL, active=False,
+                         disabled_at=years_ago(3))
+        leaver = add_user(active=False, disabled_at=years_ago(2))
+        if stored:
+            db = SessionLocal()
+            try:
+                db.add(AppSetting(key=SMOKE_ID_KEY, value=smoke))
+                db.commit()
+            finally:
+                db.close()
+        report = retention.run(NOW, force=True)
+        check(report["accounts"] == {"due": 1, "this_run": 1} and report["skipped"]["account_changed"] == 0,
+              f"{how}: dry run counts only the real leaver", str(report["accounts"]))
+        set_mode("on")
+        report = retention.run(NOW, force=True)
+        row = get(User, smoke)
+        check(report["accounts"]["this_run"] == 1 and retention.is_anonymised(get(User, leaver))
+              and not retention.is_anonymised(row) and row.email == SMOKE_EMAIL and row.anonymised_at is None,
+              f"{how}: on: the leaver anonymised, the smoke account untouched though disabled over a year")
+        check(retention.anonymise_account(smoke, NOW) is False and not retention.is_anonymised(get(User, smoke)),
+              f"{how}: ... refused under the lock too")
+    # By its stored id even with another address.
+    wipe()
+    set_mode("on")
+    smoke = add_user(email="renamed-smoke@example.com", active=False, disabled_at=years_ago(3))
+    db = SessionLocal()
+    try:
+        db.add(AppSetting(key=SMOKE_ID_KEY, value=smoke))
+        db.commit()
+    finally:
+        db.close()
+    retention.run(NOW, force=True)
+    check(not retention.is_anonymised(get(User, smoke)), "the stored id is enough, whatever its address")
+
+
 def main_() -> int:
     init_db()
     steps = (check_defaults, check_off_is_master, check_rules, check_dry_run, check_on, check_cap, check_recheck,
              check_schedule, check_accounts, check_api, check_privacy_text, check_reopen_races, check_leftovers,
              check_account_traces, check_disable_date, check_pin_copies, check_dates_and_plan,
-             check_address_changed_hands)
+             check_address_changed_hands, check_smoke_account)
     for step in steps:
         try:
             step()
