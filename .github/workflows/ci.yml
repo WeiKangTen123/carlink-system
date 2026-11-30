@@ -71,16 +71,22 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Run scripts/test_*.py and check_*.py (minus scripts/ci_skip.txt)
         run: python scripts/run_ci_tests.py --timeout 600
-      - name: Infra checks (production's compose render, deploy.sh, migration check, build pins; no Docker)
+      - name: Infra checks (production's compose render, deploy.sh, migration check, backup + restore, build pins, the data check on the app's schema; no Docker)
         # PyYAML for the compose render only (not an app requirement), from
         # its own hashed lock (infra/tests/requirements.in says how it's
-        # made); shellcheck is on the runner image.
+        # made); shellcheck is on the runner image. Each file runs even when
+        # one before it fails (third review P8: a failure must not hide the
+        # others' results); the step fails at the end. test_data_check runs the
+        # app's own init_db (fourth review R1): the app's lock installed above.
         run: |
           python -m pip install --require-hashes -r ../../infra/tests/requirements.txt
-          python ../../infra/tests/test_compose.py
-          python ../../infra/tests/test_deploy.py
-          python ../../infra/tests/test_migration_check.py
-          python ../../infra/tests/test_build_pins.py
+          rc=0
+          for t in compose deploy migration_check backup_restore build_pins data_check; do
+            echo "::group::infra/tests/test_$t.py"
+            python ../../infra/tests/test_$t.py || { rc=1; echo "::error::infra/tests/test_$t.py failed"; }
+            echo "::endgroup::"
+          done
+          exit $rc
 
   dashboard:
     name: dashboard

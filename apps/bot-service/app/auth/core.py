@@ -71,7 +71,17 @@ USERNAME_RULE = "Use 3-30 letters, numbers, dots, dashes or underscores, startin
 _RESERVED_USERNAMES = {
     "admin", "administrator", "root", "system", "support", "help", "staff", "owner",
     "carlink", "carlinkstudio", "security", "noreply", "no-reply", "info", "null", "undefined",
+    # The deploy's smoke account (app/ops/smoke.py): nobody else may hold it.
+    "deploy-smoke",
 }
+# The smoke account's email domain, and every ".invalid" address (RFC 2606:
+# never a real mailbox): no signup, invite or admin edit may use one.
+RESERVED_EMAIL = "That email address is reserved. Use another."
+
+
+def reserved_email(email: str) -> bool:
+    """An address no account but the deploy's smoke account may have."""
+    return email.strip().lower().endswith(".invalid")
 # Anywhere inside a name someone chooses for themselves ("sysadmin",
 # "carlink.support"): only an admin can give out names like these.
 _RESERVED_STEMS = ("admin", "carlink", "support", "staff", "owner", "system", "root", "security")
