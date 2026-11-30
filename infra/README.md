@@ -160,11 +160,18 @@ back, what was running runs again, a person decides
 (`RUNBOOK-rollback-restore.md` 1b). Wherever it doesn't roll back by itself
 (exit 2, 4) it prints a `data:` line, and 1b's advice instead of a rollback
 command when the data changed. Every production start keeps the data's
-fingerprint from just before it (`<clone>/.data-before-<commit>.json`): a
-rollback by hand compares with it and refuses when the running release
-changed the data (1b's "go back" adds `--data-changed-ok`). The database is
-never restored by a rollback. Data changes must go through `_once` steps
-(`reports/db.py`): a fix that rewrites rows with no mark isn't seen.
+fingerprint from just before it (`<clone>/.data-before-<commit>.json`, the
+last 3). A deploy of any other release compares with its own (when it ran
+before) or the running release's, and refuses when the data changed in a
+way that release doesn't know: its code doesn't name the one-time step,
+UNIQUE index or trigger (a release from before it, or a revert); 1b's "go
+back" adds `--data-changed-ok`. Going back, it first stops the running api
+and bot and checks again. `restore.sh` removes these fingerprints. The
+database is never restored by a rollback. Data changes must go through
+`_once` steps (`reports/db.py`): a fix that rewrites rows with no mark isn't
+seen. **Rehearse all of this on staging** with `--rehearse-rollback`
+(`RUNBOOK-rollback-restore.md` section 3): staging then does the same, on
+its own volume and containers only.
 
 **Images per release:** every built image is tagged with its commit
 (`carlink-api:<first 12 of the commit>`, staging's `carlink_staging-api:...`;

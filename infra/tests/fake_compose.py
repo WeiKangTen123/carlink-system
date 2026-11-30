@@ -51,6 +51,14 @@ def render_active(files: list[str], project):
     return r
 
 
+def stack_db(project) -> Path:
+    """The stack's database: staging's volume (MOCK_STAGING_VOL_DIR) for the
+    staging project (a --rehearse-rollback run), else production's."""
+    if project == "carlink-staging" and os.environ.get("MOCK_STAGING_VOL_DIR"):
+        return Path(os.environ["MOCK_STAGING_VOL_DIR"]) / "carlink.db"
+    return Path(os.environ.get("MOCK_PROD_VOL_DIR") or os.environ["MOCK_VOL_DIR"]) / "carlink.db"
+
+
 def main(argv: list[str]) -> int:
     # Plain "\n" line ends, as docker compose prints them (Windows Python
     # would print "\r\n" into the shell's pipes).
@@ -96,7 +104,7 @@ def main(argv: list[str]) -> int:
             # The release's start runs a one-time data step: its mark in
             # production's database (what deploy.sh compares).
             import sqlite3
-            db = Path(os.environ.get("MOCK_PROD_VOL_DIR") or os.environ["MOCK_VOL_DIR"]) / "carlink.db"
+            db = stack_db(project)
             con = sqlite3.connect(db)
             con.execute("insert or replace into app_settings (key, value) values ('upgrade:test_step_v1', '1')")
             con.commit()
@@ -104,7 +112,7 @@ def main(argv: list[str]) -> int:
         if code == 0 and release and release == os.environ.get("MOCK_SCHEMA_RELEASE"):
             # The release's start changes the schema (MOCK_SCHEMA_CHANGE).
             import sqlite3
-            db = Path(os.environ.get("MOCK_PROD_VOL_DIR") or os.environ["MOCK_VOL_DIR"]) / "carlink.db"
+            db = stack_db(project)
             con = sqlite3.connect(db)
             change = os.environ.get("MOCK_SCHEMA_CHANGE", "")
             if change == "additive":
