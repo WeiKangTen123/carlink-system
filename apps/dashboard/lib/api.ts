@@ -3306,8 +3306,19 @@ export async function getPublicContact(): Promise<PublicContact> {
   }
 }
 
-/** Never contains key material -- only enough to tell keys apart. */
-export type LlmKey = { id: string; label: string; last4: string; created_at: string };
+/** Never contains key material -- only enough to tell keys apart. sealed:
+ * stored sealed with the AI key secret (bot-service ai/company_seal.py);
+ * readable false: this server can't open it, and problem says it needs
+ * re-entering. Optional: an older API doesn't send them. */
+export type LlmKey = {
+  id: string;
+  label: string;
+  last4: string;
+  created_at: string;
+  sealed?: boolean;
+  readable?: boolean;
+  problem?: string | null;
+};
 
 export async function listLlmKeys(): Promise<{ keys: LlmKey[]; env_key_configured: boolean }> {
   try {

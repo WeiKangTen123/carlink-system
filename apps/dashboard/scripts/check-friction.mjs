@@ -399,7 +399,9 @@ check("nginx: the case PDF is no-store, photos keep their year", () => {
   const start = conf.indexOf("location ^~ /files/incidents/ {");
   const block = conf.slice(start, conf.indexOf("location ^~ /files/intake/", start));
   assert.match(block, /add_header Cache-Control "private, max-age=31536000, immutable";/);
-  assert.match(block, /location ~\* \\\.pdf\$ \{\s*proxy_pass http:\/\/api:8000;\s*proxy_hide_header Cache-Control;\s*add_header Cache-Control "no-store" always;\s*\}/);
+  // After it, only comments and the other (security) headers, never a
+  // second Cache-Control (infra/tests/test_nginx_headers.py checks those).
+  assert.match(block, /location ~\* \\\.pdf\$ \{\s*proxy_pass http:\/\/api:8000;\s*proxy_hide_header Cache-Control;\s*add_header Cache-Control "no-store" always;(?:\s*#[^\n]*|\s*add_header (?!Cache-Control)[^;]+;)*\s*\}/);
 });
 
 // ---- B4: failed loads and the status light ---------------------------------------------------

@@ -71,7 +71,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Run scripts/test_*.py and check_*.py (minus scripts/ci_skip.txt)
         run: python scripts/run_ci_tests.py --timeout 600
-      - name: Infra checks (production's compose render, deploy.sh, migration check, build pins; no Docker)
+      - name: Infra checks (production's compose render, deploy.sh, migration check, build pins, nginx headers; no Docker)
         # PyYAML for the compose render only (not an app requirement), from
         # its own hashed lock (infra/tests/requirements.in says how it's
         # made); shellcheck is on the runner image.
@@ -81,6 +81,7 @@ jobs:
           python ../../infra/tests/test_deploy.py
           python ../../infra/tests/test_migration_check.py
           python ../../infra/tests/test_build_pins.py
+          python ../../infra/tests/test_nginx_headers.py
 
   dashboard:
     name: dashboard
