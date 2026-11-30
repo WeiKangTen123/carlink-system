@@ -206,7 +206,8 @@ COMMAND_EVERY_SECONDS = 5
 # not a code, "too many wrong codes" while blocked).
 CODE_NOTICE_EVERY_SECONDS = 60
 MAX_PHOTOS_PER_DRAFT = 40
-NOT_A_PHOTO = "Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP or HEIC file."
+NOT_A_PHOTO = ("Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP "
+               "or HEIC file.")
 # Documents the drafting flow can use: they go to Gemini as images and into
 # the PDF's photo pages, so only image types both handle (the dashboard's
 # ALLOWED_PHOTO_EXTENSIONS). A PDF used to be passed along as an "image".
