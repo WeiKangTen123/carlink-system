@@ -1733,10 +1733,28 @@ def reopen_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
         reopened.pop("knowledge", None)
         r.data = reopened
 
-        r.pdf_path = _render_after_change(user, r, "reopened")
+        pdf_path = _render_after_change(user, r, "reopened")
 
-        # After the render: its DELETEs take SQLite's write lock, which every
-        # other write in both containers would wait on while Chromium works.
+        # After the render, SQLite's write lock -- taken here, not before:
+        # every other write in both containers would wait on it while
+        # Chromium works -- and the case as committed now. The retention
+        # clean-up (reports/retention.py) may have blanked a public
+        # reporter's details, or deleted the case, during the render: the
+        # copy read above must not put them back. (The PDF never prints the
+        # reporter's details, so the render from that copy stands.)
+        hold_write_lock(db, report_id)
+        stored = db.query(Report.data).filter(Report.id == report_id).first()
+        if stored is None:
+            db.rollback()
+            # The render has just written this month's folder for a case
+            # that is gone (report_id: r is expired by the rollback).
+            remove_incident_dirs(report_id)
+            raise HTTPException(status_code=404, detail=CASE_NOT_FOUND)
+        reopened = _with_sign_off(stored.data, status="Draft")
+        reopened.pop("knowledge", None)
+        r.data = reopened
+        r.pdf_path = pdf_path
+
         # A sign-off record committed meanwhile is still caught here.
         _forget_sign_off(db, r.id)
         audit(db, user, "reopened", r.id)

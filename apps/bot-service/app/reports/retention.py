@@ -11,14 +11,21 @@ the owner's periods of 29 Nov 2026 (settings.retention_*_years).
     a public reporter's      blanked 1 year after their case closed (signed
     name, phone and          off): PublicSubmission's name, phone and pin,
     location pin             and the case's reporter_name / _contact /
-                             _email (data and AI draft); the rest of the case
+                             _email (data and AI draft), and the pin's
+                             coordinates wherever the case's texts copied
+                             them (pin_pattern); the rest of the case
                              stays. A discarded report is already deleted at
                              once (public.delete_submission), so nothing of
                              it is left to blank
-    disabled accounts        anonymised 1 year after they were disabled:
-                             "Deleted user #<id>", no sign-in possible, no
-                             profile, sessions, links or keys; their cases
-                             stay theirs, shown as that name
+    disabled accounts        anonymised 1 year after they were disabled
+                             (or after a later write to the row:
+                             changed_since_disable): "Deleted user #<id>",
+                             no sign-in possible, no profile, sessions,
+                             links or keys, and its emails, usernames,
+                             names and Telegram gone from the history's
+                             texts and the case data (but for what a signed
+                             report printed); their cases stay theirs,
+                             shown as that name
     history entries          a case's go with the case; one not tied to a
                              case still kept (an account's, or a deleted
                              case's), 7 years after it was written
@@ -36,7 +43,9 @@ settings.retention_cleanup:
     on        acts: at most retention_max_cases_per_run cases, public
               reporters and accounts each, and retention_max_history_per_run
               history entries, oldest first. Each action writes one history
-              entry with counts and the case id only (ACTIONS).
+              entry with counts and the case id only (ACTIONS). Also sweeps
+              what an overlapping render or download left of the cases it
+              deleted in the last LEFTOVER_DAYS (sweep_leftovers).
 
 Never touched: a case on hold (Report.retention_hold, the admin's tick on
 the case record), one not signed off (open, reopened, in progress), one
@@ -47,21 +56,25 @@ its anniversary: a case signed off at 10:00 on 1 Mar 2027 goes from 10:00 on
 1 Mar 2034 (due_at). Each case, reporter and account is checked again in its
 own transaction, after taking SQLite's write lock, so a reopen or a hold
 committed a moment earlier is seen; one that fails is logged and left for the
-next run.
+next run. The lock is held for the rows only: a case's files are counted
+before it and removed after the commit.
 
 Run by the cleanup sweep (intake/cleanup.py) at most once a day (RUN_EVERY),
 or at once when the mode changed since the last run.
 """
+import ast
+import calendar
 import copy
 import json
 import logging
 import re
+import shutil
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import exists, or_, update
+from sqlalchemy import String, and_, exists, func, or_, type_coerce, update
 
 from app.auth.core import (
     anonymised_email,
@@ -111,10 +124,17 @@ REPORTER_KEYS = ("reporter_name", "reporter_contact", "reporter_email")
 # Where the AI's reading may have copied a shared pin: it reads "When and
 # where: Location pin: lat, lon" (public.reporter_notes_for) and drafts the
 # case's location and description from it. Neither is printed on the
-# report or its Excel.
+# report or its Excel. Any latitude, longitude pair there goes.
 PIN_COPY_KEYS = ("location", "description")
 # A latitude, longitude pair as a pin gives it ("1.30521, 103.83190").
 _COORDS = re.compile(r"(?:Location pin:\s*)?-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}")
+# The shared pin's own coordinates are also taken out of every other text
+# of the case (people involved, witnesses, a statement staff copied in),
+# however many decimals the AI or a person kept: 2 to 5, rounded or cut.
+PIN_DECIMALS = range(2, 6)
+# What may stand between the latitude and the longitude ("1.31, 103.83",
+# "lat 1.3052 lon 103.8319").
+_PIN_GAP = r"[^\d\n]{1,12}?"
 PIN_REMOVED = "(location pin removed)"
 # The history entries this writes (never a name, plate or phone).
 ACTIONS = {
@@ -166,11 +186,29 @@ def add_years(value: datetime, years: int) -> datetime:
 
 def years_before(now: datetime, years: int) -> datetime:
     """The latest moment whose anniversary has come by now (inverse of
-    add_years, for a cut-off in a query)."""
+    add_years, for a cut-off in a query; see _late_leap_day for the one
+    day it can't say alone)."""
     try:
         return now.replace(year=now.year - years)
-    except ValueError:  # now is 29 February
-        return now.replace(year=now.year - years, day=28)
+    except ValueError:
+        # now is 29 February, and that year has none: every moment of its
+        # 28 February has had its anniversary (28 February) by now.
+        return now.replace(year=now.year - years, month=3, day=1, hour=0, minute=0, second=0,
+                           microsecond=0) - timedelta(microseconds=1)
+
+
+def _late_leap_day(now: datetime, years: int) -> tuple[datetime, datetime] | None:
+    """On 1 March of a year without a 29 February, (after, before): the part
+    of the 29 February `years` before whose anniversary (add_years: 1 March,
+    the same time) is still to come today -- later in the day than now --
+    though years_before's cut-off (1 March then, at now's time) passes it.
+    None on every other day."""
+    if (now.month, now.day) != (3, 1) or calendar.isleap(now.year):
+        return None
+    then = years_before(now, years)
+    if not calendar.isleap(then.year):
+        return None
+    return then - timedelta(days=1), then.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def is_due(since: datetime | None, years: int, now: datetime) -> bool:
@@ -197,6 +235,59 @@ def is_pin(when_where) -> bool:
     return isinstance(when_where, str) and when_where.strip().startswith(PIN_PREFIX)
 
 
+_PIN_VALUES = re.compile(re.escape(PIN_PREFIX) + r"\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)")
+
+
+def _number_forms(text: str) -> list[str]:
+    """A coordinate as it may have been copied: as the pin gave it, and
+    rounded (either way at a half) or cut to PIN_DECIMALS decimals --
+    "1.30521": 1.30521, 1.3052, 1.305, 1.31, 1.30 and so on. Longest first."""
+    from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+
+    sign = "-" if text.startswith("-") else ""
+    whole, _, frac = text.lstrip("-").partition(".")
+    forms = {text}
+    for n in PIN_DECIMALS:
+        if len(frac) > n:
+            forms.add(f"{sign}{whole}.{frac[:n]}")
+            step = Decimal(1).scaleb(-n)
+            forms.update(str(Decimal(text).quantize(step, rounding=r)) for r in (ROUND_HALF_UP, ROUND_HALF_EVEN))
+    return sorted(forms, key=len, reverse=True)
+
+
+def pin_pattern(when_where) -> re.Pattern | None:
+    """The shared pin's own coordinates in any text, at 2 or more decimals
+    (_number_forms), the latitude then the longitude; None when when_where
+    isn't a pin with coordinates."""
+    found = _PIN_VALUES.search(when_where) if is_pin(when_where) else None
+    if found is None:
+        return None
+    lat, lon = ("|".join(re.escape(f) for f in _number_forms(v)) for v in found.groups())
+    return re.compile(rf"(?:{re.escape(PIN_PREFIX)}\s*)?(?<![\d.])(?:{lat})(?!\d){_PIN_GAP}(?:{lon})(?!\d)")
+
+
+def _scrub_strings(value, pattern: re.Pattern):
+    """value (a case's data, its AI draft, or any part of them) with every
+    match of pattern in its texts replaced by PIN_REMOVED. Returns (value,
+    texts changed); keys are never changed."""
+    if isinstance(value, str):
+        new = pattern.sub(PIN_REMOVED, value)
+        return new, int(new != value)
+    if isinstance(value, dict):
+        n = 0
+        for key, item in value.items():
+            value[key], m = _scrub_strings(item, pattern)
+            n += m
+        return value, n
+    if isinstance(value, list):
+        n = 0
+        for i, item in enumerate(value):
+            value[i], m = _scrub_strings(item, pattern)
+            n += m
+        return value, n
+    return value, 0
+
+
 def _filled(value) -> bool:
     return value is not None and str(value).strip() != ""
 
@@ -218,6 +309,22 @@ def disabled_since(user: User) -> datetime | None:
     return naive_utc(user.disabled_at) or naive_utc(user.updated_at)
 
 
+# A write to the account this soon after disabled_at is the disable's own
+# request (api/auth._disable stamps disabled_at; updated_at follows at the
+# flush, a moment later).
+DISABLE_SLACK = timedelta(minutes=1)
+
+
+def changed_since_disable(user: User) -> bool:
+    """The account was written to after its disabled_at: a version without
+    disabled_at (master, after a rollback) may have enabled it and disabled
+    it again since, so disabled_at is not trusted. Any later write counts
+    -- an admin's edit, a wrong password tried on it -- and the year then
+    starts again from that write (restamp): later, never earlier."""
+    at, last = naive_utc(user.disabled_at), naive_utc(user.updated_at)
+    return at is not None and last is not None and last > at + DISABLE_SLACK
+
+
 # ------------------------------------------------------------ the plan
 
 
@@ -231,10 +338,49 @@ class Plan:
     reporters_due: int = 0
     accounts: list[str] = field(default_factory=list)
     accounts_due: int = 0
+    # Due by a disabled_at the row was written after (changed_since_disable):
+    # skipped, and an "on" run starts their year again from that write.
+    restamp: list[str] = field(default_factory=list)
     history: list[int] = field(default_factory=list)
     history_due: int = 0
     held: dict = field(default_factory=lambda: {"cases": 0, "public_reporters": 0})
-    skipped: dict = field(default_factory=lambda: {"reopened": 0, "in_progress": 0, "no_sign_off_date": 0})
+    skipped: dict = field(default_factory=lambda: {"reopened": 0, "in_progress": 0, "no_sign_off_date": 0,
+                                                   "account_changed": 0})
+
+
+@dataclass
+class _Case:
+    """What the plan reads of a signed-off case: its columns, and of its
+    data and AI draft only the sign-off's status and date and the
+    reporter's fields (json_extract) -- never the whole JSON, which holds
+    every Annex line and the drawn signature. Enough for signed_off_at,
+    _case_rule and reporter_left."""
+    id: str
+    status: str
+    channel: str | None
+    retention_hold: bool | None
+    data: dict
+    ai_draft: dict
+
+
+def _plan_cases(db) -> list[_Case]:
+    """Every case under a signed-off status word (the old "signed_off" too,
+    so such a case is counted -- skipped: signed_off_at reads only "Signed
+    Off" with its date -- never left unseen)."""
+    j = func.json_extract
+    columns = [Report.id, Report.status, Report.channel, Report.retention_hold,
+               j(Report.data, "$.sign_off.status"), j(Report.data, "$.sign_off.signature_date"),
+               *(j(Report.data, f"$.{k}") for k in REPORTER_KEYS), *(j(Report.ai_draft, f"$.{k}") for k in REPORTER_KEYS)]
+    n = len(REPORTER_KEYS)
+    out = []
+    for rid, status, channel, hold, sign_status, sign_date, *who in (
+            db.query(*columns).filter(Report.status.in_(SIGNED_OFF_STATUSES))):
+        out.append(_Case(
+            id=rid, status=status, channel=channel, retention_hold=hold,
+            data={"sign_off": {"status": sign_status, "signature_date": sign_date}, **dict(zip(REPORTER_KEYS, who[:n]))},
+            ai_draft=dict(zip(REPORTER_KEYS, who[n:])),
+        ))
+    return out
 
 
 def _busy_ids(db) -> set[str]:
@@ -260,9 +406,7 @@ def make_plan(db, now: datetime | None = None) -> Plan:
     cap = settings.retention_max_cases_per_run
     plan = Plan()
 
-    # The old "signed_off" status too, so such a case is counted (skipped:
-    # signed_off_at reads only "Signed Off" with its date), never left unseen.
-    rows = db.query(Report).filter(Report.status.in_(SIGNED_OFF_STATUSES)).all()
+    rows = _plan_cases(db)
     reopened = reopened_cases(db, [r.id for r in rows])
     busy = _busy_ids(db)
     subs = {
@@ -299,14 +443,22 @@ def make_plan(db, now: datetime | None = None) -> Plan:
     plan.reporters_due, plan.reporters = len(reporters), [rid for _, rid in reporters[:cap]]
 
     accounts: list[tuple[datetime, str]] = []
+    restamp: list[tuple[datetime, str]] = []
     for u in db.query(User).filter(User.active.is_(False)).all():
         if is_anonymised(u):
             continue
         since = disabled_since(u)
-        if is_due(since, settings.retention_disabled_account_years, now):
+        if not is_due(since, settings.retention_disabled_account_years, now):
+            continue
+        if changed_since_disable(u):
+            plan.skipped["account_changed"] += 1
+            restamp.append((since, u.id))
+        else:
             accounts.append((since, u.id))
     accounts.sort()
+    restamp.sort()
     plan.accounts_due, plan.accounts = len(accounts), [uid for _, uid in accounts[:cap]]
+    plan.restamp = [uid for _, uid in restamp[:cap]]
 
     history = _history_query(db, now)
     plan.history_due = history.count()
@@ -317,26 +469,43 @@ def make_plan(db, now: datetime | None = None) -> Plan:
 def _history_query(db, now: datetime):
     """History entries written retention_history_years ago or more, not tied
     to a case still kept: none (an account's), or one that is gone."""
-    cutoff = years_before(now, settings.retention_history_years)
-    return db.query(AuditEntry.id).filter(
-        AuditEntry.created_at <= cutoff,
+    years = settings.retention_history_years
+    query = db.query(AuditEntry.id).filter(
+        AuditEntry.created_at <= years_before(now, years),
         or_(AuditEntry.report_id.is_(None), ~exists().where(Report.id == AuditEntry.report_id)),
     )
+    late = _late_leap_day(now, years)
+    if late is not None:
+        query = query.filter(~and_(AuditEntry.created_at > late[0], AuditEntry.created_at < late[1]))
+    return query
 
 
 # ------------------------------------------------------------ counts
 
 
-def _case_files(report_id: str) -> int:
-    """Files a case keeps under storage: incidents/{year}/{month}/{id}/ and
-    intake/{id}/ (photos, thumbnails, previews, PDFs, Excel)."""
+def _case_folders(report_id: str) -> list[Path]:
+    """Where a case keeps files under storage: intake/{id}/ and every
+    incidents/{year}/{month}/{id}/ (photos, thumbnails, previews, PDFs,
+    Excel). None for an id that isn't one plain name (as storage/files.
+    remove_incident_dirs and intake/photos.remove_intake_dir refuse)."""
+    if not report_id or report_id in (".", "..") or any(c in report_id for c in "/\\:\0"):
+        return []
     root = Path(settings.storage_dir)
     folders = [root / "intake" / report_id]
     incidents = root / "incidents"
-    if incidents.is_dir():
-        folders += [month / report_id for year in incidents.iterdir() if year.is_dir() for month in year.iterdir()]
+    try:
+        if incidents.is_dir():
+            folders += [month / report_id for year in incidents.iterdir() if year.is_dir()
+                        for month in year.iterdir() if month.is_dir()]
+    except OSError:
+        pass
+    return folders
+
+
+def _case_files(report_id: str) -> int:
+    """How many files the case keeps (_case_folders)."""
     n = 0
-    for folder in folders:
+    for folder in _case_folders(report_id):
         try:
             if folder.is_dir() and not folder.is_symlink():
                 n += sum(1 for p in folder.rglob("*") if p.is_file())
@@ -345,19 +514,39 @@ def _case_files(report_id: str) -> int:
     return n
 
 
+def remove_case_files(report_id: str) -> int:
+    """Removes the folders of a case whose rows are already deleted and
+    committed (delete_case, the leftover sweep). Never under the write
+    lock: removing every photo of 50 cases can take a while on a slow disk.
+    A link is never followed. Returns how many folders are left; each one
+    is logged by its kind of failure (log_failure), and the leftover sweep
+    tries again on the next runs."""
+    left = 0
+    for folder in _case_folders(report_id):
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            shutil.rmtree(folder)
+        except OSError as exc:
+            left += 1
+            log_failure("removing a deleted case's folder", exc)
+    return left
+
+
 CASE_COUNT_KEYS = ("files", "ai_runs", "part_observations", "ai_accuracy", "parts_history_lines",
                    "catalogue_rows", "history_entries")
 
 
-def case_counts(db, report_id: str) -> dict:
-    """What deleting the case removes with it, by kind (counts only)."""
+def case_counts(db, report_id: str, *, files: int | None = None) -> dict:
+    """What deleting the case removes with it, by kind (counts only).
+    files: counted already (delete_case counts them before the lock)."""
     ref = case_ref(report_id)
 
     def n(model, column, value) -> int:
         return db.query(model).filter(column == value).count()
 
     return {
-        "files": _case_files(report_id),
+        "files": _case_files(report_id) if files is None else files,
         "ai_runs": n(AiRun, AiRun.report_id, report_id),
         "part_observations": n(PartObservation, PartObservation.report_id, report_id),
         "ai_accuracy": n(AiAccuracy, AiAccuracy.report_id, report_id),
@@ -406,8 +595,15 @@ def _still_due(db, report: Report | None, now: datetime, *, reporter: bool) -> b
 
 def delete_case(report_id: str, now: datetime) -> dict | None:
     """Deletes one case past its period, with everything of it. Returns
-    what went (counts), or None when it was no longer due (reopened, held,
-    being worked on) and nothing changed. Commits."""
+    what went (counts; "folders_left": folders that couldn't be removed),
+    or None when it was no longer due (reopened, held, being worked on) and
+    nothing changed. Commits.
+
+    SQLite's write lock is held for the rows only: the files are counted
+    before it (the re-check under it decides) and removed after the commit,
+    so other writers never wait on the disk, and a commit that fails leaves
+    the files with their rows."""
+    files = _case_files(report_id)
     db = SessionLocal()
     try:
         _lock_report(db, report_id)
@@ -415,8 +611,8 @@ def delete_case(report_id: str, now: datetime) -> dict | None:
         if not _still_due(db, report, now, reporter=False):
             db.rollback()
             return None
-        counts = case_counts(db, report_id)
-        delete_case_parts(db, report_id)
+        counts = case_counts(db, report_id, files=files)
+        delete_case_parts(db, report_id, remove_files=False)
         # What DELETE /reports/{id} keeps, the retention rule doesn't: the
         # AI runs, and the history that names who worked on it.
         db.query(AiRun).filter(AiRun.report_id == report_id).delete(synchronize_session=False)
@@ -428,19 +624,21 @@ def delete_case(report_id: str, now: datetime) -> dict | None:
         ))
         db.delete(report)
         db.commit()
-        return counts
     except Exception:
         db.rollback()
         raise
     finally:
         db.close()
+    counts["folders_left"] = remove_case_files(report_id)
+    return counts
 
 
-def _without_reporter(stored: dict, pin: bool) -> tuple[dict, int]:
+def _without_reporter(stored: dict, pin: bool, own_pin: re.Pattern | None = None) -> tuple[dict, int]:
     """A copy of a case's data (or AI draft) without the reporter's name,
-    contact and email, and -- when they shared a pin -- without its
-    coordinates in the location and description. Returns (copy, fields
-    changed)."""
+    contact and email, and -- when they shared a pin -- without coordinates
+    in the location and description, and without the pin's own
+    coordinates (own_pin, pin_pattern) in any other text. Returns (copy,
+    fields changed)."""
     changed = copy.deepcopy(stored)
     n = 0
     for key in REPORTER_KEYS:
@@ -451,9 +649,14 @@ def _without_reporter(stored: dict, pin: bool) -> tuple[dict, int]:
         for key in PIN_COPY_KEYS:
             text = changed.get(key)
             if isinstance(text, str) and _COORDS.search(text):
-                left = _COORDS.sub(PIN_REMOVED, text)
-                changed[key] = None if key == "location" and left.strip(" .,;") == PIN_REMOVED else left
+                changed[key] = _COORDS.sub(PIN_REMOVED, text)
                 n += 1
+        if own_pin is not None:
+            changed, m = _scrub_strings(changed, own_pin)
+            n += m
+        location = changed.get("location")
+        if isinstance(location, str) and location.strip(" .,;") == PIN_REMOVED:
+            changed["location"] = None
     return changed, n
 
 
@@ -471,6 +674,7 @@ def blank_reporter(report_id: str, now: datetime) -> int | None:
         fields = 0
         sub = db.get(PublicSubmission, report_id)
         pin = sub is not None and is_pin(sub.when_where)
+        own_pin = pin_pattern(sub.when_where) if pin else None
         if sub is not None:
             for attr in ("submitter_name", "submitter_phone"):
                 if _filled(getattr(sub, attr)):
@@ -479,11 +683,16 @@ def blank_reporter(report_id: str, now: datetime) -> int | None:
             if pin:
                 sub.when_where = None
                 fields += 1
+            if own_pin is not None and isinstance(sub.statement, str):
+                statement, n = _scrub_strings(sub.statement, own_pin)
+                if n:
+                    sub.statement = statement
+                    fields += n
         for attr in ("data", "ai_draft"):
             stored = getattr(report, attr)
             if not isinstance(stored, dict):
                 continue
-            changed, n = _without_reporter(stored, pin)
+            changed, n = _without_reporter(stored, pin, own_pin)
             if n:
                 setattr(report, attr, changed)  # a new dict: the JSON column sees the change
                 fields += n
@@ -501,11 +710,203 @@ def blank_reporter(report_id: str, now: datetime) -> int | None:
         db.close()
 
 
+# ------------------------------------------------------------ an account's traces
+
+# The profile fields a history entry about an account quotes, old and new
+# ("name: 'Ada Tan' -> 'Ada Lim'": api/auth._describe_changes, Python's repr).
+_PROFILE_FIELDS = ("email", "username", "name", "qualifications", "license_number", "firm_name")
+_REPR = r"(?:'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|None)"
+_CHANGE = re.compile(rf"\b({'|'.join(_PROFILE_FIELDS)}): ({_REPR}) -> ({_REPR})")
+# Where an account's email starts the entry (user_updated, profile_updated).
+_ACCOUNT_CHANGES = ("user_updated", "profile_updated")
+TELEGRAM_REMOVED = "Telegram details removed (data retention)"
+
+
+def _like(text: str) -> str:
+    """text for a LIKE pattern, its wildcards escaped (ESCAPE '\\')."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _literal(token: str) -> str | None:
+    try:
+        value = ast.literal_eval(token)
+    except (ValueError, SyntaxError):
+        return None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _email_re(emails: set[str]) -> re.Pattern | None:
+    """Any of these emails as a whole address, any case: never inside a
+    longer one ("ob@x.com" in "bob@x.com")."""
+    if not emails:
+        return None
+    alts = "|".join(re.escape(e) for e in sorted(emails, key=len, reverse=True))
+    return re.compile(rf"(?<![\w.+-])(?:{alts})(?![\w-]|\.\w)", re.IGNORECASE)
+
+
+def _identity(db, user: User) -> tuple[set[str], set[str], set[str]]:
+    """(emails, usernames, names) the account has had: its own, and those an
+    admin's or its own change replaced, read from the history entries that
+    recorded the change -- each starts with the email the account had then
+    ("ada@x.com: email: 'old@x.com' -> 'ada@x.com'")."""
+    emails = {user.email.lower()} if user.email else set()
+    usernames = {user.username} if user.username else set()
+    names = {user.name.strip()} if (user.name or "").strip() else set()
+    looked: set[str] = set()
+    while emails - looked:
+        new = emails - looked
+        looked |= new
+        rows = db.query(AuditEntry.detail).filter(
+            AuditEntry.action.in_(_ACCOUNT_CHANGES),
+            or_(*(AuditEntry.detail.like(f"{_like(e)}: %", escape="\\") for e in new)),
+        )
+        for (detail,) in rows:
+            for field_name, before, after in _CHANGE.findall(detail or ""):
+                into = {"email": emails, "username": usernames, "name": names}.get(field_name)
+                if into is None:
+                    continue
+                for value in (_literal(before), _literal(after)):
+                    if value:
+                        into.add(value.lower() if field_name == "email" else value)
+    return emails, usernames, names
+
+
+def _scrub_history(db, user_id: str, identity: tuple[set, set, set]) -> int:
+    """The account's email, username, name and Telegram as the history
+    entries' texts copied them, replaced with "deleted user #<id>" /
+    "Deleted user #<id>" (the name column is renamed by anonymise_account):
+
+        an entry about the account (its email in it): every email it has
+            had; the values of a profile change ("name changed"); a
+            Telegram entry's whole text (its @username, name and id)
+        any entry: "Assigned to <name> (@<username>)" (reports/owners.
+            assigned_detail), and "invited by <name>" when no other account
+            has that name
+
+    Other people's names, emails and handles stay (whole addresses and
+    @usernames only). Returns how many entries changed."""
+    emails, usernames, names = identity
+    anon_email, anon_name = anonymised_email(user_id), anonymised_name(user_id)
+    by_email = _email_re(emails)
+    alone = {n for n in names if not db.query(User.id).filter(User.name == n, User.id != user_id).first()}
+    wanted = [AuditEntry.detail.like(f"%{_like(e)}%", escape="\\") for e in emails]
+    wanted += [AuditEntry.detail.like(f"%(@{_like(u)})%", escape="\\") for u in usernames]
+    wanted += [AuditEntry.detail.like(f"%invited by {_like(n)}", escape="\\") for n in alone]
+    if not wanted:
+        return 0
+    changed = 0
+    for entry in db.query(AuditEntry).filter(or_(*wanted)):
+        before = entry.detail or ""
+        about = bool(by_email and by_email.search(before))
+        if about and (entry.action or "").startswith("telegram_"):
+            after = f"{anon_email}: {TELEGRAM_REMOVED}"
+        else:
+            after = before
+            if about:
+                after = _CHANGE.sub(lambda m: f"{m.group(1)} changed", after)
+                after = by_email.sub(anon_email, after)
+            for n in sorted(names, key=len, reverse=True):
+                for u in usernames:
+                    after = after.replace(f"Assigned to {n} (@{u})", f"Assigned to {anon_name}")
+            for n in alone:
+                if after.endswith(f"invited by {n}"):
+                    after = after[: -len(n)] + anon_name
+        if after != before:
+            entry.detail = after[:500]
+            changed += 1
+    return changed
+
+
+def _cases_naming(user_id: str) -> list[str]:
+    """Cases whose data holds the account's id (its sign-offs, its review
+    marks): found before the write lock, as it reads every case's data;
+    anonymise_account re-reads them under the lock."""
+    db = SessionLocal()
+    try:
+        return [rid for (rid,) in db.query(Report.id).filter(func.instr(type_coerce(Report.data, String), user_id) > 0)]
+    finally:
+        db.close()
+
+
+def _rename_marks(value, user_id: str, name: str) -> bool:
+    """Review marks this account made ({by, by_id, at}: reports/review.
+    checked_mark), anywhere in a case's data, renamed. In place."""
+    hit = False
+    if isinstance(value, dict):
+        if value.get("by_id") == user_id and "by" in value and value["by"] != name:
+            value["by"] = name
+            hit = True
+        for item in value.values():
+            hit = _rename_marks(item, user_id, name) or hit
+    elif isinstance(value, list):
+        for item in value:
+            hit = _rename_marks(item, user_id, name) or hit
+    return hit
+
+
+def _scrub_cases(db, user_id: str, case_ids: list[str], username: str | None) -> int:
+    """In these cases' data: a sign-off by the account keeps what the
+    report printed (surveyor_name, licence, firm, the drawn signature) and
+    loses the rest of who signed (signed_by_email, signed_by_username); its
+    review marks name it "Deleted user #<id>". Returns cases changed."""
+    anon_email, anon_name = anonymised_email(user_id), anonymised_name(user_id)
+    changed = 0
+    for start in range(0, len(case_ids), 500):
+        for report in db.query(Report).filter(Report.id.in_(case_ids[start:start + 500])):
+            if not isinstance(report.data, dict):
+                continue
+            data = copy.deepcopy(report.data)
+            hit = False
+            sign_off = data.get("sign_off")
+            if isinstance(sign_off, dict) and sign_off.get("signed_by_user_id") == user_id:
+                for key, value in (("signed_by_email", anon_email), ("signed_by_username", username)):
+                    if key in sign_off and sign_off[key] != value:
+                        sign_off[key] = value
+                        hit = True
+            hit = _rename_marks(data, user_id, anon_name) or hit
+            if hit:
+                report.data = data
+                changed += 1
+    return changed
+
+
+def _restamp(db, user_id: str) -> None:
+    """disabled_at becomes the account's last change (changed_since_disable),
+    updated_at set to itself so its onupdate doesn't move it on again."""
+    db.execute(update(User).where(User.id == user_id).values(disabled_at=User.updated_at, updated_at=User.updated_at)
+               .execution_options(synchronize_session=False))
+
+
+def restamp_disabled(user_id: str, now: datetime) -> bool:
+    """An "on" run's answer to an account changed since its disabled_at
+    (Plan.restamp): its year starts again from that change. False when it
+    no longer applies (enabled, anonymised, or not changed). Commits."""
+    db = SessionLocal()
+    try:
+        _lock_user(db, user_id)
+        user = db.get(User, user_id)
+        if user is None or user.active or is_anonymised(user) or not changed_since_disable(user):
+            db.rollback()
+            return False
+        _restamp(db, user_id)
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 def anonymise_account(user_id: str, now: datetime) -> bool:
     """Turns a disabled account past its period into "Deleted user #<id>":
-    no email, name, profile, password, sessions, Telegram, AI key or links.
+    no email, name, profile, password, sessions, Telegram, AI key or links,
+    and none of them left in the history's texts or the case data
+    (_scrub_history, _scrub_cases) -- but for what a signed report printed.
     The row stays, so its cases and their history still point at it.
-    False when it was no longer due (enabled again meanwhile). Commits."""
+    False when it was no longer due (enabled again meanwhile, or written to
+    since its disabled_at: then that write starts its year again). Commits."""
+    case_ids = _cases_naming(user_id)
     db = SessionLocal()
     try:
         _lock_user(db, user_id)
@@ -514,7 +915,11 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
                 or not is_due(disabled_since(user), settings.retention_disabled_account_years, now)):
             db.rollback()
             return False
-        old_email = user.email
+        if changed_since_disable(user):
+            _restamp(db, user_id)
+            db.commit()
+            return False
+        identity = _identity(db, user)
         username = f"deleted-{user_id}"
         user.email = anonymised_email(user_id)
         user.name = anonymised_name(user_id)
@@ -531,9 +936,13 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
         user.last_login_at = None
         user.anonymised_at = naive_utc(datetime.now(timezone.utc))
         end_user_sessions(db, user_id)
+        # Its email, username, name and Telegram in the history's texts, and
+        # who signed and checked in its cases' data. What a signed report
+        # printed (its sign-off's name, licence and signature) stays.
+        _scrub_history(db, user_id, identity)
+        _scrub_cases(db, user_id, case_ids, user.username)
         # The name as the history and the catalogue rows copied it at the
-        # time: their cases now say who as "Deleted user #<id>". What a
-        # signed report printed (its sign-off) stays as signed.
+        # time: their cases now say who as "Deleted user #<id>".
         name = anonymised_name(user_id)
         for model, column, name_column in ((AuditEntry, AuditEntry.user_id, "user_name"),
                                            (CatalogueJob, CatalogueJob.requested_by_id, "requested_by"),
@@ -545,7 +954,7 @@ def anonymise_account(user_id: str, now: datetime) -> bool:
                               (UserAiKey, UserAiKey.user_id)):
             db.query(model).filter(column == user_id).delete(synchronize_session=False)
         db.query(AccountLink).filter(
-            or_(AccountLink.user_id == user_id, AccountLink.email == old_email)
+            or_(AccountLink.user_id == user_id, AccountLink.email.in_(sorted(identity[0])))
         ).delete(synchronize_session=False)
         audit(db, None, ACTIONS["account"], detail=(
             f"Account #{user_id} anonymised {settings.retention_disabled_account_years} year(s) "
@@ -606,21 +1015,66 @@ def _act(plan: Plan, now: datetime) -> tuple[dict, int]:
                 result = step(item, now)
             except Exception as exc:
                 failed += 1
-                # The id only: it is a random key, never a plate or a name.
+                # The id is kept (review L8): a random key (models.gen_id),
+                # never a plate or a name -- the same one the access log has
+                # in every /reports/{id} -- and what finds the item to fix.
                 log_failure(f"{what.replace('_', ' ')} item {item}", exc)
                 continue
             if result is None or result is False:
                 continue
             if what == "cases":
+                # Deleted; a folder that wouldn't go is a failure too (the
+                # leftover sweep tries again).
+                failed += 1 if result.pop("folders_left", 0) else 0
                 done["cases"].append(result)
             else:
                 done[what] += 1
+    for item in plan.restamp:
+        try:
+            restamp_disabled(item, now)
+        except Exception as exc:
+            failed += 1
+            log_failure(f"accounts item {item} (dating its last change)", exc)
     try:
         done["history"] = delete_history(plan.history, now)
     except Exception as exc:
         failed += 1
         log_failure("deleting the old history entries", exc)
     return done, failed
+
+
+# How long the leftover sweep keeps looking at a case this deleted.
+LEFTOVER_DAYS = 7
+
+
+def sweep_leftovers(now: datetime) -> int:
+    """What came back after a case this clean-up deleted, or wouldn't go:
+    a render or a download that overlapped the delete (it had read the case
+    before) writes into the current month's folder, and an "exported"
+    history entry after it; a folder delete_case couldn't remove. For the
+    cases with a retention_deleted entry from the last LEFTOVER_DAYS and no
+    Report row -- only ids this module deleted, so a case being made now is
+    never touched: their history entries other than that one go, then their
+    folders. The ids come from those entries (random keys, already kept 7
+    years as the record of the deletion), so nothing more is stored.
+    Returns how many folders are still left (each logged)."""
+    db = SessionLocal()
+    try:
+        ids = {rid for (rid,) in db.query(AuditEntry.report_id).filter(
+            AuditEntry.action == ACTIONS["case"], AuditEntry.report_id.isnot(None),
+            AuditEntry.created_at >= now - timedelta(days=LEFTOVER_DAYS))}
+        kept = {rid for (rid,) in db.query(Report.id).filter(Report.id.in_(sorted(ids)))} if ids else set()
+        gone = sorted(ids - kept)
+        if gone:
+            db.query(AuditEntry).filter(AuditEntry.report_id.in_(gone), AuditEntry.action != ACTIONS["case"]).delete(
+                synchronize_session=False)
+            db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+    return sum(remove_case_files(rid) for rid in gone)
 
 
 # ------------------------------------------------------------ the run
@@ -685,11 +1139,12 @@ def _log(report: dict) -> None:
     logger.info(
         "Retention (%s): %s delete %d of %d case(s) due (%d file(s)), blank %d of %d public reporter(s), "
         "anonymise %d of %d account(s), delete %d of %d history entr(ies); held %d case(s) and %d reporter(s); "
-        "skipped %d reopened, %d in progress, %d without a sign-off date; %d failed",
+        "skipped %d reopened, %d in progress, %d without a sign-off date, %d account(s) changed since disabled; "
+        "%d failed",
         report["mode"].replace("_", " "), verb, c["this_run"], c["due"], c.get("files", 0), p["this_run"], p["due"],
         a["this_run"], a["due"], h["this_run"], h["due"], report["held"]["cases"], report["held"]["public_reporters"],
         report["skipped"]["reopened"], report["skipped"]["in_progress"], report["skipped"]["no_sign_off_date"],
-        report["failed"],
+        report["skipped"].get("account_changed", 0), report["failed"],
     )
 
 
@@ -712,7 +1167,16 @@ def run(now: datetime | None = None, *, force: bool = False) -> dict | None:
     if current_mode == "dry_run":
         report = _report(current_mode, now, plan, would, done=None, failed=0)
     else:
-        done, failed = _act(plan, now)
+        # Before acting: the cases deleted on earlier runs (today's are
+        # looked at tomorrow, once anything overlapping them has finished).
+        failed = 0
+        try:
+            failed += 1 if sweep_leftovers(now) else 0
+        except Exception as exc:
+            failed += 1
+            log_failure("removing what was left of deleted cases", exc)
+        done, act_failed = _act(plan, now)
+        failed += act_failed
         report = _report(current_mode, now, plan, _sum_counts(done["cases"]), done=done, failed=failed)
     _save_report(report)
     _log(report)

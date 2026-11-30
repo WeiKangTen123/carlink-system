@@ -148,11 +148,14 @@ def retention_line() -> str:
     retention clean-up, app/reports/retention.py, applies). Part of the
     consent text only while the clean-up is on (public.retention_stated),
     and then the consent version is public.CONSENT_VERSION_RETENTION; any
-    change to the wording is a new version."""
+    change to the wording is a new version. The exceptions are the clean-
+    up's: a held case, one reopened (or being worked on again), one whose
+    sign-off date can't be read (reports/retention.make_plan)."""
     return (
         "• Once your report becomes a case and is closed, we keep your name, phone number and location pin for "
         f"{_years(settings.retention_public_reporter_years)}, then delete them. The rest of the case file is deleted "
-        f"{_years(settings.retention_case_years)} after the case is signed off.\n"
+        f"{_years(settings.retention_case_years)} after the case is signed off. We keep them longer only while the "
+        "case is reopened or held for a claim or dispute, or if our records don't show when it was closed.\n"
     )
 
 

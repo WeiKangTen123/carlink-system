@@ -120,7 +120,8 @@ CONSENT_VERSION = "2026-10-30"
 # retention periods (channels/telegram_public.retention_line) -- said only
 # while the retention clean-up acts on them (RETENTION_CLEANUP=on): a notice
 # never promises a deletion that isn't happening. consent_version() picks.
-CONSENT_VERSION_RETENTION = "2026-11-29"
+# 2026-11-30: with the exceptions (reopened, held, no closing date).
+CONSENT_VERSION_RETENTION = "2026-11-30"
 
 # What the person picks; the label goes into the draft's reporter_role.
 ROLES = {"driver": "Driver", "owner": "Car owner", "workshop": "Workshop", "other": "Someone else"}

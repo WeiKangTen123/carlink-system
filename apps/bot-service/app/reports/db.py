@@ -170,10 +170,14 @@ _DATA_FIXES = [
     "DROP TABLE IF EXISTS access_requests",
     # Accounts disabled before users.disabled_at existed: their last change
     # (never earlier than the disable) becomes the date the retention
-    # clean-up counts from, once -- so a later write to the row (a wrong
-    # password tried on it) can't keep moving it (reports/retention.py).
-    # Matches nothing once done: a disable since sets disabled_at itself.
+    # clean-up counts from (reports/retention.py; a later write to the row
+    # starts its year again: retention.changed_since_disable). Matches
+    # nothing once done: a disable since sets disabled_at itself.
     "UPDATE users SET disabled_at = updated_at WHERE active = 0 AND disabled_at IS NULL",
+    # An account enabled again by a version that doesn't know disabled_at
+    # (master, after a rollback): no disable date while it is active.
+    # Matches nothing once done: an enable here clears it.
+    "UPDATE users SET disabled_at = NULL WHERE active = 1 AND disabled_at IS NOT NULL",
 ]
 
 
