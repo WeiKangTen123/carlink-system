@@ -128,10 +128,12 @@ def clean_reason(text) -> str | None:
 def _frame(path: str, mtime_ns: int, size: int) -> tuple[int, int] | None:
     from PIL import Image
 
+    from app.storage.files import capped_exif
+
     with Image.open(path) as image:
         width, height = image.size
         try:
-            orientation = image.getexif().get(0x0112)
+            orientation = capped_exif(image).get(0x0112)  # at most MAX_EXIF read (review D2-third L2)
         except Exception:
             orientation = None
     # 5 to 8 turn the picture a quarter: the upright frame is the other way.
