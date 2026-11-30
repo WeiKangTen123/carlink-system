@@ -406,8 +406,11 @@ docker start carlink_api carlink_telegram_bot
 
 From the bucket (when one is set):
 `gcloud storage cp gs://<bucket>/db/carlink-<time>.db /tmp/` first. Own AI
-keys need `ai-keys.secret` from `infra_ai_secrets` when moving servers (see
-the header of `backup.sh`).
+keys, and company AI keys saved sealed, need `ai-keys.secret` from
+`infra_ai_secrets` when moving servers (see the header of `backup.sh`).
+Without it, Settings > Company marks each sealed company key "needs
+re-entering": the AI skips it (GEMINI_API_KEY still works) until an admin
+removes it and adds the key again.
 
 ### Offsite copies (later, only if the owner wants them)
 

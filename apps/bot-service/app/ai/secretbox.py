@@ -1,5 +1,7 @@
 """Seals people's own AI keys (models.UserAiKey.key_enc) and fingerprints
-them, both under one secret: the file ${SECRETS_DIR}/ai-keys.secret.
+them, both under one secret: the file ${SECRETS_DIR}/ai-keys.secret. The
+company keys (models.ApiKey.key) are sealed with it too, by
+ai/company_seal.py, which also reads the rows saved plain before that.
 
     seal(text) -> token            Fernet (AES + HMAC), so a changed token fails too
     unseal(token) -> text          raises Unreadable
@@ -36,7 +38,10 @@ The secret:
 The canary: app_settings "ai_keys_canary" holds a known text sealed with
 the secret. Each process unseals it at start-up; if that fails, the secret
 here isn't the one the keys were sealed with (a database restored from
-another server, a swapped file). Company keys don't depend on any of this.
+another server, a swapped file). Company keys sealed with it are skipped
+while it isn't "ok", never an error (ai/company_seal.py): plain ones and
+GEMINI_API_KEY keep working, and a company key can always be added (plain
+while the secret can't be used).
 
 "Unreadable" is never written into the key rows: it is worked out from
 state() when they are read, so putting the right secret back mends every
@@ -210,9 +215,24 @@ def _no_table(exc) -> bool:
     return "no such table" in str(exc).lower()
 
 
+def _sealed_company_key(db) -> str | None:
+    """The Fernet token of one sealed company key (ai/company_seal.py), or
+    None if none is sealed."""
+    from app.ai import company_seal
+    from app.reports.models import ApiKey
+
+    row = db.query(ApiKey.key).filter(ApiKey.key.startswith(company_seal.PREFIX)).first()
+    if row is None:
+        return None
+    try:
+        return company_seal._token(row[0])
+    except Unreadable:
+        return ""
+
+
 def _keys_were_sealed() -> bool | None:
-    """Whether this database has had a secret: a canary, or saved own keys.
-    None if the database couldn't be asked."""
+    """Whether this database has had a secret: a canary, saved own keys, or
+    sealed company keys. None if the database couldn't be asked."""
     from sqlalchemy.exc import OperationalError
 
     from app.reports.db import SessionLocal
@@ -222,7 +242,9 @@ def _keys_were_sealed() -> bool | None:
     try:
         if db.query(AppSetting.key).filter(AppSetting.key == CANARY_KEY).first() is not None:
             return True
-        return db.query(UserAiKey.id).first() is not None
+        if db.query(UserAiKey.id).first() is not None:
+            return True
+        return _sealed_company_key(db) is not None
     except OperationalError as exc:
         return False if _no_table(exc) else None
     finally:
@@ -252,6 +274,9 @@ def _check_canary(box: _Box, *, create: bool) -> tuple[str, str, str | None]:
             # into a new canary (one lost its row, say).
             sample = db.query(UserAiKey.key_enc).first()
             if sample is not None and not _opens(box, sample[0]):
+                return CANARY_FAILED, wrong, None
+            company = _sealed_company_key(db)
+            if company is not None and not _opens(box, company):
                 return CANARY_FAILED, wrong, None
             value = box.fernet.encrypt(_CANARY_TEXT.encode()).decode("ascii")
             try:
@@ -531,14 +556,24 @@ def _main(argv: list[str] | None = None) -> int:
         return 0 if current["state"] == OK else 1
 
     count = saved_key_count()
+    from app.ai import company_seal
+
+    company_sealed = company_seal.counts()["sealed"]
+    company_note = (
+        f"The {company_sealed} company key(s) sealed with the old secret aren't deleted, but can't be opened "
+        "after it either: an admin removes and adds them again on Settings > Company (plain ones and "
+        "GEMINI_API_KEY keep working)."
+    )
     if not args.confirm:
         print("\n`reset --confirm` would:")
         print(f"  - make a new secret at {secret_path()}, replacing whatever is there;")
         print(f"  - delete the {count} saved own AI key(s): without the old secret they can't be opened;")
         print("  - seal a new canary, so the api and the bot accept the new secret.")
-        print("People then add their keys again on Settings > My AI key. Company keys aren't touched.")
+        print("People then add their keys again on Settings > My AI key."
+              + (f" {company_note}" if company_sealed else " Company keys aren't touched."))
         if current["state"] == OK:
-            print(f"\nThe current secret WORKS: resetting would throw away {count} working key(s).")
+            print(f"\nThe current secret WORKS: resetting would throw away {count} working key(s)"
+                  + (f" and strand {company_sealed} sealed company key(s)." if company_sealed else "."))
         else:
             print("\nIf the old ai-keys.secret still exists somewhere, copying it back is better: nothing is lost.")
         print("Nothing was changed. Run again with --confirm to do it.")
@@ -551,6 +586,8 @@ def _main(argv: list[str] | None = None) -> int:
         return 1
     print(f"\nDone: a new secret at {secret_path()}, and {deleted} saved own key(s) deleted.")
     print("The api and the bot pick it up at their next use; people can add their keys again now.")
+    if company_sealed:
+        print(company_note)
     return 0
 
 

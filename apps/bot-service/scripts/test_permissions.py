@@ -214,6 +214,9 @@ DECISIONS = {
     ("POST", "/auth/links/accept"): ("public", ""),
     # P6: the privacy notice's two contacts (tested in scripts/test_public_inbox.py).
     ("GET", "/privacy/contact"): ("public", "P6: {dpo_contact, public_contact_phone} only"),
+    # Browsers' CSP Report-Only reports (review M6; tested in scripts/test_csp_report.py):
+    # no session or same-site check, writes only a capped log line.
+    ("POST", "/csp-report"): ("public", "logs the directive and blocked origin only; 8 KB, capped lines"),
 
     ("GET", "/auth/me"): ("self", "adds can_view_all_cases, may_sign_off, ai_allowed; open to temporary-password users"),
     ("PUT", "/auth/me"): ("self", "profile only: never role or ticks"),

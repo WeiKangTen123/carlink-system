@@ -40,6 +40,11 @@ PUBLIC_PATHS = {
 # checked here before anything else (and again by the routes): 404 while
 # the feature is off, 401 for a wrong token. Only this prefix.
 WORKER_PREFIX = "/catalogue-worker/"
+# Browsers' Content-Security-Policy reports (app/api/csp_report.py): sent by
+# the browser itself, with no session and an Origin that can be "null", so
+# neither the sign-in nor the same-site check applies. The route only writes
+# a capped log line (directive and blocked origin), never anything stored.
+CSP_REPORT_PATH = "/csp-report"
 # What a user who must change their password can still do.
 PASSWORD_CHANGE_ALLOWED = {("GET", "/auth/me"), ("POST", "/auth/password")}
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -85,6 +90,9 @@ class AuthMiddleware:
                 status, body = refused
                 await JSONResponse(body, status_code=status)(scope, receive, send)
                 return
+            await self.app(scope, receive, send)
+            return
+        if scope["path"] == CSP_REPORT_PATH:
             await self.app(scope, receive, send)
             return
         # Before the public-path exit too: another site must not be able to

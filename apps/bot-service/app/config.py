@@ -341,11 +341,18 @@ class Settings(BaseSettings):
     # files.PHOTO_COMPRESS_MAX_PIXELS, or with no free slot, also as sent.
     # "off": stored as uploaded, byte for byte, as before.
     photo_store_compress: str = "off"
-    # Holds ai-keys.secret, which seals people's own AI keys (ai/secretbox.py).
-    # Its own volume in production (/app/secrets: the api writes, the bot
-    # only reads), never under storage_dir, which /files serves and the
-    # backups copy.
+    # Holds ai-keys.secret, which seals people's own AI keys (ai/secretbox.py)
+    # and the company keys (ai/company_seal.py). Its own volume in production
+    # (/app/secrets: the api writes, the bot only reads), never under
+    # storage_dir, which /files serves and the backups copy.
     secrets_dir: str = str(DEFAULT_SECRETS_DIR)
+    # Company AI keys (Settings > Company) are sealed with that secret when
+    # they are added (ai/company_seal.py, security review L2). "on": at api
+    # start-up, also seal the rows saved plain before that (or while the
+    # secret couldn't be used) -- idempotent, counts only in the log. "off":
+    # rows already there are left as they are (rewriting real rows is the
+    # owner's call); plain and sealed rows are read either way.
+    seal_company_keys: str = "off"
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     # Minimum spacing enforced between Gemini calls, per process (see
@@ -548,7 +555,7 @@ class Settings(BaseSettings):
 
     @field_validator("intake_sort_retry_skipped", "intake_keep_other_side", "intake_sort_rescue",
                      "intake_keep_sort_label", "intake_firm_words", "intake_user_fields",
-                     "photo_store_compress")
+                     "photo_store_compress", "seal_company_keys")
     @classmethod
     def _off_on(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)

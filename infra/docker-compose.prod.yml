@@ -175,6 +175,11 @@ x-bot-service: &bot-service
     # strict). Defaults are config.py's: today's behaviour byte for byte.
     - INTAKE_SORTER_HINTS=${INTAKE_SORTER_HINTS:-off}
     - INTAKE_INTACT_RULE=${INTAKE_INTACT_RULE:-old}
+    # Company AI keys (security review L2; app/ai/company_seal.py): new ones
+    # are sealed with the AI key secret whatever this says. "on": the api
+    # also seals the rows saved plain before, at start-up (idempotent; the
+    # bot ignores it). Default off = config.py's: existing rows untouched.
+    - SEAL_COMPANY_KEYS=${SEAL_COMPANY_KEYS:-off}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 
