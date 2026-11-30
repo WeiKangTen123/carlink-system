@@ -160,7 +160,7 @@ fi
 setting() {
     local name="$1" value="${!1:-}"
     if [ -z "$value" ] && [ -f "$CONFIG" ]; then
-        value=$(sed -n "s/^[[:space:]]*$name[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1 | tr -d "\"'[:space:]")
+        value=$(sed -n "s/^[[:space:]]*${name}[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1 | tr -d "\"'[:space:]")
     fi
     printf '%s' "$value"
 }
