@@ -1139,7 +1139,8 @@ def hostile_section() -> None:
 
     # The ways in that used to clean before any check now ask Pillow first.
     who = SimpleNamespace(id="hostile")
-    for name, data in (("x.heic", iloc_bomb), ("x.png", png_text_bomb()), ("x.jpg", b"\xff\xd8" + b"\xff\x01" * 50_000)):
+    tiny_markers = b"\xff\xd8" + b"\xff\x01" * 50_000
+    for name, data in (("x.heic", iloc_bomb), ("x.png", png_text_bomb()), ("x.jpg", tiny_markers)):
         t0 = time.perf_counter()
         try:
             main._save_temp_photos([UploadFile(file=io.BytesIO(data), filename=name)], [Path(name).suffix], who)
