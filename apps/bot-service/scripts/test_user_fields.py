@@ -377,14 +377,15 @@ _BYTES = {"input_bytes"}
 def _without_c1(o):
     """o without C1's deliberate additions (the detection profile, plans/
     2026-11-26-system-check A1): each run-log try's prompt_sha / schema_sha,
-    and a knowledge stamp's profile / prompts. scripts/test_detection_
-    profile.py checks them, and that the requests are master's byte for byte."""
+    and a knowledge stamp's profile / lane / release / prompts. scripts/test_
+    detection_profile.py checks them, and that the requests are master's byte
+    for byte."""
     if isinstance(o, dict):
         drop: tuple = ()
         if "outcome" in o and "model" in o:
             drop = ("prompt_sha", "schema_sha")
         elif {"links", "models"} <= set(o):
-            drop = ("profile", "prompts")
+            drop = ("profile", "lane", "release", "prompts")
         return {k: _without_c1(v) for k, v in o.items() if k not in drop}
     if isinstance(o, (list, tuple)):
         return [_without_c1(v) for v in o]

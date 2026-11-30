@@ -200,11 +200,21 @@ def current_prompt_tag() -> str | None:
 # it sent ("prompt_sha") and of its response schema as sent ("schema_sha":
 # its JSON with the keys in the order sent -- Gemini fills the fields in
 # that order), whether or not a prompt pack is named. Metadata only: the
-# request is not changed. The prompt's hash is the one to compare across
-# cases: a zone read's, the linked check's and the re-check's schemas name
-# the case's own photo labels and candidates, so theirs differ from case to
-# case. The Decisions API (ai/decisions.py) has no system prompt or schema:
-# its prompt_sha is its questions', which name the case's photos and parts.
+# request is not changed. The JSON is a canonical form (no spaces), not the
+# SDK's bytes on the wire. The prompt's hash is the one to compare across
+# cases, but not every schema's: these name the case's own photo labels,
+# candidates or parts, so theirs differ from case to case --
+#   - a zone read's, the linked check's and the re-check's (photo labels and
+#     candidate refs);
+#   - the second look's (second_look.response_schema: an enum of the case's
+#     candidate parts);
+#   - the rescue sort's (triage.rescue_schema: the photos' labels).
+# And not every prompt's: the linked check's system prompt is its area's
+# skill file, so expect one prompt hash per area of the car. The Decisions
+# API (ai/decisions.py) has no system prompt or schema: its prompt_sha is its
+# questions', which name the case's photos and parts, so it differs per case
+# too. Prompt text sent as input (the v2 reading's tail, framing lines) is
+# not hashed at all (ai/profile.py, known limits).
 SENT_SHA = 8
 
 

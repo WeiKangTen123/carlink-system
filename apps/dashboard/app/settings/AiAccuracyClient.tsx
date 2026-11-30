@@ -38,12 +38,31 @@ function num(n: number | null | undefined): string {
   return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-SG") : "—";
 }
 
+/** The picker's name for the cases with no profile (C1): read before
+ * profiles were recorded (a case's profile is its reading run's). */
+const NO_PROFILE_LABEL = "No profile (read before profiles were recorded)";
+
 /** A detection profile in the picker (C1): its id, how many cases, and
  * whether the server runs it now. */
 function profileLabel(p: AiAccuracyProfile, now: string | null | undefined): string {
   const cases = `${p.cases} case${p.cases === 1 ? "" : "s"}`;
-  if (!p.profile) return `No profile (before 29 Nov 2026) · ${cases}`;
+  if (!p.profile) return `${NO_PROFILE_LABEL} · ${cases}`;
   return `${p.profile} · ${cases}${p.profile === now ? " · running now" : ""}`;
+}
+
+/** What read a picked profile's cases (C1, review M1): the same switches
+ * can read with other models -- the staging lane never uses a model without
+ * a known daily limit -- so the group names its models, lanes and releases.
+ * Null when an older API doesn't say. */
+function profileNote(p: AiAccuracyProfile): string | null {
+  const parts: string[] = [];
+  const models = p.models ?? [];
+  if (models.length > 0) {
+    parts.push(`Read by ${models.map((m) => `${m.model} (${m.cases} case${m.cases === 1 ? "" : "s"})`).join(", ")}`);
+  }
+  if (p.lanes && p.lanes.length > 0) parts.push(`lane ${p.lanes.join(", ")}`);
+  if (p.releases && p.releases.length > 0) parts.push(`release ${p.releases.join(", ")}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 /** Our Ref, else the REF- name the report files use until one is issued. */
@@ -378,7 +397,7 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
   const [loading, setLoading] = useState(false);
   const [month, setMonth] = useState<string>(initial?.months[0]?.month ?? ALL);
   // C1: the detection profile picked ("": every case; NO_PROFILE: the cases
-  // from before profiles were recorded). The API sums that profile's cases.
+  // read before profiles were recorded). The API sums that profile's cases.
   const [profile, setProfile] = useState<string>(initial?.profile ?? "");
 
   const load = async (picked: string) => {
@@ -401,6 +420,11 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
   };
   const reload = () => load(profile);
   const profiles = accuracy?.profiles ?? [];
+  // The picked profile's group, and whether it is gone from the list (its
+  // only case reopened): it stays in the picker, so the admin can leave it.
+  const pickedGroup = profile ? profiles.find((p) => (p.profile ?? NO_PROFILE) === profile) ?? null : null;
+  const pickedNote = pickedGroup ? profileNote(pickedGroup) : null;
+  const showPicker = profiles.length > 0 || profile !== "";
 
   const picked = month === ALL ? null : accuracy?.months.find((m) => m.month === month) ?? null;
   const sums: AiAccuracySums | null = picked ?? accuracy?.totals ?? null;
@@ -429,9 +453,10 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
               </div>
             </div>
           </div>
-          {accuracy && !empty && (
+          {accuracy && (!empty || showPicker) && (
             <div className="ai-usage-days">
-              {profiles.length > 0 && (
+              {/* Shown on 0 cases too, while a profile is picked (L7). */}
+              {showPicker && (
                 <select
                   aria-label="Detection profile"
                   title="The switches the AI ran with (Settings > Company shows the running one's)"
@@ -447,25 +472,32 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
                       {profileLabel(p, accuracy.profile_now)}
                     </option>
                   ))}
+                  {profile && !pickedGroup && (
+                    <option value={profile}>{`${profile === NO_PROFILE ? NO_PROFILE_LABEL : profile} · 0 cases`}</option>
+                  )}
                 </select>
               )}
-              <select
-                aria-label="Month"
-                className="btn-secondary-modern"
-                style={{ fontSize: 11, padding: "5px 10px" }}
-                value={month}
-                onChange={(e) => setMonth(e.target.value)}
-              >
-                {accuracy.months.map((m) => (
-                  <option key={m.month} value={m.month}>
-                    {monthName(m.month)}
-                  </option>
-                ))}
-                <option value={ALL}>All months</option>
-              </select>
-              <span style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                {num(sums?.cases)} signed-off case{sums?.cases === 1 ? "" : "s"}
-              </span>
+              {!empty && (
+                <>
+                  <select
+                    aria-label="Month"
+                    className="btn-secondary-modern"
+                    style={{ fontSize: 11, padding: "5px 10px" }}
+                    value={month}
+                    onChange={(e) => setMonth(e.target.value)}
+                  >
+                    {accuracy.months.map((m) => (
+                      <option key={m.month} value={m.month}>
+                        {monthName(m.month)}
+                      </option>
+                    ))}
+                    <option value={ALL}>All months</option>
+                  </select>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                    {num(sums?.cases)} signed-off case{sums?.cases === 1 ? "" : "s"}
+                  </span>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -483,7 +515,25 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
           </div>
         )}
 
-        {empty && (
+        {pickedNote && !empty && (
+          <div
+            style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 10 }}
+            title="The same switches can read with other models: the staging lane never uses a model without a known daily limit"
+          >
+            {pickedNote}
+          </div>
+        )}
+
+        {empty && profile !== "" && (
+          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            <div style={{ fontWeight: 700, color: "var(--text-secondary)", marginBottom: 4 }}>
+              No signed-off cases under this profile
+            </div>
+            Pick &quot;All detection profiles&quot; above to see the others.
+          </div>
+        )}
+
+        {empty && profile === "" && (
           <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
             <div style={{ fontWeight: 700, color: "var(--text-secondary)", marginBottom: 4 }}>No signed-off cases yet</div>
             Each case the AI drafted is measured when it is signed off: the parts, Annex A lines and fields the surveyor kept, removed, added or changed.
@@ -578,7 +628,11 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
                         </td>
                         <td
                           style={{ fontFamily: "var(--font-mono)", fontSize: 12, whiteSpace: "nowrap" }}
-                          title={c.profile ? `Detection profile ${c.profile}` : "Signed off before profiles were recorded"}
+                          title={
+                            c.profile
+                              ? `Detection profile ${c.profile}${c.lane ? ` · lane ${c.lane}` : ""}${c.release ? ` · release ${c.release}` : ""}`
+                              : "Read before profiles were recorded"
+                          }
                         >
                           {c.profile || <span style={{ color: "var(--text-muted)" }}>—</span>}
                         </td>

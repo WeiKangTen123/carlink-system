@@ -18,12 +18,16 @@ not counted. Plus whether signed-off cases teach the parts history
 (settings.learn_from_signed_off) and how many are in it.
 
 C1 (plans/2026-11-26-system-check A1): "profiles", the same sums per
-detection profile (app/ai/profile.py: every setting that can change what
-the AI finds), newest first, with when its first and last case were signed
-off -- over every case since `since`, whichever profile is picked, so the
-page can always list them; "profile" is the one picked (None: all). A case
-from before C1 has the profile None. "profile_now" is the running
-settings' id, so the page can mark it.
+detection profile (app/ai/profile.py: the switches that change what the AI
+finds), newest first, with when its first and last case were signed off,
+the models that read its cases (each with how many cases: one profile can
+read with other models, e.g. on the staging lane), its lanes and its
+releases -- over the newest MAX_CASES cases since `since`, whichever
+profile is picked, so the page can always list them. "profile" is the one
+picked (None: all); its cases are picked in the database, before the
+MAX_CASES cap. A case from before C1 has the profile None (and no lane or
+release). "profile_now" is the running settings' id, so the page can mark
+it. Each case also says its lane and release (None before C1).
 
 The rates (null when there is nothing to divide by):
   parts_kept / parts_removed / parts_added  of every part on either list
@@ -50,6 +54,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import defer
 
 from app.auth.core import CurrentUser
@@ -196,12 +201,48 @@ NO_PROFILE = "none"
 _PROFILE_ID = re.compile(r"[0-9a-f]{6,40}")
 
 
+# A lane or release in a stamp: a short word ("prod", "unknown", 12 hex, a tag).
+_STAMP_WORD = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}")
+MAX_GROUP_MODELS = 6
+MAX_GROUP_RELEASES = 6
+
+
 def _profile_of(row: AiAccuracy) -> str | None:
     """The case's detection profile id, from its row's knowledge stamp (C1);
     None for a row from before, or a stamp without one."""
     stamp = row.knowledge if isinstance(row.knowledge, dict) else {}
     value = stamp.get("profile")
     return value.strip()[:40] if isinstance(value, str) and _PROFILE_ID.fullmatch(value.strip()) else None
+
+
+def _stamp_word(row: AiAccuracy, key: str) -> str | None:
+    """The row's stamped lane or release (C1); None when it has none."""
+    stamp = row.knowledge if isinstance(row.knowledge, dict) else {}
+    value = stamp.get(key)
+    return value.strip() if isinstance(value, str) and _STAMP_WORD.fullmatch(value.strip()) else None
+
+
+def _measured(row: AiAccuracy) -> dict:
+    """What the sums and the profile groups need of a row."""
+    return {
+        "signed_off_at": iso_utc(row.signed_off_at),
+        "month": _month(row.signed_off_at),
+        "models": row.models if isinstance(row.models, list) else [],
+        "version": row.version,
+        "profile": _profile_of(row),
+        "lane": _stamp_word(row, "lane"),
+        "release": _stamp_word(row, "release"),
+        "metrics": row.metrics if isinstance(row.metrics, dict) else {},
+    }
+
+
+def _profile_filter(picked: str):
+    """The database's side of ?profile= (C1), so the MAX_CASES cap counts
+    that profile's cases only: the stamp's profile, or none at all (a row
+    from before C1, or no stamp). The exact rule (_profile_of) still runs
+    on the rows it returns."""
+    value = func.json_extract(AiAccuracy.knowledge, "$.profile")
+    return value.is_(None) if picked == NO_PROFILE else value == picked
 
 
 def _picked(value: Optional[str]) -> str | None:
@@ -214,15 +255,30 @@ def _picked(value: Optional[str]) -> str | None:
     return text
 
 
+def _group_models(group: list[dict]) -> list[dict]:
+    """The models that read a profile's cases, each with how many cases, the
+    most first: the same switches can read with other models (M1)."""
+    counts: Counter = Counter()
+    for case in group:
+        counts.update({m.strip()[:60] for m in case["models"] if isinstance(m, str) and m.strip()})
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [{"model": model, "cases": n} for model, n in ranked[:MAX_GROUP_MODELS]]
+
+
 def _profiles(cases: list[dict]) -> list[dict]:
     """The sums per detection profile, the profile used most recently first
-    (cases are newest first); a None profile is the cases from before C1."""
+    (cases are newest first); a None profile is the cases from before C1.
+    Each with its reading models, its lanes and its releases (newest
+    first)."""
     groups: dict[str | None, list[dict]] = {}
     for case in cases:
         groups.setdefault(case["profile"], []).append(case)
     return [
         {"profile": profile, "first_signed_off_at": group[-1]["signed_off_at"],
-         "last_signed_off_at": group[0]["signed_off_at"], **_summed([c["metrics"] for c in group])}
+         "last_signed_off_at": group[0]["signed_off_at"], "models": _group_models(group),
+         "lanes": sorted({c["lane"] for c in group if c["lane"]}),
+         "releases": list(dict.fromkeys(c["release"] for c in group if c["release"]))[:MAX_GROUP_RELEASES],
+         **_summed([c["metrics"] for c in group])}
         for profile, group in groups.items()
     ]
 
@@ -242,33 +298,31 @@ def ai_accuracy(since: Optional[str] = None, profile: Optional[str] = None,
     start = _since(since)
     picked = _picked(profile)
     db = SessionLocal()
-    try:
-        query = (
-            db.query(AiAccuracy, Report)
-            .join(Report, Report.id == AiAccuracy.report_id)
-            .options(defer(Report.ai_draft))
-            .filter(Report.status == "Signed Off")
-        )
+
+    def newest(query):
+        """Signed-off cases only (since `start`), the newest MAX_CASES."""
+        query = query.join(Report, Report.id == AiAccuracy.report_id).filter(Report.status == "Signed Off")
         if start is not None:
             query = query.filter(AiAccuracy.signed_off_at >= start)
-        rows = query.order_by(AiAccuracy.signed_off_at.desc(), AiAccuracy.report_id).limit(MAX_CASES).all()
+        return query.order_by(AiAccuracy.signed_off_at.desc(), AiAccuracy.report_id).limit(MAX_CASES).all()
 
-        every = []
-        for row, report in rows:
-            metrics = row.metrics if isinstance(row.metrics, dict) else {}
+    try:
+        query = db.query(AiAccuracy, Report).options(defer(Report.ai_draft))
+        if picked is not None:
+            query = query.filter(_profile_filter(picked))
+        cases = []
+        for row, report in newest(query):
             data = report.data if isinstance(report.data, dict) else {}
-            every.append({
+            cases.append({
                 "report_id": row.report_id,
                 "our_ref": str(data.get("report_id") or "").strip() or None,
                 "vehicle": _vehicle(data),
-                "signed_off_at": iso_utc(row.signed_off_at),
-                "month": _month(row.signed_off_at),
-                "models": row.models if isinstance(row.models, list) else [],
-                "version": row.version,
-                "profile": _profile_of(row),
-                "metrics": metrics,
+                **_measured(row),
             })
-        cases = [c for c in every if picked is None or (c["profile"] or NO_PROFILE) == picked]
+        cases = [c for c in cases if picked is None or (c["profile"] or NO_PROFILE) == picked]
+        # The profile list covers every profile, whichever is picked: with
+        # one picked, the rows again without the case data (L6).
+        every = cases if picked is None else [_measured(row) for row in newest(db.query(AiAccuracy))]
         by_month: dict[str, list[dict]] = {}
         for case in cases:
             by_month.setdefault(case["month"], []).append(case["metrics"])
