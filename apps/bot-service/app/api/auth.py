@@ -46,8 +46,10 @@ from app.auth.core import (
     me_dict,
     normalize_email,
     normalize_username,
+    RESERVED_EMAIL,
     record_failed_login,
     record_login,
+    reserved_email,
     token_hash,
     user_dicts,
     username_from_email,
@@ -493,6 +495,8 @@ def _checked_email(db, email: str, exclude_id: str | None = None) -> str:
     email = normalize_email(email)
     if not _EMAIL.fullmatch(email):
         raise HTTPException(status_code=400, detail="That doesn't look like an email address.")
+    if reserved_email(email):
+        raise HTTPException(status_code=400, detail=RESERVED_EMAIL)
     clash = db.query(User).filter(User.email == email)
     if exclude_id:
         clash = clash.filter(User.id != exclude_id)
