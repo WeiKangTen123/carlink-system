@@ -23,6 +23,9 @@ from app.reports.db import SessionLocal
 
 PUBLIC_PATHS = {
     "/health",
+    # The container healthcheck; the route itself answers 404 unless the
+    # request was made inside the container (app/ops/health.is_local).
+    "/health/deep",
     "/auth/login",
     "/auth/logout",
     # Signing up and using a one-time link (app/api/signup.py). /auth/signup
