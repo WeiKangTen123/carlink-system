@@ -221,6 +221,16 @@ def limits() -> None:
           str(r.status_code))
     r = post(b"{not json", kind="application/csp-report")
     check(r.status_code == 400, "not JSON -> 400", str(r.status_code))
+    r = post(b"[" * 8000)
+    check(r.status_code == 400, "8 KB of '[' (json.loads would hit the recursion limit) -> 400, not a 500",
+          str(r.status_code))
+    deep = {"csp-report": {"effective-directive": "img-src", "blocked-uri": "x"}}
+    for _ in range(csp_report.MAX_DEPTH):
+        deep = {"a": [deep]}
+    r = post(deep)
+    check(r.status_code == 400, f"valid JSON nested deeper than {csp_report.MAX_DEPTH} -> 400", str(r.status_code))
+    check(not csp_report.too_deep(b'{"csp-report": {"blocked-uri": "[[[[[[[[[[[[[[[[[[[["}}'),
+          "brackets inside a string don't count")
     r = post(old_style("img-src", "https://x.example/"), kind="text/plain")
     check(r.status_code == 415, "text/plain -> 415", str(r.status_code))
     r = post("[1, 2, 3]")

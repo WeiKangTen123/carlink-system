@@ -31,6 +31,7 @@ offline, from the repo's files only:
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -187,6 +188,16 @@ def value_of(header: Directive, variables: dict[str, dict[str, str]]) -> str:
     return raw
 
 
+def https_hosts(sources: list[str]) -> set[str]:
+    """The hosts of a directive's https:// sources, parsed as URLs."""
+    hosts = set()
+    for source in sources:
+        parts = urlsplit(source)
+        if parts.scheme == "https" and parts.hostname:
+            hosts.add(parts.hostname)
+    return hosts
+
+
 def csp_directives(policy: str) -> dict[str, list[str]]:
     out = {}
     for part in policy.split(";"):
@@ -290,9 +301,10 @@ def values(top: list[Directive], server: Directive) -> None:
     check({"'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"} <= set(d.get("script-src", [])),
           "CSP script-src: Next's inline page data, and WebAssembly for the 3D viewer's meshopt decoder",
           repr(d.get("script-src")))
-    check({"'unsafe-inline'", "https://fonts.googleapis.com"} <= set(d.get("style-src", []))
-          and "https://fonts.gstatic.com" in d.get("font-src", []),
-          "CSP style-src / font-src: inline style attributes and the Google Fonts @import")
+    check("'unsafe-inline'" in d.get("style-src", [])
+          and https_hosts(d.get("style-src", [])) == {"fonts.googleapis.com"}
+          and https_hosts(d.get("font-src", [])) == {"fonts.gstatic.com"},
+          "CSP style-src / font-src: inline style attributes and the Google Fonts @import (its two hosts only)")
     check("blob:" in d.get("frame-src", []), "CSP frame-src blob: (the PDF preview)", repr(d.get("frame-src")))
     check(d.get("report-uri") == ["/api/csp-report"], "CSP reports to /api/csp-report", repr(d.get("report-uri")))
     every = [s for sources in d.values() for s in sources]

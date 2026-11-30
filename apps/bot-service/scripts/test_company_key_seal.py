@@ -252,7 +252,7 @@ def audits(action: str) -> list[AuditEntry]:
         db.close()
 
 
-def restart_secretbox(create: bool = True) -> str:
+def reload_box(create: bool = True) -> str:
     secretbox.forget()
     return secretbox.startup(create=create)
 
@@ -328,8 +328,9 @@ def setup() -> None:
     need(secretbox.state() == "ok", "the api starts: the AI key secret is ok", secretbox.state())
     W.admin = browser()
     W.admin_id = sign_in(W.admin, role="admin", name="Ada", username="ada")
-    W.good_secret = (SECRETS / secretbox.SECRET_FILE).read_bytes()
+    W.good_box_file = (SECRETS / secretbox.SECRET_FILE).read_bytes()
     W.secure_delete = _secure_delete_now()
+    check(W.secure_delete == 2, "the engine zeroes rewritten content in-page (secure_delete FAST)", str(W.secure_delete))
 
 
 def old_rows() -> None:
@@ -473,7 +474,7 @@ def wrong_secret() -> None:
     every = [W.old_a, W.old_b, W.new, W.old_c, ENV_KEY]
     try:
         path.write_bytes(Fernet.generate_key())  # a valid secret, but the wrong one
-        state = restart_secretbox()
+        state = reload_box()
         need(state == "canary_failed", "the secret swapped for a wrong one: canary_failed", state)
         company_seal.forget_warnings()
         mark = len(LOG_LINES)
@@ -512,7 +513,7 @@ def wrong_secret() -> None:
 
         print("  the secret file gone (a restore onto a new server)")
         path.unlink()
-        state = restart_secretbox()
+        state = reload_box()
         check(state == "lost", "lost: the canary says keys were sealed; no new secret is made", state)
         check(not path.exists(), "no file was made")
         check(company_values() == [W.backup, ENV_KEY] and listing().get(W.new_id, {}).get("readable") is False,
@@ -526,7 +527,7 @@ def wrong_secret() -> None:
             db.commit()
         finally:
             db.close()
-        state = restart_secretbox()
+        state = reload_box()
         check(state == "lost" and not path.exists(), "lost, and no new secret (it would strand them for good)", state)
         db = SessionLocal()
         try:
@@ -542,7 +543,7 @@ def wrong_secret() -> None:
         finally:
             db.close()
         path.write_bytes(Fernet.generate_key())
-        state = restart_secretbox()
+        state = reload_box()
         db = SessionLocal()
         try:
             no_canary = db.get(AppSetting, secretbox.CANARY_KEY) is None
@@ -553,13 +554,127 @@ def wrong_secret() -> None:
         check(state == "canary_failed" and no_canary,
               "canary_failed: a sealed company key doesn't open with it, so no canary is sealed", state)
     finally:
-        path.write_bytes(W.good_secret)
-        state = restart_secretbox()
+        path.write_bytes(W.good_box_file)
+        state = reload_box()
     check(state == "ok", "the right secret put back: ok", state)
     check(company_values() == [W.old_a, W.old_b, W.new, W.old_c, W.backup, ENV_KEY],
           "every sealed row works again, in order", str(len(company_values())))
     check(all(k.get("readable") for k in listing().values()), "Settings: every key readable again")
     check(set(every) <= set(company_values()), "nothing lost")
+
+
+def _other_canary(db=None):
+    """secretbox._canary_now as after a reset or a restore by another process."""
+    return "a canary from another secret"
+
+
+def guards() -> None:
+    from unittest import mock
+
+    W.backup_before = stored(W.backup_id)
+    print("  the secret changes while the start-up step runs: nothing is written")
+    with mock.patch.object(secretbox, "_canary_now", _other_canary):
+        result = company_seal.seal_existing()
+    check(result["done"] == 0 and result["secret_state"] == "changed" and stored(W.backup_id) == W.backup,
+          "done 0, secret_state 'changed', the plain row left plain", repr(result))
+    check(reload_box() == "ok", "...and the next use reads the secret again: ok")
+
+    print("  the secret changes while a key is added in Settings")
+    W.k7 = new_key("RaceAdd")
+    with mock.patch.object(secretbox, "_canary_now", _other_canary):
+        r = W.admin.post("/setup/llm-keys", json={"apiKey": W.k7, "label": "Race"})
+    check(r.status_code == 200 and r.json().get("sealed") is False, "added, but kept plain (sealed later)", brief(r))
+    W.k7_id = r.json().get("id") if r.status_code == 200 else None
+    check(stored(W.k7_id) == W.k7, "...plain in the row")
+    reload_box()
+    with mock.patch.object(secretbox, "_canary_now", _other_canary):
+        r = W.admin.post("/setup/llm-keys", json={"apiKey": W.k7})
+    check(r.status_code == 409 and stored(W.k7_id) == W.k7, "adding it again meanwhile: 409, the row left plain", brief(r))
+    reload_box()
+    r = W.admin.post("/setup/llm-keys", json={"apiKey": W.k7})
+    check(r.status_code == 200 and r.json().get("resealed") is True, "once the secret holds: re-adding seals it", brief(r))
+    check(W.k7.encode() not in sqlite_file_bytes(), "...and its plain bytes are gone from the database file")
+
+    print("  a row changed by another process between the step's read and its write is left alone")
+    W.k8 = new_key("RaceOther")
+    real_seal = company_seal.seal
+
+    def racing_seal(key, snap=None):
+        if key == W.backup:
+            db = SessionLocal()
+            try:
+                db.query(ApiKey).filter(ApiKey.id == W.backup_id).update({"key": W.k8})
+                db.commit()
+            finally:
+                db.close()
+        return real_seal(key, snap)
+
+    with mock.patch.object(company_seal, "seal", racing_seal):
+        result = company_seal.seal_existing()
+    check(result["done"] == 0 and stored(W.backup_id) == W.k8,
+          "the other process's value is kept (the UPDATE matches only the value read)", repr(result))
+
+    print("  a value that would read as a sealed row is never stored")
+    for text_ in ("sealed:v1:abcd:" + "x" * 30, "SEALED:V1:abcd:" + "y" * 30):
+        r = W.admin.post("/setup/llm-keys", json={"apiKey": text_})
+        check(r.status_code == 400, f"{text_[:10]}... -> 400", brief(r))
+
+
+def busy_database() -> None:
+    import contextlib
+    import io
+    import sqlite3
+    from unittest import mock
+
+    W.k9 = new_key("BusyPlain")
+    k9_id = add_plain_row(W.k9, "Busy")
+    holder = sqlite3.connect(str(DB_FILE), timeout=0)
+    try:
+        holder.execute("BEGIN IMMEDIATE")  # another process holding the write lock
+        try:
+            company_seal.seal_existing()
+            check(False, "the step fails while the database is locked")
+        except Exception as exc:  # noqa: BLE001
+            text_ = f"{exc!r} {exc}"
+            check("locked" in text_.lower(), "the step fails: database is locked", type(exc).__name__)
+            check(W.k9 not in text_ and "[parameters:" not in text_,
+                  "the error's text holds no key and no parameters (engine hide_parameters)")
+        out = io.StringIO()
+        level = logging.getLogger("app.ai.company_seal").level
+        try:
+            with mock.patch("app.reports.db.init_db", lambda: None), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(out):
+                code = company_seal._main(["seal", "--confirm"])
+        finally:
+            logging.getLogger("app.ai.company_seal").setLevel(level)
+        text_ = out.getvalue()
+        RESPONSES.append(text_)
+        check(code == 1 and "Stopped: OperationalError" in text_, "the command stops with the error's type only",
+              mask(text_)[-200:])
+        check(W.k9 not in text_ and "Traceback" not in text_, "...no key and no traceback in its output")
+    finally:
+        holder.rollback()
+        holder.close()
+    check(stored(k9_id) == W.k9, "nothing was changed")
+
+
+def reset_keeps_company_keys() -> None:
+    before = [k for k in company_values() if k != ENV_KEY]
+    sealed_ids = [i for i in (W.old_a_id, W.old_b_id, W.new_id, W.old_c_id, W.k7_id)]
+    tokens_before = {i: stored(i) for i in sealed_ids}
+    # One sealed with a secret that no longer exists anywhere: it can't move.
+    lost = Fernet(Fernet.generate_key()).encrypt(b"made-up").decode()
+    lost_id = add_plain_row(company_seal.PREFIX + "lost:" + lost, "Lost")
+    secretbox.reset()
+    check(reload_box() == "ok", "secretbox reset: a new secret, ok")
+    check([k for k in company_values() if k != ENV_KEY] == before,
+          "every company key the old secret opened still works (sealed again with the new one)")
+    check(all(stored(i) != tokens_before[i] and (stored(i) or "").startswith(company_seal.PREFIX) for i in sealed_ids),
+          "...each row rewritten, still sealed")
+    entry = audits("ai_keys_reset")
+    check(entry and "5 company key(s) sealed again with it, 1 left to re-enter" in entry[-1].detail,
+          "the history says how many moved and how many need re-entering", entry[-1].detail if entry else "none")
+    check(listing().get(lost_id, {}).get("problem") == company_seal.NEEDS_REENTRY, "the one it couldn't open: needs re-entering")
 
 
 def nothing_leaked() -> None:
@@ -582,6 +697,9 @@ def main() -> int:
         ("3. adding a plain row's key again seals it", resave_seals),
         ("4. SEAL_COMPANY_KEYS: the start-up step and the command line", startup_step),
         ("5. a wrong or missing secret fails soft", wrong_secret),
+        ("7. the guards: the secret changing meanwhile, a row changed meanwhile, a sealed-looking value", guards),
+        ("8. a busy database: no key in an error or the command's output", busy_database),
+        ("9. secretbox reset seals company keys again with the new secret", reset_keeps_company_keys),
         ("6. no key in logs, responses or the database", nothing_leaked),
     ):
         run_section(name, fn)

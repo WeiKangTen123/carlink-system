@@ -2608,6 +2608,9 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
     key = body.apiKey.strip()
     if not key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
+    if company_seal.looks_sealed(key):
+        # Stored plain (the secret off), it would read as a sealed row.
+        raise HTTPException(status_code=400, detail="That isn't an API key")
 
     # Someone's own key can't become everyone's: compared by fingerprint
     # (worked out first; it may read the secret).
@@ -2618,12 +2621,14 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
         rows = db.query(ApiKey).filter(ApiKey.provider == "gemini").all()
         existing = company_seal.matching_row(rows, key)
         if existing:
-            if company_seal.is_sealed(existing.key) or not company_seal.can_seal():
+            if company_seal.is_sealed(existing.key):
                 raise HTTPException(status_code=409, detail="That API key has already been added")
             # The same key again, on a row saved plain before sealing (or
-            # while the secret couldn't be used): re-saving seals that row.
+            # while the secret couldn't be used): re-saving seals that row,
+            # with one snapshot of the secret for the seal and the check.
             try:
-                existing.key = company_seal.seal(key)
+                snap = secretbox.snapshot()
+                existing.key = company_seal.seal(key, snap)
             except secretbox.Unreadable:
                 raise HTTPException(status_code=409, detail="That API key has already been added")
             if (body.label or "").strip():
@@ -2632,14 +2637,15 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
             # the file's free space (which the backup copies).
             with company_seal.zeroing(db):
                 db.flush()
-            if not secretbox.sealed_with_current(db):
+            if not snap.still_current(db):
                 # A reset or a restore since the secret was read: left plain.
                 db.rollback()
                 raise HTTPException(status_code=409, detail="That API key has already been added")
             audit(db, admin, "company_key_sealed", detail=f"company key ...{_mask(key)} sealed (added again)")
             db.commit()
             return {"id": existing.id, "label": existing.label, "last4": _mask(key), "sealed": True, "resealed": True}
-        row = ApiKey(provider="gemini", key=company_seal.for_storage(key), label=(body.label or "").strip())
+        stored, snap = company_seal.for_storage(key)
+        row = ApiKey(provider="gemini", key=stored, label=(body.label or "").strip())
         db.add(row)
         # Checked once flushed, holding SQLite's write lock: an own key being
         # saved meanwhile waits, then finds this one (api/ai_keys.py).
@@ -2650,7 +2656,7 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
             audit(db, admin, "ai_key_refused", detail=f"company key ...{_mask(key)} is {owner}'s own key")
             db.commit()
             raise ApiError(409, own_keys.IN_USE, "ai_key_in_use")
-        if company_seal.is_sealed(row.key) and not secretbox.sealed_with_current(db):
+        if snap is not None and not snap.still_current(db):
             # Sealed with a secret a reset or a restore has just replaced: kept
             # plain instead, as while the secret can't be used (sealed later).
             row.key = key
