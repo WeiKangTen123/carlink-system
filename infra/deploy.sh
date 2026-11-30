@@ -9,6 +9,8 @@
 #   bash infra/deploy.sh --env prod|staging --ref <x> --dry-run   # every check, no change
 #   bash infra/deploy.sh --env prod|staging --ref <x> --rebuild   # build even if <x>'s images are kept
 #   bash infra/deploy.sh --env prod --ref <x> --no-auto-rollback  # a failed smoke leaves <x> running
+#   bash infra/deploy.sh --env prod --ref <older> --fast-lane "rollback" --data-changed-ok
+#                                     # go back over data the running release changed (runbook 1b)
 #   bash infra/deploy.sh --env prod|staging --smoke-only [--since <UTC time>]  # the checks again
 #   bash infra/deploy.sh --env prod|staging --compose -- <docker compose args>
 #                                     # by hand, right project and files (= infra/compose.sh)
@@ -70,21 +72,36 @@
 #      PRODUCTION ROLLS BACK AT ONCE (the owner's rule), to the last release
 #      that passed its smoke (.deployed's commit, else its last_good=; none
 #      known: exit 2). First the old release's images are readied (kept,
-#      else built in a copy); then the new api and bot are STOPPED (a data
-#      step still running is cut off: SQLite rolls it back); only then is
-#      the database compared with just before the start. Same, or only
-#      additions (new tables, columns, indexes: older code ignores them;
-#      listed loudly) -> its code is checked out and started, smoke again,
-#      both runs recorded; exit 3 (back, smoke PASS) or 4 (the rollback
-#      failed too). A new one-time step ("upgrade:*"), anything dropped or
-#      changed, or marks that can't be read -> the new api and bot start
-#      again, exit 5, a person decides (old code on new data can corrupt
-#      it). The failed release is rolled_back_from=; previous= stays the
-#      release before the one running again. The database is never
-#      restored: that is infra/restore.sh, by hand. Only hard failures roll
-#      back: containers down or restarted, unhealthy, the in-container smoke,
-#      the HTTP checks -- never log lines (production: warnings, exit 2).
-#      --no-auto-rollback: exit 2 instead.
+#      else built in a copy); then the new api and bot are STOPPED, whatever
+#      their state, and checked to be stopped (a data step still running is
+#      cut off: SQLite rolls it back); only then is the database compared
+#      with just before the start. Same, or only additions (new tables,
+#      columns, plain indexes, views: older code ignores them; listed
+#      loudly) -> its code is checked out and started, smoke again, both
+#      runs recorded; exit 3 (back, smoke PASS) or 4 (the rollback failed
+#      too). A new one-time step ("upgrade:*"), anything dropped or changed,
+#      a new UNIQUE index or trigger on a table that was there, a table
+#      rebuilt (a CHECK, a UNIQUE, a default), a container that won't stop,
+#      or marks that can't be read -> what was running starts again, exit
+#      5, a person decides (old code on new data can corrupt it). From the
+#      stop to the old release's start, a hang-up or a Ctrl-C doesn't end
+#      the run, and any other exit starts the stopped api and bot again
+#      (or says loudly how to). The failed release is rolled_back_from=;
+#      previous= stays the release before the one running again. The
+#      database is never restored: that is infra/restore.sh, by hand. Only
+#      hard failures roll back: containers down or restarted, unhealthy, the
+#      in-container smoke, the HTTP checks -- never log lines (production:
+#      warnings, exit 2). --no-auto-rollback: exit 2 instead. Where it
+#      doesn't roll back by itself (exit 2, 4), it prints the data verdict
+#      ("data: ...") and, unless that is same / additive, the runbook's 1b
+#      advice instead of a bare rollback command.
+#   7. production keeps the data fingerprint from just before each start
+#      (<clone>/.data-before-<first 12 of the release>.json, the latest
+#      only). A deploy of a release that doesn't contain the running one (a
+#      rollback by hand) compares the data now with it: changed by the
+#      running release -> REFUSED, unless --data-changed-ok (the runbook's
+#      1b "go back": the restore of the pre-deploy copy follows); not kept,
+#      or can't be compared -> a warning.
 #
 # Compose runs with a CLEAN environment: every variable the compose files
 # read, and COMPOSE_*, are unset first, so nothing exported in the shell
@@ -115,9 +132,9 @@
 #
 # Settings for odd setups and the tests (infra/tests/test_deploy.py):
 # CARLINK_PROD_DIR, CARLINK_STAGING_DIR, CARLINK_AI_SHARED_DIR,
-# CARLINK_DEPLOY_LOG, CARLINK_SMOKE_WAIT (s, 120), CARLINK_START_WAIT (s, 300:
-# a start-up still running), CARLINK_SMOKE_SETTLE (s, 30), CARLINK_SMOKE_RECHECK
-# (s, 120; 0 = no second look), CARLINK_KEEP_IMAGES
+# CARLINK_DEPLOY_LOG, CARLINK_START_WAIT (s, 300: a start-up still running;
+# the healthchecks' start_period), CARLINK_SMOKE_SETTLE (s, 30),
+# CARLINK_SMOKE_RECHECK (s, 120; 0 = no second look), CARLINK_KEEP_IMAGES
 # (releases kept per stack, 3), CARLINK_OPS_LIB (/usr/local/lib/carlink),
 # CARLINK_REPO_SLUG.
 # ==============================================================================
@@ -127,7 +144,6 @@ PROD_DIR=${CARLINK_PROD_DIR:-/opt/carlink-system}
 STAGING_DIR=${CARLINK_STAGING_DIR:-/opt/carlink-staging}
 AI_SHARED_DIR=${CARLINK_AI_SHARED_DIR:-/opt/carlink-ai-shared}
 DEPLOY_LOG=${CARLINK_DEPLOY_LOG:-$HOME/carlink-deploy.log}
-SMOKE_WAIT=${CARLINK_SMOKE_WAIT:-120}
 SMOKE_SETTLE=${CARLINK_SMOKE_SETTLE:-30}
 # How long the smoke waits for a start-up (init_db, a slow one-time data
 # step) before /api/health must answer and no healthcheck may still say
@@ -148,12 +164,22 @@ GKEY_RE='AIza[0-9A-Za-z_-]{35}'
 # Production's verbs for --compose (review M7).
 PROD_VERBS=" ps logs config top images port events exec stats up restart start version ls "
 
-say() { printf 'deploy: %s\n' "$*"; }
-warn() { printf 'deploy: WARNING: %s\n' "$*" >&2; }
-die() { printf 'deploy: REFUSED: %s\n' "$*" >&2; exit 1; }
+# None of these fails on a closed terminal (third review P5: a session that
+# drops during a rollback must not end it half-way).
+say() { printf 'deploy: %s\n' "$*" || true; }
+warn() { printf 'deploy: WARNING: %s\n' "$*" >&2 || true; }
+die() { printf 'deploy: REFUSED: %s\n' "$*" >&2 || true; exit 1; }
+banner() {
+    local line
+    {
+        printf 'deploy: %s\n' "=========================================================================="
+        for line in "$@"; do printf 'deploy: %s\n' "$line"; done
+        printf 'deploy: %s\n' "=========================================================================="
+    } || true
+}
 
 usage() {
-    sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -170,6 +196,7 @@ ALLOW_UNSHARED_PROD=0
 REBUILD=0
 AUTO_ROLLBACK=1
 NO_AUTO_ROLLBACK_SET=0
+DATA_CHANGED_OK=0
 SINCE=
 RELEASE_TAG=
 COMPOSE_ARGS=()
@@ -187,6 +214,7 @@ while [ "$#" -gt 0 ]; do
         --allow-unshared-prod) ALLOW_UNSHARED_PROD=1; shift ;;
         --rebuild) REBUILD=1; shift ;;
         --no-auto-rollback) AUTO_ROLLBACK=0; NO_AUTO_ROLLBACK_SET=1; shift ;;
+        --data-changed-ok) DATA_CHANGED_OK=1; shift ;;
         --since) [ "$#" -ge 2 ] || die "--since needs a UTC time (2026-11-26T10:00:00Z)"; SINCE=$2; shift 2 ;;
         --since=*) SINCE=${1#--since=}; shift ;;
         --compose) COMPOSE_ONLY=1; shift; [ "${1:-}" = "--" ] && shift; COMPOSE_ARGS=("$@"); break ;;
@@ -213,7 +241,8 @@ else
     [ -z "$REF" ] || die "--ref is for a deploy, not with --smoke-only / --compose"
     [ "$DRY_RUN" = 0 ] || die "--dry-run is for a deploy"
     [ "$FAST_LANE_SET" = 0 ] && [ "$NO_BACKUP" = 0 ] || die "--fast-lane / --no-backup are for a deploy"
-    [ "$REBUILD" = 0 ] && [ "$NO_AUTO_ROLLBACK_SET" = 0 ] || die "--rebuild / --no-auto-rollback are for a deploy"
+    [ "$REBUILD" = 0 ] && [ "$NO_AUTO_ROLLBACK_SET" = 0 ] && [ "$DATA_CHANGED_OK" = 0 ] ||
+        die "--rebuild / --no-auto-rollback / --data-changed-ok are for a deploy"
 fi
 if [ -n "$SINCE" ]; then
     [ "$SMOKE_ONLY" = 1 ] || die "--since is for --smoke-only (a deploy checks the logs since its own up)"
@@ -221,6 +250,7 @@ if [ -n "$SINCE" ]; then
         die "--since needs a UTC time like 2026-11-26T10:00:00Z, not '$SINCE'"
 fi
 [ "$NO_AUTO_ROLLBACK_SET" = 0 ] || [ "$ENV_NAME" = prod ] || die "--no-auto-rollback is for production (staging never rolls back by itself)"
+[ "$DATA_CHANGED_OK" = 0 ] || [ "$ENV_NAME" = prod ] || die "--data-changed-ok is for production (staging's data are never compared)"
 [[ "$SMOKE_RECHECK" =~ ^[0-9]+$ ]] || die "CARLINK_SMOKE_RECHECK must be a number of seconds"
 [[ "$START_WAIT" =~ ^[0-9]+$ ]] || die "CARLINK_START_WAIT must be a number of seconds"
 [[ "$KEEP_IMAGES" =~ ^[0-9]+$ ]] && [ "$KEEP_IMAGES" -ge 2 ] ||
@@ -561,10 +591,43 @@ cleanup_tmp() {
     local d
     for d in "${TMP_DIRS[@]}"; do [ -z "$d" ] || rm -rf "$d"; done
 }
-trap cleanup_tmp EXIT
+# Third review P5: production's api and bot that a rollback stopped
+# (decide_rollback) before the old release's up has run. An exit then
+# starts again what was running (recover_stopped) and says loudly what is
+# still down, and how to bring it back.
+RB_PENDING=0
+RB_DID_STOP=0
+RB_FROM=
+RB_TO=
+RB_STOPPED=()
+WAS_RUNNING=()
+STILL_RUNNING=()
+START_FAILED=()
+LEFT_STOPPED=()
+VERDICT=
+on_exit() {
+    local lines=() adv=()
+    set +e
+    if [ "$RB_PENDING" = 1 ]; then
+        recover_stopped
+        mapfile -t lines < <(down_advice)
+        [ "${#lines[@]}" -gt 0 ] ||
+            lines=("${RB_FROM:0:12} runs again as it was (its api and bot started again), but it failed its smoke.")
+        mapfile -t adv < <(go_back_advice "$RB_TO" "${VERDICT:-unknown: not compared}")
+        banner "THE RUN ENDED BETWEEN THE STOP OF THE FAILED RELEASE AND THE ROLLBACK: NOT ROLLED BACK." \
+            "${lines[@]}" "${adv[@]}" "(infra/RUNBOOK-rollback-restore.md)" >&2
+        printf '%s env=%s auto-rollback=interrupted from=%s to=%s by=%s\n' "$(now_utc)" "$ENV_NAME" \
+            "$RB_FROM" "$RB_TO" "${USER:-$(id -un)}" >>"$DEPLOY_LOG" 2>/dev/null
+    fi
+    cleanup_tmp
+}
+trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+# This run's data fingerprints (second review N2, third review P1).
+FP_DIR=$(mktemp -d)
+TMP_DIRS+=("$FP_DIR")
 
 # ------------------------------------------------------------------ smoke checks
 SMOKE_FAILS=0
@@ -956,6 +1019,179 @@ else
     fi
 fi
 
+# ------------------------------------------------------------------ the data (production)
+# Review H2: what a release's start may change for good in production's
+# database -- the one-time data steps' marks (app_settings "upgrade:*",
+# reports/db.py _once) and the schema -- every table's SQL, its columns
+# (type, NOT NULL, default, primary key) and its indexes (unique or not, the
+# autoindexes of UNIQUE constraints included), every index, view and
+# trigger with the table it belongs to -- read from the live file (the
+# host's python3, read-only), as JSON; {"error": ...} when it can't be read.
+read -r -d '' FINGERPRINT_PY <<'PY' || true
+import json, pathlib, sqlite3, sys
+try:
+    con = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        objects, owners, columns, indexes = {}, {}, {}, {}
+        for kind, name, table, sql in con.execute(
+                "select type, name, tbl_name, sql from sqlite_master where name not like 'sqlite_%'"):
+            objects[f"{kind}:{name}"] = sql or ""
+            owners[f"{kind}:{name}"] = table
+            if kind == "table":
+                quoted = name.replace('"', '""')
+                columns[name] = {r[1]: [str(r[2] or "").upper(), int(r[3]), r[4], int(r[5])]
+                                 for r in con.execute(f'pragma table_info("{quoted}")')}
+                indexes[name] = {r[1]: [int(r[2]), r[3]] for r in con.execute(f'pragma index_list("{quoted}")')}
+        marks = sorted(r[0] for r in con.execute("select key from app_settings where key like 'upgrade:%'")) \
+            if "table:app_settings" in objects else []
+    finally:
+        con.close()
+    print(json.dumps({"marks": marks, "objects": objects, "owners": owners, "columns": columns, "indexes": indexes}))
+except Exception as exc:
+    print(json.dumps({"error": type(exc).__name__}))
+PY
+
+# Second review N1, third review P4: how two fingerprints differ, one line --
+#   same | additive <what> | data <new one-time steps> | changed <what> | unknown <why>
+# "additive" -- new tables (with whatever they hold), new columns (ALTER
+# TABLE ... ADD COLUMN), plain indexes and views; nothing gone or changed, no
+# new step -- still rolls back: older code ignores them. "changed" also
+# covers what constrains the old code on a table it already uses: a new
+# UNIQUE index (or UNIQUE constraint), a new trigger, the table rebuilt with
+# another definition (a CHECK, a UNIQUE, a default). An index that already
+# existed and is only asserted again (CREATE ... IF NOT EXISTS, as
+# reports/db.py's _ADDED_INDEXES do at every start) changes nothing: "same".
+read -r -d '' COMPARE_PY <<'PY' || true
+import json, sys
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.loads(f.read().strip() or "{}")
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "marks" in data else None
+
+def squash(sql):
+    return " ".join((sql or "").split())
+
+before, after = load(sys.argv[1]), load(sys.argv[2])
+if before is None or after is None:
+    print("unknown: the database's marks couldn't be read " + ("before the start" if before is None else "after the start"))
+    sys.exit(0)
+new_marks = [m[len("upgrade:"):] for m in after["marks"] if m not in before["marks"]]
+if new_marks:
+    print("data new one-time steps: " + ", ".join(new_marks))
+    sys.exit(0)
+old_tables = {o.split(":", 1)[1] for o in before["objects"] if o.startswith("table:")}
+owners = after.get("owners") or {}
+changed, added = [], []
+changed += [f"one-time step mark gone: {m}" for m in before["marks"] if m not in after["marks"]]
+for obj, sql in before["objects"].items():
+    kind, name = obj.split(":", 1)
+    if obj not in after["objects"]:
+        changed.append(f"{kind} {name} dropped")
+    elif kind == "table":
+        old, new = squash(sql), squash(after["objects"][obj])
+        # ALTER TABLE ... ADD COLUMN appends ", <column>" before the last ")":
+        # anything else is the table rebuilt with another definition.
+        if old != new and not (old.endswith(")") and new.endswith(")") and new.startswith(old[:-1].rstrip() + ",")):
+            changed.append(f"table {name} rebuilt with another definition (a CHECK, UNIQUE or default may constrain the old code)")
+    elif squash(after["objects"][obj]) != squash(sql):
+        changed.append(f"{kind} {name} changed")
+for table, cols in before["columns"].items():
+    now = after["columns"].get(table)
+    if now is None:
+        continue  # reported as dropped above
+    for col, shape in cols.items():
+        if col not in now:
+            changed.append(f"column {table}.{col} dropped")
+        elif now[col][:2] != shape[:2]:
+            changed.append(f"column {table}.{col} changed ({shape[0] or '?'} -> {now[col][0] or '?'})")
+        elif now[col][2:] != shape[2:]:
+            changed.append(f"column {table}.{col}: its default or primary key changed")
+    added += [f"column {table}.{c}" for c in now if c not in cols]
+for table, idx in (before.get("indexes") or {}).items():
+    now = (after.get("indexes") or {}).get(table)
+    if now is None:
+        continue
+    for name, (unique, _origin) in idx.items():
+        if name not in now:
+            changed.append(f"index {name} on {table} dropped")
+        elif now[name][0] != unique:
+            changed.append(f"index {name} on {table}: unique {bool(unique)} -> {bool(now[name][0])}")
+    for name, (unique, _origin) in now.items():
+        if name not in idx and unique:
+            changed.append(f"a new UNIQUE index {name} on {table} (the old code's writes may fail)")
+for obj, sql in after["objects"].items():
+    if obj in before["objects"]:
+        continue
+    kind, name = obj.split(":", 1)
+    on_old_table = kind != "table" and owners.get(obj) in old_tables
+    if kind == "trigger" and on_old_table:
+        changed.append(f"a new trigger {name} on {owners.get(obj)} (it acts on the old code's writes)")
+    elif kind == "index" and on_old_table and squash(sql).upper().startswith("CREATE UNIQUE INDEX"):
+        pass  # reported with the indexes above
+    else:
+        added.append(f"{kind} {name}")
+if changed:
+    print("changed " + "; ".join(dict.fromkeys(changed)))
+elif added:
+    print("additive " + "; ".join(added))
+else:
+    print("same")
+PY
+
+# Writes production's data fingerprint to $1 (an empty file when it can't
+# be read, which compares as "unknown", never as "the same").
+data_fingerprint() {
+    local vol
+    : >"$1"
+    [ "$ENV_NAME" = prod ] || return 0
+    vol=$(docker volume inspect infra_bot_data --format '{{.Mountpoint}}' 2>/dev/null || true)
+    [ -n "$vol" ] || return 0
+    sudo python3 -c "$FINGERPRINT_PY" "$vol/carlink.db" 2>/dev/null | tr -d '\r' | head -n 1 >"$1" || true
+}
+
+# The verdict of two fingerprint files: COMPARE_PY's one line.
+compare_data() {
+    local v
+    v=$(python3 -c "$COMPARE_PY" "$1" "$2" 2>/dev/null | tr -d '\r' || true)
+    printf '%s\n' "${v:-unknown: the comparison did not run}"
+}
+
+# A verdict as the record's data= note.
+data_note() {
+    case "$1" in
+        same) printf 'same\n' ;;
+        additive*) printf 'additive: %s\n' "${1#additive }" ;;
+        data*) printf 'changed: %s\n' "${1#data }" ;;
+        changed*) printf 'changed: the schema: %s\n' "${1#changed }" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# Third review P1: the data as they were just before a production start,
+# kept beside .deployed as .data-before-<first 12 of the release>.json (the
+# latest start's only), so that a rollback by hand later compares with them.
+# The running release started again (a redeploy) keeps the one from its
+# first start.
+keep_data_before() {
+    local sha=$1 from=$2 keep f
+    [ "$ENV_NAME" = prod ] || return 0
+    keep="$DIR/.data-before-${sha:0:12}.json"
+    for f in "$DIR"/.data-before-*.json; do
+        if [ -e "$f" ] && [ "$f" != "$keep" ]; then rm -f "$f" || true; fi
+    done
+    if [ -s "$keep" ] && [ "$sha" = "$RUNNING" ]; then
+        return 0
+    fi
+    if ! { [ -s "$from" ] && cp "$from" "$keep"; }; then
+        warn "couldn't keep the data from before this start ($keep): a rollback by hand can't compare them"
+    fi
+    return 0
+}
+
 # ------------------------------------------------------------------ the commit
 git -C "$DIR" fetch --quiet --prune --tags origin || die "git fetch failed in $DIR"
 SHA=
@@ -1021,6 +1257,35 @@ if [ "$ENV_NAME" = prod ]; then
         [ "$staged_smoke" = pass ] ||
             die "tree check: staging ran these files but its smoke checks say '${staged_smoke:-nothing}' (bash infra/deploy.sh --env staging --smoke-only)"
         say "tree check: the same files as staging's $staged_commit (smoke pass)"
+    fi
+fi
+
+# Third review P1: going back by hand -- a release that doesn't contain the
+# running one. The data now are compared with just before the running
+# release started (.data-before-<its first 12>.json, kept at every
+# production start): when that release changed them, older code on them
+# can corrupt them -- REFUSED, unless --data-changed-ok (the runbook's 1b,
+# the owner's call: the restore of the pre-deploy copy follows).
+DATA_BACK_NOTE=
+if [ "$ENV_NAME" = prod ] && [ "$SHA" != "$RUNNING" ] && valid_commit "$RUNNING" &&
+    ! git -C "$DIR" merge-base --is-ancestor "$RUNNING" "$SHA" 2>/dev/null; then
+    kept="$DIR/.data-before-${RUNNING:0:12}.json"
+    if [ ! -s "$kept" ]; then
+        warn "going back from ${RUNNING:0:12}: the data from before it started aren't kept ($kept), so they can't be compared. If it ran a one-time data step, see the runbook (1b) first."
+    else
+        data_fingerprint "$FP_DIR/now.json"
+        back=$(compare_data "$kept" "$FP_DIR/now.json")
+        case "$back" in
+            same) say "data: the same as before ${RUNNING:0:12} started: nothing of it to undo there" ;;
+            additive*) say "data: ${RUNNING:0:12} only added to the schema (${back#additive }): an older release ignores that" ;;
+            unknown*) warn "data: can't be compared with before ${RUNNING:0:12} started ($back). If it ran a one-time data step, see the runbook (1b) first." ;;
+            *)
+                [ "$DATA_CHANGED_OK" = 1 ] ||
+                    die "${RUNNING:0:12} changed the data since it started ($(data_note "$back")): older code on such data can corrupt it. Fix forward; or go back on purpose (the owner's call; everything since the pre-deploy copy is lost): this with --data-changed-ok, then restore.sh -- infra/RUNBOOK-rollback-restore.md, 1b. (--data-changed-ok also when ${SHA:0:12} carries those same changes.)"
+                banner "GOING BACK OVER CHANGED DATA (--data-changed-ok): ${RUNNING:0:12} changed them ($(data_note "$back"))." \
+                    "Next, as the runbook's 1b says: bash infra/restore.sh --env prod --from <the copy from before ${RUNNING:0:12}> --yes-really" >&2
+                DATA_BACK_NOTE="went back over changed data (--data-changed-ok): $(data_note "$back")" ;;
+        esac
     fi
 fi
 
@@ -1098,7 +1363,17 @@ if [ "$ENV_NAME" = prod ]; then
             die "backup failed -- not deploying. Fix it (Settings > Company shows the last backup), or --no-backup"
         vol_dir=$(docker volume inspect infra_bot_data --format '{{.Mountpoint}}' 2>/dev/null || true)
         record=
-        [ -z "$vol_dir" ] || record=$(sudo cat "$vol_dir/.last_backup" 2>/dev/null || true)
+        # Third review P7: the pre-deploy copy's own record when this
+        # backup.sh writes one (.last_backup may name a nightly copy made at
+        # the same time); else .last_backup (an older backup.sh).
+        if [ -n "$vol_dir" ]; then
+            record=$(sudo cat "$vol_dir/.last_predeploy" 2>/dev/null || true)
+            at=$(printf '%s' "$record" | sed -n 's/.*"at": *"\([^"]*\)".*/\1/p')
+            at_s=$(date -u -d "$at" +%s 2>/dev/null || echo 0)
+            if [ -z "$at" ] || [ "$at_s" -lt $((started_s - 1)) ]; then
+                record=$(sudo cat "$vol_dir/.last_backup" 2>/dev/null || true)
+            fi
+        fi
         at=$(printf '%s' "$record" | sed -n 's/.*"at": *"\([^"]*\)".*/\1/p')
         local_path=$(printf '%s' "$record" | sed -n 's/.*"local_path": *"\([^"]*\)".*/\1/p')
         [ -n "$at" ] || die "backup.sh exited 0 but its .last_backup record can't be read from infra_bot_data: not deploying"
@@ -1325,97 +1600,6 @@ smoke_release() {
     fi
 }
 
-# Review H2: what a release's start may change for good in production's
-# database -- the one-time data steps' marks (app_settings "upgrade:*",
-# reports/db.py _once) and the schema (every table's columns with their
-# types, every index, view and trigger) -- read from the live file (the
-# host's python3, read-only), as JSON; {"error": ...} when it can't be read.
-read -r -d '' FINGERPRINT_PY <<'PY' || true
-import json, pathlib, sqlite3, sys
-try:
-    con = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
-    try:
-        objects, columns = {}, {}
-        for kind, name, sql in con.execute(
-                "select type, name, sql from sqlite_master where name not like 'sqlite_%'"):
-            objects[f"{kind}:{name}"] = sql or ""
-            if kind == "table":
-                quoted = name.replace('"', '""')
-                columns[name] = {r[1]: [str(r[2] or "").upper(), int(r[3])]
-                                 for r in con.execute(f'pragma table_info("{quoted}")')}
-        marks = sorted(r[0] for r in con.execute("select key from app_settings where key like 'upgrade:%'")) \
-            if "table:app_settings" in objects else []
-    finally:
-        con.close()
-    print(json.dumps({"marks": marks, "objects": objects, "columns": columns}))
-except Exception as exc:
-    print(json.dumps({"error": type(exc).__name__}))
-PY
-
-# Second review N1: how two fingerprints differ, one line --
-#   same | additive <what> | data <new one-time steps> | changed <what> | unknown <why>
-# "additive" (new tables, columns, indexes, views, triggers; nothing gone or
-# changed, no new step) still rolls back: older code ignores what it doesn't
-# know. Everything else stops the rollback.
-read -r -d '' COMPARE_PY <<'PY' || true
-import json, sys
-
-def load(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.loads(f.read().strip() or "{}")
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) and "marks" in data else None
-
-before, after = load(sys.argv[1]), load(sys.argv[2])
-if before is None or after is None:
-    print("unknown: the database's marks couldn't be read " + ("before the start" if before is None else "after the start"))
-    sys.exit(0)
-new_marks = [m[len("upgrade:"):] for m in after["marks"] if m not in before["marks"]]
-if new_marks:
-    print("data new one-time steps: " + ", ".join(new_marks))
-    sys.exit(0)
-changed, added = [], []
-gone_marks = [m for m in before["marks"] if m not in after["marks"]]
-changed += [f"one-time step mark gone: {m}" for m in gone_marks]
-for obj, sql in before["objects"].items():
-    kind, name = obj.split(":", 1)
-    if obj not in after["objects"]:
-        changed.append(f"{kind} {name} dropped")
-    elif kind != "table" and after["objects"][obj] != sql:
-        changed.append(f"{kind} {name} changed")
-for table, cols in before["columns"].items():
-    now = after["columns"].get(table)
-    if now is None:
-        continue  # reported as dropped above
-    for col, shape in cols.items():
-        if col not in now:
-            changed.append(f"column {table}.{col} dropped")
-        elif now[col] != shape:
-            changed.append(f"column {table}.{col} changed ({shape[0] or '?'} -> {now[col][0] or '?'})")
-    added += [f"column {table}.{c}" for c in now if c not in cols]
-added += [f"{o.split(':', 1)[0]} {o.split(':', 1)[1]}" for o in after["objects"] if o not in before["objects"]]
-if changed:
-    print("changed " + "; ".join(changed))
-elif added:
-    print("additive " + "; ".join(added))
-else:
-    print("same")
-PY
-
-FP_DIR=
-# Writes production's data fingerprint to $1 (an empty file when it can't
-# be read, which compares as "unknown", never as "the same").
-data_fingerprint() {
-    local vol
-    : >"$1"
-    [ "$ENV_NAME" = prod ] || return 0
-    vol=$(docker volume inspect infra_bot_data --format '{{.Mountpoint}}' 2>/dev/null || true)
-    [ -n "$vol" ] || return 0
-    sudo python3 -c "$FINGERPRINT_PY" "$vol/carlink.db" 2>/dev/null | tr -d '\r' | head -n 1 >"$1" || true
-}
-
 # .deployed and a line in the deploy log, whatever happened (review L1).
 # Its failure (a full disk) is reported, never stops what comes after
 # (review M4: the decision is taken first).
@@ -1428,80 +1612,206 @@ record_deploy() {
         "${DATA_NOTE:+ data=\"$DATA_NOTE\"}" >>"$DEPLOY_LOG"
 }
 
-banner() {
-    local line
-    printf 'deploy: %s\n' "=========================================================================="
-    for line in "$@"; do printf 'deploy: %s\n' "$line"; done
-    printf 'deploy: %s\n' "=========================================================================="
+# The pre-deploy copy a restore would take (the runbook's 1b).
+backup_copy() {
+    if [ "$BACKUP_NOTE" = none ] || [ "$BACKUP_NOTE" = skipped ]; then
+        printf '%s\n' "<the copy from before this release: this deploy made none (--no-backup); see the runbook>"
+    else
+        printf '%s\n' "${BACKUP_NOTE#* }"
+    fi
+}
+
+# Third review P1: what a person who may go back by hand is told, one line
+# each. $1: the release to go back to; $2: the data verdict. The same, or
+# only additions: the rollback command. Anything else (changed, or not
+# known): the runbook's 1b -- fix forward, or go back AND restore -- never a
+# bare rollback command.
+go_back_advice() {
+    local target=$1 verdict=$2
+    case "$verdict" in
+        same | additive*)
+            printf '%s\n' "roll back the code: bash infra/deploy.sh --env prod --ref $target --fast-lane \"rollback\"" ;;
+        *)
+            printf '%s\n' \
+                "THE DATA CHANGED, or can't be compared: do NOT just roll the code back (old code on new data can corrupt it)." \
+                "Decide (infra/RUNBOOK-rollback-restore.md, 1b 'When the release changed the data'):" \
+                "  - fix forward: a fixed release, through staging as always; or" \
+                "  - go back (the owner's call; everything since the pre-deploy copy is lost), these two, in this order:" \
+                "      bash infra/deploy.sh --env prod --ref $target --fast-lane \"rollback\" --no-auto-rollback --data-changed-ok" \
+                "      bash infra/restore.sh --env prod --from $(backup_copy) --yes-really" ;;
+    esac
+}
+
+# A container's State.Running: true, false, none (no such container) or
+# unknown (Docker didn't say).
+run_state() {
+    local out
+    if out=$(docker inspect -f '{{.State.Running}}' "$1" 2>&1); then
+        out=${out%%$'\n'*}
+        case "${out%% *}" in
+            true | false) printf '%s\n' "${out%% *}" ;;
+            *) printf 'unknown\n' ;;
+        esac
+    else
+        case "$out" in
+            *[Nn]o\ such*) printf 'none\n' ;;
+            *) printf 'unknown\n' ;;
+        esac
+    fi
+}
+
+# Third review P1: the data verdict where nothing is stopped (no rollback
+# by itself, or it can't be readied). Not final -- the release still runs
+# -- but a one-time step already seen is for good. Sets VERDICT and
+# DATA_NOTE (the record's data=).
+verdict_now() {
+    data_fingerprint "$FP_DIR/now.json"
+    VERDICT=$(compare_data "$FP_DIR/before.json" "$FP_DIR/now.json")
+    DATA_NOTE="$(data_note "$VERDICT") (seen while ${SHA:0:12} ran)"
+    say "data: $VERDICT -- compared with just before the start, while ${SHA:0:12} still runs (it may still change; a one-time step seen is for good)"
+}
+
+# Third review P5: production's api / bot that this run stopped and that
+# aren't running now, and how to bring them back; nothing when they run.
+down_advice() {
+    local c down=()
+    [ "$RB_DID_STOP" = 1 ] || return 0
+    for c in "${RB_STOPPED[@]}"; do
+        [ "$(run_state "$c")" = true ] || down+=("$c")
+    done
+    [ "${#down[@]}" -gt 0 ] || return 0
+    printf '%s\n' "STOPPED NOW: ${down[*]} (production answers 502 without its api)."
+    if [ "$(git -C "$DIR" rev-parse HEAD 2>/dev/null || true)" = "$RB_FROM" ]; then
+        printf '%s\n' "  start them again (${RB_FROM:0:12}, as it was): docker start ${down[*]}; docker restart ${NAME}_nginx"
+    else
+        printf '%s\n' "  the code of ${RB_FROM:0:12} isn't checked out any more: finish the rollback by hand:" \
+            "    bash infra/deploy.sh --env prod --ref $RB_TO --fast-lane \"rollback\""
+    fi
+}
+
+# Third review P5: the run ends between the stop and the rollback's up (a
+# failed checkout, a kill): what was running is started again while the
+# failed release's code is still checked out (its containers bind-mount
+# it). down_advice then says what is still down.
+recover_stopped() {
+    RB_PENDING=0
+    [ "${#WAS_RUNNING[@]}" -gt 0 ] || return 0
+    [ "$(git -C "$DIR" rev-parse HEAD 2>/dev/null || true)" = "$RB_FROM" ] || return 0
+    warn "the rollback didn't start: starting ${WAS_RUNNING[*]} again (${RB_FROM:0:12}, as it was)"
+    docker start "${WAS_RUNNING[@]}" >/dev/null 2>&1 || warn "docker start ${WAS_RUNNING[*]} failed"
+    restart_nginx >/dev/null 2>&1 || warn "nginx wasn't restarted: docker restart ${NAME}_nginx"
+    return 0
+}
+
+# The data path (third review P2, P6): the failed release stays as it was --
+# what was running before the stop runs again (START_FAILED: what didn't);
+# what wasn't running then (between a crash and its restart) is left
+# stopped (LEFT_STOPPED); a container that couldn't be stopped still runs.
+start_stopped_again() {
+    local c again=()
+    for c in "${RB_STOPPED[@]}"; do
+        if [[ " ${STILL_RUNNING[*]} " == *" $c "* ]]; then
+            continue
+        elif [[ " ${WAS_RUNNING[*]} " == *" $c "* ]]; then
+            again+=("$c")
+        else
+            LEFT_STOPPED+=("$c")
+        fi
+    done
+    if [ "${#again[@]}" -gt 0 ]; then
+        docker start "${again[@]}" >/dev/null || warn "docker start ${again[*]} failed"
+        restart_nginx || warn "nginx wasn't restarted (above): docker restart ${NAME}_nginx"
+        for c in "${again[@]}"; do
+            [ "$(run_state "$c")" = true ] || START_FAILED+=("$c")
+        done
+    fi
+    RB_PENDING=0
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
 }
 
 # Production's automatic rollback failed: as loud as it gets, a line in the
-# log, exit 4. $1: the release it was going to, $2...: why.
+# log, exit 4. $1: the release it was going to, $2...: why. Third review:
+# what this run stopped is started again first, or named with how (P5);
+# the data verdict picks the advice (P1).
 rollback_failed() {
-    local target=$1
+    local target=$1 down=() adv=()
     shift
-    banner "AUTO-ROLLBACK FAILED: $*" \
-        "PRODUCTION MAY BE BROKEN. By hand: bash infra/deploy.sh --env prod --ref $target --fast-lane \"rollback\"" \
-        "(infra/RUNBOOK-rollback-restore.md)" >&2
-    printf '%s env=%s auto-rollback=failed from=%s to=%s reason="%s" by=%s\n' "$(now_utc)" "$ENV_NAME" \
-        "${ROLLED_BACK_FROM:-$SHA}" "$target" "$*" "${USER:-$(id -un)}" >>"$DEPLOY_LOG" || true
+    [ "$RB_PENDING" = 0 ] || recover_stopped
+    mapfile -t down < <(down_advice)
+    mapfile -t adv < <(go_back_advice "$target" "${VERDICT:-unknown: not compared}")
+    banner "AUTO-ROLLBACK FAILED: $*" "${down[@]}" "data: ${VERDICT:-not compared}" \
+        "PRODUCTION MAY BE BROKEN. By hand:" "${adv[@]}" "(infra/RUNBOOK-rollback-restore.md)" >&2
+    printf '%s env=%s auto-rollback=failed from=%s to=%s reason="%s"%s by=%s\n' "$(now_utc)" "$ENV_NAME" \
+        "${ROLLED_BACK_FROM:-$SHA}" "$target" "$*" "${VERDICT:+ data=\"$VERDICT\"}" "${USER:-$(id -un)}" >>"$DEPLOY_LOG" || true
     exit 4
 }
 
-# Second review N2: decides, after a failed production smoke, whether the
-# rollback may go ahead. 1. The previous good release's images are readied
-# (kept, or built in a copy) while nothing else changes. 2. The new
-# release's api and bot are STOPPED: a one-time data step still running is
-# cut off, and SQLite rolls its transaction back -- nothing can commit after
-# the check. 3. Only then the data are compared with before the start:
-# the same or only additive (N1) -> ACTION=rollback (the new containers
-# stay stopped until the rollback's up); anything else -> ACTION=data, and
-# the new api and bot are started again (it stays as it was).
+# Second review N2, third review P2: decides, after a failed production
+# smoke, whether the rollback may go ahead. 1. The previous good release's
+# images are readied (kept, or built in a copy) while nothing else changes.
+# 2. The new release's api and bot are STOPPED, by name, whatever their
+# state -- one between a crash and its restart too (a stopped container
+# stays stopped: its restart policy no longer applies) -- and checked to be
+# stopped: a one-time data step still running is cut off, and SQLite rolls
+# its transaction back; nothing can commit after the check. 3. Only then
+# the data are compared with before the start: the same or only additive
+# (N1) -> ACTION=rollback (the new containers stay stopped until the
+# rollback's up); anything else, or a container that is still running ->
+# ACTION=data, and what was running is started again (it stays as it was).
 decide_rollback() {
-    local fwd_build=$BUILD svc c state verdict
+    local fwd_build=$BUILD c st
+    RB_FROM=$SHA
+    RB_TO=$ROLLBACK
     say "readying the previous good release ${ROLLBACK:0:12} before anything stops"
     REBUILD=0
     if ! prepare_release "$ROLLBACK"; then
         ACTION=prepfail
         PREP_NOTE=$PREP_ERROR
         BUILD=$fwd_build
+        verdict_now
         return 0
     fi
     RB_BUILD=$BUILD
     BUILD=$fwd_build
-    STOPPED_NEW=()
-    for svc in api telegram_bot; do
-        c="${NAME}_$svc"
-        state=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)
-        [ "${state%% *}" != true ] || STOPPED_NEW+=("$c")
+    # Third review P5: from here to the rollback's up, a hang-up or a Ctrl-C
+    # doesn't end the run; any other exit starts again what was running.
+    trap '' HUP INT
+    for c in "${NAME}_api" "${NAME}_telegram_bot"; do
+        st=$(run_state "$c")
+        [ "$st" != none ] || continue
+        RB_STOPPED+=("$c")
+        [ "$st" != true ] || WAS_RUNNING+=("$c")
     done
-    if [ "${#STOPPED_NEW[@]}" -gt 0 ]; then
-        say "stopping ${STOPPED_NEW[*]} (a data step still running is cut off before the check)"
-        docker stop "${STOPPED_NEW[@]}" >/dev/null || warn "docker stop ${STOPPED_NEW[*]} failed"
+    if [ "${#RB_STOPPED[@]}" -gt 0 ]; then
+        RB_PENDING=1
+        RB_DID_STOP=1
+        say "stopping ${RB_STOPPED[*]} (a data step still running is cut off before the check)"
+        docker stop "${RB_STOPPED[@]}" >/dev/null || warn "docker stop ${RB_STOPPED[*]} failed"
+        for c in "${RB_STOPPED[@]}"; do
+            [ "$(run_state "$c")" = false ] || STILL_RUNNING+=("$c")
+        done
     fi
     data_fingerprint "$FP_DIR/after.json"
-    verdict=$(python3 -c "$COMPARE_PY" "$FP_DIR/before.json" "$FP_DIR/after.json" 2>/dev/null | tr -d '\r' || true)
-    [ -n "$verdict" ] || verdict="unknown: the comparison did not run"
-    case "$verdict" in
+    if [ "${#STILL_RUNNING[@]}" -gt 0 ]; then
+        VERDICT="unknown: ${STILL_RUNNING[*]} couldn't be stopped (it may still write)"
+    else
+        VERDICT=$(compare_data "$FP_DIR/before.json" "$FP_DIR/after.json")
+    fi
+    say "data: $VERDICT -- compared with just before the start, the new api and bot stopped"
+    case "$VERDICT" in
         same)
             ACTION=rollback ;;
         additive*)
             ACTION=rollback
-            DATA_NOTE="additive (rolled back anyway: older code ignores these): ${verdict#additive }"
-            banner "THE FAILED RELEASE ADDED TO THE SCHEMA: ${verdict#additive }" \
+            DATA_NOTE="additive (rolled back anyway: older code ignores these): ${VERDICT#additive }"
+            banner "THE FAILED RELEASE ADDED TO THE SCHEMA: ${VERDICT#additive }" \
                 "Only additions (nothing dropped or changed, no one-time step): the old release ignores them, so it rolls back." \
                 "They stay in the database: the next release of the fix may rely on them." >&2 ;;
         *)
             ACTION=data
-            case "$verdict" in
-                data*) DATA_NOTE="changed: ${verdict#data }" ;;
-                changed*) DATA_NOTE="changed: dropped or changed: ${verdict#changed }" ;;
-                *) DATA_NOTE=$verdict ;;
-            esac
-            if [ "${#STOPPED_NEW[@]}" -gt 0 ]; then
-                docker start "${STOPPED_NEW[@]}" >/dev/null || warn "docker start ${STOPPED_NEW[*]} failed: start them by hand"
-                restart_nginx || true
-            fi ;;
+            DATA_NOTE=$(data_note "$VERDICT")
+            start_stopped_again ;;
     esac
 }
 
@@ -1511,6 +1821,7 @@ decide_rollback() {
 # straight after, so code and images never disagree for long (M2). The
 # database is NOT restored.
 auto_rollback() {
+    local code=3 tail=()
     ROLLED_BACK_FROM=$SHA
     banner "PRODUCTION FAILED ITS SMOKE ON ${SHA:0:12}: ROLLING BACK TO ${ROLLBACK:0:12} NOW" >&2
     SHA=$ROLLBACK
@@ -1526,9 +1837,17 @@ auto_rollback() {
     git -C "$DIR" checkout --quiet --detach "$SHA" || rollback_failed "$SHA" "git checkout of $SHA failed"
     compose_files
     RELEASE_TAG=${SHA:0:12}
+    # Third review P1: the data this release starts on (the failed one's),
+    # for a later rollback by hand to compare with.
+    keep_data_before "$SHA" "$FP_DIR/after.json"
     start_release
+    # Third review P5: the up has run (what it recreated is this release's):
+    # nothing to start again on exit, and Ctrl-C works again. A hang-up stays
+    # ignored to the end, so a dropped session can't cut the smoke and the
+    # record short.
+    RB_PENDING=0
+    trap 'exit 130' INT
     smoke_release 0
-    local code=3
     [ "$SMOKE" != fail ] || code=4
     record_deploy || warn "couldn't write the deploy record (disk full?)"
     [ "$code" != 3 ] || install_backup_script
@@ -1539,20 +1858,19 @@ auto_rollback() {
             "Check again in 5 minutes: bash infra/deploy.sh --env prod --smoke-only" >&2
         exit 3
     fi
+    [ "$UP_STATE" = ok ] || tail+=("Its docker compose up failed (above): docker ps -a shows what runs now.")
     banner "ROLLED BACK TO $SHA, BUT ITS SMOKE FAILED TOO -- PRODUCTION NEEDS SOMEONE NOW" \
-        "(infra/RUNBOOK-rollback-restore.md)" >&2
+        "${tail[@]}" "(infra/RUNBOOK-rollback-restore.md)" >&2
     exit 4
 }
 
 # ------------------------------------------------------------------ deploy
 DEPLOYED_AT=$(now_utc)
 ROLLED_BACK_FROM=
-DATA_NOTE=
+DATA_NOTE=$DATA_BACK_NOTE
 BUILD=
 RB_BUILD=
 PREP_NOTE=
-FP_DIR=$(mktemp -d)
-TMP_DIRS+=("$FP_DIR")
 adopt_running_images
 # Review L9: a build needs room (warn only: the build itself fails loudly).
 free_kb=$(df -Pk / 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
@@ -1574,6 +1892,9 @@ if [ "$ENV_NAME" = prod ] && ! grep -q '"marks"' "$FP_DIR/before.json"; then
     banner "WARNING: production's data marks can't be read before the start (sudo / python3 on the volume)." \
         "If this deploy's smoke fails, it will NOT roll back by itself (exit 5): a person decides." >&2
 fi
+# Third review P1: the data just before this start, kept beside .deployed
+# for a rollback by hand later.
+keep_data_before "$SHA" "$FP_DIR/before.json"
 say "checking out $SHA"
 git -C "$DIR" checkout --quiet --detach "$SHA"
 # The release's own compose files decide (production: the shared AI override
@@ -1625,42 +1946,63 @@ if [ "$SMOKE" = fail ]; then
         fi
     fi
 fi
+# Third review P1: where it doesn't roll back by itself and a person may go
+# back by hand, the data verdict first (decide_rollback has its own).
+if [ "$ENV_NAME" = prod ] && { [ "$ACTION" = stop ] || [ "$SMOKE" = logs ]; }; then
+    verdict_now
+fi
 record_deploy || warn "couldn't write the deploy record (disk full?)"
 # The nightly cron line's backup.sh: only from a release that passed
 # (second review N10: never a failed one's).
 [ "$SMOKE" = fail ] || install_backup_script
 
-say "$ENV_NAME now runs $SHA ($URL). Record: $DIR/.deployed; log: $DEPLOY_LOG"
+# Third review P6: while it is being rolled back, it doesn't "run" any more.
+if [ "$ACTION" = rollback ]; then
+    say "${SHA:0:12} failed its smoke and its api and bot are stopped: production is being rolled back to ${ROLLBACK:0:12} now. Record: $DIR/.deployed; log: $DEPLOY_LOG"
+else
+    say "$ENV_NAME now runs $SHA ($URL). Record: $DIR/.deployed; log: $DEPLOY_LOG"
+fi
 case "$ACTION" in
     rollback) auto_rollback ;;
     prepfail) rollback_failed "$ROLLBACK" "readying the images of $ROLLBACK failed ($PREP_NOTE); production still runs ${SHA:0:12}, with its own code" ;;
     data)
-        if [ "$BACKUP_NOTE" = none ] || [ "$BACKUP_NOTE" = skipped ]; then
-            copy="<the copy from before this release: this deploy made none (--no-backup); see the runbook>"
-        else
-            copy=${BACKUP_NOTE#* }
-        fi
-        banner "PRODUCTION FAILED ITS SMOKE ON ${SHA:0:12}, BUT THIS RELEASE CHANGED THE DATA ($DATA_NOTE)." \
-            "Rolling the code back would leave data in the new format under the old code: NOT rolled back." \
-            "${SHA:0:12} keeps running (its api and bot started again). Decide by hand" \
-            "(infra/RUNBOOK-rollback-restore.md, 'When the release changed the data'):" \
-            "  - fix forward: a fixed release, through staging as always; or" \
-            "  - go back (the owner's call; everything since the pre-deploy copy is lost), these two, in this order:" \
-            "      bash infra/deploy.sh --env prod --ref $ROLLBACK --fast-lane \"rollback\" --no-auto-rollback" \
-            "      bash infra/restore.sh --env prod --from $copy --yes-really" >&2
+        # Third review P6: what runs now, as it is.
+        now_lines=()
+        [ "${#STILL_RUNNING[@]}" = 0 ] ||
+            now_lines+=("${STILL_RUNNING[*]} couldn't be stopped and still runs ${SHA:0:12}: the data couldn't be checked for sure.")
+        [ "${#START_FAILED[@]}" = 0 ] ||
+            now_lines+=("STOPPED: ${START_FAILED[*]} didn't start again. Start them by hand: docker start ${START_FAILED[*]}; docker restart ${NAME}_nginx")
+        [ "${#LEFT_STOPPED[@]}" = 0 ] ||
+            now_lines+=("${LEFT_STOPPED[*]} wasn't running when the rollback began (a crash?): left stopped; docker start ${LEFT_STOPPED[*]} brings it back.")
+        [ "${#now_lines[@]}" -gt 0 ] || now_lines=("${SHA:0:12} keeps running (its api and bot started again).")
+        case "$VERDICT" in
+            unknown*) what="BUT WHETHER IT CHANGED THE DATA CAN'T BE TOLD" ;;
+            *) what="BUT THIS RELEASE CHANGED THE DATA" ;;
+        esac
+        mapfile -t adv < <(go_back_advice "$ROLLBACK" "$VERDICT")
+        banner "PRODUCTION FAILED ITS SMOKE ON ${SHA:0:12}, $what ($DATA_NOTE)." \
+            "Rolling the code back could leave data in the new format under the old code: NOT rolled back." \
+            "${now_lines[@]}" "${adv[@]}" >&2
         exit 5
         ;;
 esac
 if [ "$SMOKE" = fail ]; then
     [ -z "$STOP_WHY" ] || warn "not rolled back by itself: $STOP_WHY"
-    say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"')"
-    say "DEPLOYED, BUT A SMOKE CHECK FAILED (above). Look, then: bash infra/deploy.sh --env $ENV_NAME --smoke-only, or roll back."
+    if [ "$ENV_NAME" = prod ]; then
+        # Third review P1: the advice follows the data verdict above.
+        mapfile -t adv < <(go_back_advice "$ROLLBACK" "$VERDICT")
+        for line in "${adv[@]}"; do say "$line"; done
+    else
+        say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK"
+    fi
+    say "DEPLOYED, BUT A SMOKE CHECK FAILED (above). Look, then: bash infra/deploy.sh --env $ENV_NAME --smoke-only, or go back (above)."
     exit 2
 fi
 if [ "$SMOKE" = logs ]; then
+    mapfile -t adv < <(go_back_advice "$ROLLBACK" "$VERDICT")
     banner "DEPLOYED: every hard check passed, but there are WARNINGS (above: log lines, or the smoke account)." \
-        "Log lines alone never roll production back. Look at them now; roll back by hand if they come from the release:" \
-        "  bash infra/deploy.sh --env prod --ref $ROLLBACK --fast-lane \"rollback\""
+        "Log lines alone never roll production back. Look at them now; if they come from the release (data: $VERDICT):" \
+        "${adv[@]}"
     exit 2
 fi
 say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"') (its images are kept: no build)"

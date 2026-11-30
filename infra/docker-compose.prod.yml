@@ -308,12 +308,18 @@ services:
     # /api/health through nginx (busybox wget is in the alpine image): fails
     # too when nginx can't reach the api, e.g. after the api was recreated
     # and nginx still has its old address (the 502s of 2026-10-20).
+    # start_period 300s, the api's (third review P3): through the api, so it
+    # waits as long as the api's own start-up (a slow one-time step) -- it
+    # stays "starting" until /api/health answers, which deploy.sh's smoke
+    # waits out (START_WAIT), and never turns "unhealthy" just because the
+    # api is still starting. A broken nginx is still caught at once: every
+    # HTTP check of the smoke goes through it.
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "10", "-O", "/dev/null", "http://127.0.0.1/api/health"]
       interval: 60s
       timeout: 15s
       retries: 3
-      start_period: 30s
+      start_period: 300s
     restart: always
     logging: *default-logging
     # Caps (see telegram-bot above): about 5 MB when idle.

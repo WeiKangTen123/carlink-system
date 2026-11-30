@@ -158,6 +158,20 @@ def base_images() -> None:
             check(("build" in svc and (image is None or release_tag.match(image))) or (image and PINNED.match(image)),
                   f"compose service {name}: built here (named by its release tag at most), or its image pinned by digest",
                   repr(image))
+        # Third review P9: the Dockerfiles checked above are every one a
+        # compose file builds (a new built service's FROM is checked too).
+        built = set()
+        for rel in ("infra/docker-compose.prod.yml", "infra/docker-compose.staging.yml"):
+            for svc in (yaml.safe_load(text(rel)) or {}).get("services", {}).values():
+                b = (svc or {}).get("build")
+                if b is None:
+                    continue
+                context, dockerfile = ((b, "Dockerfile") if isinstance(b, str)
+                                       else (b.get("context", "."), b.get("dockerfile", "Dockerfile")))
+                built.add((REPO / Path(rel).parent / context / dockerfile).resolve().relative_to(REPO).as_posix())
+        check(bool(built) and built <= set(DOCKERFILES),
+              f"every Dockerfile the compose files build is in this test's list ({len(built)}: FROM checked, Dependabot)",
+              repr(sorted(built - set(DOCKERFILES))))
 
 
 def python_locks() -> None:

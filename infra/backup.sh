@@ -47,7 +47,9 @@
 #      local_path, uploaded, bucket), which Settings > Company shows (GET
 #      /system/info last_backup). Written once the local copy is checked and
 #      the retention has run, and only if the copy is still there (it never
-#      names a file that isn't), then again after an upload.
+#      names a file that isn't), then again after an upload. --kind
+#      predeploy also writes the same to $VOL/.last_predeploy (deploy.sh
+#      reads that one: a nightly at the same moment can't take its place).
 #   The nightly run waits (up to 30 minutes) while a deploy or a restore
 #   holds the deploy lock (~weika/.carlink-deploy.lock; CARLINK_DEPLOY_LOCK),
 #   then lets go of it at once (it never holds it while it copies);
@@ -230,17 +232,24 @@ echo "backup: database copied and checked ($REPORTS reports) -> $DEST"
 
 # $VOL/.last_backup, read by the api as STORAGE_DIR/.last_backup. Written to
 # a temp file and renamed over the old one, so the api never reads half a
-# record; world-readable, as the api doesn't run as root.
+# record; world-readable, as the api doesn't run as root. Third review P7:
+# the temp name is this process's own (a nightly and a deploy's own run can
+# write at the same moment), and --kind predeploy also writes its own
+# $VOL/.last_predeploy, which deploy.sh reads first (.last_backup may then
+# name the nightly's copy).
 record() {
-    python3 - "$VOL/.last_backup" "$AT" "$REPORTS" "$DEST" "$1" "$BUCKET" <<'PY'
+    python3 - "$VOL/.last_backup" "$AT" "$REPORTS" "$DEST" "$1" "$BUCKET" "$KIND" <<'PY'
 import json, os, sys
-path, at, reports, local_path, uploaded, bucket = sys.argv[1:7]
-tmp = path + ".tmp"
-with open(tmp, "w") as f:
-    json.dump({"at": at, "reports": int(reports), "local_path": local_path,
-               "uploaded": uploaded == "true", "bucket": bucket or None}, f)
-os.chmod(tmp, 0o644)
-os.replace(tmp, path)
+path, at, reports, local_path, uploaded, bucket, kind = sys.argv[1:8]
+record = {"at": at, "reports": int(reports), "local_path": local_path,
+          "uploaded": uploaded == "true", "bucket": bucket or None}
+paths = [path] + ([os.path.join(os.path.dirname(path), ".last_predeploy")] if kind == "predeploy" else [])
+for target in paths:
+    tmp = f"{target}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(record, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, target)
 PY
 }
 

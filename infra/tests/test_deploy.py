@@ -68,6 +68,8 @@ case "$1" in
   compose)
     # infra/tests/fake_compose.py: renders the real compose files from the
     # environment it is given (so what deploy.sh scrubbed is really gone).
+    # An up recreates the containers: none stays stopped (MOCK_STOPPED).
+    case " $* " in *" up "*) rm -f "${MOCK_STOPPED:-/nonexistent}" ;; esac
     shift
     export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
     exec "$MOCK_PY" "$MOCK_FAKE_COMPOSE" "$@" ;;
@@ -99,6 +101,12 @@ case "$1" in
         exit 0
     fi
     if [[ "$*" == *State.Running* ]]; then
+        # Stopped by `docker stop` (MOCK_STOPPED, until a start or an up), or
+        # MOCK_CRASHED: that container is between a crash and its restart
+        # while the failed release (BROKEN) is checked out.
+        name=${!#}
+        if grep -qxF -- "$name" "${MOCK_STOPPED:-/nonexistent}" 2>/dev/null; then echo "false 0"; exit 0; fi
+        if [ "$name" = "${MOCK_CRASHED:-}" ] && [ -f "$CARLINK_PROD_DIR/BROKEN" ]; then echo "false 1"; exit 0; fi
         if [ "$late" = 1 ] && [ -n "${MOCK_STATE_LATE:-}" ]; then echo "$MOCK_STATE_LATE"; else echo "${MOCK_STATE:-true 0}"; fi
         exit 0
     fi
@@ -116,6 +124,21 @@ case "$1" in
         # A one-time data step of the failed release commits just before the stop.
         "$MOCK_PY" -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert or replace into app_settings values ('upgrade:late_step_v1', '1')\"); c.commit()" \
             "${MOCK_PROD_VOL_DIR:-$MOCK_VOL_DIR}/carlink.db"
+    fi
+    # MOCK_STOP_FAIL: Docker can't stop them (they keep running).
+    [ -z "${MOCK_STOP_FAIL:-}" ] || exit 1
+    shift
+    for c in "$@"; do echo "$c" >> "${MOCK_STOPPED:-/dev/null}"; done
+    # MOCK_LOCK_ON_STOP: the next git checkout of production's clone fails.
+    [ -z "${MOCK_LOCK_ON_STOP:-}" ] || : > "$CARLINK_PROD_DIR/.git/index.lock"
+    # MOCK_SIGNAL_ON_STOP: deploy.sh gets that signal right after the stop.
+    [ -z "${MOCK_SIGNAL_ON_STOP:-}" ] || kill -s "$MOCK_SIGNAL_ON_STOP" "$PPID"
+    exit 0 ;;
+  start)
+    [ -z "${MOCK_START_FAIL:-}" ] || exit 1
+    shift
+    if [ -f "${MOCK_STOPPED:-/nonexistent}" ]; then
+        for c in "$@"; do grep -vxF -- "$c" "$MOCK_STOPPED" > "$MOCK_STOPPED.new" || true; mv "$MOCK_STOPPED.new" "$MOCK_STOPPED"; done
     fi
     exit 0 ;;
   tag)
@@ -200,6 +223,7 @@ exec "$MOCK_PY" "${args[@]}"
 BACKUP_SH = r'''echo __WHICH__ > "$MOCK_BACKUP_RAN"
 at=${MOCK_BACKUP_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 printf '{"at": "%s", "reports": 3, "local_path": "/root/.carlink-backup/local/carlink-x.db", "uploaded": false}' "$at" > "$MOCK_VOL_DIR/.last_backup"
+[ -z "${MOCK_WRITE_PREDEPLOY:-}" ] || printf '{"at": "%s", "reports": 3, "local_path": "/root/.carlink-backup/local/v2/predeploy/carlink-predeploy-x.db", "uploaded": false}' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MOCK_VOL_DIR/.last_predeploy"
 '''
 
 
@@ -293,13 +317,14 @@ class World:
     def run(self, script: str, *args, **mock) -> tuple[int, str]:
         self.log.write_text("")
         (self.tmp / "slept").unlink(missing_ok=True)
+        (self.tmp / "stopped").unlink(missing_ok=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CARLINK_", "MOCK_", "COMPOSE_"))
                and k not in ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN")}
         env.update({
             "HOME": str(self.home), "MOCK_LOG": str(self.log), "SHIMS": str(self.bin),
             "CARLINK_PROD_DIR": str(self.prod), "CARLINK_STAGING_DIR": str(self.staging),
             "CARLINK_AI_SHARED_DIR": str(self.shared), "CARLINK_DEPLOY_LOG": str(self.home / "carlink-deploy.log"),
-            "CARLINK_SMOKE_WAIT": "0", "CARLINK_START_WAIT": "0", "CARLINK_SMOKE_SETTLE": "0",
+            "CARLINK_START_WAIT": "0", "CARLINK_SMOKE_SETTLE": "0",
             "CARLINK_REPO_SLUG": "carlink-system.git",
             "MOCK_BACKUP_RAN": str(BACKUP_RAN),
             "MOCK_PROD_GEMINI": GEMINI, "MOCK_PROD_BOT": PROD_BOT,
@@ -307,6 +332,7 @@ class World:
             "MOCK_FAKE_COMPOSE": (REPO / "infra" / "tests" / "fake_compose.py").as_posix(),
             "MOCK_VOL_DIR": str(self.vol), "MOCK_RENDER_OUT": str(self.render_out),
             "MOCK_IMAGE_STORE": str(self.tmp / "images.txt"), "MOCK_SLEPT": str(self.tmp / "slept"),
+            "MOCK_STOPPED": str(self.tmp / "stopped"),
         })
         for k, v in mock.items():
             if v is None:
@@ -538,6 +564,15 @@ def prod_deploy(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", MOCK_BACKUP_AT="2026-01-01T00:00:00Z")
     check(code == 1 and "older than this backup run" in out and w.head("prod") == w.A,
           "a backup record older than this run (backup.sh wrote none): refused (review L8)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", MOCK_BACKUP_AT="2026-01-01T00:00:00Z",
+                      MOCK_WRITE_PREDEPLOY="1", MOCK_BUILD_EXIT="1")
+    check(code == 1 and "older than this backup run" not in out and "backup made:" in out and "build failed" in out,
+          "a v2 backup.sh's own .last_predeploy is read first (.last_backup may name a nightly copy; third review P7)", out)
+    (w.vol / ".last_predeploy").write_text('{"at": "2026-01-01T00:00:00Z", "local_path": "/x"}', encoding="utf-8")
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", MOCK_BUILD_EXIT="1")
+    check(code == 1 and "older than this backup run" not in out and "backup made:" in out,
+          "... an older one left by an earlier deploy (an older backup.sh ran now): .last_backup is read", out)
+    (w.vol / ".last_predeploy").unlink()
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", MOCK_BUILD_EXIT="1", MOCK_OLD_BACKUP_BROKEN="0")
     calls = w.calls()
     check(code == 1 and "build failed" in out and w.head("prod") == w.A and " up " not in calls,
@@ -932,6 +967,8 @@ def prod_db(w: World, marks=("upgrade:case_owners_v1",)) -> None:
     con.execute("create table reports (id integer primary key, note text)")
     con.execute("create table extra (id integer primary key)")
     con.execute("create index ix_reports_note on reports (note)")
+    con.execute("create table tags (id integer primary key, name text)")
+    con.execute("create unique index ux_tags_name on tags (name)")
     con.executemany("insert into app_settings values (?, '1')", [(m,) for m in marks])
     con.commit()
     con.close()
@@ -972,6 +1009,8 @@ def auto_rollback(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, "--no-auto-rollback", *lane)
     check(code == 2 and w.head("prod") == bad and "ROLLING BACK" not in out and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out,
           "--no-auto-rollback: the failed release stays, exit 2 (as before)", out)
+    check("data: same" in out and f'--ref {w.M} --fast-lane "rollback"\n' in out,
+          "... with the data line (same) and the plain rollback command (third review P1)", out)
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
     check(code == 0 and builds(w.calls()) == 0 and w.head("prod") == w.M, "a rollback by hand to a kept commit: no build", out)
 
@@ -1070,6 +1109,9 @@ def auto_rollback(w: World) -> None:
     check(calls.index("docker stop carlink_api carlink_telegram_bot")
           < calls.index("docker start carlink_api carlink_telegram_bot"),
           "... the new api and bot stopped for the check, then started again (it keeps running)", calls)
+    check(calls.index("docker start carlink_api carlink_telegram_bot") < calls.rindex("docker restart carlink_nginx")
+          and "keeps running (its api and bot started again)" in out,
+          "... then nginx restarted (it finds them again), and the banner says they run (third review P6)", calls)
     check(calls.count("up -d --no-build") == 1, "... and the old release never started", calls)
     prod_db(w)
     w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
@@ -1101,7 +1143,7 @@ def auto_rollback(w: World) -> None:
 
     # Second review N10: the exit-5 commands can be pasted; nothing left of the copy.
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12])
-    check(code == 5 and re.search(r'--fast-lane "rollback" --no-auto-rollback\n', out) is not None
+    check(code == 5 and re.search(r'--fast-lane "rollback" --no-auto-rollback --data-changed-ok\n', out) is not None
           and "this deploy made none (--no-backup)" in out,
           "the exit-5 banner's commands end cleanly; with --no-backup it says there is no pre-deploy copy", out)
     prod_db(w)
@@ -1156,6 +1198,184 @@ def auto_rollback(w: World) -> None:
     check(code == 3 and "v2-release" in installed.read_text(encoding="utf-8"),
           "a release that fails its smoke never installs its backup.sh (second review N10)", out)
     check(w.head("prod") == w.M and no_secret(out), "production back on M; no key or token shown")
+
+
+def data_compare(w: World) -> None:
+    print("\n12b. the data check itself: deploy.sh's FINGERPRINT_PY / COMPARE_PY on real SQLite (third review P4)")
+    import sqlite3
+    text = (REPO / "infra" / "deploy.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+    fp = re.search(r"read -r -d '' FINGERPRINT_PY <<'PY' \|\| true\n(.*?)\nPY\n", text, re.S).group(1)
+    cmp_ = re.search(r"read -r -d '' COMPARE_PY <<'PY' \|\| true\n(.*?)\nPY\n", text, re.S).group(1)
+    base = ("create table app_settings (key text primary key, value text);"
+            "insert into app_settings values ('upgrade:a', '1');"
+            "create table reports (id integer primary key, note text, n integer default 0);"
+            "create table tags (id integer primary key, name text);"
+            "create unique index ux_tags_name on tags (name);"
+            "create index ix_reports_note on reports (note);")
+    rebuild = ("create table r2 (id integer primary key, note text{}, n integer default {});"
+               "insert into r2 select * from reports; drop table reports; alter table r2 rename to reports;"
+               "create index ix_reports_note on reports (note);")
+    cases = [
+        ("same", "", "nothing changed"),
+        ("same", "create unique index if not exists ux_tags_name on tags (name);",
+         "a UNIQUE index that is there, asserted again (IF NOT EXISTS, as _ADDED_INDEXES at every start)"),
+        ("additive", "create table t2 (id integer primary key); alter table reports add column x text;"
+                     "create index ix2 on reports (x); create view v2 as select id from reports;",
+         "a new table, column, plain index and view"),
+        ("additive", "create table t3 (id integer primary key, k text unique);"
+                     "create trigger tr3 before insert on t3 begin select 1; end;",
+         "a new table with its own UNIQUE and trigger (the old code never writes it)"),
+        ("additive", "alter table reports add column y integer not null default 0;", "a new NOT NULL column with a default"),
+        ("changed", "create unique index ux_note on reports (note);", "a new UNIQUE index on a table that was there"),
+        ("changed", "create trigger tr before insert on reports begin select raise(abort, 'no'); end;",
+         "a new trigger on a table that was there"),
+        ("changed", rebuild.format(" check (length(note) < 5)", 0), "the table rebuilt with a CHECK"),
+        ("changed", rebuild.format(" unique", 0), "the table rebuilt with a UNIQUE"),
+        ("changed", rebuild.format("", 5), "the table rebuilt with another default"),
+        ("changed", "drop index ix_reports_note;", "an index dropped"),
+        ("changed", "drop index ux_tags_name; create index ux_tags_name on tags (name);", "an index no longer UNIQUE"),
+        ("data", "insert into app_settings values ('upgrade:b', '1');", "a new one-time step's mark"),
+    ]
+    for want, change, label in cases:
+        d = Path(tempfile.mkdtemp(prefix="fp-"))
+        db = d / "c.db"
+        con = sqlite3.connect(db)
+        con.executescript(base)
+        con.close()
+        (d / "b.json").write_text(subprocess.run([sys.executable, "-c", fp, str(db)], capture_output=True,
+                                                 text=True).stdout, encoding="utf-8")
+        con = sqlite3.connect(db)
+        con.executescript(change)
+        con.close()
+        (d / "a.json").write_text(subprocess.run([sys.executable, "-c", fp, str(db)], capture_output=True,
+                                                 text=True).stdout, encoding="utf-8")
+        verdict = subprocess.run([sys.executable, "-c", cmp_, str(d / "b.json"), str(d / "a.json")],
+                                 capture_output=True, text=True).stdout.strip()
+        check(verdict.split(" ", 1)[0].rstrip(":") == want, f"{label}: {want}", verdict)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def rollback_safety(w: World) -> None:
+    print("\n13b. the rollback's stop, its data verdicts, a rollback by hand (third review P1, P2, P4-P6)")
+    lane = ["--fast-lane", "test", "--no-backup"]
+    prod_db(w)
+    bad = commit_on(w, "ops/bad-p", w.M, {"BROKEN": "fails its smoke\n", "README": "bad-p\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    kept = sorted(q.name for q in w.prod.glob(".data-before-*.json"))
+    check(code == 0 and kept == [f".data-before-{w.M[:12]}.json"],
+          "every production start keeps the data from just before it, beside .deployed (the latest only; P1)",
+          repr(kept) + out)
+
+    # P2: a stop that fails, or a container not running at that instant.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_STOP_FAIL="1")
+    calls = w.calls()
+    check(code == 5 and w.head("prod") == bad and "couldn't be stopped" in out and "ROLLING BACK" not in out
+          and calls.count("up -d --no-build") == 1 and "docker start" not in calls,
+          "docker stop fails (they still run): NOT rolled back, exit 5, nothing started again (P2)", out + calls)
+    check("WHETHER IT CHANGED THE DATA CAN'T BE TOLD" in out and "still runs" in out
+          and "keeps running (its api and bot started again)" not in out,
+          "... the banner says what really runs (P6)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M and "data: the same as before" in out,
+          "(back on M by hand: the data compared with before that release started, the same)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_CRASHED="carlink_telegram_bot")
+    calls = w.calls()
+    check(code == 3 and w.head("prod") == w.M and "docker stop carlink_api carlink_telegram_bot" in calls,
+          "a bot that isn't running at the check (crashed, about to restart) is stopped too, then the rollback (P2)",
+          out + calls)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_CRASHED="carlink_telegram_bot",
+                      MOCK_DATA_STEP_RELEASE=bad[:12])
+    calls = w.calls()
+    start = calls.find("docker start carlink_api\n")
+    check(code == 5 and start > calls.index("docker stop carlink_api carlink_telegram_bot")
+          and "docker start carlink_api carlink_telegram_bot" not in calls
+          and "carlink_telegram_bot wasn't running when the rollback began" in out,
+          "the data path starts again only what was running; the crashed bot is named, left stopped (P2, P6)",
+          out + calls)
+    check(0 < start < calls.rindex("docker restart carlink_nginx"),
+          "... and nginx is restarted after that start (it finds the api again)", calls)
+
+    # P1: a rollback by hand over data the running release changed.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, "--dry-run")
+    check(code == 1 and "changed the data since it started" in out and "--data-changed-ok" in out,
+          "a rollback by hand over data the running release changed: REFUSED, the way on named -- in a dry run too (P1)",
+          out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 1 and w.head("prod") == bad and "new one-time steps: test_step_v1" in out,
+          "... and for real: nothing changed", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, "--data-changed-ok")
+    check(code == 1 and "--data-changed-ok is for production" in out, "--data-changed-ok is for production", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, "--data-changed-ok")
+    line = last_log_lines(w, 1)[0]
+    check(code == 0 and w.head("prod") == w.M and "GOING BACK OVER CHANGED DATA" in out and "restore.sh --env prod" in out
+          and "went back over changed data" in line,
+          "... with --data-changed-ok (the runbook's 1b): goes back, says the restore comes next, logs it", out + line)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+
+    # P1: where it doesn't roll back by itself, the data verdict picks the advice.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, "--no-auto-rollback",
+                      MOCK_DATA_STEP_RELEASE=bad[:12])
+    line = last_log_lines(w, 1)[0]
+    check(code == 2 and "data: data new one-time steps: test_step_v1" in out and "--data-changed-ok" in out
+          and '--fast-lane "rollback"\n' not in out and "restore.sh --env prod" in out,
+          "exit 2 (--no-auto-rollback) after a data step: the data line and the 1b advice, no bare rollback (P1)", out)
+    check('data="changed: new one-time steps: test_step_v1' in line, "... the verdict in the deploy log", line)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)  # rolled back: bad's images kept
+    drop_images(w, f":{w.M[:12]}", prefix="carlink-")
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_TAG_FAIL="1", MOCK_BUILD_EXIT="1",
+                      MOCK_DATA_STEP_RELEASE=bad[:12])
+    line = last_log_lines(w, 1)[0]
+    check(code == 4 and "AUTO-ROLLBACK FAILED" in out and "data: data new one-time steps: test_step_v1" in out
+          and "--data-changed-ok" in out and '--fast-lane "rollback"\n' not in out and "docker stop" not in w.calls(),
+          "the old release can't be readied (exit 4) after a data step: data line, 1b advice, nothing stopped (P1)",
+          out)
+    check("auto-rollback=failed" in line and 'data="data new one-time steps' in line,
+          "... the verdict in the deploy log", line)
+    prod_db(w)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M, "(back on M: built again)", out)
+
+    # P4, end to end: a new UNIQUE index is not "additive"; an index asserted again is "same".
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SCHEMA_RELEASE=bad[:12],
+                      MOCK_SCHEMA_CHANGE="unique_index")
+    check(code == 5 and w.head("prod") == bad and "a new UNIQUE index ux_reports_note on reports" in out,
+          "a failed release that added a UNIQUE index to a table the old code writes: exit 5, not rolled back (P4)", out)
+    prod_db(w)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SCHEMA_RELEASE=bad[:12],
+                      MOCK_SCHEMA_CHANGE="reassert")
+    check(code == 3 and w.head("prod") == w.M and "data: same" in out and "ADDED TO THE SCHEMA" not in out,
+          "... one that only asserts an existing UNIQUE index again (IF NOT EXISTS): the same, rolled back (P4)", out)
+
+    # P5: an exit between the stop and the old release's up.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_LOCK_ON_STOP="1")
+    calls = w.calls()
+    (w.prod / ".git" / "index.lock").unlink(missing_ok=True)
+    stop = calls.index("docker stop carlink_api carlink_telegram_bot")
+    start = calls.find("docker start carlink_api carlink_telegram_bot")
+    check(code == 4 and "git checkout of" in out and w.head("prod") == bad
+          and stop < start < calls.rindex("docker restart carlink_nginx") and "STOPPED NOW" not in out,
+          "the rollback's checkout fails after the stop: the failed release's api and bot started again, nginx "
+          "restarted, exit 4 (P5)", out + calls)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SIGNAL_ON_STOP="TERM")
+    calls = w.calls()
+    line = last_log_lines(w, 1)[0]
+    check(code == 143 and w.head("prod") == bad
+          and calls.find("docker start carlink_api carlink_telegram_bot") > calls.index("docker stop carlink_api")
+          and "THE RUN ENDED BETWEEN" in out and "auto-rollback=interrupted" in line,
+          "killed between the stop and the rollback's up: the api and bot started again, said loudly, logged (P5)",
+          out + calls + line)
+    w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_SIGNAL_ON_STOP="HUP")
+    check(code == 3 and w.head("prod") == w.M and f"being rolled back to {w.M[:12]} now" in out,
+          "a hang-up between the stop and the rollback's start doesn't end the run: rolled back, exit 3 (P5, P6)", out)
+    kept = sorted(q.name for q in w.prod.glob(".data-before-*.json"))
+    check(kept == [f".data-before-{w.M[:12]}.json"], "... the data kept for the release that runs again", repr(kept))
+    check(no_secret(out), "no key or token shown")
 
 
 def first_deploy_rollback(w: World) -> None:
@@ -1224,7 +1444,7 @@ def main() -> int:
     w = World()
     for section in (options, staging_refusals, staging_deploy, prod_checks, prod_deploy, smoke_failures, compose_wrapper,
                     env_parsing, bench_lane, release_images, health_and_inner_smoke, failed_start_records,
-                    auto_rollback, first_deploy_rollback):
+                    data_compare, auto_rollback, rollback_safety, first_deploy_rollback):
         try:
             section(w)
         except Exception as exc:

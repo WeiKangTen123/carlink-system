@@ -33,11 +33,12 @@ A production deploy whose smoke check fails rolls back **by itself**
 | Exit | What the screen says | What it means | What you do |
 |---|---|---|---|
 | 0 | `smoke: PASS` | the new release runs and passed | nothing |
-| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines; roll back by hand if they come from the release (below) |
-| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, a redeploy of the same commit, or no release recorded as passing to go back to | look at the FAIL lines; roll back by hand if needed |
-| 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the last good one runs again and passes. If it says `ADDED TO THE SCHEMA`, the failed release's new tables/columns/indexes stay in the database (harmless to the old code) | tell the owner; fix the release; test again from the start |
-| 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now: "By hand" below |
-| 5 | `... BUT THIS RELEASE CHANGED THE DATA` | the new release failed, and it had already changed the data: NOT rolled back; it keeps running | section 1b |
+| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines. Going back? Read the `data:` line first: `same` or `additive ...` -> by hand (below); anything else -> 1b (the screen then prints 1b's two commands, not a rollback command) |
+| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, a redeploy of the same commit, or no release recorded as passing to go back to | look at the FAIL lines. Going back? The `data:` line first, as above |
+| 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the last good one runs again and passes. If it says `ADDED TO THE SCHEMA`, the failed release's new tables/columns/indexes/views stay in the database (harmless to the old code) | tell the owner; fix the release; test again from the start |
+| 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now. `AUTO-ROLLBACK FAILED`: read its `data:` line first (`same` / `additive ...` -> "By hand" below; anything else -> 1b, as the banner says), and if it says `STOPPED NOW`, run the start commands it prints |
+| 5 | `... BUT THIS RELEASE CHANGED THE DATA` or `... BUT WHETHER IT CHANGED THE DATA CAN'T BE TOLD` | the new release failed, and it changed the data (or a container couldn't be stopped, or the marks couldn't be read): NOT rolled back; what was running runs again (the banner says if something didn't start: start it as it says) | section 1b |
+| 129 / 130 / 143 | `THE RUN ENDED BETWEEN THE STOP OF THE FAILED RELEASE AND THE ROLLBACK` | the run was killed after it stopped the new api and bot, before the old release started: it started them again (or says `STOPPED NOW` and how) | as the banner says; then a rollback by hand, or 1b |
 
 What rolls back by itself: containers down or restarted, a container
 healthcheck "unhealthy", the in-container smoke (database, storage, signed-in
@@ -45,14 +46,18 @@ pages, a PDF), the HTTP checks. Log lines alone never do: live users cause
 ERROR lines too.
 
 Before it rolls back, it readies the old release's images, **stops the new
-api and bot** (a one-time step still running is cut off, and SQLite undoes
-it), and compares the database with just before the new release started:
+api and bot** whatever their state (one between a crash and its restart
+too) and checks they really are stopped (a one-time step still running is
+cut off, and SQLite undoes it), then compares the database with just before
+the new release started. From that stop until the old release has started,
+a dropped connection or a Ctrl-C doesn't end the run, and any other end of
+it (a kill, a failed checkout) starts the stopped api and bot again.
 
 | What it finds | What it does |
 |---|---|
-| nothing changed | rolls back |
-| only additions: new tables, new columns, new indexes | rolls back, and lists them loudly (older code ignores them; they stay) |
-| a new one-time step (`upgrade:*` mark), anything dropped or changed (a table, a column's type, an index), or it can't read the marks | NOT rolled back: the new api and bot start again, exit 5 (1b) |
+| nothing changed (an index that is there and only asserted again counts as nothing) | rolls back |
+| only additions: new tables, new columns, plain (not UNIQUE) indexes, views | rolls back, and lists them loudly (older code ignores them; they stay) |
+| a new one-time step (`upgrade:*` mark); anything dropped or changed (a table, a column's type, default or key, an index); a new UNIQUE index or a new trigger on a table that was there (the old code's writes may fail or be changed); a table rebuilt with another definition (a CHECK, a UNIQUE, a default); a container that couldn't be stopped; or it can't read the marks | NOT rolled back: what was running starts again, exit 5 (1b) |
 
 Not seen: a data fix that rewrites rows without a `_once` mark (a new
 `_DATA_FIXES` line, a new shape of the report JSON). Data changes must go
@@ -87,6 +92,20 @@ The database is **not** restored by a rollback.
    - If the images are gone, it says `building` and builds them in a copy
      of the commit first (about 5 minutes; the running release is not
      touched meanwhile).
+   - **The data check.** Every production start keeps the data's
+     fingerprint from just before it, beside the record
+     (`/opt/carlink-system/.data-before-<first 12 of the commit>.json`, the
+     latest start's only). Going back (a commit that doesn't contain the
+     running one), `deploy.sh` compares the data now with it:
+     - `data: the same as before ...` or `only added to the schema`: it
+       goes on;
+     - the running release changed them (a new one-time step, something
+       dropped or changed): **REFUSED** -- go to 1b. Only for 1b's "go back"
+       (or a release that carries those same changes): add
+       `--data-changed-ok`;
+     - not kept (a release started before this check existed) or can't be
+       read: a WARNING, and it goes on -- then look yourself: the running
+       release's `data=` in `~/carlink-deploy.log`, and its notes.
 3. Check: `smoke: PASS` at the end, then again 5 minutes later:
 
    ```bash
@@ -98,21 +117,26 @@ Staging is the same with `--env staging` and no `--fast-lane`.
 ### 1b. When the release changed the data (exit 5)
 
 The release ran a **one-time data step** (an `upgrade:` mark is new in the
-database), or **dropped or changed** something in the schema, or the marks
-couldn't be read (the deploy warned about that before the start). Old code
-on new data can write wrong data that stays wrong (a later fixed release
-won't run the step again). So `deploy.sh` stopped without rolling back: the
-new release's api and bot were started again and keep running, and the
-banner names what changed, the last good release (`--ref` in its first
-command) and the pre-deploy copy. Tell the owner, then choose:
+database), or **dropped or changed** something in the schema (a new UNIQUE
+index or trigger on an old table counts), or the marks couldn't be read
+(the deploy warned about that before the start), or its api or bot couldn't
+be stopped for the check. Old code on new data can write wrong data that
+stays wrong (a later fixed release won't run the step again). So
+`deploy.sh` stopped without rolling back: what was running was started
+again and keeps running (the banner says so, or says what didn't start and
+how to start it), and the banner names what changed, the last good release
+(`--ref` in its first command) and the pre-deploy copy. The same advice is
+printed after an exit 2 or 4 whose `data:` line isn't `same` / `additive`.
+Tell the owner, then choose:
 
 - **Fix forward** (usually best): a fixed release, through staging as
   always. Production keeps running the failed release meanwhile.
 - **Go back** (the owner's call: everything written since the pre-deploy
   copy is lost):
   1. roll the code back, with no automatic rollback of its own (the old
-     code may fail its smoke on the new data until step 2):
-     `bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback" --no-auto-rollback`;
+     code may fail its smoke on the new data until step 2), saying you know
+     the data changed (without `--data-changed-ok` the data check refuses):
+     `bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback" --no-auto-rollback --data-changed-ok`;
   2. straight after, restore the pre-deploy copy the banner named
      (section 2): `bash /opt/carlink-staging/infra/restore.sh --env prod --from <that copy> --yes-really`.
 

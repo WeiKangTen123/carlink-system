@@ -147,16 +147,24 @@ with WARNINGS (log lines, the smoke account's name): look at the output, then
 hard check fails (containers down or restarted, unhealthy, the in-container
 smoke, the HTTP checks; `up`; `nginx -t`) -- never for log lines alone -- to
 the last release that passed: its images are readied, the new api and bot
-stopped, the database compared with just before the start, then (same, or
-only additions: new tables, columns, indexes -- listed loudly) its commit
-checked out and started, the smoke run again, both recorded -- exit 3 = back
-on the old release and it passes; exit 4 = the rollback failed too, act now.
+stopped (whatever their state, and checked to be stopped), the database
+compared with just before the start, then (same, or only additions: new
+tables, columns, plain indexes, views -- listed loudly) its commit checked
+out and started, the smoke run again, both recorded -- exit 3 = back on the
+old release and it passes; exit 4 = the rollback failed too, act now.
 **Exit 5** = it failed, but the release had changed the data (a new one-time
-step `upgrade:*`, anything dropped or changed in the schema, or marks that
-can't be read): NOT rolled back, the new release keeps running, a person
-decides (`RUNBOOK-rollback-restore.md` 1b). The database is never restored
-by a rollback. Data changes must go through `_once` steps (`reports/db.py`):
-a fix that rewrites rows with no mark isn't seen.
+step `upgrade:*`; anything dropped or changed in the schema; a new UNIQUE
+index or trigger on a table that was there; a table rebuilt), or that can't
+be told (a container that won't stop, marks that can't be read): NOT rolled
+back, what was running runs again, a person decides
+(`RUNBOOK-rollback-restore.md` 1b). Wherever it doesn't roll back by itself
+(exit 2, 4) it prints a `data:` line, and 1b's advice instead of a rollback
+command when the data changed. Every production start keeps the data's
+fingerprint from just before it (`<clone>/.data-before-<commit>.json`): a
+rollback by hand compares with it and refuses when the running release
+changed the data (1b's "go back" adds `--data-changed-ok`). The database is
+never restored by a rollback. Data changes must go through `_once` steps
+(`reports/db.py`): a fix that rewrites rows with no mark isn't seen.
 
 **Images per release:** every built image is tagged with its commit
 (`carlink-api:<first 12 of the commit>`, staging's `carlink_staging-api:...`;
@@ -171,8 +179,10 @@ the deploy log record `release=`, `build=built|reused` and the image ids.
 - **Code** (about a minute with its kept images, else a rebuild of about
   5): `bash infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback"`
   (`previous=` in `/opt/carlink-system/.deployed`, or the deploy log). The
-  database keeps any new columns; older code ignores them. Step by step,
-  with what to check after: `RUNBOOK-rollback-restore.md`.
+  database keeps any new columns; older code ignores them. It refuses when
+  the running release changed the data since it started (then 1b of the
+  runbook). Step by step, with what to check after:
+  `RUNBOOK-rollback-restore.md`.
 - **After rolling forward again** past a rollback to before step 2B (part
   observations): older code does not drop a case's observations when it is
   reopened or deleted, so run
@@ -382,7 +392,9 @@ PDFs are not in the local copy; they are only mirrored when a bucket is set.
 
 The record of the last run is `.last_backup` in the data volume (`at`,
 `reports`, `local_path`, `uploaded`, `bucket`); the api shows it in
-Settings > Company (it never sends `local_path`).
+Settings > Company (it never sends `local_path`). A `--kind predeploy` run
+also writes the same to `.last_predeploy`, which `deploy.sh` reads (a
+nightly copy made at the same moment can't take its place).
 
 ### Run it by hand
 
