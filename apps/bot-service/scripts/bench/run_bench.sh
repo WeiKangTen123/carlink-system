@@ -33,7 +33,8 @@
 # BENCH_LANE=staging (the default) needs the shared folder mounted in the
 # container (GEMINI_SHARED_QUOTA_DIR): the script refuses otherwise.
 # Production's container (BENCH_CONTAINER=carlink_api: the live storage and
-# secrets mounted, no memory cap) and BENCH_LANE=prod where the shared guard
+# secrets mounted, and a benchmark would share the live api's 4 GB memory
+# cap) and BENCH_LANE=prod where the shared guard
 # is on (production's 12 a minute and its whole day for a benchmark) are
 # refused unless the FIRST option says so, with the reason:
 #   bash run_bench.sh --allow-prod-bench "<why>" LABEL REF ...
@@ -123,7 +124,7 @@ case "$LANE" in
     *) die "BENCH_LANE: staging (the default) or prod" ;;
 esac
 if [ "$CONTAINER" = carlink_api ] && [ -z "$ALLOW_PROD" ]; then
-    die "carlink_api is PRODUCTION's container (live storage and secrets, no memory cap). Benchmarks run in staging (the default, carlink_staging_api), or: bash run_bench.sh --allow-prod-bench \"<why>\" ..."
+    die "carlink_api is PRODUCTION's container (live storage and secrets, the live api's memory). Benchmarks run in staging (the default, carlink_staging_api), or: bash run_bench.sh --allow-prod-bench \"<why>\" ..."
 fi
 
 [ "$(id -u)" -ne 0 ] || die "run as user weika, not root (the files in $HOME_DIR must stay theirs)"

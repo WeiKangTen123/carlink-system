@@ -60,11 +60,16 @@ from app.reports.schema import SecurityIncidentDraft, SignOffInfo
 from app.reports.taxonomy import body_type_for
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    PHOTO_RESIZED,
+    PHOTO_TOO_LARGE,
+    PhotoNotStored,
     compress_original,
     generate_preview,
     generate_thumbnail,
+    photo_bomb,
     photo_taken_at,
     report_pdf_path,
+    shrink_oversized,
 )
 
 logger = logging.getLogger(__name__)
@@ -382,6 +387,13 @@ def upload_intake_photo(
         if size > MAX_PHOTO_SIZE_BYTES:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=413, detail=f"'{file.filename}' is over the 25MB limit.")
+        # A bomb (storage/files.photo_bomb: a picture no camera makes, or a
+        # tiny file claiming a huge one), by its header, before anything
+        # decodes it (review H1). 413: the browser doesn't send it again. A
+        # merely big photo is made smaller below instead (owner, 29 Nov).
+        if photo_bomb(dest):
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=413, detail=f"'{file.filename}': {PHOTO_TOO_LARGE}")
 
         sha = digest.hexdigest()
         duplicate = (
@@ -406,18 +418,32 @@ def upload_intake_photo(
         # When it was taken (owner decision D7: the date, no location), read
         # from the file as sent, whatever settings.photo_store_compress says.
         taken = photo_taken_at(dest)
+        # Over storage/files.MAX_PHOTO_PIXELS (a 108/200 MP mode, a
+        # panorama): replaced by a copy of at most that, which is what is
+        # stored from now on (owner, 29 Nov 2026). Busy (503: the browser
+        # sends it again) or undecodable (400): nothing kept.
+        try:
+            shrunk = shrink_oversized(dest)
+        except PhotoNotStored as exc:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        if shrunk is not None:
+            dest = shrunk
+            size = dest.stat().st_size
         # The thumbnail and the preview (what the AI reads: intake/photos.
-        # ai_input_path) are made from the file AS SENT, before it is
-        # compressed, so the AI sees byte-for-byte the same images whatever
-        # settings.photo_store_compress says (owner's accuracy gate, 24 Nov).
+        # ai_input_path) are made from the file AS SENT (or its resized
+        # copy), before it is compressed, so the AI sees byte-for-byte the
+        # same images whatever settings.photo_store_compress says (owner's
+        # accuracy gate, 24 Nov).
         thumb = generate_thumbnail(str(dest))
         preview = generate_preview(str(dest))
         # settings.photo_store_compress: then the stored original re-saved
         # smaller -- only when both were made (one made later would come
-        # from the compressed file). sha256 stays the UPLOADED bytes' hash,
-        # so the same file dropped again is still found above; size_bytes
-        # is what is stored (the draft's storage limit).
-        if thumb is not None and preview is not None:
+        # from the compressed file), and not a resized copy (already at the
+        # compressed quality). sha256 stays the UPLOADED bytes' hash, so the
+        # same file dropped again is still found above; size_bytes is what
+        # is stored (the draft's storage limit).
+        if thumb is not None and preview is not None and shrunk is None:
             stored_size = compress_original(str(dest))
             if stored_size is not None:
                 size = stored_size
@@ -447,7 +473,9 @@ def upload_intake_photo(
                 .first()
             )
             return {"duplicate_of": duplicate.id if duplicate else None}
-        return {"photo": serialize_photo(photo, "")}
+        # "note" only for a photo made smaller (owner, 29 Nov): the browser
+        # may show it; nothing else changes.
+        return {"photo": serialize_photo(photo, ""), **({"note": PHOTO_RESIZED} if shrunk is not None else {})}
     finally:
         db.close()
 
@@ -842,8 +870,8 @@ def _render_case_pdf(report_id: str, user: CurrentUser) -> None:
         except (limits.RenderRefused, RenderBusy):
             return
         except Exception as exc:
-            # The case exists regardless; GET /reports/{id} and /download
-            # render a missing PDF on demand.
+            # The case exists regardless; GET /reports/{id}/download (the
+            # preview and the downloads) renders a missing PDF on demand.
             logger.error("Failed to render PDF for finalized intake %s: %s", report_id, exc)
             return
         report.pdf_path = pdf_path

@@ -9,13 +9,13 @@ interface GlobalErrorProps {
 
 export default function GlobalError({ error, reset }: GlobalErrorProps) {
   useEffect(() => {
-    console.error("Global Root Layout Crash captured by Carlink:", error);
+    console.error("Carlink app error:", error);
   }, [error]);
 
   return (
     <html lang="en" data-theme="dark">
       <head>
-        <title>Carlink Loss Adjuster • System Recovery</title>
+        <title>Carlink • Something went wrong</title>
       </head>
       <body
         style={{
@@ -73,7 +73,7 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
               marginBottom: 8,
             }}
           >
-            Carlink Core Recovery • Root Fault Isolated
+            Carlink
           </div>
 
           <h1
@@ -85,7 +85,7 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
               letterSpacing: "-0.02em",
             }}
           >
-            Root Application Interruption
+            Something went wrong
           </h1>
 
           <p
@@ -96,7 +96,7 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
               margin: "0 0 28px",
             }}
           >
-            A catastrophic layout error was intercepted before causing a blank screen crash. You can attempt to reload the core session or return to the main dashboard.
+            Carlink couldn&apos;t show this page. Your saved work is safe: anything you saved is still there. Try again, or go back to Cases.
           </p>
 
           <div
@@ -124,11 +124,11 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
                 boxShadow: "0 4px 14px rgba(37, 99, 235, 0.4)",
               }}
             >
-              Restart Session
+              Try again
             </button>
 
             <a
-              href="/"
+              href="/reports"
               style={{
                 backgroundColor: "#1e293b",
                 color: "#cbd5e1",
@@ -140,7 +140,7 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
                 textDecoration: "none",
               }}
             >
-              Return Home
+              Go to Cases
             </a>
           </div>
 
@@ -159,7 +159,7 @@ export default function GlobalError({ error, reset }: GlobalErrorProps) {
                 textAlign: "left",
               }}
             >
-              <span style={{ color: "#f87171" }}>Exception:</span> {error.message}
+              <span style={{ color: "#f87171" }}>Technical details:</span> {error.message}
             </div>
           )}
         </div>

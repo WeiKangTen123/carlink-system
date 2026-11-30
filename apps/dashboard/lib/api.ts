@@ -2674,6 +2674,32 @@ export async function countInbox(): Promise<InboxCount> {
   };
 }
 
+/** A case with the same plate (GET /reports/same-plate), for the
+ * duplicate-plate warning on the New case wizard and the Cover page. */
+export type SamePlateCase = {
+  id: string;
+  /** Our Ref, or null until issued (and on a draft). */
+  report_id: string | null;
+  plate_number: string | null;
+  status: string;
+  signed_off: boolean;
+  created_at: string;
+  owner: Owner | null;
+};
+
+/** The cases this person may list whose plate is `plate` (case, spaces and
+ * hyphens aside), newest first, at most 5, `exclude` (the case being
+ * edited) left out. Fewer than 3 characters: none, and the API isn't
+ * asked. Asked straight from the browser: a warning, never a block. */
+export async function samePlateCases(plate: string, exclude?: string | null, signal?: AbortSignal): Promise<SamePlateCase[]> {
+  const query = new URLSearchParams({ plate });
+  if (exclude) query.set("exclude", exclude);
+  const res = await apiFetch(`${API_BASE_URL}/reports/same-plate?${query}`, { cache: "no-store", signal }, { timeoutMs: 8000 });
+  if (!res.ok) throw await apiError(res, "Couldn't check the plate");
+  const body = await res.json();
+  return Array.isArray(body?.matches) ? (body.matches as SamePlateCase[]).filter((m) => m && typeof m.id === "string") : [];
+}
+
 /** Null for 404: no such report, not a public one (inbox_gone), or not one
  * this account may open. */
 export async function getInboxItem(id: string): Promise<InboxDetail | null> {
@@ -2793,15 +2819,35 @@ export async function askAiAnnexSuggestions(reportId: string, parts: string[]): 
  * download. Stage 1: a line whose W/shop Est. the person changed is
  * remembered as their own price per unit (`remembered`, [] from an older
  * server), which the toast offers to undo. */
+/** The Annex A save refused because the stored table changed since the
+ * page loaded it (409 annex_a_changed, review H1): the table as it is now. */
+export class AnnexAChangedError extends ApiError {
+  readonly annexA: AnnexAInfo | null;
+  constructor(message: string, annexA: AnnexAInfo | null) {
+    super(message, 409, "annex_a_changed", message);
+    this.annexA = annexA;
+  }
+}
+
+/** `base`: the table as the page last had it from the server; the API
+ * refuses the save (AnnexAChangedError) when the stored one differs. */
 export async function saveAnnexA(
   reportId: string,
-  items: AnnexAPartItem[]
+  items: AnnexAPartItem[],
+  base?: AnnexAPartItem[]
 ): Promise<{ annex_a: AnnexAInfo; annex_c: AnnexCInfo; remembered: RememberedPrice[] }> {
   const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/annex-a`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify(base ? { items, base } : { items }),
   });
+  if (res.status === 409) {
+    const body = await res.clone().json().catch(() => null);
+    if (body?.code === "annex_a_changed") {
+      const annexA = body.annex_a && Array.isArray(body.annex_a.items) ? (body.annex_a as AnnexAInfo) : null;
+      throw new AnnexAChangedError(typeof body.detail === "string" && body.detail ? body.detail : "Annex A changed meanwhile.", annexA);
+    }
+  }
   if (!res.ok) throw await apiError(res, "Failed to save Annex A");
   const body = await res.json();
   return { ...body, remembered: parseRemembered(body) };
@@ -2813,8 +2859,16 @@ export async function saveAnnexA(
  * and annex_c go on the page as they are (lib/prices.ts confirmedLinesFrom;
  * items null when the answer holds no lines the page can use: the caller
  * fetches the case again). 409 once signed off. */
-export async function confirmAnnexAPrices(reportId: string): Promise<ReturnType<typeof confirmedLinesFrom>> {
-  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/annex-a/confirm-prices`, { method: "POST" });
+/** A line the "Confirm these N prices?" list showed (review M3). */
+export type ShownPrice = { line_id?: string | null; workshop_est: number };
+
+/** `lines`: the lines the person was shown; the API confirms only when
+ * they are exactly the prices waiting (else 409 prices_changed). */
+export async function confirmAnnexAPrices(reportId: string, lines?: ShownPrice[]): Promise<ReturnType<typeof confirmedLinesFrom>> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/annex-a/confirm-prices`, {
+    method: "POST",
+    ...(lines ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lines }) } : {}),
+  });
   if (!res.ok) throw await apiError(res, "Failed to confirm the prices");
   return confirmedLinesFrom(await res.json().catch(() => null));
 }

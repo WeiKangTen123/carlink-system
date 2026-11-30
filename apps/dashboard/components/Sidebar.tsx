@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { canViewAllCases, useCurrentUser } from "@/components/CurrentUser";
 import { useInboxCount } from "@/components/inbox/useInboxCount";
+import { useApiHealth } from "@/components/useApiHealth";
 import { SIDE_MENU_ID } from "@/lib/sideMenu";
 
 // How often the Public Inbox badge asks for its count while the tab is in
@@ -67,6 +68,10 @@ export function Sidebar({
   const seesAll = canViewAllCases(user);
   const items = locked ? [] : NAV_ITEMS.filter((item) => !item.seeAllOnly || seesAll);
   const inbox = useInboxCount(seesAll && !locked, { pollMs: INBOX_POLL_MS, refreshKey: pathname });
+  // The light at the bottom: a real GET /health, not a fixed green.
+  const health = useApiHealth();
+  const healthText = health === "ok" ? "Server connected" : health === "down" ? "Server not reachable" : "Checking the server…";
+  const healthColor = health === "ok" ? "var(--badge-green-text)" : health === "down" ? "var(--badge-red-text)" : "var(--text-muted)";
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   // Focus into the drawer as it opens (AppShell puts it back on the menu
@@ -127,6 +132,14 @@ export function Sidebar({
 
       <div style={{ marginTop: "auto", paddingTop: 16, borderTop: "1px solid var(--border-color)" }}>
         <div
+          className={`sidebar-health sidebar-health-${health}`}
+          role="status"
+          aria-live="polite"
+          title={
+            health === "down"
+              ? "Carlink's server didn't answer the last check. Saving won't work until it's back; this checks again every minute."
+              : "Checked when the page opens and every minute while it's in view"
+          }
           style={{
             display: "flex",
             alignItems: "center",
@@ -135,19 +148,20 @@ export function Sidebar({
             borderRadius: "8px",
             background: "var(--surface-hover)",
             fontSize: "11px",
-            color: "var(--text-muted)",
+            color: health === "down" ? "var(--badge-red-text)" : "var(--text-muted)",
           }}
         >
           <div
+            aria-hidden="true"
             style={{
               width: 8,
               height: 8,
               borderRadius: "50%",
-              background: "var(--badge-green-text)",
-              boxShadow: "0 0 6px var(--badge-green-text)",
+              background: healthColor,
+              boxShadow: health === "checking" ? "none" : `0 0 6px ${healthColor}`,
             }}
           />
-          <span style={{ fontWeight: 600 }}>API Connected</span>
+          <span style={{ fontWeight: 600 }}>{healthText}</span>
         </div>
       </div>
     </aside>
