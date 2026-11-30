@@ -187,9 +187,16 @@ def backup_kinds() -> None:
     rec = json.loads((w.vol / ".last_backup").read_text(encoding="utf-8"))
     check(rec["local_path"].endswith(f"v2/nightly/{nightly}") and Path(rec["local_path"]).exists() and rec["reports"] == 4,
           "the record names the nightly copy, which exists", repr(rec))
+    check(not (w.vol / ".last_predeploy").exists(), "a nightly writes no .last_predeploy (third review P7)")
+    # Third review P7: the record's temp file is this run's own -- another
+    # writer's (here: the old fixed name, in the way) changes nothing.
+    (w.vol / ".last_backup.tmp").mkdir()
     code, out = w.run(MOCK_DATE=ts(mon + timedelta(days=2)))
     check(code == 0 and len(w.names("weekly")) == 1 and len(w.names("nightly")) == 2,
           "a second nightly in the same ISO week: no second weekly", repr(w.names("nightly")))
+    check(f"v2/nightly/carlink-nightly-{ts(mon + timedelta(days=2))}.db" in (w.vol / ".last_backup").read_text(encoding="utf-8"),
+          "... its record written although another writer's temp name is in the way (a per-run temp file; P7)", out)
+    (w.vol / ".last_backup.tmp").rmdir()
     pre = ts(mon + timedelta(days=2, hours=1))
     code, out = w.run("--kind", "predeploy", MOCK_DATE=pre)
     check(code == 0 and w.names("predeploy") == [f"carlink-predeploy-{pre}.db"] and len(w.names("weekly")) == 1
@@ -197,6 +204,11 @@ def backup_kinds() -> None:
           "--kind predeploy (deploy.sh): its own folder and name, never a weekly", out)
     check(f"v2/predeploy/carlink-predeploy-{pre}.db" in (w.vol / ".last_backup").read_text(encoding="utf-8"),
           "... and the record names it")
+    check((w.vol / ".last_predeploy").exists()
+          and (w.vol / ".last_predeploy").read_text(encoding="utf-8") == (w.vol / ".last_backup").read_text(encoding="utf-8")
+          and not [q.name for q in w.vol.iterdir() if ".tmp" in q.name],
+          "... also in its own .last_predeploy, which deploy.sh reads (a nightly can't take its place; P7); no temp left",
+          repr(sorted(q.name for q in w.vol.iterdir())))
     code, out = w.run("--kind=predeploy", MOCK_DATE=pre)
     check(code == 1 and "already exists" in out and count(w.folder("predeploy") / f"carlink-predeploy-{pre}.db") == 4,
           "two runs in the same second: the second refused, the first copy kept", out)

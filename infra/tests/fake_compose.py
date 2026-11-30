@@ -16,7 +16,9 @@ services' images to the image store (MOCK_IMAGE_STORE, one "name:tag" per
 line, which the docker shim reads). `up` exits with MOCK_UP_EXIT -- or 1
 when CARLINK_RELEASE is MOCK_UP_FAIL_RELEASE -- removes the MOCK_SLEPT marker
 (new containers), and for the release MOCK_DATA_STEP_RELEASE writes a
-one-time step's mark into production's database (a data step at start-up).
+one-time step's mark into production's database (a data step at start-up);
+for MOCK_SCHEMA_RELEASE it changes the schema (MOCK_SCHEMA_CHANGE: additive,
+drop, retype, unique_index, reassert).
 Anything else exits 0.
 """
 import json
@@ -115,6 +117,13 @@ def main(argv: list[str]) -> int:
                 con.executescript("create table reports_new (id integer primary key, note integer);"
                                   "insert into reports_new select id, note from reports;"
                                   "drop table reports; alter table reports_new rename to reports;")
+            elif change == "unique_index":
+                # Third review P4: constrains the old code's writes.
+                con.execute("create unique index ux_reports_note on reports (note)")
+            elif change == "reassert":
+                # An index that is there already, asserted again at the start
+                # (reports/db.py _ADDED_INDEXES): changes nothing.
+                con.execute("create unique index if not exists ux_tags_name on tags (name)")
             con.commit()
             con.close()
         return code
