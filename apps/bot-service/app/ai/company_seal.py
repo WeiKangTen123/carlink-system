@@ -38,7 +38,10 @@ add it again.
 Rollback: a release older than this one would send a sealed row to Google as
 if it were the key (Google refuses it; the next company key is tried). So
 before rolling back past this release, `unseal --confirm` in the api
-container writes the rows back plain.
+container writes the rows back plain -- after SEAL_COMPANY_KEYS=off (with it
+on, the next api start seals them again), and with no company key added in
+Settings until the rollback is done (a new key is sealed whatever the switch
+says). The steps: infra/README.md, "Roll back".
 
 The key itself is never logged, printed or returned: counts, row ids and the
 last 4 at most.
@@ -96,29 +99,35 @@ def _token(stored: str) -> str:
     return rest[5:]
 
 
-def seal(key: str) -> str:
-    """The sealed form of a key. Raises secretbox.Unreadable when the secret
-    can't be used here."""
-    return f"{PREFIX}{_last4_of_key(key)}:{secretbox.seal(key)}"
+def seal(key: str, snap: "secretbox.Snapshot | None" = None) -> str:
+    """The sealed form of a key, with this snapshot of the secret (else the
+    current one). Raises secretbox.Unreadable when the secret can't be used
+    here."""
+    token = snap.seal(key) if snap is not None else secretbox.seal(key)
+    return f"{PREFIX}{_last4_of_key(key)}:{token}"
 
 
-def can_seal() -> bool:
-    return secretbox.state() == secretbox.OK
+def looks_sealed(text: str) -> bool:
+    """A value that would be read as a sealed row (any case): never stored
+    as a key (POST /setup/llm-keys refuses it)."""
+    return text[:len(PREFIX)].lower() == PREFIX
 
 
-def for_storage(key: str) -> str:
-    """What a newly added company key is stored as: sealed when the secret
-    works here, else plain (as before), to be sealed later."""
-    if can_seal():
-        try:
-            return seal(key)
-        except secretbox.Unreadable:
-            pass
+def for_storage(key: str) -> tuple[str, "secretbox.Snapshot | None"]:
+    """What a newly added company key is stored as, and the snapshot of the
+    secret it was sealed with (checked under the write lock with
+    Snapshot.still_current): sealed when the secret works here, else plain
+    (as before; None), to be sealed later."""
+    try:
+        snap = secretbox.snapshot()
+        return seal(key, snap), snap
+    except secretbox.Unreadable:
+        pass
     logger.warning(
         "A company AI key was saved unsealed: the AI key secret can't be used here (%s). It is sealed later "
         "(SEAL_COMPANY_KEYS=on at the next start, or adding the same key again).", secretbox.state(),
     )
-    return key
+    return key, None
 
 
 def open_stored(stored: str | None) -> str:
@@ -205,7 +214,8 @@ def zeroing(db):
     try:
         yield
     finally:
-        conn.exec_driver_sql(f"PRAGMA secure_delete = {before if before in (0, 1, 2) else 0}")
+        # The pragma takes ON/OFF/FAST; it reads back as 1/0/2.
+        conn.exec_driver_sql(f"PRAGMA secure_delete = {({0: 'OFF', 1: 'ON', 2: 'FAST'}).get(before, 'FAST')}")
 
 
 # ------------------------------------------------------- the one-time step
@@ -242,12 +252,18 @@ def _rewrite(direction: str, actor=None) -> dict:
     (another process doing the same meanwhile writes nothing twice), all in
     one commit, and only while the secret is still the one this process
     read (a reset or a restore meanwhile: nothing written). Returns
-    {done, already, left, secret}; never a key."""
+    {done, already, left, secret_state}; never a key."""
     from app.auth.core import audit
     from app.reports.db import SessionLocal
 
     state = secretbox.state()
-    result = {"done": 0, "already": 0, "left": 0, "secret": state}
+    result = {"done": 0, "already": 0, "left": 0, "secret_state": state}
+    # One snapshot for the whole step: every row is sealed with the secret
+    # whose canary is checked at the end, whatever another thread loads.
+    try:
+        snap = secretbox.snapshot() if state == secretbox.OK else None
+    except secretbox.Unreadable:
+        snap = None
     db = SessionLocal()
     try:
         rows = db.query(ApiKey.id, ApiKey.key).all()
@@ -259,11 +275,11 @@ def _rewrite(direction: str, actor=None) -> dict:
                 if (direction == "seal" and sealed) or (direction == "unseal" and not sealed):
                     result["already"] += 1
                     continue
-                if state != secretbox.OK:
+                if snap is None:
                     result["left"] += 1
                     continue
                 try:
-                    new = seal(stored) if direction == "seal" else open_stored(stored)
+                    new = seal(stored, snap) if direction == "seal" else open_stored(stored)
                 except secretbox.Unreadable:
                     result["left"] += 1
                     continue
@@ -283,11 +299,11 @@ def _rewrite(direction: str, actor=None) -> dict:
         # Holding SQLite's write lock: the canary must still be the one this
         # process's secret opened, or what was sealed couldn't be read later.
         db.flush()
-        if not secretbox.sealed_with_current(db):
+        if not snap.still_current(db):
             db.rollback()
             result["left"] += result["done"]
             result["done"] = 0
-            result["secret"] = "changed"
+            result["secret_state"] = "changed"
             return result
         what = "sealed" if direction == "seal" else "written back plain (unsealed)"
         audit(db, actor, f"company_keys_{direction}ed", detail=f"{result['done']} company AI key(s) {what}")
@@ -324,7 +340,7 @@ def startup() -> dict | None:
         logger.warning(
             "Company AI keys (SEAL_COMPANY_KEYS=on): %d sealed now, %d already sealed, %d left plain (AI key "
             "secret %s); the next start tries again", result["done"], result["already"], result["left"],
-            result["secret"],
+            result["secret_state"],
         )
     else:
         logger.info("Company AI keys (SEAL_COMPANY_KEYS=on): %d sealed now, %d already sealed",
@@ -349,6 +365,17 @@ def _main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     logger.setLevel(logging.CRITICAL)
 
+    try:
+        return _run(args)
+    except Exception as exc:
+        # Never the error's text: a database error can carry the statement
+        # and its values (the engine hides them as well: hide_parameters).
+        print(f"\nStopped: {type(exc).__name__}. If the database was busy (another process writing), nothing "
+              "was changed: try again in a moment.")
+        return 1
+
+
+def _run(args) -> int:
     from app.reports.db import init_db
 
     init_db()
@@ -366,12 +393,14 @@ def _main(argv: list[str] | None = None) -> int:
               + (" (sealed with the AI key secret)." if args.command == "seal" else " (back to plain text)."))
         if args.command == "unseal":
             print("Only for rolling back past the release that seals company keys: afterwards the keys are in "
-                  "plain text in the database and its backups again.")
+                  "plain text in the database and its backups again. First set SEAL_COMPANY_KEYS=off (with it "
+                  "on, the next api start seals them again), and add no company key in Settings until the "
+                  "rollback is done (a new one is sealed whatever the switch says). infra/README.md, \"Roll back\".")
         print("Nothing was changed. Run again with --confirm to do it.")
         return 1
     result = seal_existing() if args.command == "seal" else unseal_existing()
     print(f"\nDone: {result['done']} rewritten, {result['already']} already so, {result['left']} left as they were"
-          f" (AI key secret {result['secret']}).")
+          f" (AI key secret {result['secret_state']}).")
     return 0 if not result["left"] else 1
 
 

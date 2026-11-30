@@ -35,6 +35,10 @@ router = APIRouter()
 MAX_BODY = 8 * 1024
 # Reports read from one request (the Reporting API sends a batch).
 MAX_REPORTS = 10
+# How deeply arrays and objects may nest: a real report is 3 deep. 8 KB of
+# "[" would otherwise reach Python's recursion limit in json.loads (a 500
+# and a long traceback per request).
+MAX_DEPTH = 8
 LINES_PER_MINUTE = 20
 REPEAT_SECONDS = 600
 _CONTENT_TYPES = ("application/csp-report", "application/json", "application/reports+json")
@@ -119,6 +123,29 @@ def _log(directive: str, origin: str) -> None:
     logger.info("CSP report-only: %s would block %s", directive, origin)
 
 
+def too_deep(body: bytes, limit: int = MAX_DEPTH) -> bool:
+    """Whether arrays/objects nest deeper than limit (strings skipped), read
+    in one pass before any parsing."""
+    depth, in_string, escaped = 0, False, False
+    for byte in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # backslash
+                escaped = True
+            elif byte == 0x22:  # quote
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in (0x5B, 0x7B):  # [ {
+            depth += 1
+            if depth > limit:
+                return True
+        elif byte in (0x5D, 0x7D):  # ] }
+            depth -= 1
+    return False
+
+
 def forget() -> None:
     """Tests: start the caps over."""
     with _lock:
@@ -139,9 +166,11 @@ async def csp_report(request: Request) -> Response:
         body += chunk
         if len(body) > MAX_BODY:
             return Response(status_code=413)
+    if too_deep(body):
+        return Response(status_code=400)
     try:
         payload = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return Response(status_code=400)
     for report in _reports(payload):
         _log(directive_of(report), origin_of(report.get("blocked-uri", report.get("blockedURL"))))

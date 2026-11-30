@@ -399,9 +399,24 @@ check("nginx: the case PDF is no-store, photos keep their year", () => {
   const start = conf.indexOf("location ^~ /files/incidents/ {");
   const block = conf.slice(start, conf.indexOf("location ^~ /files/intake/", start));
   assert.match(block, /add_header Cache-Control "private, max-age=31536000, immutable";/);
-  // After it, only comments and the other (security) headers, never a
-  // second Cache-Control (infra/tests/test_nginx_headers.py checks those).
-  assert.match(block, /location ~\* \\\.pdf\$ \{\s*proxy_pass http:\/\/api:8000;\s*proxy_hide_header Cache-Control;\s*add_header Cache-Control "no-store" always;(?:\s*#[^\n]*|\s*add_header (?!Cache-Control)[^;]+;)*\s*\}/);
+  // The nested .pdf block, read line by line (no backtracking regex): its
+  // first three lines exactly, then only comments and the other (security)
+  // headers, never a second Cache-Control (infra/tests/test_nginx_headers.py
+  // checks those).
+  const pdfStart = block.indexOf("location ~* \\.pdf$ {");
+  assert.ok(pdfStart >= 0, "a .pdf location nested in /files/incidents/");
+  const pdf = block.slice(pdfStart, block.indexOf("}", pdfStart) + 1);
+  const lines = pdf.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  assert.deepEqual(lines.slice(0, 4), [
+    "location ~* \\.pdf$ {",
+    "proxy_pass http://api:8000;",
+    "proxy_hide_header Cache-Control;",
+    'add_header Cache-Control "no-store" always;',
+  ]);
+  assert.equal(lines.at(-1), "}");
+  for (const line of lines.slice(4, -1)) {
+    assert.ok(line.startsWith("add_header ") && !line.startsWith("add_header Cache-Control"), line);
+  }
 });
 
 // ---- B4: failed loads and the status light ---------------------------------------------------

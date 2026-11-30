@@ -142,6 +142,22 @@ output, then `--smoke-only` again or roll back.
 - **Code** (about 5 minutes): `bash infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback"`
   (`previous=` in `/opt/carlink-system/.deployed`, or the deploy log). The
   database keeps any new columns; older code ignores them.
+- **Before rolling back past the release that seals company AI keys**
+  (PR #70, `app/ai/company_seal.py`): an older release reads a sealed row as
+  if it were the key and Google refuses it, so every company key added in
+  Settings since that release (sealed whatever `SEAL_COMPANY_KEYS` says), or
+  sealed by the switch, stops working. First, in this order:
+  1. set `SEAL_COMPANY_KEYS=off` in `infra/.env` and recreate the api so it
+     takes effect (`bash infra/compose.sh prod up -d api`; a plain
+     `docker restart` keeps the old value) -- with it `on`, any api restart
+     after step 2 seals the rows again;
+  2. `docker exec carlink_api python -m app.ai.company_seal unseal` (a dry
+     run: counts only), then `... unseal --confirm`, then `... status`
+     (`0 sealed`);
+  3. add no company key in Settings > Company until the rollback is done:
+     a key added now is sealed again;
+  4. then roll the code back as above. The keys are plain in the database
+     (and its backups) again, as before that release.
 - **After rolling forward again** past a rollback to before step 2B (part
   observations): older code does not drop a case's observations when it is
   reopened or deleted, so run
