@@ -1135,7 +1135,7 @@ def auto_rollback(w: World) -> None:
     # rollback goes to the last release that PASSED, not the failed one.
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12])
     check(code == 5 and w.record("prod").get("last_good") == w.M, "(a failed release kept: last_good= is M)", out)
-    prod_db(w)
+    drop_mark(w, "upgrade:test_step_v1")
     bad2 = commit_on(w, "ops/bad2", w.M, {"BROKEN": "broken again\n", "README": "bad2\n"})
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad2, *lane)
     rec = w.record("prod")
@@ -1454,9 +1454,44 @@ def going_back(w: World) -> None:
     check(code == 5 and w.head("prod") == fbad, "(a failed release with a data step stays: exit 5, last good M)", out)
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", nbad, *lane)
     check(code == 5 and w.head("prod") == nbad and "ROLLING BACK" not in out
-          and "doesn't know test_step_v1" in out and "past" in out,
+          and "doesn't know: test_step_v1" in out and "past" in out,
           "the next release (it knows the step) fails too: NOT rolled back to M past the data step M doesn't"
           " know, exit 5 (R2, the automatic rollback)", out)
+    n3bad = commit_on(w, "ops/bad-third", w.M, {db_py: '_once("test_step_v1", step)\n', "BROKEN": "x\n", "README": "3\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", n3bad, *lane)
+    check(code == 5 and w.head("prod") == n3bad and "ROLLING BACK" not in out and "doesn't know: test_step_v1" in out
+          and (w.prod / f".data-before-{w.M[:12]}.json").exists(),
+          "... and a third failed fix-forward: still exit 5, and the last good release's fingerprint is never"
+          " pruned (fifth review F1)", out)
+    fresh_prod(w)
+
+    # Fifth review F1: three good releases after the step (M's fingerprint pruned), then back to M by hand.
+    s1 = commit_on(w, "ops/s1", w.M, {db_py: '_once("test_step_v1", step)\n', "README": "s1\n"})
+    g2 = commit_on(w, "ops/g2", s1, {"README": "g2\n"})
+    g3 = commit_on(w, "ops/g3", g2, {"README": "g3\n"})
+    g4 = commit_on(w, "ops/g4", g3, {"README": "g4\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", s1, *lane, MOCK_DATA_STEP_RELEASE=s1[:12])
+    for g in (g2, g3, g4):
+        code2, out2 = w.run("deploy.sh", "--env", "prod", "--ref", g, *lane)
+        code, out = max(code, code2), out + out2
+    check(code == 0 and w.head("prod") == g4 and not (w.prod / f".data-before-{w.M[:12]}.json").exists(),
+          "(a release with the step, then three good ones: M's fingerprint pruned)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 1 and w.head("prod") == g4 and "doesn't know: test_step_v1" in out,
+          "back to M by hand, its fingerprint pruned: the step in the data that M's code doesn't name -- REFUSED"
+          " (fifth review F1, no kept file needed)", out)
+    fresh_prod(w)
+
+    # Fifth review F1, fix 3: going back automatically with the last good one's fingerprint not kept: exit 5.
+    f1 = commit_on(w, "ops/f1-nostep", w.M, {"BROKEN": "x\n", "README": "f1\n"})
+    f2 = commit_on(w, "ops/f2-nostep", w.M, {"BROKEN": "x\n", "README": "f2\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", f1, *lane, "--no-auto-rollback")
+    (w.prod / f".data-before-{w.M[:12]}.json").unlink(missing_ok=True)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", f2, *lane)
+    check(code == 5 and w.head("prod") == f2 and "ROLLING BACK" not in out and "CAN'T BE TOLD" in out
+          and "aren't kept" in out,
+          "a failed release after one that stayed, the last good one's fingerprint not kept: exit 5, a person"
+          " decides (fifth review F1, fix 3)", out)
     fresh_prod(w)
 
     # R3: going back by hand while a step of the failed release still runs.
