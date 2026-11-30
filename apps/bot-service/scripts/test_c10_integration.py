@@ -863,7 +863,7 @@ def _without_2b(o):
 
 # C1's additions (the detection profile, plans/2026-11-26-system-check A1):
 # a knowledge stamp's keys, and each run-log try's hashes of what it sent.
-C1_STAMP_KEYS = ("profile", "prompts")
+C1_STAMP_KEYS = ("profile", "lane", "release", "prompts")
 C1_TRY_KEYS = ("prompt_sha", "schema_sha")
 
 
@@ -1017,8 +1017,8 @@ def everything_off() -> None:
         # The stamp of what made the draft, from the case's own runs: the
         # linked parts and the car map off here, the reading prompt v1, the
         # models that read it (the accuracy row's); the same at filing.
-        # C1's two keys (the detection profile and each step's prompt
-        # hashes) compared apart, below.
+        # C1's keys (the detection profile, the lane and release beside it,
+        # and each step's prompt hashes) compared apart, below.
         want = {"library": None, "links": None, "car_map": None, "prompt": "v1",
                 "models": KNOWLEDGE_SEEN.get(f"{mode}:models")}
         seen = {m: dict(KNOWLEDGE_SEEN.get(m) or {}) for m in (mode, f"{mode}:filed")}
@@ -1030,9 +1030,10 @@ def everything_off() -> None:
             want_profile = profile_id()
         steps = ("sort", "read") + (("read_zones", "check") if mode == "zones" else ())
         check(c1[mode]["profile"] == want_profile and set(c1[mode]["prompts"] or {}) == set(steps)
+              and (c1[mode]["lane"], c1[mode]["release"]) == ("prod", "unknown")
               and c1[f"{mode}:filed"] == c1[mode],
-              f"{mode}: C1 -- the stamp names the detection profile and each step's prompt hashes, at filing too",
-              c1)
+              f"{mode}: C1 -- the stamp names the detection profile, its lane and release, and each step's prompt "
+              "hashes, at filing too", c1)
         KNOWLEDGE_SEEN[mode], KNOWLEDGE_SEEN[f"{mode}:filed"] = seen[mode], seen[f"{mode}:filed"]
         check(KNOWLEDGE_SEEN.get(mode) == want and want["models"],
               f"{mode}: the sign-off's knowledge stamp (step 2B), its values compared apart", KNOWLEDGE_SEEN.get(mode))

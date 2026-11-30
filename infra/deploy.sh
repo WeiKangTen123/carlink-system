@@ -41,9 +41,10 @@
 #      production mounts the shared AI folder. Then <clone>/.deployed and a
 #      line in ~/carlink-deploy.log. Exit 2 = deployed, a smoke check failed.
 #      Both say the stack's detection profile (profile=<12 hex>, C1): the id
-#      of every setting that can change what the AI finds, worked out in the
-#      running api (python -m app.ai.profile; the settings themselves:
-#      --json). "unknown" from a commit older than it; never a failure.
+#      of the switches that change what the AI finds, worked out in the
+#      running api (python -m app.ai.profile, at most 20 s; the settings
+#      themselves: --json). The switches only: the commit is beside it.
+#      "unknown" from a commit older than it; never a failure.
 #
 # Compose runs with a CLEAN environment: every variable the compose files
 # read, and COMPOSE_*, are unset first, so nothing exported in the shell
@@ -252,10 +253,14 @@ record_value() { env_value "$1/.deployed" "$2"; }
 
 # The running api's detection profile id (C1, app/ai/profile.py): 12 hex, or
 # "unknown" -- a commit from before it, or the api not answering. Never
-# fails the deploy; only the id is printed, never a setting's value.
+# fails the deploy; only the id is printed, never a setting's value. At most
+# CARLINK_PROFILE_TIMEOUT seconds (20): a wedged api must not hold up the
+# deploy record written after it (review L5).
 stack_profile() {
-    local id
-    id=$(docker exec "${NAME}_api" python -m app.ai.profile 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)
+    local id wait=${CARLINK_PROFILE_TIMEOUT:-20}
+    [[ "$wait" =~ ^[0-9]+$ ]] || wait=20
+    id=$(timeout -k 5 "$wait" docker exec "${NAME}_api" python -m app.ai.profile 2>/dev/null | tail -n 1 |
+        tr -d '[:space:]' || true)
     if [[ "$id" =~ ^[0-9a-f]{12}$ ]]; then
         printf '%s' "$id"
     else
@@ -609,8 +614,10 @@ if [ "$SMOKE_ONLY" = 1 ]; then
     if [ -f "$DIR/.deployed" ] && [ "$(record_value "$DIR" commit)" = "$(git -C "$DIR" rev-parse HEAD)" ]; then
         sed -i.bak -e "s/^smoke=.*/smoke=$SMOKE/" -e "s/^smoke_at=.*/smoke_at=$(now_utc)/" "$DIR/.deployed"
         rm -f "$DIR/.deployed.bak"
-        # The profile running now: a switch changed in infra/.env since the
-        # deploy shows here as another id than the record's.
+        # The id the running containers have now. docker exec reads the
+        # container's environment, fixed when it was created: it differs
+        # from the record's only when the stack was recreated with other
+        # switches since (an edited infra/.env alone shows nothing here).
         printf '%s env=%s smoke-only=%s commit=%s by=%s profile=%s\n' "$(now_utc)" "$ENV_NAME" "$SMOKE" \
             "$(record_value "$DIR" commit)" "${USER:-$(id -un)}" "$(stack_profile)" >>"$DEPLOY_LOG"
     fi

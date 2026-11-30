@@ -20,8 +20,14 @@ function aiKeyStorageOf(system: SystemInfo): AiKeyStorageView | null {
   return { state: s.state, detail: typeof s.detail === "string" && s.detail.trim() ? s.detail : null };
 }
 
+/** A lane or release as the card shows it: a short word, else null. */
+function stampWord(value: unknown): string | null {
+  return typeof value === "string" && /^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$/.test(value) ? value : null;
+}
+
 /** detection_profile as the page shows it (C1), or null when the API didn't
- * send a usable one: an id and plain values only. */
+ * send a usable one: an id, plain values, and the lane and release beside
+ * it (null when an older API doesn't send them). */
 function detectionProfileOf(system: SystemInfo): DetectionProfile | null {
   const p = system.detection_profile;
   if (!p || typeof p.id !== "string" || !/^[0-9a-f]{6,40}$/.test(p.id) || !p.values || typeof p.values !== "object") {
@@ -31,7 +37,7 @@ function detectionProfileOf(system: SystemInfo): DetectionProfile | null {
   for (const [name, value] of Object.entries(p.values)) {
     if (value === null || ["string", "number", "boolean"].includes(typeof value)) values[name] = value;
   }
-  return { id: p.id, values };
+  return { id: p.id, values, lane: stampWord(p.lane), release: stampWord(p.release) };
 }
 
 /** Whether the last recorded backup is older than BACKUP_STALE_HOURS.
@@ -56,11 +62,12 @@ export default async function CompanySettingsPage() {
   const [settings, system] = await Promise.all([getAppSettings(), getSystemInfo()]);
 
   // Narrowed deliberately: passing the whole system object would serialize
-  // the model chain, rate-limit interval and storage paths into the page
-  // payload, where they'd be readable in the HTML source even though
-  // nothing renders them. Those are deployment internals an operator
-  // can't act on -- this page is a setup surface, so it only receives the
-  // handful of facts it actually shows.
+  // the rate-limit interval, storage paths and other internals into the
+  // page payload, where they'd be readable in the HTML source even though
+  // nothing renders them. This page only receives the facts it shows. The
+  // model chains are among them now, on purpose: the Detection profile card
+  // (C1) lists every AI switch by name and value, admins only, with no key,
+  // token, URL or folder in it.
   const setup = {
     geminiEnvKeyConfigured: system.ai.api_key_configured,
     telegramConfigured: system.channels.telegram_configured,
@@ -77,8 +84,8 @@ export default async function CompanySettingsPage() {
     // for a backup".
     lastBackup: system.last_backup ?? null,
     backupTooOld: backupTooOld(system.last_backup),
-    // C1: the AI switches and their id -- names and values only (the API
-    // never puts a key, token, URL or folder in it).
+    // C1: the AI switches and their id, with the lane and release -- names
+    // and values only (the API never puts a key, token, URL or folder in it).
     detectionProfile: detectionProfileOf(system),
   };
 

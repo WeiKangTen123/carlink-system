@@ -4,9 +4,13 @@ the Decisions API an httpx.MockTransport; a scratch database and storage
 folder; no AI call.
 
   1. the profile: the same settings give the same id (12 hex), whatever
-     the order; every INCLUDED setting changes it, no EXCLUDED one does;
-     `python -m app.ai.profile` prints the id alone, --json the id and the
-     values, and never a key or token;
+     the order; each INCLUDED name, and no EXCLUDED one, is read into it
+     (no typo or duplicate -- section 2 checks the split itself); a model
+     chain with spaces or an empty entry is the same profile; a URL- or
+     key-shaped value is masked but still moves the id; the lane and the
+     release sit beside the id, not in it; `python -m app.ai.profile`
+     prints the id alone, --json the id, the values, the lane and the
+     release, and never a key or token;
   2. the classification guard: every setting is INCLUDED or EXCLUDED (with
      a reason) -- a new switch that is neither fails here -- and nothing
      secret-, URL- or folder-shaped is INCLUDED;
@@ -14,14 +18,18 @@ folder; no AI call.
      dashboard's and the bot's), each zone read, the linked check, the lite
      re-check, the second look, the Decisions API -- carries prompt_sha
      and schema_sha in the run log: the hashes of exactly what it sent
-     (a tools try's system prompt with its note), packs named or not;
-  4. the stamps: each AiRun row's knowledge has the profile and its kind's
-     hashes (a failed run's from the tries sent); the case's stamp
-     (knowledge.case_stamp, data.knowledge) has the newest reading run's
-     profile and each step's hashes; a stamp from before reads back as it
-     was (clean); the AI-accuracy row and the part observations keep it;
-     GET /system/info shows the profile (no secret), GET /admin/
-     ai-accuracy groups and filters by it;
+     (a tools try's system prompt with its note), packs named or not, and
+     a chain that fails on every model too;
+  4. the stamps: each AiRun row's knowledge has the profile, the lane, the
+     release and its kind's hashes (a failed run's from the tries sent);
+     the case's stamp (knowledge.case_stamp, data.knowledge) has the newest
+     reading run's profile, lane and release and each step's hashes; a
+     stamp from before reads back as it was (clean); the AI-accuracy row
+     and the part observations keep it; GET /system/info shows the profile
+     (no secret), GET /admin/ai-accuracy groups (with each group's reading
+     models, lanes and releases) and filters by it, the filter before the
+     cap on cases; an old database gains ai_accuracy.knowledge on start-up
+     and its rows read as no profile;
   5. the requests are byte for byte origin/master's: every call above, at
      the defaults and with the light-model switches on, its whole request
      (model, system prompt, input with the images' sha256, schema, thinking,
@@ -31,7 +39,7 @@ folder; no AI call.
 What C1 changes in a stored case is only metadata: each run-log try gains
 prompt_sha / schema_sha, and a knowledge stamp (AiRun.knowledge, data.
 knowledge, AiAccuracy.knowledge, PartObservation.knowledge) gains
-"profile" and "prompts". scripts/test_c10_integration.py and
+"profile", "lane", "release" and "prompts". scripts/test_c10_integration.py and
 scripts/test_user_fields.py take exactly those keys out and still match
 their masters' goldens.
 
@@ -64,7 +72,8 @@ _tmp = tempfile.mkdtemp(prefix="detection-profile-test-")
 FAKE_KEY = "AIzaFAKEdetectionPROFILEkey000000000001"
 for _name in list(os.environ):
     if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("SECOND_LOOK_ENABLED", "TELEGRAM_FULL_DETECTION",
-                                                             "PHOTO_STORE_COMPRESS", "LEARN_FROM_SIGNED_OFF"):
+                                                             "PHOTO_STORE_COMPRESS", "LEARN_FROM_SIGNED_OFF",
+                                                             "CARLINK_RELEASE"):
         os.environ.pop(_name, None)
 os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
@@ -384,31 +393,80 @@ def profile_ids() -> None:
     check(list(first["values"]) == list(prof.INCLUDED), "its values are the INCLUDED settings, in that order")
     reordered = dict(reversed(list(first["values"].items())))
     check(prof.id_of(reordered) == first["id"], "the id doesn't depend on the order of the values")
-    check(prof.id_of({"a": 1}) == hashlib.sha256(b'{"v":1,"values":{"a":1}}').hexdigest()[:12],
+    check(prof.id_of({"a": 1}) == hashlib.sha256(
+        f'{{"v":{prof.VERSION},"values":{{"a":1}}}}'.encode()).hexdigest()[:12],
           "the id is the sha256 of {v, values} written one way (sorted keys, no spaces), its first 12 hex")
     check(json.loads(json.dumps(first["values"])) == first["values"], "the values are plain JSON")
 
+    # True by construction (values() reads exactly INCLUDED): this proves no
+    # name is misspelt or listed twice, not that the split is right -- that
+    # is section 2's guard and the reasons written in EXCLUDED.
     base = prof.profile_id(settings)
     every = {n: getattr(settings, n) for n in config.Settings.model_fields}
     moved = [n for n in prof.INCLUDED
              if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) == base]
-    check(not moved, f"changing any of the {len(prof.INCLUDED)} AI switches changes the id", moved)
+    check(not moved, f"each of the {len(prof.INCLUDED)} INCLUDED names is read into the id (no typo, none twice)",
+          moved)
     still = [n for n in prof.EXCLUDED
              if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) != base]
-    check(not still, f"changing any of the {len(prof.EXCLUDED)} other settings leaves it", still)
+    check(not still, f"none of the {len(prof.EXCLUDED)} EXCLUDED names is read into it", still)
     # Real settings, validated: Round 1's code-side switches now leave a mark.
     plain = prof.profile_id(config.Settings())
     check(prof.profile_id(config.Settings(intake_sorter_hints="on", intake_intact_rule="strict")) != plain
           and prof.profile_id(config.Settings(intake_links="shadow")) != plain
           and prof.profile_id(config.Settings(gemini_model_chain="gemini-x,gemini-y")) != plain,
           "Detection Round 1's switches, the linked parts, the model chain: each a new profile")
-    check(prof.profile_id(config.Settings(gemini_quota_lane="staging", auth_session_idle_hours=1,
-                                          gemini_api_key="AIzaANOTHERkey", storage_dir=_tmp + "/x")) == plain,
-          "the lane, sign-in, the key and the folders: the same profile (staging and production compare)")
+    check(prof.profile_id(config.Settings(auth_session_idle_hours=1, gemini_api_key="AIzaANOTHERkey",
+                                          storage_dir=_tmp + "/x")) == plain,
+          "sign-in, the key and the folders: the same profile")
+
+    # M1: the lane beside the id, not in it -- the same switches on staging
+    # share the id, and the stamp says which lane read.
+    staged, prod = prof.profile(config.Settings(gemini_quota_lane="staging")), prof.profile(config.Settings())
+    check(staged["id"] == prod["id"] == plain and staged["lane"] == "staging" and prod["lane"] == "prod",
+          "the lane is stamped beside the id, not in it: staging's own lane, the same switches' id", (staged, prod))
+    # M2: the release beside it too, from CARLINK_RELEASE, else unknown.
+    seen = {}
+    for label, value in (("set", "0123abcd4567"), ("a tag", "v2026.11.29"), ("odd", "x y;rm"), ("blank", "")):
+        os.environ[prof.RELEASE_ENV] = value
+        try:
+            seen[label] = (prof.release(), prof.profile_id(config.Settings()))
+        finally:
+            os.environ.pop(prof.RELEASE_ENV, None)
+    check(seen == {"set": ("0123abcd4567", plain), "a tag": ("v2026.11.29", plain), "odd": ("unknown", plain),
+                   "blank": ("unknown", plain)} and prof.release() == "unknown",
+          "the release: CARLINK_RELEASE when it looks like one, else unknown -- never in the id", seen)
+
+    # L3: a chain written with spaces or an empty entry is the same chain to
+    # every caller, so the same profile; a model named twice stays as written.
+    spaced = config.Settings(gemini_model_chain=" gemini-3-flash-preview, gemini-3.6-flash ,gemini-3.7-flash,,"
+                                                "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+                             gemini_triage_model_chain="gemini-3.5-flash-lite , gemini-3.1-flash-lite")
+    check(prof.profile_id(spaced) == plain and prof.values(spaced)["gemini_model_chain"]
+          == config.Settings().gemini_model_chain,
+          "a model chain with spaces or an empty entry: the same profile, its value written one way",
+          prof.values(spaced)["gemini_model_chain"])
+    check(prof.profile_id(config.Settings(gemini_model_chain="a,a,b")) != prof.profile_id(
+        config.Settings(gemini_model_chain="a,b")), "... but a model named twice is kept as written")
+
+    # L11: a value shaped like a URL or a key is never shown, yet still
+    # moves the id (no INCLUDED setting should hold one; names can't promise).
+    url = prof.values(SimpleNamespace(**{**every, "gemini_decision_model": "https://x.example/model",
+                                         "intake_read_packs": "orient,AIzaFAKEkeyFAKEkey"}))
+    other = prof.values(SimpleNamespace(**{**every, "gemini_decision_model": "https://y.example/model",
+                                           "intake_read_packs": "orient,AIzaFAKEkeyFAKEkey"}))
+    shown_text = json.dumps(url)
+    check(url["gemini_decision_model"].startswith(prof.MASKED) and url["intake_read_packs"].startswith(prof.MASKED)
+          and "x.example" not in shown_text and "AIza" not in shown_text and prof.id_of(url) != prof.id_of(other),
+          "a URL- or key-shaped value is masked in the values, and a change to it still moves the id",
+          (url["gemini_decision_model"], url["intake_read_packs"]))
+    check(not any(isinstance(v, str) and v.startswith(prof.MASKED) for v in prof.values(config.Settings()).values()),
+          "... no default value is masked")
 
     env = {**os.environ, "GEMINI_API_KEY": FAKE_KEY,
            "TELEGRAM_BOT_TOKEN": "1234567890:AAfaketokenfaketokenfaketokenfake1",
            "CATALOGUE_WORKER_TOKEN": "worker-token-never-shown", "TWILIO_AUTH_TOKEN": "twilio-never-shown"}
+    env.pop(prof.RELEASE_ENV, None)
     r = subprocess.run([sys.executable, "-m", "app.ai.profile"], cwd=str(ROOT), env=env, capture_output=True,
                        text=True, timeout=120)
     check(r.returncode == 0 and r.stdout.strip() == plain and len(r.stdout.strip().splitlines()) == 1,
@@ -416,8 +474,9 @@ def profile_ids() -> None:
     r = subprocess.run([sys.executable, "-m", "app.ai.profile", "--json"], cwd=str(ROOT), env=env,
                        capture_output=True, text=True, timeout=120)
     shown = json.loads(r.stdout) if r.returncode == 0 else {}
-    check(shown.get("id") == plain and list(shown.get("values") or {}) == sorted(prof.INCLUDED),
-          "--json prints the id and the values", r.stdout[:300] + r.stderr)
+    check(shown.get("id") == plain and list(shown.get("values") or {}) == sorted(prof.INCLUDED)
+          and shown.get("lane") == "prod" and shown.get("release") == "unknown",
+          "--json prints the id, the values, the lane and the release", r.stdout[:300] + r.stderr)
     check(all(s not in r.stdout + r.stderr for s in (FAKE_KEY, "faketoken", "worker-token-never-shown",
                                                      "twilio-never-shown")),
           "... and never a key or a token")
@@ -439,9 +498,8 @@ def classification() -> None:
     check(all(isinstance(r, str) and r.strip() for r in prof.EXCLUDED.values()), "every EXCLUDED one says why")
     unsafe = {"key", "token", "secret", "password", "pass", "url", "dir", "path", "sid"}
     risky = sorted(n for n in inc if unsafe & set(n.split("_")))
-    check(not risky, "nothing key-, token-, secret-, URL- or folder-shaped is INCLUDED", risky)
-    check(all(n.startswith(("intake_", "gemini_")) or n in prof.EXCLUDED or n in prof.INCLUDED for n in names),
-          "the guard covers every setting, intake_* and gemini_* included")
+    # Names only; a value shaped like a URL or a key is masked (section 1).
+    check(not risky, "nothing key-, token-, secret-, URL- or folder-named is INCLUDED", risky)
     for name in ("intake_sorter_hints", "intake_intact_rule", "gemini_model_chain", "gemini_thinking_level_read",
                  "gemini_image_resolution", "gemini_image_resolution_main_read", "intake_check_mode", "intake_links"):
         check(name in inc, f"{name} is in the profile")
@@ -475,15 +533,29 @@ def call_hashes() -> None:
     _, _, tried = run_call(calls(False)["read"])
     check(tried and "prompt" not in tried[0] and tried[0].get("prompt_sha"),
           "at the defaults no pack is named, so no prompt tag (as before) -- but the hash is there")
+    # A chain that fails on every model: each try sent still carries the
+    # hashes of what it sent (the failed run's stamp: section 4).
+    attempts = runs.Attempts()
+    with _lock:
+        REQUESTS.clear()
     with Settings(gemini_model_chain="fake-strong,fake-strong-2"):
         FAIL["on"] = True
         try:
-            run_call(calls(False)["read"])
+            with runs.collecting(attempts):
+                calls(False)["read"](attempts)
         except Exception:
             pass
         finally:
             FAIL["on"] = False
-    # (no assertion here: the failed run's stamp is checked in section 4)
+    with _lock:
+        sent_now = list(REQUESTS)
+    tried = [a for a in attempts.snapshot() if a.get("outcome") != "day_spent"]
+    want = [(runs.text_sha(r["system_instruction"]), runs.json_sha(r["response_format"]["schema"])) for r in sent_now]
+    check({r["model"] for r in sent_now} == {"fake-strong", "fake-strong-2"}
+          and [(a.get("prompt_sha"), a.get("schema_sha")) for a in tried] == want
+          and not any(a.get("outcome") == "ok" for a in tried),
+          "a chain that fails on every model: each try sent carries prompt_sha / schema_sha all the same",
+          (tried, want))
 
 
 def _db():
@@ -518,22 +590,32 @@ def stamps() -> None:
               "every AiRun row's knowledge names the profile it ran under", {k: r.knowledge for k, r in rows.items()})
         check(all(rows[k].knowledge.get("prompts") == {k: want[k]} for k in kinds),
               "... and its own kind's prompt/schema hashes", {k: rows[k].knowledge.get("prompts") for k in kinds})
+        check(all(r.knowledge.get("lane") == "prod" and r.knowledge.get("release") == "unknown"
+                  for r in rows.values()),
+              "... with the lane and the release beside it (no CARLINK_RELEASE here: unknown)",
+              {k: (r.knowledge.get("lane"), r.knowledge.get("release")) for k, r in rows.items()})
         stamp = knowledge.case_stamp(db, rid)
     finally:
         db.close()
     check(stamp.get("profile") == profile_id() and stamp.get("prompts") == {
-        k: want[k] for k in knowledge.DRAFT_KINDS if k in want},
-        "the case's stamp: the reading run's profile and every step's hashes (DRAFT_KINDS order)", stamp)
+        k: want[k] for k in knowledge.DRAFT_KINDS if k in want}
+        and stamp.get("lane") == "prod" and stamp.get("release") == "unknown",
+        "the case's stamp: the reading run's profile, lane and release, and every step's hashes (DRAFT_KINDS "
+        "order)", stamp)
     check({k: stamp[k] for k in knowledge.KEYS} == {"library": None, "links": None, "car_map": None, "prompt": "v1",
                                                      "models": ["fake-strong"]},
           "... its step-2B keys as before", stamp)
 
-    # A switch changed: the next reading's run says so, and the case's stamp
-    # follows the newest reading.
-    with Settings(intake_sorter_hints="on"):
-        changed = profile_id()
-        with runs.recorded(rid, "read", ACTOR) as run:
-            calls(False)["read"](run.attempts)
+    # A switch changed, on a new release in the staging lane: the next
+    # reading's run says so, and the case's stamp follows the newest reading.
+    os.environ["CARLINK_RELEASE"] = "feedc0ffee12"
+    try:
+        with Settings(intake_sorter_hints="on", gemini_quota_lane="staging"):
+            changed = profile_id()
+            with runs.recorded(rid, "read", ACTOR) as run:
+                calls(False)["read"](run.attempts)
+    finally:
+        os.environ.pop("CARLINK_RELEASE", None)
     db = _db()
     try:
         stamp = knowledge.case_stamp(db, rid)
@@ -542,6 +624,8 @@ def stamps() -> None:
     check(stamp.get("profile") == changed and changed != profile_id(),
           "a switch changed (Round 1's sorter hints): the newest reading's run, and the case, carry the new profile",
           stamp.get("profile"))
+    check(stamp.get("lane") == "staging" and stamp.get("release") == "feedc0ffee12",
+          "... and that run's lane and release (CARLINK_RELEASE)", stamp)
 
     # A failed run: the hashes of the tries it sent.
     FAIL["on"] = True
@@ -563,9 +647,10 @@ def stamps() -> None:
 
     old = {"library": None, "links": "L1:abc", "car_map": None, "prompt": "v1", "models": ["m"]}
     check(knowledge.clean(old) == old, "a stamp from before C1 reads back as it was (no new key)")
-    check(knowledge.clean({**old, "profile": "0123456789ab", "prompts": {"read": ["aa/bb", 3], "x": "y", 4: ["z"]}})
-          == {**old, "profile": "0123456789ab", "prompts": {"read": ["aa/bb"]}},
-          "profile and prompts are kept, short strings only")
+    check(knowledge.clean({**old, "profile": "0123456789ab", "lane": " staging ", "release": 7,
+                           "prompts": {"read": ["aa/bb", 3], "x": "y", 4: ["z"]}})
+          == {**old, "profile": "0123456789ab", "lane": "staging", "prompts": {"read": ["aa/bb"]}},
+          "profile, lane, release and prompts are kept, short strings only")
     check(knowledge.sent_prompts([{"outcome": "day_spent"}]) == [] and knowledge.sent_prompts(
         [{"outcome": "error", "prompt_sha": "aa", "schema_sha": "bb"}, {"outcome": "ok", "prompt_sha": "cc"}])
         == ["cc/-"], "sent_prompts: the answering tries', '-' for no schema; none when nothing was sent")
@@ -618,6 +703,7 @@ def pages() -> None:
     from fastapi.testclient import TestClient
 
     from app.ai import profile as prof
+    from app.api import ai_accuracy as acc_api
     from app.api.main import app
     from app.reports.models import AiAccuracy, Report
     from auth_helpers import sign_in
@@ -654,6 +740,17 @@ def pages() -> None:
               and [g["profile"] for g in body["profiles"]][0] == now and body.get("profile_now") == now
               and body.get("profile") is None and "rates" in groups[now],
               "... the sums per profile, the most recently used first, and the running profile", body.get("profiles"))
+        # M1/M2: one profile can read with other models (the staging lane),
+        # so each group names its reading models, lanes and releases.
+        check(set(groups) == {now, "abcdefabcdef", None}
+              and (groups[now]["models"], groups[now]["lanes"], groups[now]["releases"])
+              == ([{"model": "fake-strong", "cases": 1}], ["prod"], ["unknown"])
+              and (groups["abcdefabcdef"]["models"], groups["abcdefabcdef"]["lanes"],
+                   groups["abcdefabcdef"]["releases"]) == ([{"model": "m", "cases": 1}], [], [])
+              and {c["report_id"]: (c.get("lane"), c.get("release")) for c in body["cases"]}
+              == {"dp-signed-1": ("prod", "unknown"), "dp-other": (None, None), "dp-old": (None, None)},
+              "... each group with its reading models (and how many cases), lanes and releases; each case its own",
+              body.get("profiles"))
         one = client.get(f"/admin/ai-accuracy?profile={now}").json()
         check([c["report_id"] for c in one["cases"]] == ["dp-signed-1"] and one["totals"]["cases"] == 1
               and one["profile"] == now and len(one["profiles"]) == 3,
@@ -661,6 +758,66 @@ def pages() -> None:
         none = client.get("/admin/ai-accuracy?profile=none").json()
         check([c["report_id"] for c in none["cases"]] == ["dp-old"], "?profile=none: the cases from before C1")
         check(client.get("/admin/ai-accuracy?profile=x;drop").status_code == 400, "?profile= that isn't an id: 400")
+        # L6: the profile is picked in the database, before the cap on
+        # cases: with a cap of 1, the newest case is another profile's, and
+        # the older profile's case is still found.
+        old_cap = acc_api.MAX_CASES
+        acc_api.MAX_CASES = 1
+        try:
+            capped = {p: [c["report_id"] for c in client.get(f"/admin/ai-accuracy{q}").json()["cases"]]
+                      for p, q in (("all", ""), ("other", "?profile=abcdefabcdef"), ("none", "?profile=none"))}
+        finally:
+            acc_api.MAX_CASES = old_cap
+        check(capped == {"all": ["dp-signed-1"], "other": ["dp-other"], "none": ["dp-old"]},
+              "?profile= picks before the cap: an older profile's cases are found past the newest ones", capped)
+
+
+def old_database() -> None:
+    """M4: production's path -- an ai_accuracy table from before C1 (no
+    knowledge column) with a row written then; start-up (init_db) adds the
+    column; the old rows read back with no stamp, listed under no profile.
+    Runs after 4c: dropping the column takes every row's stamp with it."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import inspect, text
+
+    from app.api.main import app
+    from app.reports import db as db_module
+    from app.reports.models import AiAccuracy
+    from auth_helpers import sign_in
+
+    check(("ai_accuracy", "knowledge", "JSON") in db_module._ADDED_COLUMNS,
+          "ai_accuracy.knowledge is in db._ADDED_COLUMNS (added at start-up to a table from before)")
+    engine = db_module.engine
+    _signed_case("dp-before-c1", profile_runs=False)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE ai_accuracy DROP COLUMN knowledge"))
+        # Written as the code before C1 wrote it: no knowledge column at all.
+        conn.execute(text(
+            "INSERT INTO ai_accuracy (report_id, signed_off_at, models, metrics, version, computed_at) VALUES "
+            "('dp-before-c1', '2026-11-18 03:00:00.000000', '[\"m-old\"]', '{}', 3, '2026-11-18 03:00:00.000000')"))
+    gone = "knowledge" not in {c["name"] for c in inspect(engine).get_columns("ai_accuracy")}
+    db_module.init_db()
+    back = "knowledge" in {c["name"] for c in inspect(engine).get_columns("ai_accuracy")}
+    check(gone and back, "an ai_accuracy table without the column: init_db adds it", (gone, back))
+    db = _db()
+    try:
+        row = db.get(AiAccuracy, "dp-before-c1")
+        rows = db.query(AiAccuracy).count()
+    finally:
+        db.close()
+    check(row is not None and row.knowledge is None and row.models == ["m-old"],
+          "... the row written before it reads back, with no stamp", row and row.knowledge)
+    with TestClient(app) as client:
+        sign_in(client, role="admin")
+        body = client.get("/admin/ai-accuracy").json()
+        none = client.get("/admin/ai-accuracy?profile=none").json()
+    by_case = {c["report_id"]: c.get("profile") for c in body.get("cases") or []}
+    groups = {g["profile"]: g["cases"] for g in body.get("profiles") or []}
+    check("dp-before-c1" in by_case and set(by_case.values()) == {None} and groups == {None: rows},
+          "GET /admin/ai-accuracy lists it under no profile (and every other row, whose stamp went with the column)",
+          (by_case, groups))
+    check("dp-before-c1" in [c["report_id"] for c in none.get("cases") or []] and len(none["cases"]) == rows,
+          "... and ?profile=none finds them all", none.get("cases"))
 
 
 def byte_for_byte() -> None:
@@ -672,12 +829,13 @@ def byte_for_byte() -> None:
 
 def main() -> int:
     for name, fn in (
-        ("1. the profile: deterministic, every AI switch moves it, nothing else does", profile_ids),
+        ("1. the profile: deterministic, made of the INCLUDED names only; lane and release beside it", profile_ids),
         ("2. the classification guard", classification),
         ("3. prompt and schema hashes on every kind of call", call_hashes),
         ("4. the stamps: AI runs, the case", stamps),
         ("4b. the AI-accuracy row and the part observations", records),
         ("4c. System info and the AI-accuracy page", pages),
+        ("4d. an old database: ai_accuracy.knowledge added, old rows read as no profile", old_database),
         ("5. the requests byte for byte as origin/master's", byte_for_byte),
     ):
         run_section(name, fn)

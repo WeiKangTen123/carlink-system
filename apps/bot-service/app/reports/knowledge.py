@@ -17,25 +17,33 @@ what produced them, and "before" and "after" a change sit side by side.
            reading run only (READ_KINDS); None on any other run.
   models   the models that answered.
 
-C1 (plans/2026-11-26-system-check A1, owner 29 Nov 2026) adds two keys:
+C1 (plans/2026-11-26-system-check A1, owner 29 Nov 2026) adds four keys:
 
-  profile  the detection profile's id (app/ai/profile.py): every setting
-           that can change what the AI finds or suggests, as 12 hex. A
-           run's is the settings' when it started.
+  profile  the detection profile's id (app/ai/profile.py): the switches
+           that change what the AI finds or suggests, as 12 hex. A run's is
+           the settings' when it started. The switches only: not which
+           models answered (models, lane) nor the code (release).
+  lane     the stack's quota lane then ("prod" / "staging"; profile.lane):
+           the staging lane never sends to a model without a known daily
+           limit, so the same profile can read with other models there.
+  release  the code release then (profile.release: CARLINK_RELEASE, else
+           "unknown").
   prompts  per step (the run's kind: "sort", "read", "read_zones",
            "second_look", "check", "link_check", ...), the hashes its calls
            sent, sorted, each "<prompt_sha>/<schema_sha>" (ai/runs.py
            text_sha / json_sha: the first 8 hex of the exact system
            instruction and response schema; "-" for no schema, the
            Decisions API) -- from the tries that answered, else from those
-           sent. Present only once a call has been sent.
+           sent. Present only once a call has been sent. The system prompt
+           only: prompt text sent as input is not hashed (profile.py, known
+           limits). Which halves compare across cases: ai/runs.py SENT_SHA.
 
-    {..., "profile": "09c1a39152b6",
+    {..., "profile": "4d84295c6eb2", "lane": "prod", "release": "unknown",
      "prompts": {"sort": ["1f2e3d4c/5a6b7c8d"], "read": ["9e8d7c6b/0a1b2c3d"]}}
 
-Rows and cases from before C1 have neither key, and read back without
-them (clean), so they stay as they were; a case filed or signed off since
-gains exactly these two keys in data.knowledge, nothing else changes.
+Rows and cases from before C1 have none of these keys, and read back
+without them (clean), so they stay as they were; a case filed or signed off
+since gains exactly these keys in data.knowledge, nothing else changes.
 
 Two kinds of stamp:
 
@@ -51,8 +59,10 @@ Two kinds of stamp:
                 (DRAFT_KINDS); with no stamped run (a case read before the
                 stamp existed) library, links, car_map and prompt are None.
                 models: the reading models (accuracy.reading_models).
-                profile: that run's. prompts: each step's own, from its
-                newest successful run (DRAFT_KINDS). It is written into the
+                profile, lane, release: that run's (a step run earlier
+                under another profile is not flagged: profile.py, known
+                limits). prompts: each step's own, from its newest
+                successful run (DRAFT_KINDS). It is written into the
                 case data at filing (filing.file_case_data) and at sign-off
                 (data.knowledge), onto the AI-accuracy row (accuracy.record)
                 and onto each part_observations row (also by the backfills).
@@ -75,8 +85,11 @@ FINGERPRINT = 8
 KEYS = ("library", "links", "car_map", "prompt", "models")
 MAX_MODELS = 6
 # C1's keys, kept only when there (clean): a stamp from before reads back
-# as it was.
+# as it was. profile, lane and release are short strings.
 PROFILE_KEY = "profile"
+LANE_KEY = "lane"
+RELEASE_KEY = "release"
+C1_TEXT_KEYS = (PROFILE_KEY, LANE_KEY, RELEASE_KEY)
 PROMPTS_KEY = "prompts"
 # The hashes kept per step (a zone stage's five zones, a tools try's note,
 # the sort's rescue call), and the steps kept.
@@ -136,8 +149,8 @@ def empty(models=()) -> dict:
 def stamp(models=(), kind: str | None = "read") -> dict | None:
     """The versions loaded now, with these models; the reading prompt only
     for a reading run (kind in READ_KINDS); the detection profile's id
-    (None when it can't be made). None (logged) if the stamp can't be
-    made."""
+    (None when it can't be made), with the stack's lane and the release
+    beside it. None (logged) if the stamp can't be made."""
     try:
         return {
             "library": None,
@@ -146,6 +159,7 @@ def stamp(models=(), kind: str | None = "read") -> dict | None:
             "prompt": read_prompt() if kind in READ_KINDS else None,
             "models": _models(models),
             PROFILE_KEY: profile_now(),
+            **lane_release_now(),
         }
     except Exception as exc:
         logger.warning("Knowledge stamp: none this time (%s)", type(exc).__name__)
@@ -162,6 +176,18 @@ def profile_now() -> str | None:
     except Exception as exc:
         logger.warning("Knowledge stamp: no detection profile (%s)", type(exc).__name__)
         return None
+
+
+def lane_release_now() -> dict:
+    """{"lane", "release"} now (app/ai/profile.py: beside the id, not in
+    it); {} when they can't be made -- a stamp never fails for them."""
+    try:
+        from app.ai.profile import lane, release
+
+        return {LANE_KEY: lane(), RELEASE_KEY: release()}
+    except Exception as exc:
+        logger.warning("Knowledge stamp: no lane or release (%s)", type(exc).__name__)
+        return {}
 
 
 def _hash_entry(attempt: dict) -> str | None:
@@ -252,8 +278,8 @@ def case_stamp(db, report_id: str | None) -> dict | None:
 
 def clean(value) -> dict | None:
     """A stored stamp read back: the known keys only, short strings; None
-    when it isn't one. C1's profile and prompts only when the stamp has
-    them, so one from before reads back as it was."""
+    when it isn't one. C1's profile, lane, release and prompts only when
+    the stamp has them, so one from before reads back as it was."""
     if not isinstance(value, dict):
         return None
     out: dict = {}
@@ -265,9 +291,10 @@ def clean(value) -> dict | None:
             out[key] = item if isinstance(item, int) else item[:40]
         else:
             out[key] = None
-    profile = value.get(PROFILE_KEY)
-    if isinstance(profile, str) and profile.strip():
-        out[PROFILE_KEY] = profile.strip()[:40]
+    for key in C1_TEXT_KEYS:
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            out[key] = item.strip()[:40]
     prompts = _prompts(value.get(PROMPTS_KEY))
     if prompts:
         out[PROMPTS_KEY] = prompts

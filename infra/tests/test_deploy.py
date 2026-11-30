@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -78,7 +79,10 @@ case "$1" in
       "printenv TELEGRAM_BOT_TOKEN") [ -n "${MOCK_PROD_BOT:-}" ] && { echo "$MOCK_PROD_BOT"; exit 0; }; exit 1 ;;
       "printenv CATALOGUE_WORKER_TOKEN") exit 1 ;;
       *list-users*) echo "1 owner@example.com admin"; exit 0 ;;
-      *"-m app.ai.profile"*) printf '%s\n' "${MOCK_PROFILE-0123456789ab}"; exit "${MOCK_PROFILE_EXIT:-0}" ;;
+      *"-m app.ai.profile"*)
+        # MOCK_PROFILE_HANG: a wedged api, whose read never answers.
+        [ -n "${MOCK_PROFILE_HANG:-}" ] && exec "$MOCK_PY" -c "import time; time.sleep(120)"
+        printf '%s\n' "${MOCK_PROFILE-0123456789ab}"; exit "${MOCK_PROFILE_EXIT:-0}" ;;
       *GEMINI_SHARED_QUOTA_DIR*) exit "${MOCK_CONTAINER_SHARED:-0}" ;;
       *) exit 0 ;;
     esac ;;
@@ -447,8 +451,23 @@ def deploy_profile(w: World) -> None:
     check(code == 0 and rec.get("profile") == "unknown" and GEMINI not in log and no_secret(out)
           and GEMINI not in (w.staging / ".deployed").read_text(),
           "an answer that isn't an id: unknown, nothing of it in the record, the log or the output", out)
-    # --smoke-only: the profile running now goes in its log line, so a switch
-    # changed in infra/.env since the deploy shows as another id.
+    # A wedged api (the read never answers): the read gives up after
+    # CARLINK_PROFILE_TIMEOUT seconds and the record is still written (L5).
+    started = time.monotonic()
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE_HANG="1",
+                      CARLINK_PROFILE_TIMEOUT="2")
+    took = time.monotonic() - started
+    last = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and took < 60 and w.record("staging").get("profile") == "unknown" and "profile=unknown" in last
+          and f"commit={w.B}" in last,
+          f"a wedged api: the profile read times out ({took:.0f} s), recorded as unknown, the record still written",
+          out + last)
+    check(re.search(r"timeout -k \d+ \"\$wait\" docker exec \"\$\{NAME\}_api\" python -m app\.ai\.profile",
+                    (REPO / "infra" / "deploy.sh").read_text(encoding="utf-8")),
+          "deploy.sh: the profile read runs under timeout")
+    # --smoke-only: the id the running containers have now goes in its log
+    # line (it differs from the record's once the stack was recreated with
+    # other switches); the record keeps the deployed one.
     w.run("deploy.sh", "--env", "staging", "--ref", "feat/x")
     code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_PROFILE="ba9876543210")
     last = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
