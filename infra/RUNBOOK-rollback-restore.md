@@ -98,11 +98,16 @@ The database is **not** restored by a rollback.
      touched meanwhile).
    - **The data check.** Every production start keeps the data's
      fingerprint from just before it, beside the record
-     (`/opt/carlink-system/.data-before-<first 12 of the commit>.json`, the
-     last 3). A deploy of any release other than the running one compares
+     (`/opt/carlink-system/.data-before-<first 12 of the commit>.json`: the
+     running release's and the last good one's always, plus the 2 newest
+     others). A deploy of any release other than the running one compares
      the data now with that release's own fingerprint when it ran here
      before (everything that changed since it last ran), else the running
-     release's:
+     release's. Going back (a release that doesn't contain the running one)
+     it also checks, with no kept file needed, that every one-time step,
+     UNIQUE index and trigger in the data that the running release's code
+     names is named by the release coming in too -- so a rollback three or
+     more releases back is checked as well:
      - `the same as before` or `only additions to the schema` (new tables,
        columns, plain indexes): it goes on;
      - changed, and **the release coming in knows the change**: its code
@@ -116,7 +121,25 @@ The database is **not** restored by a rollback.
      - not kept (a release started before this check existed, or after a
        restore) or can't be read: a WARNING, and it goes on -- then look
        yourself: the running release's `data=` in `~/carlink-deploy.log`,
-       and its notes.
+       and its notes. Going back with no fingerprint of its own, a loud
+       WARNING says what was checked (the names) and what wasn't.
+     - Its limits (it errs on the side of refusing):
+       - a **forward** release that drops or renames a step (or UNIQUE
+         index) the running release just ran is refused like a revert.
+         Keep retired step names in `reports/db.py` (a comment naming them
+         is enough). Otherwise `--data-changed-ok`, and then **no** restore
+         (the restore is only for going back);
+       - the names are matched anywhere in `apps/bot-service/app`, comments
+         included: a partial revert that leaves a comment naming the step
+         passes. Revert whole PRs;
+       - other changes (a table rebuilt, a column dropped) need the release
+         coming in to contain the one that made them: a squash of a
+         fast-lane commit that rebuilt a table is refused. Check, then
+         `--data-changed-ok`.
+   - **The automatic rollback** checks the same when it goes back past a
+     failed release that stayed (to the last good one): a step or UNIQUE
+     index that release doesn't know, or its fingerprint not kept -> exit 5,
+     a person decides.
    - **The stop before the checkout.** Going back (a release that doesn't
      contain the running one), or away from a release that didn't pass its
      smoke, it stops the running api and bot right before the checkout (a

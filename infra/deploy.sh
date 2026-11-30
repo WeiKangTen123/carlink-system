@@ -98,15 +98,21 @@
 #      ("data: ...") and, unless that is same / additive, the runbook's 1b
 #      advice instead of a bare rollback command.
 #   7. production keeps the data fingerprint from just before each start
-#      (<clone>/.data-before-<first 12 of the release>.json, the last 3; an
-#      older one is removed once the next start has run). A deploy of any
-#      other release compares the data now with its own, when it ran here
-#      before, else the running release's: what changed since (a one-time
-#      step, a UNIQUE index, a trigger, anything dropped or changed) must be
-#      known to the release coming in
-#      -- its code names that step, index or trigger (merged, squashed or
-#      cherry-picked; a revert doesn't); anything else only when it
-#      contains the running release. Not known -> REFUSED, unless
+#      (<clone>/.data-before-<first 12 of the release>.json: the running and
+#      the last good release's are never removed, of the others the 2
+#      newest stay, once the next start has run). A deploy of any other
+#      release compares the data now with its own, when it ran here before,
+#      else the running release's: what changed since (a one-time step, a
+#      UNIQUE index, a trigger, anything dropped or changed) must be known
+#      to the release coming in -- its code names that step, index or
+#      trigger (merged, squashed or cherry-picked; a revert doesn't);
+#      anything else only when it contains the running release. Going back
+#      (it doesn't contain the running one), also with no fingerprint kept:
+#      every step, UNIQUE index and trigger in the data that the running
+#      release's code names must be named by its code (a release three back
+#      too). The automatic rollback past a failed release that stayed checks
+#      the same; the last good one's fingerprint not kept -> exit 5. Not
+#      known -> REFUSED, unless
 #      --data-changed-ok (the runbook's 1b "go back": the restore of the
 #      pre-deploy copy follows); not kept, or can't be compared -> a
 #      warning. Going back (a release that doesn't contain the running one),
@@ -1332,42 +1338,89 @@ not_known_by() {
     return 0
 }
 
-# Fourth review R2: a release other than the running one may start only on
-# data whose changes since $BACK_KEPT was taken -- just before the start of
-# $BACK_FROM: the release coming in when it ran here before (everything
-# since it last ran), else the running release -- it knows. $1: the data
-# now; $2: how they were read (for the line). Sets BACK_VERDICT; 1 with
-# BACK_WHY when it doesn't know them (and no --data-changed-ok).
+# Fifth review F1: the names in a fingerprint that a release's code can
+# know -- one-time step marks, UNIQUE indexes (not a constraint's own) and
+# triggers -- one per line.
+read -r -d '' NAMES_PY <<'PY' || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except (OSError, ValueError):
+    sys.exit(0)
+names = [m[len("upgrade:"):] for m in d.get("marks") or [] if m.startswith("upgrade:")]
+for idx in (d.get("indexes") or {}).values():
+    names += [n for n, (unique, _origin) in idx.items() if unique and not n.startswith("sqlite_")]
+names += [o.split(":", 1)[1] for o in d.get("objects") or {} if o.startswith("trigger:")]
+print("\n".join(dict.fromkeys(names)))
+PY
+
+# Fifth review F1, fix 2: going back, a check that needs no kept
+# fingerprint -- every step mark, UNIQUE index and trigger in the data now
+# ($2) that the running release's code names must be named by $1's code too.
+# Prints the ones it doesn't name (retired names neither names are left out).
+names_unknown_to() {
+    local sha=$1 out name
+    out=$(python3 -c "$NAMES_PY" "$2" 2>/dev/null | tr -d '\r') || out=
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        git -C "$DIR" grep -q -w -F -e "$name" "$RUNNING" -- apps/bot-service/app 2>/dev/null || continue
+        git -C "$DIR" grep -q -w -F -e "$name" "$sha" -- apps/bot-service/app 2>/dev/null || printf '%s\n' "$name"
+    done <<<"$out"
+    return 0
+}
+
+# Fourth review R2, fifth review F1: a release other than the running one
+# may start only on data it knows. (1) What changed since $BACK_KEPT was
+# taken -- just before the start of $BACK_FROM: the release coming in when
+# it ran here before, else the running release -- must be known to it
+# (not_known_by). (2) Going back (it doesn't contain the running release),
+# whatever is kept or pruned: names_unknown_to. $1: the data now; $2: how
+# they were read (for the line; empty on the first check). Sets
+# BACK_VERDICT; 1 with BACK_WHY when it doesn't know them (and no
+# --data-changed-ok).
 data_known_check() {
-    local now=$1 how=${2:-} missing=() since
+    local now=$1 how=${2:-} missing=() since back=0
     since="since ${BACK_FROM:0:12} $([ "$BACK_FROM" = "$SHA" ] && echo "last started" || echo started)"
-    BACK_VERDICT=$(compare_data "$BACK_KEPT" "$now")
+    git -C "$DIR" merge-base --is-ancestor "$RUNNING" "$SHA" 2>/dev/null || back=1
+    if [ -n "$BACK_KEPT" ]; then
+        BACK_VERDICT=$(compare_data "$BACK_KEPT" "$now")
+    else
+        BACK_VERDICT="unknown: the data from before aren't kept"
+    fi
     case "$BACK_VERDICT" in
-        same)
-            say "data${how:+ ($how)}: the same as before -- nothing changed $since"
-            return 0 ;;
-        additive*)
-            say "data${how:+ ($how)}: only additions to the schema $since (${BACK_VERDICT#additive }): any release ignores them"
-            return 0 ;;
-        unknown*)
-            warn "data${how:+ ($how)}: can't be compared with before -- $since ($BACK_VERDICT). If a one-time data step ran meanwhile, see the runbook (1b) first."
-            return 0 ;;
+        same | additive* | unknown*) ;;
+        *) mapfile -t missing < <(not_known_by "$SHA" "$BACK_KEPT" "$now" "$RUNNING") ;;
     esac
-    mapfile -t missing < <(not_known_by "$SHA" "$BACK_KEPT" "$now" "$RUNNING")
+    [ "$back" = 0 ] || mapfile -t -O "${#missing[@]}" missing < <(names_unknown_to "$SHA" "$now")
     if [ "${#missing[@]}" -eq 0 ]; then
-        say "data${how:+ ($how)}: changed $since ($(data_note "$BACK_VERDICT")); ${SHA:0:12} knows those changes (its code has them): going on"
+        case "$BACK_VERDICT" in
+            same) say "data${how:+ ($how)}: the same as before -- nothing changed $since" ;;
+            additive*) say "data${how:+ ($how)}: only additions to the schema $since (${BACK_VERDICT#additive }): any release ignores them" ;;
+            unknown*)
+                [ -z "$BACK_KEPT" ] ||
+                    warn "data${how:+ ($how)}: can't be compared with before -- $since ($BACK_VERDICT). If a one-time data step ran meanwhile, see the runbook (1b) first." ;;
+            *) say "data${how:+ ($how)}: changed $since ($(data_note "$BACK_VERDICT")); ${SHA:0:12} knows those changes (its code has them): going on" ;;
+        esac
+        # Fifth review F1, fix 3: going back with no fingerprint of its own.
+        if [ "$back" = 1 ] && [ "$BACK_FROM" != "$SHA" ] && [ -z "$how" ]; then
+            banner "WARNING: ${SHA:0:12} doesn't contain ${RUNNING:0:12}, and the data from before ${SHA:0:12} last ran here aren't kept." \
+                "Checked: the one-time steps, UNIQUE indexes and triggers the code names -- none unknown to it." \
+                "NOT checked: anything else changed since it ran (a column retyped, a table rebuilt). Look first: the data= of the deploys since it ran (~/carlink-deploy.log)." >&2
+        fi
         return 0
     fi
+    mapfile -t missing < <(printf '%s\n' "${missing[@]}" | awk '!seen[$0]++')
     if [ "$DATA_CHANGED_OK" = 1 ]; then
         if [ -z "$DATA_BACK_NOTE" ]; then
             banner "STARTING ${SHA:0:12} ON DATA IT DOESN'T KNOW (--data-changed-ok): ${missing[*]}" \
-                "(changed $since: $(data_note "$BACK_VERDICT"))." \
-                "Next, as the runbook's 1b says: $(restore_cmd "<the pre-deploy copy from before those changes>")" >&2
+                "(the data $since: $(data_note "$BACK_VERDICT"))." \
+                "Only if this is going back: next, as the runbook's 1b says: $(restore_cmd "<the pre-deploy copy from before those changes>")" >&2
         fi
         DATA_BACK_NOTE="started on data it doesn't know (--data-changed-ok): ${missing[*]}"
         return 0
     fi
-    BACK_WHY="the data changed $since ($(data_note "$BACK_VERDICT")), and ${SHA:0:12} doesn't know: ${missing[*]} (its code doesn't have them -- a release from before them, or a revert). Old code on such data can corrupt it. Fix forward with a release that keeps them; or go back on purpose (the owner's call; everything since the pre-deploy copy is lost): this with --data-changed-ok, then restore.sh -- infra/RUNBOOK-rollback-restore.md, 1b."
+    BACK_WHY="${SHA:0:12} doesn't know: ${missing[*]} -- in the data now ($since: $(data_note "$BACK_VERDICT")), but its code doesn't have them (a release from before them, or a revert). Old code on such data can corrupt it. Fix forward with a release that keeps them; or go back on purpose (the owner's call; everything since the pre-deploy copy is lost): this with --data-changed-ok, then restore.sh -- infra/RUNBOOK-rollback-restore.md, 1b."
     return 1
 }
 
@@ -1392,14 +1445,17 @@ keep_data_before() {
 }
 
 # ... and older ones only once that start has run (fourth review R8: a start
-# that never came leaves the running release's own in place). The last
-# $KEEP_IMAGES are kept, as the release images are: a rollback to one of
-# them compares with all that changed since it last ran.
+# that never came leaves the running release's own in place). Never
+# removed (fifth review F1): the one just started, the running release's,
+# the last good release's (FP_PROTECT); of the others the newest
+# $KEEP_IMAGES - 1 stay.
 prune_data_before() {
-    local f n=0 keep="$DIR/.data-before-${1:0:12}.json"
+    local f c n=0 protect=" "
     [ "$CHECKS_DATA" = 1 ] || return 0
+    for c in "$1" ${FP_PROTECT:-}; do protect+="$DIR/.data-before-${c:0:12}.json "; done
     while IFS= read -r f; do
-        [ -n "$f" ] && [ "$f" != "$keep" ] || continue
+        [ -n "$f" ] || continue
+        [[ "$protect" != *" $f "* ]] || continue
         n=$((n + 1))
         [ "$n" -lt "$KEEP_IMAGES" ] || rm -f "$f" || true
     done < <(ls -1t "$DIR"/.data-before-*.json 2>/dev/null || true)
@@ -1456,6 +1512,8 @@ fi
 # Carried into the new record when this deploy doesn't pass.
 CARRY_GOOD=; CARRY_GOOD_PREV=
 [ "$GOOD_KNOWN" != 1 ] || { CARRY_GOOD=$ROLLBACK; CARRY_GOOD_PREV=$PREV_OF_ROLLBACK; }
+# Fifth review F1: kept fingerprints never pruned (prune_data_before).
+FP_PROTECT="$RUNNING $ROLLBACK $CARRY_GOOD"
 say "commit $SHA (tree $TREE); now running $RUNNING$([ "$ROLLBACK" = "$RUNNING" ] || echo "; a rollback goes to $ROLLBACK")"
 
 if [ "$ENV_NAME" = prod ]; then
@@ -1504,17 +1562,19 @@ if [ "$CHECKS_DATA" = 1 ] && [ "$SHA" != "$RUNNING" ] && valid_commit "$RUNNING"
         BACK_FROM=$RUNNING
         kept="$DIR/.data-before-${RUNNING:0:12}.json"
     fi
-    if [ ! -s "$kept" ]; then
-        warn "the data from before ${RUNNING:0:12} started aren't kept ($kept), so they can't be compared. If it ran a one-time data step, see the runbook (1b) first."
-    else
+    if [ -s "$kept" ]; then
         BACK_KEPT=$kept
-        data_fingerprint "$FP_DIR/now.json"
-        data_known_check "$FP_DIR/now.json" || die "$BACK_WHY"
-        running_smoke=$(record_value "$DIR" smoke)
-        if ! git -C "$DIR" merge-base --is-ancestor "$RUNNING" "$SHA" 2>/dev/null ||
-            { [ "$running_smoke" != pass ] && [ "$running_smoke" != logs ]; }; then
-            BACK_STOP=1
-        fi
+    else
+        warn "the data from before ${RUNNING:0:12} started aren't kept ($kept), so what changed can't be compared. If it ran a one-time data step, see the runbook (1b) first."
+    fi
+    data_fingerprint "$FP_DIR/now.json"
+    data_known_check "$FP_DIR/now.json" || die "$BACK_WHY"
+    # Fifth review L6: the stop before the checkout whether or not a
+    # fingerprint is kept.
+    running_smoke=$(record_value "$DIR" smoke)
+    if ! git -C "$DIR" merge-base --is-ancestor "$RUNNING" "$SHA" 2>/dev/null ||
+        { [ "$running_smoke" != pass ] && [ "$running_smoke" != logs ]; }; then
+        BACK_STOP=1
     fi
 fi
 
@@ -1950,6 +2010,18 @@ down_advice() {
     fi
 }
 
+# A by-hand deploy refused after its stop (fourth review R3): what ran runs
+# again, and what didn't start, or was left stopped, is said with how
+# (fifth review L5). Then REFUSED with $1.
+back_refused() {
+    start_stopped_again
+    [ "${#START_FAILED[@]}" = 0 ] ||
+        warn "STOPPED: ${START_FAILED[*]} didn't start again. Start them by hand: docker start ${START_FAILED[*]}; docker restart ${NAME}_nginx"
+    [ "${#LEFT_STOPPED[@]}" = 0 ] ||
+        warn "${LEFT_STOPPED[*]} wasn't running before the stop (a crash?): left stopped; docker start ${LEFT_STOPPED[*]} brings it back"
+    die "$1"
+}
+
 # Third review P5: the run ends between the stop and the next start (a
 # failed checkout, a kill): what ran is started again while exactly its
 # code is still checked out (its containers bind-mount it; fourth review
@@ -2048,31 +2120,33 @@ decide_rollback() {
         VERDICT=$(compare_data "$FP_DIR/before.json" "$FP_DIR/after.json")
     fi
     say "data: $VERDICT -- compared with just before the start, the new api and bot stopped"
-    # Fourth review R2, the automatic rollback too: going back past the
-    # release that ran before this deploy (to the last good one, after a
-    # failed release that stayed: exit 2 or 5), what changed since the last
-    # good one last started must be known to it, as for a deploy by hand.
-    local base missing=() v past=
+    # Fourth review R2, fifth review F1: going back past the release that
+    # ran before this deploy (to the last good one, after a failed release
+    # that stayed: exit 2 or 5), the data must be known to the last good one,
+    # as for a deploy by hand: the names in the data the running release's
+    # code names (names_unknown_to), and what changed since it last started
+    # (its own kept fingerprint; not kept: unknown -- a person decides).
+    local base missing=() v=
     case "$VERDICT" in same | additive*)
         if [ "$ROLLBACK" != "$RUNNING" ]; then
             base="$DIR/.data-before-${ROLLBACK:0:12}.json"
-            [ -s "$base" ] || base="$DIR/.data-before-${RUNNING:0:12}.json"
+            mapfile -t missing < <(names_unknown_to "$ROLLBACK" "$FP_DIR/after.json")
             if [ ! -s "$base" ]; then
-                warn "going back past ${RUNNING:0:12} (it failed its smoke and stayed): the data from before it aren't kept, so what it changed can't be checked"
+                v="unknown: going back to ${ROLLBACK:0:12} past ${RUNNING:0:12}, but the data from before ${ROLLBACK:0:12} last ran here aren't kept"
             else
                 v=$(compare_data "$base" "$FP_DIR/after.json")
                 case "$v" in
                     same | additive*) ;;
-                    unknown*) warn "going back past ${RUNNING:0:12}: the data can't be compared with before ($v)" ;;
-                    *)
-                        mapfile -t missing < <(not_known_by "$ROLLBACK" "$base" "$FP_DIR/after.json" "$RUNNING")
-                        if [ "${#missing[@]}" -gt 0 ]; then
-                            VERDICT=$v
-                            past="going back to ${ROLLBACK:0:12} past ${RUNNING:0:12}, which it doesn't know: "
-                            say "data: going back to ${ROLLBACK:0:12} past ${RUNNING:0:12}: it doesn't know ${missing[*]} ($v)"
-                        fi ;;
+                    unknown*) v="unknown: going back to ${ROLLBACK:0:12} past ${RUNNING:0:12}: ${v#unknown: }" ;;
+                    *) mapfile -t -O "${#missing[@]}" missing < <(not_known_by "$ROLLBACK" "$base" "$FP_DIR/after.json" "$RUNNING") ;;
                 esac
             fi
+            if [ "${#missing[@]}" -gt 0 ]; then
+                VERDICT="past: going back to ${ROLLBACK:0:12} past ${RUNNING:0:12}, it doesn't know: $(printf '%s\n' "${missing[@]}" | awk '!seen[$0]++' | tr '\n' ' ')"
+            elif [[ "$v" == unknown* ]]; then
+                VERDICT=$v
+            fi
+            case "$VERDICT" in same | additive*) ;; *) say "data: $VERDICT" ;; esac
         fi ;;
     esac
     case "$VERDICT" in
@@ -2086,7 +2160,7 @@ decide_rollback() {
                 "They stay in the database: the next release of the fix may rely on them." >&2 ;;
         *)
             ACTION=data
-            DATA_NOTE="$past$(data_note "$VERDICT")"
+            DATA_NOTE=$(data_note "$VERDICT")
             start_stopped_again ;;
     esac
 }
@@ -2176,16 +2250,14 @@ if [ "$BACK_STOP" = 1 ]; then
     stop_api_bot
     data_fingerprint "$FP_DIR/before.json"
     if [ "${#STILL_RUNNING[@]}" -gt 0 ] && [ "$DATA_CHANGED_OK" = 0 ]; then
-        start_stopped_again
-        die "${STILL_RUNNING[*]} couldn't be stopped (it may still write), so the data can't be checked for sure: nothing deployed (runbook 1b; --data-changed-ok goes on anyway)"
+        back_refused "${STILL_RUNNING[*]} couldn't be stopped (it may still write), so the data can't be checked for sure: nothing deployed (runbook 1b; --data-changed-ok goes on anyway)"
     fi
-    if ! data_known_check "$FP_DIR/before.json" "the api and bot stopped"; then
-        start_stopped_again
-        die "$BACK_WHY"
-    fi
+    data_known_check "$FP_DIR/before.json" "the api and bot stopped" || back_refused "$BACK_WHY"
 else
     data_fingerprint "$FP_DIR/before.json"
 fi
+# Fifth review L6: a --data-changed-ok the second check needed is in the record.
+DATA_NOTE=$DATA_BACK_NOTE
 if [ "$CHECKS_DATA" = 1 ] && ! grep -q '"marks"' "$FP_DIR/before.json"; then
     banner "WARNING: ${WHO}'s data marks can't be read before the start (sudo / python3 on the volume)." \
         "If this deploy's smoke fails, it will NOT roll back by itself (exit 5): a person decides." >&2
@@ -2282,6 +2354,7 @@ case "$ACTION" in
         [ "${#now_lines[@]}" -gt 0 ] || now_lines=("${SHA:0:12} keeps running (its api and bot started again).")
         case "$VERDICT" in
             unknown*) what="BUT WHETHER IT CHANGED THE DATA CAN'T BE TOLD" ;;
+            past*) what="AND THE LAST GOOD RELEASE ${ROLLBACK:0:12} DOESN'T KNOW THE DATA" ;;
             *) what="BUT THIS RELEASE CHANGED THE DATA" ;;
         esac
         mapfile -t adv < <(go_back_advice "$ROLLBACK" "$VERDICT")
