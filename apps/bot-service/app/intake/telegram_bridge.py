@@ -50,6 +50,7 @@ from app.storage.files import (
     photo_taken_at,
     shrink_oversized,
 )
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +183,12 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
             skipped += 1
             continue
         if shrunk is not None:
-            dest, ext, size = shrunk, shrunk.suffix.lower(), shrunk.stat().st_size
+            dest = shrunk
+        # As a website upload: its location and other metadata removed, the
+        # date kept (owner decision D7, review M4; the bot cleaned it already
+        # when it came in), the pixels untouched.
+        dest = strip_metadata(dest)
+        ext, size = dest.suffix.lower(), dest.stat().st_size
         # As a website upload: the thumbnail and the AI's preview from the
         # file as sent, then settings.photo_store_compress re-saves it
         # smaller -- only when both were made; sha256 stays the sent bytes'

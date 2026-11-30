@@ -85,6 +85,7 @@ from app.intake import public
 from app.intake.photos import remove_intake_dir
 from app.reports.db import SessionLocal
 from app.storage.files import disk_space_low
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -980,6 +981,11 @@ async def _take_photo(update: Update, chat_id: str, ext: str, session) -> str | 
         async with _download_slots():
             file = await size.get_file()
             await file.download_to_drive(str(dest))
+        # Its location and other metadata removed, the date kept (owner
+        # decision D7, review M4; a Telegram photo rarely has any). Never
+        # re-encoded here: nothing decodes a stranger's file before its
+        # format is checked (public._store_photos cleans the copy it keeps).
+        await _in_thread(strip_metadata, dest, reencode=False)
         got = dest.stat().st_size
     except Exception as exc:
         sender_photos.refund(ext)

@@ -87,6 +87,7 @@ from app.storage.files import (
     preview_path_for,
     thumbnail_path_for,
 )
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -668,6 +669,11 @@ def _store_photos(report_id: str, photo_paths) -> list[dict]:
         if sha in seen or _image_ext(dest) != ext or not is_readable_image(dest):
             dest.unlink(missing_ok=True)
             continue
+        # Its location and other metadata removed, the date kept, whatever
+        # settings.photo_store_compress says (owner decision D7, review M4);
+        # the pixels untouched.
+        dest = strip_metadata(dest)
+        ext = dest.suffix.lower()
         # verify() passes a cut-off JPEG; making these decodes all of it.
         # Made from the file AS SENT, before it is compressed, so the AI's
         # preview is the same whatever settings.photo_store_compress says.
@@ -676,12 +682,13 @@ def _store_photos(report_id: str, photo_paths) -> list[dict]:
                 path.unlink(missing_ok=True)
             continue
         # settings.photo_store_compress: then re-saved smaller. sha256 stays
-        # the sent bytes' hash; the caps above count the sent sizes, as before.
+        # the sent bytes' hash; the caps above count the sent sizes, as
+        # before; "size" is what is stored.
         stored_size = compress_original(str(dest))
         seen.add(sha)
         total += size
         kept.append({"id": photo_id, "path": str(dest), "sha256": sha,
-                     "size": size if stored_size is None else stored_size, "ext": ext})
+                     "size": dest.stat().st_size if stored_size is None else stored_size, "ext": ext})
     return kept
 
 
