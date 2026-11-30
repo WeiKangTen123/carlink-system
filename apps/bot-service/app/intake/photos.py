@@ -89,15 +89,21 @@ def is_readable_image(path) -> bool:
     try:
         from PIL import Image
 
-        from app.storage.files import _OPEN_SLOTS, PHOTO_FORMATS
-
-        # Only as a photo format (review D2-third H2: a TIFF's tags are
-        # decoded at open), and only so many at once.
-        with _OPEN_SLOTS, Image.open(path, formats=PHOTO_FORMATS) as im:
-            im.verify()
-        return True
+        from app.storage.files import PHOTO_FORMATS, _open_slot, structure_ok
     except Exception:
         return False
+    # Bounded first (review D2-fourth H1: what Pillow walks at open), then
+    # only as a photo format (D2-third H2), only so many at once. No slot in
+    # time: PhotoNotStored (busy, 503) -- not "not a photo".
+    if not structure_ok(path):
+        return False
+    with _open_slot():
+        try:
+            with Image.open(path, formats=PHOTO_FORMATS) as im:
+                im.verify()
+            return True
+        except Exception:
+            return False
 
 
 def serialize_photo(photo: IntakePhoto, label: str) -> dict:

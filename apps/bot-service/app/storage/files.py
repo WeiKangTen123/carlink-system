@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import mmap
 import os
 import re
 import shutil
@@ -98,6 +99,107 @@ NOT_A_PHOTO = "isn't a readable photo (JPG, PNG, WebP or HEIC)."
 # 3-4 opens each upload makes never run without bound side by side.
 PHOTO_OPEN_CONCURRENCY = 4
 _OPEN_SLOTS = threading.BoundedSemaphore(PHOTO_OPEN_CONCURRENCY)
+# ...each waiting at most this long for one (review D2-fourth M1); then
+# PhotoNotStored(PHOTO_OPEN_BUSY, 503): the website answers busy, the
+# browser sends it again.
+PHOTO_OPEN_WAIT_SECONDS = 30.0
+PHOTO_OPEN_BUSY = "The server is busy with other photos. Please send it again in a minute."
+
+# Before Pillow opens a photo as sent (review D2-fourth H1): Pillow walks a
+# JPEG's segments (skipping junk and fill a byte at a time) and a PNG's
+# chunks one at a time in Python, keeping an object for each -- a 19 MB file
+# of 5M empty segments cost 13 s and +670 MB per open. structure_ok walks
+# the same, bounded and at C speed, and refuses (not a photo) past these.
+# A phone writes a few dozen segments, a few bytes of fill, and fewer than
+# 20 PNG chunks before the pixels.
+MAX_HEADER_SEGMENTS = 10_000
+MAX_SKIPPED_BYTES = 64 * 1024
+MAX_CHUNKS_BEFORE_IDAT = 1_000
+MAX_PNG_CHUNKS = 100_000
+_FILL_RUN = re.compile(rb"\xff+")
+
+
+def structure_ok(path) -> bool:
+    """Whether what Pillow walks at open is within bounds: a JPEG's markers
+    up to its first scan (at most MAX_HEADER_SEGMENTS, at most
+    MAX_SKIPPED_BYTES of fill and stray bytes together), a PNG's chunk
+    headers (at most MAX_CHUNKS_BEFORE_IDAT before its first IDAT,
+    MAX_PNG_CHUNKS in all). Read through a memory map: only the pages it
+    walks. True for anything else (WebP and HEIF: their libraries' own
+    limits) and for a file it can't read (Pillow then says so). Never raises."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            if head[:2] != b"\xff\xd8" and head != b"\x89PNG\r\n\x1a\n":
+                return True
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return _jpeg_header_ok(data) if head[:2] == b"\xff\xd8" else _png_chunks_ok(data)
+    except (OSError, ValueError):
+        return True
+
+
+def _jpeg_header_ok(data) -> bool:
+    n, pos, segments, skipped = len(data), 2, 0, 0
+    while pos < n:
+        segments += 1
+        if segments > MAX_HEADER_SEGMENTS:
+            return False
+        if data[pos] != 0xFF:  # stray bytes: Pillow skips them one at a time
+            nxt = data.find(b"\xff", pos)
+            skipped += (n if nxt < 0 else nxt) - pos
+            if nxt < 0 or skipped > MAX_SKIPPED_BYTES:
+                return skipped <= MAX_SKIPPED_BYTES
+            pos = nxt
+        run = _FILL_RUN.match(data, pos).end() - pos  # the marker's 0xFF and any fill before it
+        skipped += run - 1
+        if skipped > MAX_SKIPPED_BYTES:
+            return False
+        pos += run - 1
+        if pos + 1 >= n:
+            return True
+        marker = data[pos + 1]
+        if marker in (0xDA, 0xD9):  # the first scan (Pillow reads no further at open), or the end
+            return True
+        if marker in (0x00, 0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+            pos += 2  # no length (Pillow steps over these too): counted, bounded
+            continue
+        if pos + 4 > n:
+            return True
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if length < 2:
+            return False
+        pos += 2 + length
+    return True
+
+
+def _png_chunks_ok(data) -> bool:
+    n, pos, chunks, pixels_seen = len(data), 8, 0, False
+    while pos + 8 <= n:
+        chunks += 1
+        if chunks > MAX_PNG_CHUNKS:
+            return False
+        ctype = data[pos + 4:pos + 8]
+        if ctype == b"IDAT":
+            pixels_seen = True
+        elif not pixels_seen and chunks > MAX_CHUNKS_BEFORE_IDAT:
+            return False
+        if ctype == b"IEND":
+            return True
+        pos += 12 + int.from_bytes(data[pos:pos + 4], "big")
+    return True
+
+
+@contextlib.contextmanager
+def _open_slot():
+    """One of the PHOTO_OPEN_CONCURRENCY slots, while a photo as sent is
+    opened; PhotoNotStored(PHOTO_OPEN_BUSY, 503) when none frees up within
+    PHOTO_OPEN_WAIT_SECONDS (review D2-fourth M1)."""
+    if not _OPEN_SLOTS.acquire(timeout=PHOTO_OPEN_WAIT_SECONDS):
+        raise PhotoNotStored(PHOTO_OPEN_BUSY, 503)
+    try:
+        yield
+    finally:
+        _OPEN_SLOTS.release()
 
 # Wide enough to stay sharp on a retina display at the ~54px the cases
 # table and the ~110px the photo strip actually render, without carrying a
@@ -250,14 +352,18 @@ def _header_size(path) -> tuple[int, int] | None:
     Pillow's own limit refused it (over twice Image.MAX_IMAGE_PIXELS), or
     its warning (over MAX_IMAGE_PIXELS) was raised as an error because
     warnings were turned into errors (-W error; review L2): a bomb either
-    way, never "unreadable"."""
-    try:
-        with _OPEN_SLOTS, Image.open(path, formats=PHOTO_FORMATS) as im:
-            return im.size
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise _Bomb(str(exc)) from exc
-    except Exception:
+    way, never "unreadable". None too, unopened, for a file structure_ok
+    refuses. PhotoNotStored (busy, 503): no open slot in time."""
+    if not structure_ok(path):
         return None
+    with _open_slot():
+        try:
+            with Image.open(path, formats=PHOTO_FORMATS) as im:
+                return im.size
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+            raise _Bomb(str(exc)) from exc
+        except Exception:
+            return None
 
 
 def too_large_to_process(path, max_pixels: int | None = None) -> bool:
@@ -275,6 +381,9 @@ def too_large_to_process(path, max_pixels: int | None = None) -> bool:
     except _Bomb:
         logger.info("%s is too large to process (over Pillow's limit)", Path(str(path)).name)
         return True
+    except PhotoNotStored:  # no open slot in time: not decoded now (a thumbnail is made later)
+        logger.warning("%s not checked: no free open slot", Path(str(path)).name)
+        return True
     if size is None:
         return False
     if size[0] * size[1] > limit:
@@ -290,8 +399,8 @@ def photo_bomb(path) -> bool:
     Pillow's own limit, or over MAX_PHOTO_PIXELS from a file with fewer
     than one byte per MAX_PIXELS_PER_BYTE pixels -- a real photo's file is
     many times bigger (a 200 MP phone JPEG is ~30 MB, ~7 pixels a byte).
-    False for a file Pillow can't open (other checks refuse it). Never
-    raises."""
+    False for a file Pillow can't open (other checks refuse it). Raises
+    only PhotoNotStored (busy, 503): no open slot in time."""
     name = Path(str(path)).name
     try:
         size = _header_size(path)
@@ -361,7 +470,10 @@ _XMP_TURN = re.compile(rb'tiff:Orientation(="|>)([0-9])')
 from PIL import JpegImagePlugin as _JpegPlugin  # noqa: E402
 
 _pillow_read_dpi = getattr(_JpegPlugin.JpegImageFile, "_read_dpi_from_exif", None)
-if _pillow_read_dpi is not None and not getattr(_pillow_read_dpi, "_capped", False):
+if _pillow_read_dpi is None:  # review D2-fourth L1: say so, rather than run uncapped quietly
+    logger.warning("Pillow has no JpegImageFile._read_dpi_from_exif: the dpi read at a JPEG's open is NOT "
+                   "capped (review D2-third H1); check this Pillow version")
+elif not getattr(_pillow_read_dpi, "_capped", False):
     def _read_dpi_capped(self) -> None:
         exif = self.info.get("exif")
         if exif is not None and len(exif) > MAX_EXIF:
@@ -754,7 +866,7 @@ def photo_taken_at(photo_path) -> TakenAt | None:
     try:
         from PIL import Image
 
-        with _OPEN_SLOTS, Image.open(photo_path, formats=PHOTO_FORMATS) as im:
+        with _open_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             if im.format == "PNG" and "exif" not in im.info:
                 return None
             found = _taken_from(capped_exif(im))
@@ -876,7 +988,12 @@ def save_photo(incident_id: str, source_path: str, index: int) -> str:
     # case stores one. One that can't be (a bomb, busy, undecodable) stays as
     # sent: nothing below decodes it.
     shrunk = None
-    if not photo_bomb(dest):
+    try:
+        bomb = photo_bomb(dest)
+    except PhotoNotStored as exc:  # busy: not checked, so nothing below decodes it
+        logger.warning("Kept %s as sent: %s", dest.name, exc.message)
+        bomb = True
+    if not bomb:
         try:
             shrunk = shrink_oversized(dest)
         except PhotoNotStored as exc:

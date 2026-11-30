@@ -89,9 +89,9 @@ def draw_grid(data: bytes):
     without hiding the scratch under them."""
     from PIL import Image, ImageDraw, ImageFont
 
-    with Image.open(BytesIO(data)) as opened:
-        from app.storage.files import upright
+    from app.storage.files import PHOTO_FORMATS, upright
 
+    with Image.open(BytesIO(data), formats=PHOTO_FORMATS) as opened:
         image = upright(opened).convert("RGB")
     width, height = image.size
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))

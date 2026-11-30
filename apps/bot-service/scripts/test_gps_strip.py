@@ -1460,6 +1460,108 @@ def _cant(data: bytes) -> str | None:
         return exc.args[0]
 
 
+# ------------------------------------------------------------- 10. what Pillow walks at open
+
+
+def _website_refuses(name: str):
+    def run(path: Path) -> None:
+        try:
+            main._save_temp_photos([UploadFile(file=io.BytesIO(path.read_bytes()), filename=name)],
+                                   [Path(name).suffix], SimpleNamespace(id="walk"))
+        except main.HTTPException as exc:
+            assert exc.status_code == 400, exc.status_code
+            return
+        raise AssertionError("accepted")
+    return run
+
+
+def structure_section() -> None:
+    from PIL import JpegImagePlugin
+
+    check(getattr(JpegImagePlugin.JpegImageFile._read_dpi_from_exif, "_capped", False),
+          "Pillow's JPEG dpi read at open is wrapped (capped) in this process (D2-fourth L1)")
+
+    size = 8 * 2**20
+    plain = plain_jpeg_bytes()
+    chunk = photo_metadata._png_chunk
+    ihdr = chunk(b"IHDR", (64).to_bytes(4, "big") + (48).to_bytes(4, "big") + bytes([8, 0, 0, 0, 0]))
+    idat = chunk(b"IDAT", zlib.compress(b"\x00" * (65 * 48)))
+    hostile = {
+        "J2: a JPEG with 8 MB of FF fill after its start": ("fill.jpg", b"\xff\xd8" + b"\xff" * size + plain[2:]),
+        "J3: a JPEG of 2M empty APP0 segments": (
+            "app0.jpg", b"\xff\xd8" + b"\xff\xe0\x00\x02" * (size // 4) + plain[2:]),
+        "P1: a PNG of 700k empty chunks before its pixels": (
+            "chunks.png",
+            b"\x89PNG\r\n\x1a\n" + ihdr + chunk(b"prVt", b"") * (size // 12) + idat + chunk(b"IEND", b"")),
+    }
+    for label, (name, data) in hostile.items():
+        check(not files.structure_ok(put(name, data)), f"{label}: refused by the bounded walk")
+        make = _fresh(name, data)
+        _bounded_call(f"{label}, photo_bomb (D2-fourth H1)", make, files.photo_bomb, size=len(data), seconds=2)
+        _bounded_call(f"{label}, is_readable_image", make, is_readable_image, size=len(data), seconds=2)
+        _bounded_call(f"{label}, the website refuses it (400)", make, _website_refuses(name), size=2 * len(data),
+                      seconds=3)
+
+    # Ordinary photos still pass, with the odd fill byte or padding a writer leaves.
+    legit = {}
+    buf = io.BytesIO()
+    try:
+        picture().save(buf, "JPEG", quality=90, progressive=True, restart_marker_blocks=4)
+        legit["progressive JPEG with restart markers"] = buf.getvalue()
+    except TypeError:
+        print("    skip restart markers: this Pillow can't write them")
+    buf = io.BytesIO()
+    picture().save(buf, "MPO", save_all=True, append_images=[picture((240, 160))])
+    legit["MPO (two pictures)"] = buf.getvalue()
+    legit["Ultra HDR-like JPEG (MPF index, XMP, a picture and video after the end)"] = jpeg_with_everything()
+    buf = io.BytesIO()
+    Image.effect_noise((300, 200), 40).convert("CMYK").save(buf, "JPEG", quality=90)
+    legit["CMYK JPEG"] = buf.getvalue()
+    at = plain.index(b"\xff\xdb")
+    legit["JPEG with 1 KB of fill and 100 zero bytes of padding between segments"] = (
+        plain[:at] + b"\x00" * 100 + b"\xff" * 1024 + plain[at:])
+    buf = io.BytesIO()
+    Image.linear_gradient("L").resize((300, 200)).convert("I;16").save(buf, "PNG")
+    legit["16-bit PNG"] = buf.getvalue()
+    buf = io.BytesIO()
+    picture((120, 80)).save(buf, "PNG", save_all=True, append_images=[picture((120, 80)).rotate(180)])
+    legit["animated PNG (APNG)"] = buf.getvalue()
+    info = PngImagePlugin.PngInfo()
+    for i in range(900):
+        info.add_text(f"k{i}", "v")
+    buf = io.BytesIO()
+    picture((64, 48)).save(buf, "PNG", pnginfo=info)
+    legit["PNG with 900 text chunks before its pixels"] = buf.getvalue()
+    for label, data in legit.items():
+        path = put("legit" + (".png" if data[:4] == b"\x89PNG" else ".jpg"), data)
+        check(files.structure_ok(path) and is_readable_image(path) and not files.photo_bomb(path),
+              f"{label}: still accepted")
+
+    # M1: no open slot in time: busy (503), not "not a photo".
+    held = [files._OPEN_SLOTS.acquire(timeout=5) for _ in range(files.PHOTO_OPEN_CONCURRENCY)]
+    try:
+        with mock.patch.object(files, "PHOTO_OPEN_WAIT_SECONDS", 0.2):
+            try:
+                is_readable_image(put("busy.jpg", plain))
+                busy = None
+            except files.PhotoNotStored as exc:
+                busy = exc.status
+            try:
+                main._save_temp_photos([UploadFile(file=io.BytesIO(plain), filename="b.jpg")], [".jpg"],
+                                       SimpleNamespace(id="openbusy"))
+                status = 200
+            except main.HTTPException as exc:
+                status = exc.status_code
+    finally:
+        for got in held:
+            if got:
+                files._OPEN_SLOTS.release()
+    left = [q for q in files.tmp_dir().iterdir() if q.name.startswith("uopenbusy-")]
+    check(busy == 503 and status == 503 and not left,
+          "every open slot busy past its bound (D2-fourth M1): is_readable_image says busy (503, not "
+          "'not a photo'); the website answers 503 and keeps nothing", (busy, status, left))
+
+
 # ------------------------------------------------------------- 6. old photos
 
 
@@ -1492,6 +1594,8 @@ def main_() -> int:
         ("7. hostile files: bounded time and memory, refused at the ways in", hostile_section),
         ("8. EXIF bombs, HEIF layouts, the busy bound (review D2-fixes)", bombs_section),
         ("9. Pillow's own reads at open: dpi, TIFF, PNG eXIf after IDAT (review D2-third)", opening_section),
+        ("10. what Pillow walks at open: segments, fill, chunks; the open slots (review D2-fourth)",
+         structure_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")

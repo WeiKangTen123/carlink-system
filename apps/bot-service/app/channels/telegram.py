@@ -835,13 +835,14 @@ async def _download(source, dest: Path, user: Linked) -> None:
         raise
 
 
-async def _not_a_photo(update: Update, dest: Path, user: Linked) -> None:
-    """A download that isn't a picture Pillow can open: dropped, given back
-    to the hourly count as a failed download is, and the sender told."""
+async def _not_a_photo(update: Update, dest: Path, user: Linked, text: str = NOT_A_PHOTO) -> None:
+    """A download that isn't a picture Pillow can open (or can't be checked
+    now: text says busy): dropped, given back to the hourly count as a
+    failed download is, and the sender told."""
     dest.unlink(missing_ok=True)
     if user.unvetted:
         limits.photo_uploads.refund(user.id)
-    await update.message.reply_text(NOT_A_PHOTO)
+    await update.message.reply_text(text)
 
 
 def _too_soon(chat_id: str, user: Linked | None) -> bool:
@@ -1176,7 +1177,12 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     dest = _new_temp_path(".jpg")
     await _download(update.message.photo[-1], dest, user)
-    if not await asyncio.to_thread(is_readable_image, dest):
+    try:
+        readable = await asyncio.to_thread(is_readable_image, dest)
+    except PhotoNotStored as exc:  # busy: the words, and the count back
+        await _not_a_photo(update, dest, user, exc.message)
+        return
+    if not readable:
         await _not_a_photo(update, dest, user)
         return
     # Its location and other metadata removed, the date kept (owner decision
@@ -1247,11 +1253,14 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # MAX_PHOTO_PIXELS is replaced by its smaller copy (owner, 29 Nov). One
         # dropped, or that can't be made smaller now, is given back to the
         # hourly count as a failed download is.
-        refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
-        # A picture Pillow can open (Pillow's and libheif's own limits
-        # first) before anything else reads it (review D2).
-        if refusal is None and not await asyncio.to_thread(is_readable_image, dest):
-            refusal = NOT_A_PHOTO
+        try:
+            refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
+            # A picture Pillow can open (Pillow's and libheif's own limits
+            # first) before anything else reads it (review D2).
+            if refusal is None and not await asyncio.to_thread(is_readable_image, dest):
+                refusal = NOT_A_PHOTO
+        except PhotoNotStored as exc:  # no open slot in time: busy
+            refusal = exc.message
         shrunk = None
         if refusal is None:
             try:
