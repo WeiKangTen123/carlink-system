@@ -40,6 +40,7 @@ from app.auth.core import (
     end_session,
     end_user_sessions,
     full_name_problem,
+    is_anonymised,
     is_invisible,
     locked_for,
     max_age,
@@ -55,6 +56,7 @@ from app.auth.core import (
     username_from_email,
     username_problem,
     username_taken,
+    utc_now,
 )
 from app.auth.deps import ApiError, current_user, not_allowed, require_admin
 from app.auth.passwords import (
@@ -507,6 +509,27 @@ def _checked_email(db, email: str, exclude_id: str | None = None) -> str:
 
 LAST_ADMIN = "Keep at least one active admin."
 OWNER_INACTIVE = "That account is disabled. Enable it first, or choose someone else."
+ANONYMISED = ("This account was anonymised under the data retention rule (a year after it was disabled). "
+              "It can't be changed, enabled or given a password again.")
+
+
+def refuse_anonymised(row: User) -> None:
+    """409 account_anonymised for an account the retention clean-up has
+    anonymised (auth/core.is_anonymised): no sign-in is possible with it,
+    and none is made possible again."""
+    if is_anonymised(row):
+        raise ApiError(409, ANONYMISED, "account_anonymised")
+
+
+def anonymised_meanwhile(db, row: User) -> None:
+    """refuse_anonymised again once the request holds SQLite's write lock
+    (it has written): the clean-up may have anonymised the account since
+    the first check, and this request's write must not undo that. A
+    column, not the row: anonymised_at is never written here. Refused with
+    everything rolled back."""
+    if db.query(User.anonymised_at).filter(User.id == row.id).scalar() is not None:
+        db.rollback()
+        raise ApiError(409, ANONYMISED, "account_anonymised")
 
 
 def case_recipient(db, user_id: str, from_user_id: str) -> User:
@@ -541,6 +564,9 @@ def _disable(db, row: User, admin: CurrentUser, open_cases: str, recipient: User
     so a failure part-way leaves the account, its sessions and its cases
     as they were. Returns how many open cases moved, or None for "keep"."""
     row.active = False
+    # What the retention clean-up counts the account's year from
+    # (reports/retention.py); cleared when it is enabled again.
+    row.disabled_at = utc_now()
     end_user_sessions(db, row.id)
     moved, outcome = None, ""
     if open_cases != "keep":
@@ -604,6 +630,7 @@ def update_user(user_id: str, body: UserUpdate, admin: CurrentUser = Depends(req
         row = db.get(User, user_id)
         if row is None:
             raise HTTPException(status_code=404, detail="User not found.")
+        refuse_anonymised(row)
         if row.id == admin.id and body.role is not None and body.role != row.role:
             # Even with another admin about: a mistaken click would lock
             # them out of the very screen that could undo it.
@@ -634,6 +661,7 @@ def update_user(user_id: str, body: UserUpdate, admin: CurrentUser = Depends(req
         if body.active is not None and body.active != row.active:
             if body.active:
                 row.active = True
+                row.disabled_at = None
                 audit(db, admin, "user_enabled", detail=row.email)
             else:
                 moved = _disable(db, row, admin, body.open_cases, recipient)
@@ -644,6 +672,7 @@ def update_user(user_id: str, body: UserUpdate, admin: CurrentUser = Depends(req
         # Flushing takes SQLite's write lock (other writers wait for this
         # commit), so what is read from here on holds until the commit.
         _commit_or_taken(db, flush_only=True)
+        anonymised_meanwhile(db, row)
         if losing_admin and active_admin_count(db) < 1:
             db.rollback()
             raise HTTPException(status_code=409, detail=LAST_ADMIN)
@@ -665,6 +694,7 @@ def reset_password(user_id: str, admin: CurrentUser = Depends(require_admin)) ->
         row = db.get(User, user_id)
         if row is None:
             raise HTTPException(status_code=404, detail="User not found.")
+        refuse_anonymised(row)
         if row.id == admin.id:
             raise HTTPException(status_code=409, detail="Use Change password for your own account.")
         password = temporary_password()
@@ -675,6 +705,8 @@ def reset_password(user_id: str, admin: CurrentUser = Depends(require_admin)) ->
         end_user_sessions(db, row.id)
         audit(db, admin, "password_reset", detail=row.email)
         end_chat_links(db, row.id, admin, reason="password reset by an admin")
+        db.flush()
+        anonymised_meanwhile(db, row)
         db.commit()
         db.refresh(row)
         return {"user": user_dicts(db, [row])[0], "temporary_password": password}

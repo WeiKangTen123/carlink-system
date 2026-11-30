@@ -61,6 +61,7 @@ from app.auth.chat_links import CHANNEL as TELEGRAM_LINKS, CODE_ALPHABET, clean_
 from app.auth.core import as_utc, audit, utc_now
 from app.auth.deps import ApiError
 from app.auth.permissions import PUBLIC_CHANNEL
+from app.config import settings
 from app.intake.photos import intake_dir, is_readable_image, remove_intake_dir
 from app.parts import catalogue
 from app.reports.db import SessionLocal
@@ -115,6 +116,12 @@ DISK_HEADROOM_GB = 2
 BLOCK_FOR = timedelta(days=90)
 # The privacy wording the person agreed to (the bot's consent text).
 CONSENT_VERSION = "2026-10-30"
+# The same with how long a case keeps the reporter's details -- the
+# retention periods (channels/telegram_public.retention_line) -- said only
+# while the retention clean-up acts on them (RETENTION_CLEANUP=on): a notice
+# never promises a deletion that isn't happening. consent_version() picks.
+# 2026-11-30: with the exceptions (reopened, held, no closing date).
+CONSENT_VERSION_RETENTION = "2026-11-30"
 
 # What the person picks; the label goes into the draft's reporter_role.
 ROLES = {"driver": "Driver", "owner": "Car owner", "workshop": "Workshop", "other": "Someone else"}
@@ -358,6 +365,18 @@ def plate_looks_sg(plate: str | None) -> bool:
     return bool(plate) and _PLATE_SG.fullmatch(plate) is not None
 
 
+def retention_stated() -> bool:
+    """Whether the privacy notices state the retention periods: only while
+    the clean-up applies them (reports/retention.py, RETENTION_CLEANUP=on).
+    The switch changes only with a restart, which ends every open form, so
+    the wording a person agreed to and the version saved always match."""
+    return settings.retention_cleanup == "on"
+
+
+def consent_version() -> str:
+    return CONSENT_VERSION_RETENTION if retention_stated() else CONSENT_VERSION
+
+
 def _clip(text, limit: int) -> str:
     """Their words as given, minus control characters (newlines and tabs
     kept), at most limit characters."""
@@ -551,7 +570,8 @@ class Form:
     when_where: str | None = None
     telegram_username: str | None = None
     telegram_name: str | None = None
-    consent_version: str = CONSENT_VERSION
+    # None: the wording the bot shows now (consent_version()).
+    consent_version: str | None = None
     photo_count_sent: int = 0
     forwarded_count: int = 0
 
@@ -600,7 +620,7 @@ def _cleaned(form) -> dict:
         "telegram_username": clean_name(getattr(form, "telegram_username", None), 64),
         "telegram_name": clean_name(getattr(form, "telegram_name", None), 128),
         "consent_at": as_utc(getattr(form, "consent_at", None)),
-        "consent_version": getattr(form, "consent_version", None) or CONSENT_VERSION,
+        "consent_version": getattr(form, "consent_version", None) or consent_version(),
         "photo_count_sent": max(int(getattr(form, "photo_count_sent", 0) or 0), 0),
         "forwarded_count": max(int(getattr(form, "forwarded_count", 0) or 0), 0),
     }
@@ -1225,6 +1245,10 @@ def submission_info(db: Session, report) -> dict | None:
         "taken_by": owner_dict(taken_by),
         "filed_at": when(row.filed_at),
         "withdraw_requested_at": when(row.withdraw_requested_at),
+        # The name and phone blanked by the retention clean-up, a year after
+        # the case closed (reports/retention.blank_reporter); absent otherwise
+        # -- a report always has both until then.
+        **({"personal_removed": True} if not row.submitter_name and not row.submitter_phone else {}),
     }
 
 
@@ -1244,9 +1268,13 @@ def same_sender(db: Session, report_id: str) -> list[dict]:
     row = db.get(PublicSubmission, report_id)
     if row is None:
         return []
-    who = [PublicSubmission.submitter_phone == row.submitter_phone]
+    # A phone the retention clean-up blanked is no one's: "" would match
+    # every other blanked report.
+    who = [PublicSubmission.submitter_phone == row.submitter_phone] if row.submitter_phone else []
     if row.telegram_user_id:
         who.append(PublicSubmission.telegram_user_id == row.telegram_user_id)
+    if not who:
+        return []
     rows = (
         db.query(PublicSubmission.report_id, PublicSubmission.reference, Report.status, Report.owner_id)
         .join(Report, Report.id == PublicSubmission.report_id)
