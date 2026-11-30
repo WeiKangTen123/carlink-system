@@ -137,11 +137,15 @@ from app.reports.taxonomy import (
 from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, SignOffInfo
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    PHOTO_TOO_LARGE,
+    PhotoNotStored,
     generate_preview,
     generate_thumbnail,
+    photo_bomb,
     remove_incident_dirs,
     report_pdf_path,
     save_photo,
+    shrink_oversized,
     tmp_dir,
     to_preview_url,
     to_public_url,
@@ -251,10 +255,13 @@ _PUBLIC_FILE_PREFIXES = ("incidents/", "intake/")
 class _ImmutableStaticFiles(StaticFiles):
     """Serves /files with long-lived caching and on-the-fly preview/thumbnail generation.
 
-    Stored photos and generated PDFs are write-once at a given path -- a
-    report's photo_00.jpg is never rewritten in place -- so they can be
-    cached hard. Missing preview/thumbnail files are dynamically generated
-    on first request so existing cases get high-speed previews automatically.
+    Stored photos are write-once at a given path -- a report's photo_00.jpg
+    is never rewritten in place -- so they can be cached hard. A case's PDF
+    is not: report_v1.pdf is rendered again in place after every save, so
+    it is sent with no-store (a cached copy showed old figures after an
+    edit, and outlived signing out); its address also carries ?v= (_pdf_url).
+    Missing preview/thumbnail files are dynamically generated on first
+    request so existing cases get high-speed previews automatically.
     """
 
     async def get_response(self, path: str, scope):
@@ -271,7 +278,11 @@ class _ImmutableStaticFiles(StaticFiles):
         if user is None or not await run_in_threadpool(can_view_file, user, path):
             raise HTTPException(status_code=404)
         resp = await super().get_response(path, scope)
-        if path.replace("\\", "/").startswith("intake/"):
+        if path.lower().endswith(".pdf"):
+            # Rewritten in place after every save (report_v1.pdf): never
+            # kept by the browser (nginx sends the same).
+            resp.headers["Cache-Control"] = "no-store"
+        elif path.replace("\\", "/").startswith("intake/"):
             # A draft's photos (a public report's among them) go when it is
             # discarded, withdrawn or swept: a browser keeps them an hour at
             # most, not a year (review L4).
@@ -308,6 +319,21 @@ class _ImmutableStaticFiles(StaticFiles):
 
 Path(settings.storage_dir).mkdir(parents=True, exist_ok=True)
 app.mount("/files", _ImmutableStaticFiles(directory=settings.storage_dir), name="files")
+
+
+def _pdf_url(pdf_path: str | None) -> str | None:
+    """The /files address of a case's stored PDF, with ?v=<the file's
+    mtime>: report_v1.pdf is rendered again in place after a save, so the
+    address changes with it and a preview never shows the copy from before
+    the edit. None while there is no PDF on disk (the dashboard then asks
+    GET /reports/{id}/download, which renders it)."""
+    if not pdf_path:
+        return None
+    try:
+        version = Path(pdf_path).stat().st_mtime_ns
+    except OSError:
+        return None
+    return f"{to_public_url(pdf_path)}?v={version}"
 
 
 def _refuse_intake_draft(r: Report) -> None:
@@ -515,6 +541,71 @@ def list_reports(scope: Scope = None, user: CurrentUser = Depends(current_user))
         db.close()
 
 
+# The duplicate-plate warning (GET /reports/same-plate) lists this many.
+SAME_PLATE_LIMIT = 5
+
+
+def _plate_key(plate: str | None) -> str:
+    """A plate as it is compared: its letters and digits only, upper case
+    ("slk 3063-z", "SLK.3063Z", "SLK\u00a03063\u2013Z" and "SLK3063Z" are
+    the same car). The one rule, here only (review L1): GET /reports/same-
+    plate compares in Python, not SQL; the dashboard's lib/samePlate.ts
+    plateKey keeps the same characters before it asks."""
+    return "".join(ch for ch in (plate or "").upper() if ch.isalnum())
+
+
+@app.get("/reports/same-plate")
+def same_plate_cases(plate: str = "", exclude: str | None = None, user: CurrentUser = Depends(current_user)) -> dict:
+    """The cases this person may list (GET /reports' rule: plain users their
+    own, "see all" staff and admins every case) whose plate is `plate`,
+    newest first, at most SAME_PLATE_LIMIT: the New case wizard and the
+    Cover page warn "there's already a case for this plate" -- a warning,
+    never a block. Drafts count, signed-off cases too (flagged); `exclude`
+    is the case being edited. Fewer than 3 characters: no matches, nothing
+    asked. Read only."""
+    key = _plate_key(plate)
+    if len(key) < 3:
+        return {"plate": key, "matches": []}
+    plate_col = Report.data["vehicle_info"]["plate_number"].as_string()
+    db = SessionLocal()
+    try:
+        scope = "all" if list_scope(user, "all") == "all" else "mine"
+        query = db.query(
+            Report.id,
+            Report.status,
+            Report.created_at,
+            Report.owner_id,
+            plate_col.label("plate_number"),
+            Report.data["report_id"].as_string().label("our_ref"),
+            Report.data["sign_off"]["status"].as_string().label("sign_off_status"),
+        )
+        query = _scoped(query, user, scope).filter(plate_col.isnot(None))
+        if exclude:
+            query = query.filter(Report.id != exclude)
+        # Compared here with _plate_key, the one rule: only the plate, the
+        # ref and the dates are read, never the whole case data.
+        rows = [row for row in query.order_by(Report.created_at.desc()) if _plate_key(row.plate_number) == key]
+        rows = rows[:SAME_PLATE_LIMIT]
+        owner_rows = owners.owners_by_id(db, {row.owner_id for row in rows})
+        return {
+            "plate": key,
+            "matches": [
+                {
+                    "id": row.id,
+                    "report_id": (row.our_ref or "").strip() or None,
+                    "plate_number": row.plate_number,
+                    "status": row.status,
+                    "signed_off": row.status == "Signed Off" or row.sign_off_status == "Signed Off",
+                    "created_at": iso_utc(row.created_at),
+                    "owner": owners.owner_dict(owner_rows.get(row.owner_id)),
+                }
+                for row in rows
+            ],
+        }
+    finally:
+        db.close()
+
+
 @app.get("/reports/{report_id}")
 def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dict:
     db = SessionLocal()
@@ -554,24 +645,11 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
         # now only change through the surveyor's own edits or the explicit
         # "fill derived fields" action (POST /reports/{id}/ai-enrich).
 
-        # If PDF is missing or doesn't exist on disk, render it on-demand --
-        # unless this person may not render right now (limits.render_turn)
-        # or no Chromium slot is free this moment (slot_wait=0: opening a
-        # case never waits for one). The case still opens, without a PDF
-        # until later.
-        pdf_path = r.pdf_path
-        if not pdf_path or not Path(pdf_path).exists():
-            try:
-                with limits.render_turn(user):
-                    target_pdf_path = report_pdf_path(r.id)
-                    render_pdf(r.data or {}, r.photo_paths or [], target_pdf_path, report_id=r.id, slot_wait=0)
-                r.pdf_path = target_pdf_path
-                db.commit()
-            except (limits.RenderRefused, RenderBusy):
-                r.pdf_path = None
-            except Exception as exc:
-                logger.warning("Failed to render PDF on-demand for report %s: %s", r.id, exc)
-                r.pdf_path = None
+        # Opening a case never renders the PDF (it used to, when a save had
+        # dropped it: seconds of Chromium inside the page load, past the
+        # dashboard's 8 s limit on a big case). pdf_url is the stored PDF,
+        # or None; the preview and the downloads ask GET .../download, which
+        # renders it then ("Preparing PDF..."), with its own 429 / 503.
 
         existing_photos = [p for p in (r.photo_paths or []) if Path(p).exists()]
         photo_urls = [to_public_url(p) for p in existing_photos]
@@ -594,7 +672,7 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
             "photo_urls": photo_urls,
             "photo_thumb_urls": photo_thumb_urls,
             "photo_preview_urls": photo_preview_urls,
-            "pdf_url": to_public_url(r.pdf_path) if r.pdf_path and Path(r.pdf_path).exists() else None,
+            "pdf_url": _pdf_url(r.pdf_path),
             "created_at": iso_utc(r.created_at),
             # Who created, edited, signed off, reopened and assigned it.
             "history": report_history(db, r),
@@ -776,7 +854,7 @@ def render_report_pdf_endpoint(report_id: str, user: CurrentUser = Depends(edita
         return {
             "id": r.id,
             "status": "rendered",
-            "pdf_url": to_public_url(r.pdf_path),
+            "pdf_url": _pdf_url(r.pdf_path),
         }
     finally:
         db.close()
@@ -880,7 +958,10 @@ def _photo_exts(photos: list[UploadFile]) -> list[str]:
 
 def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUser) -> list[str]:
     """Saves them to storage/tmp as u{user id}-{random}{ext} (_temp_prefix),
-    25MB each at most (413) -- all or none."""
+    25MB each at most (413), no bomb (storage/files.photo_bomb, by the
+    header: 413), and one over MAX_PHOTO_PIXELS replaced by its smaller copy
+    (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
+    -- all or none."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -894,6 +975,14 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                     status_code=413,
                     detail=f"File '{photo.filename}' exceeds maximum allowed size of 25MB.",
                 )
+            if photo_bomb(dest):
+                raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+            try:
+                shrunk = shrink_oversized(dest)
+            except PhotoNotStored as exc:
+                raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
+            if shrunk is not None:
+                saved_paths[-1] = str(shrunk)
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)
@@ -1220,7 +1309,7 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
         # uploads where they were, for the same form to send again.
         for temp_path in temp_paths:
             Path(temp_path).unlink(missing_ok=True)
-        pdf_url = to_public_url(r.pdf_path) if r.pdf_path and Path(r.pdf_path).exists() else None
+        pdf_url = _pdf_url(r.pdf_path)
         return {"id": r.id, "status": r.status, "pdf_url": pdf_url}
     finally:
         db.close()
@@ -1950,7 +2039,7 @@ async def sign_off_report(
         db.commit()
         # After the response, never in its way (_after_sign_off).
         background_tasks.add_task(_after_sign_off, r.id, signed_at)
-        pdf_url = to_public_url(r.pdf_path) if r.pdf_path and Path(r.pdf_path).exists() else None
+        pdf_url = _pdf_url(r.pdf_path)
         return {"id": r.id, "status": r.status, "pdf_url": pdf_url, "sign_off": r.data.get("sign_off")}
     finally:
         db.close()

@@ -7,7 +7,8 @@ import { conditionWordsOf, type AnnexAPartItem, type ReportDetail } from "@/lib/
 import { getTaxonomyAction, prefillAnnexAAction, saveAnnexAAction } from "@/app/reports/actions";
 import { canViewAllCases, useCurrentUser } from "@/components/CurrentUser";
 import { formatAmount, formatSgd, sameLineKey } from "@/lib/pastReports";
-import type { CaseStore } from "@/lib/caseState";
+import { ANNEX_A_CHANGED, type CaseStore } from "@/lib/caseState";
+import type { SaveOutcome } from "@/lib/saveAll";
 import {
   BLANK_ANNEX_LINE,
   DISCOUNT_OPTIONS,
@@ -47,7 +48,7 @@ import { ReviewConfirmButton } from "./ReviewConfirmButton";
 import { annexAConfirmable, annexAState, annexATally, annexATallyText, confirmRow, isPastCasePrice } from "@/lib/reviewRows";
 import { confirmAllLabel, confirmedText, isPriceUnconfirmed, prefillNoteText, priceTag, typedPricePatch } from "@/lib/prices";
 import { LockedNote, SavedNote, UnsavedNote, fieldInputStyle } from "./SaveNotes";
-import { PriceSourceTag, RememberedPricesToast, useConfirmAllPrices, type PriceToastState } from "./PriceSource";
+import { ConfirmPricesDialog, PriceSourceTag, RememberedPricesToast, shownLine, useConfirmAllPrices, type ConfirmPriceLine, type PriceToastState } from "./PriceSource";
 
 /** Tab 3, Annex A: the spare parts table (List Items / S/Nett Items,
  * Remarks, Qty as text, line-total estimates), the suggested lines from past
@@ -91,7 +92,11 @@ export function AnnexATab({
   const confirmPrices = useConfirmAllPrices(report.id, store);
   const [priceToast, setPriceToast] = useState<PriceToastState | null>(null);
   const closePriceToast = useCallback(() => setPriceToast(null), []);
-  const annexALocked = readOnly || status.save === "saving" || prefillBusy || confirmPrices.busy;
+  // Its own save, Fill prices or Confirm prices running: Save all asking now
+  // is told "busy" (review L6).
+  const annexABusy = readOnly || status.save === "saving" || prefillBusy || confirmPrices.busy;
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const annexALocked = annexABusy || store.lockAll;
 
   // The parts-catalogue look-up: asked only while the table can be edited,
   // like the suggested lines. Off on the server -> null here, and neither
@@ -177,6 +182,13 @@ export function AnnexATab({
   // nobody has confirmed: the sign-off refuses while there are any. None on
   // old cases or from an older server, and then no button shows.
   const unconfirmedCount = annexAItems.filter((r) => r.part_name.trim() && isPriceUnconfirmed(r)).length;
+  // "Confirm all prices (N)" first lists those lines with their amounts.
+  const [confirmListOpen, setConfirmListOpen] = useState(false);
+  const unconfirmedLines: ConfirmPriceLine[] = annexAShown.flatMap((r, i) =>
+    r.part_name.trim() && isPriceUnconfirmed(r)
+      ? [shownLine(r, i + 1, r._key)]
+      : []
+  );
 
   // Every change goes into the store's Annex A draft and nothing is saved
   // until "Save Annex A"; adjusted costs follow from the row
@@ -383,20 +395,25 @@ export function AnnexATab({
     </>
   );
 
-  /** Saves the draft; false when the API refused it (the error shows under
-   * the table). */
-  const saveDraft = async (): Promise<boolean> => {
+  /** Saves the draft; false when the API refused it (the error shows
+   * under the table, and on the Save all bar). */
+  const saveDraft = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<boolean> => {
     store.setStatus("annexA", "saving");
     setPrefillNote(null);
-    const res = await saveAnnexAAction(report.id, inSections(annexAItems).map(fromAnnexRow));
+    // The server's table when this draft was started (lib/annexADraft.ts):
+    // the API refuses the save (409 annex_a_changed) if it changed since --
+    // a part change on tab 1, Fill prices or someone else -- rather than
+    // write these lines over it (reviews H1, 29 Nov 2026).
+    const res = await saveAnnexAAction(report.id, inSections(annexAItems).map(fromAnnexRow), store.annexASaveBase);
     if ("error" in res) {
-      store.setStatus("annexA", "error", res.error);
+      if (res.code === "annex_a_changed") store.applyAnnexAChanged(res.annex_a);
+      else store.setStatus("annexA", "error", res.error);
       return false;
     }
     // The API's answer replaces the table: its numbering, adjusted costs,
     // and without the lines that had no part description.
     store.applySaved("annexA", res);
-    router.refresh();
+    if (refresh) router.refresh();
     // The save marked the catalogue rows on lines accepted (and the ones
     // taken off suggested again): show them so.
     if (catalogueInfo) catalogue.reload();
@@ -406,22 +423,55 @@ export function AnnexATab({
     return true;
   };
 
-  const handleSaveAnnexA = async () => {
-    if (annexALocked) return;
-    await saveDraft();
+  // The table changed under these lines: nothing is saved until the person
+  // keeps their lines or takes the new table (the choice above the table).
+  const changedUnder = store.annexAChangedUnderDraft;
+  const handleSaveAnnexA = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (annexABusy) return "busy";
+    if (changedUnder) {
+      store.setStatus("annexA", "error", ANNEX_A_CHANGED);
+      return false;
+    }
+    return saveDraft({ refresh });
   };
+  // The Save all bar and "Save all and sign off" run this same Save.
+  const { registerSaver } = store;
+  useEffect(() => {
+    registerSaver("annexA", handleSaveAnnexA);
+    return () => registerSaver("annexA", null);
+  });
 
   // "Confirm all prices (N)": POST annex-a/confirm-prices works on the table
   // as saved, so unsaved changes are saved first (their typed prices are
   // confirmed by being typed); the confirmed lines then replace the table.
-  const handleConfirmAllPrices = async () => {
+  const handleConfirmAllPrices = async (shown: ConfirmPriceLine[]) => {
     if (annexALocked || unconfirmedCount === 0) return;
+    if (changedUnder) {
+      store.setStatus("annexA", "error", ANNEX_A_CHANGED);
+      return;
+    }
     if (annexADirty && !(await saveDraft())) return;
     setPrefillNote(null);
-    const res = await confirmPrices.confirmAll();
+    // Only the lines the dialog showed (review M3).
+    const res = await confirmPrices.confirmAll(shown);
     // The API's count of the prices that were waiting (the page's own when
     // an older answer has none).
     if ("ok" in res) setPrefillNote(confirmedText(res.confirmed, unconfirmedCount));
+  };
+
+  // "Confirm all prices (N)" opens the list of what it would confirm. Never
+  // over lines whose table changed under them (second review L3): the same
+  // refusal as Save all. Unsaved changes are saved first and the list is
+  // then the saved table's, so a line added from the suggestions has its
+  // id and amount as the API will check them (second review L2).
+  const openConfirmList = async () => {
+    if (annexALocked || unconfirmedCount === 0) return;
+    if (changedUnder) {
+      store.setStatus("annexA", "error", ANNEX_A_CHANGED);
+      return;
+    }
+    if (annexADirty && !(await saveDraft())) return;
+    setConfirmListOpen(true);
   };
 
   // POST /reports/{id}/annex-a/prefill works on the table as saved and saves
@@ -782,7 +832,7 @@ export function AnnexATab({
                 style={{ fontSize: 11, padding: "5px 12px" }}
                 disabled={annexALocked}
                 title="The prices filled in for you (your own, an approved price or the price book) stand as they are: checked against the workshop's quote. Unsaved changes are saved first."
-                onClick={() => void handleConfirmAllPrices()}
+                onClick={() => void openConfirmList()}
               >
                 <CheckCheck style={{ width: 13, height: 13 }} /> {confirmPrices.busy ? "Confirming…" : confirmAllLabel(unconfirmedCount)}
               </button>
@@ -846,10 +896,32 @@ export function AnnexATab({
 
       {prefillNote && <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 10 }}>{prefillNote}</div>}
 
-      {store.annexAChangedUnderDraft && (
-        <div className="setup-error" style={{ marginBottom: 10 }}>
-          The detected parts changed on tab 1, so Annex A was re-synced on the server. Your unsaved lines were kept as they are: discard them to see the new rows, or
-          save to keep yours.
+      {/* Annex A changed on the server under these unsaved lines (a part
+          changed on tab 1, or the API refused a save). Nothing saves them
+          until the person chooses here: keep their lines over the new
+          table, or take the new table (lib/annexADraft.ts). */}
+      {changedUnder && (
+        <div className="setup-error annex-changed-choice" role="alert" style={{ marginBottom: 10 }}>
+          <div>
+            Annex A changed on the server after you started typing here (a part changed on tab 1, or someone else saved it). Your unsaved lines are kept, but
+            nothing saves them until you choose: keep your lines over the new table, or take the new table and lose your unsaved lines.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+            <button type="button" className="btn-primary-modern" style={{ fontSize: 12, padding: "5px 12px" }} disabled={annexALocked} onClick={() => store.keepMyAnnexALines()}>
+              Keep my lines
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-modern"
+              style={{ fontSize: 12, padding: "5px 12px" }}
+              disabled={annexALocked}
+              onClick={() => {
+                if (confirm("Take the new Annex A table? Your unsaved Annex A lines will be lost.")) store.discard("annexA");
+              }}
+            >
+              Take the new table
+            </button>
+          </div>
         </div>
       )}
 
@@ -937,7 +1009,10 @@ export function AnnexATab({
               <button type="button" className="btn-secondary-modern" style={{ fontSize: 11, padding: "6px 12px" }} disabled={!annexADirty || annexALocked} onClick={handleDiscardAnnexA}>
                 <RotateCcw style={{ width: 13, height: 13 }} /> Discard changes
               </button>
-              <button type="button" className="btn-primary-modern" style={{ fontSize: 11, padding: "6px 14px" }} disabled={!annexADirty || annexALocked} onClick={() => void handleSaveAnnexA()}>
+              <button type="button" className="btn-primary-modern" style={{ fontSize: 11, padding: "6px 14px" }} disabled={!annexADirty || annexALocked || changedUnder}
+                title={changedUnder ? "Choose Keep my lines or Take the new table first (above the table)" : undefined}
+                onClick={() => void handleSaveAnnexA()}
+              >
                 <Save style={{ width: 13, height: 13 }} /> {status.save === "saving" && !prefillBusy && !confirmPrices.busy ? "Saving…" : "Save Annex A"}
               </button>
             </div>
@@ -951,6 +1026,20 @@ export function AnnexATab({
             </div>
           )}
         </div>
+      )}
+
+      {confirmListOpen && (
+        <ConfirmPricesDialog
+          lines={unconfirmedLines}
+          busy={confirmPrices.busy || status.save === "saving"}
+          savesFirst={false}
+          onCancel={() => setConfirmListOpen(false)}
+          onConfirm={(shown) =>
+            void handleConfirmAllPrices(shown).finally(() => {
+              setConfirmListOpen(false);
+            })
+          }
+        />
       )}
 
       {priceToast && <RememberedPricesToast key={priceToast.version} toast={priceToast} onClose={closePriceToast} />}

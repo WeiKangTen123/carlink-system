@@ -21,6 +21,7 @@ import {
   getAiUsage,
   askAiAnnexSuggestions,
   saveAnnexA,
+  AnnexAChangedError,
   confirmAnnexAPrices,
   undoMyPrice,
   prefillAnnexA,
@@ -67,6 +68,7 @@ import {
   type CheckedResponse,
   type RememberedPrice,
   type UnconfirmedPriceLine,
+  type ShownPrice,
 } from "@/lib/api";
 import type { MustHaveItem, Review } from "@/lib/review";
 import type { CatalogueJob, CatalogueSuggestion } from "@/lib/catalogue";
@@ -362,15 +364,22 @@ export async function askAiAnnexSuggestionsAction(
  * from an older server). */
 export async function saveAnnexAAction(
   reportId: string,
-  items: AnnexAPartItem[]
-): Promise<{ annex_a: AnnexAInfo; annex_c: AnnexCInfo; remembered: RememberedPrice[] } | { error: string }> {
+  items: AnnexAPartItem[],
+  base?: AnnexAPartItem[]
+): Promise<
+  | { annex_a: AnnexAInfo; annex_c: AnnexCInfo; remembered: RememberedPrice[] }
+  | { error: string; code?: "annex_a_changed"; annex_a?: AnnexAInfo | null }
+> {
   try {
-    const result = await saveAnnexA(reportId, items);
+    const result = await saveAnnexA(reportId, items, base);
     revalidatePath(`/reports/${reportId}`);
     revalidatePath(`/reports/${reportId}/edit`);
     return result;
   } catch (err) {
     unstable_rethrow(err);
+    // The table changed since the page loaded it (review H1): the table as
+    // it is now, for the page to show under its unsaved lines.
+    if (err instanceof AnnexAChangedError) return { error: err.message, code: "annex_a_changed", annex_a: err.annexA };
     return { error: err instanceof Error ? err.message : "Failed to save Annex A" };
   }
 }
@@ -380,13 +389,14 @@ export async function saveAnnexAAction(
  * and how many were waiting (items null when the answer held no lines: the
  * caller fetches the case again), or the error. */
 export async function confirmAnnexAPricesAction(
-  reportId: string
+  reportId: string,
+  lines?: ShownPrice[]
 ): Promise<
   | { annex_a: AnnexAInfo | null; items: AnnexAPartItem[] | null; annex_c: AnnexCInfo | null; confirmed: number | null }
   | { error: string }
 > {
   try {
-    const result = await confirmAnnexAPrices(reportId);
+    const result = await confirmAnnexAPrices(reportId, lines);
     revalidatePath(`/reports/${reportId}`);
     revalidatePath(`/reports/${reportId}/edit`);
     return result;
