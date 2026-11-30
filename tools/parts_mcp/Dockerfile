@@ -6,7 +6,13 @@
 # the only container that contacts a parts site. Its page cache and catalogue
 # store live in /data, a named volume, so a car looked up once costs nothing
 # the next time, across rebuilds.
-FROM python:3.12-slim
+#
+# Base image pinned by digest as well as tag (owner's rule: base images
+# pinned): python:3.12-slim here is Python 3.12.16 on Debian trixie, as
+# pulled on 26 Nov 2026. Dependabot's docker updates move the digest in their
+# own PRs; by hand: `docker buildx imagetools inspect python:3.12-slim` (the
+# "Digest:" line), or infra/README.md "Pinned images".
+FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -16,9 +22,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Dependencies first, so a code change does not reinstall them.
+# Dependencies first, so a code change does not reinstall them. The lock
+# (made from requirements-worker.in, which says how): exact versions, each
+# file's sha256 checked (--require-hashes).
 COPY requirements-worker.txt /tmp/requirements-worker.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-worker.txt \
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements-worker.txt \
     && rm /tmp/requirements-worker.txt
 
 # A user of its own. /data is created here, owned by it, so the named volume

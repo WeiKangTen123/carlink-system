@@ -1,0 +1,60 @@
+# The api and Telegram bot's direct dependencies: the file people edit.
+#
+# requirements.txt next to it is the LOCK made from this file: every package,
+# direct or not, at one exact version, with the sha256 of each file PyPI has
+# for it. The image (Dockerfile) and CI install only the lock, with
+# --require-hashes, so staging, production and the tests run the same
+# packages, and a rebuild a day later can't pull anything newer. Never edit
+# requirements.txt by hand.
+#
+# After changing this file, or to take newer versions, re-make the lock with
+# uv (pip install uv), from apps/bot-service:
+#
+#   uv pip compile requirements.in -o requirements.txt --generate-hashes \
+#       --python-version 3.11 --python-platform x86_64-manylinux_2_39
+#
+#   (add --upgrade-package <name> to move one package, --upgrade for all;
+#   without either, the versions already in requirements.txt are kept)
+#
+# Linux, CPython 3.11: the image's (python:3.11-slim, Debian trixie, glibc
+# 2.41) and CI's (ubuntu-latest). Commit both files in one pull request;
+# CI's test run is the check. Dependabot (.github/dependabot.yml) re-makes
+# the lock the same way (pip-compile --generate-hashes) in its own PRs.
+#
+# On a Windows PC the lock holds Linux packages only (no colorama, say):
+# install this file instead (pip install -r requirements.in), or keep a
+# PC's test venv as it is.
+
+fastapi>=0.110.0
+python-multipart>=0.0.9
+uvicorn>=0.28.0
+pydantic>=2.6.0
+pydantic-settings>=2.2.0
+# Pinned deliberately. These were unpinned (>=0.1.0), so any image rebuild
+# silently picked up whatever was current -- for an SDK that mediates model
+# behaviour and structured-output handling, that means a rebuild done for an
+# unrelated reason can change extraction results with no code change.
+google-genai==2.22.0
+python-telegram-bot>=21.0
+playwright>=1.42.0
+jinja2>=3.1.3
+# Thumbnail generation. Real incident photos come off phones at ~2560x1920
+# and average 1.3MB; served as-is they were being downloaded in full to
+# fill a 54x40px table cell (one was 8.8MB / 17s).
+pillow>=10.2.0
+# HEIC support for Pillow (iPhone photos) -- see storage/files.py.
+pillow-heif>=0.18.0
+sqlalchemy>=2.0.28
+# Importing past report spreadsheets (app/parts/history.py): the firm's
+# CL-xxxxx reports are .xls; newer ones may be .xlsx.
+xlrd>=2.0.1
+openpyxl>=3.1.0
+httpx>=0.27.0
+python-dotenv>=1.0.1
+# Fernet, which seals people's own AI keys (app/ai/secretbox.py). It was
+# only here by way of google-auth; named directly so it can't drop out.
+cryptography>=42.0.0
+# The time zone database for zoneinfo (app/ai/allowance.py: Google resets
+# free allowances at midnight America/Los_Angeles). The slim image and
+# Windows don't always ship one.
+tzdata>=2024.1

@@ -21,8 +21,8 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
   const [showDetails, setShowDetails] = useState(false);
 
   useEffect(() => {
-    // Log the error to console or upstream monitoring
-    console.error("Carlink System Error Boundary caught:", error);
+    // The detail stays in the console; the page says it in plain words.
+    console.error("Carlink page error:", error);
   }, [error]);
 
   return (
@@ -80,7 +80,7 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
           }}
         >
           <AlertTriangle style={{ width: 12, height: 12 }} />
-          Carlink Resilience Layer • Session Interrupted
+          This page didn&apos;t load
         </div>
 
         <h1
@@ -92,7 +92,7 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
             color: "var(--text-primary)",
           }}
         >
-          Service Communication Anomaly
+          Something went wrong
         </h1>
 
         <p
@@ -104,7 +104,7 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
             margin: "0 auto 24px",
           }}
         >
-          An unexpected runtime condition occurred while rendering this view or communicating with the backend API. The resilience boundary has safely isolated the incident.
+          Something went wrong while loading this page. Your saved work is safe: anything you saved is still there. Try again, or go back to Cases.
         </p>
 
         {/* Action button cluster */}
@@ -124,23 +124,23 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
             className="btn-primary-modern"
             style={{ padding: "10px 20px", fontSize: 13 }}
           >
-            <RotateCcw style={{ width: 14, height: 14 }} /> Try Again
+            <RotateCcw style={{ width: 14, height: 14 }} /> Try again
           </button>
-
-          <Link
-            href="/"
-            className="btn-secondary-modern"
-            style={{ padding: "10px 18px", fontSize: 13 }}
-          >
-            <Home style={{ width: 14, height: 14 }} /> Return to Overview
-          </Link>
 
           <Link
             href="/reports"
             className="btn-secondary-modern"
             style={{ padding: "10px 18px", fontSize: 13 }}
           >
-            <FileText style={{ width: 14, height: 14 }} /> Triage Console
+            <FileText style={{ width: 14, height: 14 }} /> Go to Cases
+          </Link>
+
+          <Link
+            href="/"
+            className="btn-secondary-modern"
+            style={{ padding: "10px 18px", fontSize: 13 }}
+          >
+            <Home style={{ width: 14, height: 14 }} /> Overview
           </Link>
         </div>
 
@@ -170,11 +170,11 @@ export default function ErrorBoundary({ error, reset }: ErrorProps) {
           >
             {showDetails ? (
               <>
-                <ChevronUp style={{ width: 13, height: 13 }} /> Hide Diagnostics
+                <ChevronUp style={{ width: 13, height: 13 }} /> Hide technical details
               </>
             ) : (
               <>
-                <ChevronDown style={{ width: 13, height: 13 }} /> View Diagnostics
+                <ChevronDown style={{ width: 13, height: 13 }} /> Technical details (for support)
               </>
             )}
           </button>
