@@ -22,7 +22,9 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      thumbnail and preview (the AI's input at intake) byte for byte what
      the original makes; a second clean changes nothing;
   2. awkward files: cut off after or inside the EXIF, stray bytes between
-     segments; a TIFF under a .jpg or .png name and a HEIF layout this
+     segments (re-encoded), not a picture (recorded as NOT cleaned), an EXIF
+     split over two segments, an APP of length 0 or 1, a HEIC motion
+     photo's video box; a TIFF under a .jpg or .png name and a HEIF layout this
      can't clean in place: a clean re-encode (a .jpg, upright, the date
      kept), the log naming the kind of failure only; with reencode=False
      (the public bot's download) left alone; not an image, a missing
@@ -39,7 +41,14 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      the date, the same pixels;
   5. with settings.photo_store_compress on: still no location anywhere;
   6. old photos already stored are not touched (the owner deferred that):
-     starting the api and making a preview leave one byte for byte.
+     starting the api and making a preview leave one byte for byte;
+  7. hostile files (review D2 H1-H3, L2, L6): the review's HEIF iloc bomb
+     (~600 bytes), overlapping HEIF extents, a PNG text bomb, JPEGs of
+     tiny markers or empty tables, a stuffed-byte scan, WebP and PNG chunk
+     spam, an APP of length 0 -- each under 3 s and a memory peak under 3x
+     the file + 16 MB, refused or cleaned; the website's photo save, the
+     staff bot (image file and photo) and WhatsApp refuse a file that isn't
+     a picture before cleaning it.
 
     python scripts/test_gps_strip.py
 """
@@ -52,7 +61,9 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import traceback
+import tracemalloc
 import zlib
 from datetime import datetime
 from pathlib import Path
@@ -315,6 +326,65 @@ def tiff_with_gps() -> bytes:
     buf = io.BytesIO()
     picture((300, 200)).save(buf, "TIFF", exif=full_exif().tobytes())
     return buf.getvalue()
+
+
+def plain_jpeg_bytes() -> bytes:
+    buf = io.BytesIO()
+    picture((320, 240)).save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _box(btype: bytes, payload: bytes) -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + btype + payload
+
+
+def _full(btype: bytes, version: int, payload: bytes) -> bytes:
+    return _box(btype, bytes([version]) + b"\x00\x00\x00" + payload)
+
+
+def _infe(item_id: int, item_type: bytes, content_type: bytes = b"") -> bytes:
+    payload = item_id.to_bytes(2, "big") + b"\x00\x00" + item_type + b"\x00"
+    if item_type == b"mime":
+        payload += content_type + b"\x00"
+    return _full(b"infe", 2, payload)
+
+
+def _heif(entries: list[bytes], iloc: bytes, mdat: bytes = b"") -> bytes:
+    """A HEIF skeleton: ftyp, meta (hdlr, iinf, iloc), mdat."""
+    meta = _full(b"meta", 0, _full(b"hdlr", 0, b"\x00" * 4 + b"pict" + b"\x00" * 13)
+                 + _full(b"iinf", 0, len(entries).to_bytes(2, "big") + b"".join(entries)) + iloc)
+    return _box(b"ftyp", b"heic\x00\x00\x00\x00mif1heic") + meta + _box(b"mdat", mdat)
+
+
+def heif_iloc_bomb(items: int = 60) -> bytes:
+    """Review D2 H1: iloc with every field size 0, each 8-byte item claiming
+    65,535 extents that take no bytes (~600 bytes in all)."""
+    entry = (1).to_bytes(2, "big") + b"\x00\x00" + b"\x00\x00" + b"\xff\xff"  # id, method, data ref, extents
+    return _heif([_infe(1, b"Exif")], _full(b"iloc", 1, b"\x00\x00" + items.to_bytes(2, "big") + entry * items))
+
+
+def heif_overlapping_extents(extents: int = 60, mdat_size: int = 100_000) -> bytes:
+    """Review D2 H1, second variant: one XMP item whose extents each cover the whole file."""
+    def build(length: int) -> bytes:
+        item = (1).to_bytes(2, "big") + b"\x00\x00" + extents.to_bytes(2, "big")
+        item += ((0).to_bytes(4, "big") + length.to_bytes(4, "big")) * extents
+        iloc = _full(b"iloc", 0, b"\x44\x00" + (1).to_bytes(2, "big") + item)
+        return _heif([_infe(1, b"mime", b"application/rdf+xml")], iloc, b"x" * mdat_size)
+    return build(len(build(0)))
+
+
+def png_text_bomb(chunks: int = 300) -> bytes:
+    """Review D2 H2: zTXt chunks of ~1 KB that each inflate to 1 MB (XMP,
+    raw EXIF and other keywords)."""
+    ihdr = photo_metadata._png_chunk(b"IHDR", (1).to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0]))
+    spaces = zlib.compress(b" " * 2**20, 9)
+    zeros = zlib.compress(b"0" * 2**20, 9)
+    texts = []
+    for i in range(chunks):
+        keyword = (b"XML:com.adobe.xmp", b"Raw profile type exif", b"Comment")[i % 3]
+        texts.append(photo_metadata._png_chunk(b"zTXt", keyword + b"\x00\x00" + (zeros if i % 3 == 1 else spaces)))
+    idat = photo_metadata._png_chunk(b"IDAT", zlib.compress(b"\x00" * 4))
+    return (b"\x89PNG\r\n\x1a\n" + ihdr + b"".join(texts) + idat + photo_metadata._png_chunk(b"IEND", b""))
 
 
 def put(name: str, data: bytes) -> Path:
@@ -605,12 +675,51 @@ def awkward_section() -> None:
     stray = plain[:at] + b"\x00junk\x00" + plain[at:]
     original, cleaned = cleaned_copy("stray.jpg", stray)
     ok, why = is_clean(cleaned)
-    check(ok and facts(cleaned)["pixels"] == facts(plain)["pixels"] and b"\x00junk\x00" in cleaned.read_bytes(),
-          "stray bytes between segments: kept as they are (a decoder skips them), metadata gone, the same pixels",
-          why)
+    check(ok and b"junk" not in cleaned.read_bytes() and taken_kept(cleaned) and _upright_diff(cleaned, original) < 4,
+          "stray bytes between segments: not kept (nothing this doesn't understand is); a clean re-encode, "
+          "the date kept, upright", why)
     fake = b"\xff\xd8" + b"0" * 2048
-    _, left = cleaned_copy("fake.jpg", fake)
-    check(left.read_bytes() == fake, "a JPEG start followed by no segment at all: left as it is (not emptied)")
+    before = sum(v for k, v in photo_metadata.OUTCOMES.items() if k.startswith("not-cleaned:"))
+    with captured_logs() as logs:
+        _, left = cleaned_copy("fake.jpg", fake)
+    after = sum(v for k, v in photo_metadata.OUTCOMES.items() if k.startswith("not-cleaned:"))
+    check(left.read_bytes() == fake and after == before + 1 and any("NOT removed" in m for m in logs)
+          and not any("fake" in m for m in logs),
+          "not a picture at all (a JPEG start, then nothing): left, and recorded as NOT cleaned, by kind only "
+          "(the ways in refuse such a file first)", logs)
+
+    # L1: an EXIF split over two APP1 segments (Pillow joins them): the date is kept.
+    tiff = full_exif().tobytes()[6:]
+    cut_at = len(tiff) - 24
+    split = _after_app0(plain_jpeg_bytes(), _segment(0xE1, b"Exif\x00\x00" + tiff[:cut_at])
+                        + _segment(0xE1, b"Exif\x00\x00" + tiff[cut_at:]))
+    need(files.photo_taken_at(put("split.jpg", split)) is not None, "a JPEG whose EXIF is split over two segments")
+    _, cleaned = cleaned_copy("split.jpg", split)
+    ok, why = is_clean(cleaned)
+    check(ok and taken_kept(cleaned), "EXIF split over two segments: joined as Pillow does, the date kept", why)
+
+    # L2: an APP segment whose length is 0 or 1 (it can't be): refused, nothing of it kept.
+    for length in (b"\x00\x00", b"\x00\x01"):
+        bad = b"\xff\xd8\xff\xe1" + length + b"Exif\x00\x00Leakville GPSLatitude" + plain[2:]
+        try:
+            photo_metadata.clean_bytes(bad)
+            refused = None
+        except photo_metadata._CantClean as exc:
+            refused = exc.args[0]
+        check(refused == "jpeg-bad-length", f"an APP segment of length {int.from_bytes(length, 'big')}: "
+                                            "refused as it is (re-encoded or refused, never kept)", refused)
+
+    # M1: a HEIC motion photo's video (and its location) after the picture.
+    if HEIC:
+        video = _box(b"mpvd", _box(b"ftyp", b"mp42\x00\x00\x00\x00") + "©xyz+03.1415+101.6869/".encode()
+                     + b" Leakville GPSLatitude")
+        data = heic_with_everything() + video + b"trailer Leakville"
+        original, cleaned = cleaned_copy("motion.heic", data)
+        ok, why = is_clean(cleaned)
+        new = cleaned.read_bytes()
+        check(ok and b"xyz" not in new and len(new) < len(data) and taken_kept(cleaned),
+              "a HEIC motion photo: the video box and trailer after the picture dropped, the date kept", why)
+        _same_picture("HEIC motion photo", original, cleaned)
 
     for name in ("tiff-inside.jpg", "tiff-inside.png"):
         with captured_logs() as logs:
@@ -974,6 +1083,117 @@ def switch_on_section() -> None:
             check(ok and taken_kept(stored), f"switch on, save_photo ({kind}): clean, the date kept", why)
 
 
+# ------------------------------------------------------------- 7. hostile files
+
+
+def _bounded(label: str, data: bytes, *, refused: bool, seconds: float = 3.0) -> None:
+    """clean_bytes on a crafted file: under `seconds`, and its memory peak
+    (tracemalloc, a second run) under 3 times the file plus 16 MB."""
+    t0 = time.perf_counter()
+    try:
+        photo_metadata.clean_bytes(data)
+        why = None
+    except photo_metadata._CantClean as exc:
+        why = exc.args[0]
+    took = time.perf_counter() - t0
+    tracemalloc.start()
+    try:
+        photo_metadata.clean_bytes(data)
+    except photo_metadata._CantClean:
+        pass
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    limit = 3 * len(data) + 16 * 2**20
+    check(took < seconds and peak < limit and (why is not None) == refused,
+          f"{label} ({len(data):,} bytes): {took:.2f}s, peak {peak / 2**20:.1f} MB (limit {limit / 2**20:.0f} MB), "
+          + (f"refused as it is ({why})" if why else "cleaned"), (took, peak, why))
+
+
+def hostile_section() -> None:
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = photo_metadata._png_chunk(b"IHDR", (1).to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0]))
+    iend = photo_metadata._png_chunk(b"IEND", b"")
+    plain = plain_jpeg_bytes()
+    sos = plain.index(b"\xff\xda")
+    head = plain[:sos + 2 + int.from_bytes(plain[sos + 2:sos + 4], "big")]
+    vp8x = b"VP8X" + (10).to_bytes(4, "little") + bytes(10)
+    anim_spam = vp8x + b"ANIM\x00\x00\x00\x00" * 500_000
+    iloc_bomb = heif_iloc_bomb()
+    check(len(iloc_bomb) < 700, f"the review's iloc file is tiny ({len(iloc_bomb)} bytes)")
+    for label, data, refused in (
+        ("HEIF iloc of zero-width fields, 65,535 extents an item (H1)", iloc_bomb, True),
+        ("HEIF XMP item of 60 extents each the whole file (H1)", heif_overlapping_extents(), True),
+        ("PNG of 300 zTXt chunks each inflating to 1 MB (H2)", png_text_bomb(), False),
+        ("JPEG of 2,000,000 tiny markers (H3)", b"\xff\xd8" + b"\xff\x01" * 2_000_000, True),
+        ("JPEG of 1,000,000 empty tables (H3)", b"\xff\xd8" + b"\xff\xc4\x00\x02" * 1_000_000, True),
+        ("JPEG whose scan is 2,000,000 stuffed bytes", head + b"\xff\x00" * 2_000_000 + b"\xff\xd9", False),
+        ("WebP of 500,000 empty ANIM chunks (H3)",
+         b"RIFF" + (len(anim_spam) + 4).to_bytes(4, "little") + b"WEBP" + anim_spam, True),
+        ("PNG of 300,000 empty tRNS chunks (H3)",
+         sig + ihdr + photo_metadata._png_chunk(b"tRNS", b"") * 300_000 + iend, True),
+        ("JPEG APP1 of length 0 (L2)", b"\xff\xd8\xff\xe1\x00\x00Exif\x00\x00Leakville" + plain[2:], True),
+    ):
+        _bounded(label, data, refused=refused)
+    cleaned = photo_metadata.clean_bytes(png_text_bomb(30))
+    check(b"zTXt" not in cleaned and b"eXIf" not in cleaned, "...the text bomb's chunks are all gone from the PNG")
+
+    # The ways in that used to clean before any check now ask Pillow first.
+    who = SimpleNamespace(id="hostile")
+    for name, data in (("x.heic", iloc_bomb), ("x.png", png_text_bomb()), ("x.jpg", b"\xff\xd8" + b"\xff\x01" * 50_000)):
+        t0 = time.perf_counter()
+        try:
+            main._save_temp_photos([UploadFile(file=io.BytesIO(data), filename=name)], [Path(name).suffix], who)
+            status = 200
+        except main.HTTPException as exc:
+            status = exc.status_code
+        left = [p for p in files.tmp_dir().iterdir() if p.name.startswith("uhostile-")]
+        check(status == 400 and not left and time.perf_counter() - t0 < 5,
+              f"analyze-photos / upload-photos, a crafted {name}: 400 'isn't a readable photo', nothing kept, fast",
+              (status, left))
+
+    staff_tg = 8803
+    _linked_user("hana", staff_tg, ai_company_key_allowed=True)
+
+    async def ai_ready(*_a, **_kw) -> bool:
+        return True
+
+    async def scenario() -> tuple[list[str], list[str]]:
+        out = _Outbox()
+        state.reset_session(str(staff_tg))
+        await tg.handle_document(_update(staff_tg, out, document=_Download(iloc_bomb, "image/heic", "x.heic")), None)
+        await tg.handle_photo(_update(staff_tg, out, photo=[_Download(b"\xff\xd8not a photo")]), None)
+        return out.texts, list(state.get_session(str(staff_tg)).photo_paths)
+
+    with mock.patch.object(tg, "_ai_ready", ai_ready), mock.patch.object(tg, "BURST", 10**6), \
+            mock.patch.object(tg, "BURST_LINKED", 10**6):
+        texts, paths = asyncio.run(scenario())
+    check(texts.count(tg.NOT_A_PHOTO) == 2 and paths == [],
+          "the staff bot: a crafted image file and a non-picture 'photo' are refused with the words, not kept",
+          (texts, paths))
+    state.reset_session(str(staff_tg))
+
+    def junk(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=iloc_bomb)
+
+    real_async = httpx.AsyncClient
+
+    class MockAsync(real_async):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(junk)
+            super().__init__(*args, **kwargs)
+
+    url = ("https://api.twilio.com/2010-04-01/Accounts/AC" + "1" * 32 + "/Messages/MM" + "2" * 32
+           + "/Media/ME" + "4" * 32)
+    with mock.patch.object(whatsapp.httpx, "AsyncClient", MockAsync):
+        try:
+            asyncio.run(whatsapp._download_media("whatsapp:+6512345679", url, 0))
+            refused = False
+        except ValueError:
+            refused = True
+    check(refused and not list(files.tmp_dir().glob("whatsapp_+6512345679_*")),
+          "WhatsApp: a download that isn't a picture is refused and removed")
+
+
 # ------------------------------------------------------------- 6. old photos
 
 
@@ -1003,6 +1223,7 @@ def main_() -> int:
         ("3. WhatsApp's download", whatsapp_section),
         ("5. the compression switch on", switch_on_section),
         ("6. old photos are not touched", old_photos_section),
+        ("7. hostile files: bounded time and memory, refused at the ways in", hostile_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")

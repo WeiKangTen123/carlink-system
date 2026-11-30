@@ -70,7 +70,7 @@ def grid_path(source: str) -> str:
         if not _reused(out):
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_name(f"{out.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-            draw_grid(data).save(tmp, "JPEG", quality=JPEG_QUALITY)
+            draw_grid(data).save(tmp, "JPEG", quality=JPEG_QUALITY, comment=b"")  # no copy of a JPEG comment
             try:
                 os.replace(tmp, out)
             except OSError:

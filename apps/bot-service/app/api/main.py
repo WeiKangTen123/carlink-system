@@ -93,7 +93,7 @@ from app.channels.whatsapp import router as whatsapp_router
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.cleanup import draft_deletes_at, last_photo_at
-from app.intake.photos import first_photo_paths, remove_intake_dir
+from app.intake.photos import first_photo_paths, is_readable_image, remove_intake_dir
 from app.reports import accuracy, annex_lines, knowledge, observations, owners, suggestions
 from app.parts import catalogue
 from app.parts import learn
@@ -974,6 +974,10 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                 )
             if photo_bomb(dest):
                 raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+            # A picture Pillow can open (Pillow's own limits first) before
+            # anything else reads it: not a picture, not kept (review D2).
+            if not is_readable_image(dest):
+                raise HTTPException(status_code=400, detail=f"'{photo.filename}' isn't a readable photo.")
             try:
                 shrunk = shrink_oversized(dest)
             except PhotoNotStored as exc:

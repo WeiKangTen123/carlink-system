@@ -128,7 +128,7 @@ from app.conversation.flow import (
     summarize_detection,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
-from app.intake.photos import photo_label
+from app.intake.photos import is_readable_image, photo_label
 from app.reports.db import SessionLocal, init_db
 from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
@@ -206,6 +206,7 @@ COMMAND_EVERY_SECONDS = 5
 # not a code, "too many wrong codes" while blocked).
 CODE_NOTICE_EVERY_SECONDS = 60
 MAX_PHOTOS_PER_DRAFT = 40
+NOT_A_PHOTO = "Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP or HEIC file."
 # Documents the drafting flow can use: they go to Gemini as images and into
 # the PDF's photo pages, so only image types both handle (the dashboard's
 # ALLOWED_PHOTO_EXTENSIONS). A PDF used to be passed along as an "image".
@@ -833,6 +834,15 @@ async def _download(source, dest: Path, user: Linked) -> None:
         raise
 
 
+async def _not_a_photo(update: Update, dest: Path, user: Linked) -> None:
+    """A download that isn't a picture Pillow can open: dropped, given back
+    to the hourly count as a failed download is, and the sender told."""
+    dest.unlink(missing_ok=True)
+    if user.unvetted:
+        limits.photo_uploads.refund(user.id)
+    await update.message.reply_text(NOT_A_PHOTO)
+
+
 def _too_soon(chat_id: str, user: Linked | None) -> bool:
     """/start, /help, /whoami and /link from an unvetted account, and
     /whoami, /link and /unlink from someone not connected (user None: a few
@@ -1165,6 +1175,9 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     dest = _new_temp_path(".jpg")
     await _download(update.message.photo[-1], dest, user)
+    if not await asyncio.to_thread(is_readable_image, dest):
+        await _not_a_photo(update, dest, user)
+        return
     # Its location and other metadata removed, the date kept (owner decision
     # D7, review M4): this file is what Gemini reads and what is filed.
     dest = await asyncio.to_thread(strip_metadata, dest)
@@ -1234,6 +1247,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # dropped, or that can't be made smaller now, is given back to the
         # hourly count as a failed download is.
         refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
+        # A picture Pillow can open (Pillow's and libheif's own limits
+        # first) before anything else reads it (review D2).
+        if refusal is None and not await asyncio.to_thread(is_readable_image, dest):
+            refusal = NOT_A_PHOTO
         shrunk = None
         if refusal is None:
             try:

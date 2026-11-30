@@ -130,7 +130,7 @@ def _cut(data: bytes, box: list[int], dest: Path) -> bool:
         # close-up at once never hand Gemini half a file.
         tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
-            piece.save(tmp, "JPEG", quality=QUALITY)
+            piece.save(tmp, "JPEG", quality=QUALITY, comment=b"")  # no copy of the source's JPEG comment
             os.replace(tmp, dest)
         finally:
             tmp.unlink(missing_ok=True)
