@@ -428,6 +428,20 @@ GOT=$(field "$out" reports)
 [ -z "$(field "$out" method_note)" ] || warn "$(field "$out" method_note)"
 say "safety copy of the database as it was: $SAFETY"
 say "restored ($METHOD): integrity_check ok, $GOT cases"
+# Fourth review R8: deploy.sh's kept data fingerprints (.data-before-*.json,
+# what a deploy of another release compares with) described the database
+# before this restore: removed (that check then warns instead of refusing).
+kept_fps=()
+for f in "$DIR"/.data-before-*.json; do
+    if [ -e "$f" ]; then kept_fps+=("$f"); fi
+done
+if [ "${#kept_fps[@]}" -gt 0 ]; then
+    if rm -f "${kept_fps[@]}"; then
+        say "removed deploy.sh's kept data fingerprints (they were of the database before)"
+    else
+        warn "couldn't remove $DIR/.data-before-*.json: a deploy of another release may wrongly refuse; remove them by hand"
+    fi
+fi
 COUNT_NOTE=
 if [ "$GOT" != "$WANT" ]; then
     warn "the restored database has $GOT cases, the copy had $WANT"

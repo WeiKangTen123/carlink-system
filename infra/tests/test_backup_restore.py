@@ -474,9 +474,13 @@ def restore_prod(w: World) -> None:
     copy = w.tmp / "copies" / "carlink-predeploy-20261126-101500.db"
     make_db(copy, 3)
     copy_hash = sha(copy)
+    kept = w.prod / ".data-before-0123456789ab.json"
+    kept.write_text('{"v": 1, "marks": []}', encoding="utf-8")
     code, out = run_restore(w, "--env", "prod", "--from", str(copy), "--yes-really")
     calls = w.calls()
     check(code == 0 and "DONE: prod's database is" in out and "smoke PASS" in out, "restored, smoke PASS", out)
+    check(not kept.exists() and "removed deploy.sh's kept data fingerprints" in out,
+          "deploy.sh's kept data fingerprints (of the database before) are removed (fourth review R8)", out)
     check(count(live) == 3, "the live database now holds the copy's 3 cases", str(count(live)))
     con = sqlite3.connect(live)
     mode, integrity = con.execute("pragma journal_mode").fetchone()[0], con.execute("pragma integrity_check").fetchone()[0]
