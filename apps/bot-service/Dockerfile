@@ -1,4 +1,14 @@
-FROM python:3.11-slim
+# Base image pinned by digest as well as tag, so every build starts from the
+# same bytes (owner's rule: base images pinned). python:3.11-slim here is
+# Python 3.11.18 on Debian trixie, as pulled on 26 Nov 2026.
+# Dependabot's docker updates (.github/dependabot.yml) move the digest (and
+# the tag) in their own PRs. To refresh by hand, read the tag's current
+# digest and paste it after the @:
+#   docker buildx imagetools inspect python:3.11-slim     (the "Digest:" line)
+# or, without Docker, the Docker-Content-Digest header of
+#   https://registry-1.docker.io/v2/library/python/manifests/3.11-slim
+# (anonymous token from auth.docker.io; see infra/README.md "Pinned images").
+FROM python:3.11-slim@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c
 
 WORKDIR /app
 
@@ -10,9 +20,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libasound2 libpango-1.0-0 libpangocairo-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
+# The lock, not the ranges: requirements.txt holds every package at one
+# exact version with the sha256 of its files (made from requirements.in;
+# that file says how). --require-hashes refuses anything else, so a build
+# today and a build next week install the same packages -- and the same
+# Chromium, which the pinned playwright version decides.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 RUN playwright install --with-deps chromium
+
+# No .pyc files at run time: the api and bot run app/ from a read-only bind
+# mount (infra/docker-compose.prod.yml), where Python can't write
+# __pycache__ anyway. Set after the installs above, so the installed
+# packages keep the .pyc files pip made for them.
+ENV PYTHONDONTWRITEBYTECODE=1
 
 COPY . .
 

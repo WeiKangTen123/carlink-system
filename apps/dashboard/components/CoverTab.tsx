@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { RotateCcw, Save } from "lucide-react";
 import type { DamageSummaryItem, ReportDetail } from "@/lib/api";
@@ -8,12 +8,14 @@ import { saveCoverPageAction } from "@/app/reports/actions";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
 import { aiReadFrom, coverFormFrom, coverRequestFrom } from "@/lib/coverForm";
 import type { CaseStore } from "@/lib/caseState";
+import type { SaveOutcome } from "@/lib/saveAll";
 import { coverViews, keysInState, withStates, type CaseReview } from "@/lib/fieldReview";
 import { CoverPageFields } from "./CoverPageFields";
 import { ConfirmAiButton } from "./FieldReviewControls";
 import { ReviewProgress } from "./ReviewProgress";
 import { ImpactSketch } from "./ImpactSketch";
 import { LockedNote, SavedNote, UnsavedNote } from "./SaveNotes";
+import { SamePlateWarning } from "./SamePlateWarning";
 
 /** Tab 2, Cover page: the firm's six sections (components/CoverPageFields.tsx),
  * the impact sketch under section 5, and Save / Discard. Owns report_id,
@@ -42,7 +44,10 @@ export function CoverTab({
   const { readOnly, cover, coverBaseline, tyresSaved } = store;
   const status = store.status.cover;
   const coverDirty = store.dirty.cover;
-  const coverLocked = readOnly || status.save === "saving";
+  // Its own save running: Save all asking now is told "busy" (review L6).
+  const coverBusy = readOnly || status.save === "saving";
+  // Off too while Save all or "Save all and sign off" runs (review M1).
+  const coverLocked = coverBusy || store.lockAll;
   // Our Ref is the firm's file number: the API only lets staff who may
   // sign off set it, so the field is read-only for everyone else.
   const ourRefEditable = isAdmin(user) || Boolean(user?.may_sign_off);
@@ -56,19 +61,28 @@ export function CoverTab({
   const shownReview = useMemo(() => (reviewed ? withStates(reviewed, views) : null), [reviewed, views]);
   const canReview = Boolean(fieldReview && !readOnly);
 
-  const handleSave = async () => {
-    if (coverLocked) return;
+  /** Saves the cover page; false when the API refused it (the error shows
+   * under the form and on the Save all bar). */
+  const handleSave = async ({ refresh = true }: { refresh?: boolean } = {}): Promise<SaveOutcome> => {
+    if (coverBusy) return "busy";
     store.setStatus("cover", "saving");
     const res = await saveCoverPageAction(report.id, coverRequestFrom(cover, coverBaseline, tyresSaved));
     if ("error" in res) {
       store.setStatus("cover", "error", res.error);
-      return;
+      return false;
     }
     // The API's answer replaces the form, so what is shown is what was kept.
     store.applySaved("cover", res);
     // The plate and workshop show elsewhere on the page too.
-    router.refresh();
+    if (refresh) router.refresh();
+    return true;
   };
+  // The Save all bar and "Save all and sign off" run this same Save.
+  const { registerSaver } = store;
+  useEffect(() => {
+    registerSaver("cover", handleSave);
+    return () => registerSaver("cover", null);
+  });
 
   const handleDiscard = () => {
     if (coverLocked || !confirm("Discard your unsaved changes to the cover page?")) return;
@@ -116,6 +130,9 @@ export function CoverTab({
         damage={damageEntries}
         aiNotes={ai.notes}
       />
+
+      {/* Another case with this plate: a warning, never a block. */}
+      {!readOnly && <SamePlateWarning plate={cover.plate_number} exclude={report.id} />}
 
       {!readOnly && (
         <div className="annex-edit-bar">

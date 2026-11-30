@@ -28,6 +28,7 @@ import {
   NOT_RECORDED,
 } from "@/lib/caseFields";
 import { aiEnrichAllReportsAction, countUnassignedAction } from "./actions";
+import { LoadErrorBanner } from "@/components/LoadErrorBanner";
 
 type Stage = ReturnType<typeof getOperationalStage>;
 type StageTab = "all" | Stage;
@@ -41,6 +42,9 @@ interface Props {
   scope?: CaseScope | null;
   /** Why the list isn't the one asked for (e.g. scope_not_allowed). */
   notice?: string | null;
+  /** The list couldn't be fetched: a banner with Try again, and the empty
+   * table says so rather than "No cases yet". */
+  loadFailed?: boolean;
 }
 
 /** The My cases / All / Unassigned switch, for admins and staff who see all
@@ -116,7 +120,7 @@ type RowInfo = {
   searchText: string;
 };
 
-export function ReportsClient({ initialReports, scope = null, notice = null }: Props) {
+export function ReportsClient({ initialReports, scope = null, notice = null, loadFailed = false }: Props) {
   const user = useCurrentUser();
   const admin = isAdmin(user);
   // Owners only matter to someone who sees other people's cases.
@@ -315,8 +319,9 @@ export function ReportsClient({ initialReports, scope = null, notice = null }: P
   };
 
   // An empty list says whether it is empty or just filtered.
-  const emptyListText =
-    reportsList.length > 0
+  const emptyListText = loadFailed
+    ? "Couldn't load the cases. Try again above."
+    : reportsList.length > 0
       ? "No cases match these filters."
       : activeScope === "unassigned"
         ? "No unassigned cases. Every case has an owner."
@@ -416,6 +421,8 @@ export function ReportsClient({ initialReports, scope = null, notice = null }: P
           </Link>
         </div>
       </div>
+
+      {loadFailed && <LoadErrorBanner what="your cases" />}
 
       {notice && (
         <div className="case-scope-notice" role="status">

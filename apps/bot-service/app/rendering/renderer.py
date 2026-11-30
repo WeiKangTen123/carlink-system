@@ -55,6 +55,23 @@ _env = Environment(
 
 BLANK_IMAGE_DATA_URI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
+# A photo with no PDF copy (storage/files.generate_pdf_image: over
+# MAX_PHOTO_PIXELS, or no decode slot in time) goes into the PDF as itself
+# only up to this many pixels, by its header -- an ordinary phone photo.
+# Anything bigger gets TOO_LARGE_IMAGE_DATA_URI: Chromium would otherwise
+# decode the full picture inside the api's memory cap (hardening review M1).
+ORIGINAL_FALLBACK_MAX_PIXELS = 20_000_000
+_TOO_LARGE_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">'
+    '<rect width="800" height="600" fill="#f2f2f2" stroke="#bbbbbb" stroke-width="4"/>'
+    '<text x="400" y="290" font-family="Arial, sans-serif" font-size="30" fill="#555555" '
+    'text-anchor="middle">Photo too large to include</text>'
+    '<text x="400" y="340" font-family="Arial, sans-serif" font-size="24" fill="#777777" '
+    'text-anchor="middle">See the case photos</text>'
+    "</svg>"
+)
+TOO_LARGE_IMAGE_DATA_URI = "data:image/svg+xml;base64," + base64.standard_b64encode(_TOO_LARGE_SVG.encode()).decode()
+
 # What the letter says in place of a figure the surveyor hasn't agreed yet.
 TO_BE_AGREED = "(to be agreed)"
 
@@ -211,13 +228,22 @@ def _to_data_uri(path: str) -> str:
     if not path or not Path(path).exists():
         return BLANK_IMAGE_DATA_URI
     try:
-        from app.storage.files import generate_pdf_image
+        from app.storage.files import generate_pdf_image, too_large_to_process
         # A 1600px JPEG made for the PDF (or generated now), falling back to
         # the original. Downscaled because 15MB+ camera images made the
         # Playwright HTML payload ~300MB; JPEG rather than the WebP preview
         # because Chromium re-encodes WebP losslessly into the PDF, which
         # made a 65-photo report 117MB.
         pdf_image = generate_pdf_image(path)
+        if pdf_image is None and too_large_to_process(path, ORIGINAL_FALLBACK_MAX_PIXELS):
+            # No PDF copy (over storage/files.MAX_PHOTO_PIXELS, or no decode
+            # slot in time): the original only when it is small, by its
+            # header -- else Chromium would decode the very picture the
+            # guard refused to (hardening review M1). A placeholder says
+            # where the photo is.
+            logger.warning("PDF: %s shown as a placeholder (no PDF copy, over %d pixels)",
+                           Path(path).name, ORIGINAL_FALLBACK_MAX_PIXELS)
+            return TOO_LARGE_IMAGE_DATA_URI
         target_path = Path(pdf_image) if pdf_image else Path(path)
         media_type, _ = mimetypes.guess_type(str(target_path))
         media_type = media_type or "image/jpeg"

@@ -56,7 +56,7 @@ export default function NotFound() {
           }}
         >
           <Search style={{ width: 12, height: 12 }} />
-          Loss Adjuster Registry • 404 Unlocated
+          Not found
         </div>
 
         <h1
@@ -68,7 +68,7 @@ export default function NotFound() {
             color: "var(--text-primary)",
           }}
         >
-          Incident Case Not Found
+          Page not found
         </h1>
 
         <p
@@ -80,7 +80,7 @@ export default function NotFound() {
             margin: "0 auto 28px",
           }}
         >
-          The vehicle inspection dossier or report reference you requested does not exist, has been expunged, or the identifier is invalid.
+          There&apos;s nothing at this address. The link may be wrong, or the case was deleted or isn&apos;t one you can open. Your saved work is safe.
         </p>
 
         <div
@@ -97,7 +97,7 @@ export default function NotFound() {
             className="btn-primary-modern"
             style={{ padding: "10px 22px", fontSize: 13 }}
           >
-            <FileText style={{ width: 15, height: 15 }} /> Return to Cases Console
+            <FileText style={{ width: 15, height: 15 }} /> Go to Cases
           </Link>
 
           <Link
@@ -105,7 +105,7 @@ export default function NotFound() {
             className="btn-secondary-modern"
             style={{ padding: "10px 18px", fontSize: 13 }}
           >
-            <Home style={{ width: 14, height: 14 }} /> Surveyor Overview
+            <Home style={{ width: 14, height: 14 }} /> Overview
           </Link>
 
           <Link
@@ -113,7 +113,7 @@ export default function NotFound() {
             className="btn-secondary-modern"
             style={{ padding: "10px 18px", fontSize: 13 }}
           >
-            <FilePlus2 style={{ width: 14, height: 14 }} /> File New Intake
+            <FilePlus2 style={{ width: 14, height: 14 }} /> New case
           </Link>
         </div>
       </div>
