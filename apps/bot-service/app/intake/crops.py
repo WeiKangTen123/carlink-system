@@ -116,7 +116,7 @@ def _cut(data: bytes, box: list[int], dest: Path) -> bool:
     so the original is turned the same way before it is cut."""
     from PIL import Image
 
-    with Image.open(io.BytesIO(data)) as opened:
+    with Image.open(io.BytesIO(data), formats=_files.PHOTO_FORMATS) as opened:
         image = _files.upright(opened)
         window = crop_window(box, image.width, image.height)
         if window is None:

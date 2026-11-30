@@ -787,7 +787,11 @@ def _reencode(path: Path, wait: float = REENCODE_WAIT_SECONDS, refuse_when_busy:
     open it, no decode slot within REENCODE_WAIT_SECONDS."""
 
     if files.too_large_to_process(path):
-        if files.photo_bomb(path):
+        try:
+            bomb = files.photo_bomb(path)
+        except files.PhotoNotStored:
+            return _busy(path, refuse_when_busy)
+        if bomb:
             return _not_cleaned(path, "bomb")
         try:
             smaller = files.shrink_oversized(path)

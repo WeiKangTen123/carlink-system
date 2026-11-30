@@ -128,9 +128,9 @@ def clean_reason(text) -> str | None:
 def _frame(path: str, mtime_ns: int, size: int) -> tuple[int, int] | None:
     from PIL import Image
 
-    from app.storage.files import capped_exif
+    from app.storage.files import PHOTO_FORMATS, capped_exif
 
-    with Image.open(path) as image:
+    with Image.open(path, formats=PHOTO_FORMATS) as image:
         width, height = image.size
         try:
             orientation = capped_exif(image).get(0x0112)  # at most MAX_EXIF read (review D2-third L2)

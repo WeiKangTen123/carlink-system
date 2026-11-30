@@ -973,13 +973,13 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                     status_code=413,
                     detail=f"File '{photo.filename}' exceeds maximum allowed size of 25MB.",
                 )
-            if photo_bomb(dest):
-                raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
-            # A picture Pillow can open (Pillow's own limits first) before
-            # anything else reads it: not a picture, not kept (review D2).
-            if not is_readable_image(dest):
-                raise HTTPException(status_code=400, detail=f"'{photo.filename}' {NOT_A_PHOTO}")
             try:
+                if photo_bomb(dest):
+                    raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+                # A picture Pillow can open (Pillow's own limits first) before
+                # anything else reads it: not a picture, not kept (review D2).
+                if not is_readable_image(dest):
+                    raise HTTPException(status_code=400, detail=f"'{photo.filename}' {NOT_A_PHOTO}")
                 shrunk = shrink_oversized(dest)
                 if shrunk is not None:
                     saved_paths[-1] = str(shrunk)

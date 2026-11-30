@@ -393,7 +393,12 @@ def upload_intake_photo(
         # tiny file claiming a huge one), by its header, before anything
         # decodes it (review H1). 413: the browser doesn't send it again. A
         # merely big photo is made smaller below instead (owner, 29 Nov).
-        if photo_bomb(dest):
+        try:
+            bomb = photo_bomb(dest)
+        except PhotoNotStored as exc:  # no open slot in time: busy, the browser sends it again
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        if bomb:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=413, detail=f"'{file.filename}': {PHOTO_TOO_LARGE}")
 
@@ -413,7 +418,12 @@ def upload_intake_photo(
         # Extension checks alone let anything through under a .jpg name. Only
         # files Pillow can actually decode as an image are kept (HEIC via
         # pillow-heif, registered in storage/files.py).
-        if not _is_readable_image(dest):
+        try:
+            readable = _is_readable_image(dest)
+        except PhotoNotStored as exc:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        if not readable:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=f"'{file.filename}' {NOT_A_PHOTO}")
 

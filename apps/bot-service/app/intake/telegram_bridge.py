@@ -166,7 +166,11 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
         photo_id = gen_id()
         dest = folder / f"{photo_id}{ext}"
         sha, size = _copy_hashing(src, dest)
-        if sha in seen or size <= 0 or photo_bomb(dest) or not is_readable_image(dest):
+        try:
+            refused = sha in seen or size <= 0 or photo_bomb(dest) or not is_readable_image(dest)
+        except PhotoNotStored:  # no open slot in time: skipped, counted as a photo lost
+            refused = True
+        if refused:
             dest.unlink(missing_ok=True)
             skipped += sha not in seen  # a repeat isn't a photo lost
             continue
