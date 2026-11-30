@@ -565,8 +565,8 @@ def reset() -> int:
         except OSError:
             pass
     _expire()
-    logger.warning("AI key secret reset at %s: %d saved own key(s) deleted; %d company key(s) sealed again, "
-                   "%d left to re-enter", path, deleted, moved, stranded)
+    logger.warning("AI key secret reset: %d saved own key(s) deleted; %d company key(s) sealed again, "
+                   "%d left to re-enter", deleted, moved, stranded)
     return deleted
 
 

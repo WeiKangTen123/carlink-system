@@ -252,12 +252,12 @@ def _rewrite(direction: str, actor=None) -> dict:
     (another process doing the same meanwhile writes nothing twice), all in
     one commit, and only while the secret is still the one this process
     read (a reset or a restore meanwhile: nothing written). Returns
-    {done, already, left, secret_state}; never a key."""
+    {done, already, left, box_state}; never a key."""
     from app.auth.core import audit
     from app.reports.db import SessionLocal
 
     state = secretbox.state()
-    result = {"done": 0, "already": 0, "left": 0, "secret_state": state}
+    result = {"done": 0, "already": 0, "left": 0, "box_state": state}
     # One snapshot for the whole step: every row is sealed with the secret
     # whose canary is checked at the end, whatever another thread loads.
     try:
@@ -303,7 +303,7 @@ def _rewrite(direction: str, actor=None) -> dict:
             db.rollback()
             result["left"] += result["done"]
             result["done"] = 0
-            result["secret_state"] = "changed"
+            result["box_state"] = "changed"
             return result
         what = "sealed" if direction == "seal" else "written back plain (unsealed)"
         audit(db, actor, f"company_keys_{direction}ed", detail=f"{result['done']} company AI key(s) {what}")
@@ -340,7 +340,7 @@ def startup() -> dict | None:
         logger.warning(
             "Company AI keys (SEAL_COMPANY_KEYS=on): %d sealed now, %d already sealed, %d left plain (AI key "
             "secret %s); the next start tries again", result["done"], result["already"], result["left"],
-            result["secret_state"],
+            result["box_state"],
         )
     else:
         logger.info("Company AI keys (SEAL_COMPANY_KEYS=on): %d sealed now, %d already sealed",
@@ -400,7 +400,7 @@ def _run(args) -> int:
         return 1
     result = seal_existing() if args.command == "seal" else unseal_existing()
     print(f"\nDone: {result['done']} rewritten, {result['already']} already so, {result['left']} left as they were"
-          f" (AI key secret {result['secret_state']}).")
+          f" (AI key secret {result['box_state']}).")
     return 0 if not result["left"] else 1
 
 

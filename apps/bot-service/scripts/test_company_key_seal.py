@@ -575,8 +575,8 @@ def guards() -> None:
     print("  the secret changes while the start-up step runs: nothing is written")
     with mock.patch.object(secretbox, "_canary_now", _other_canary):
         result = company_seal.seal_existing()
-    check(result["done"] == 0 and result["secret_state"] == "changed" and stored(W.backup_id) == W.backup,
-          "done 0, secret_state 'changed', the plain row left plain", repr(result))
+    check(result["done"] == 0 and result["box_state"] == "changed" and stored(W.backup_id) == W.backup,
+          "done 0, box_state 'changed', the plain row left plain", repr(result))
     check(reload_box() == "ok", "...and the next use reads the secret again: ok")
 
     print("  the secret changes while a key is added in Settings")
