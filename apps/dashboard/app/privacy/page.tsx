@@ -69,11 +69,12 @@ export default async function PrivacyPage() {
             {kept && (
               <>
                 {" "}
-                {years(kept.disabled_account_years)} after an account is disabled (or after its last change, if that is
-                later), we remove its name, email, username, password and surveyor details, and the history names it
-                &quot;Deleted user&quot; instead of its name, email, username or Telegram. Reports it signed off keep the
-                name, licence and signature as printed, for as long as the case is kept, and so does its name where
-                someone typed it into a case (in a remark, for example).
+                {years(kept.disabled_account_years)} after an account was last disabled, we remove its name, email,
+                username, password and surveyor details, and the history names it &quot;Deleted user&quot; in place of
+                them and of its Telegram. Reports it signed off keep the name, licence and signature as printed, for as
+                long as the case is kept. Its name also stays where someone typed it into a case (in a remark, for
+                example) or where another account has the same name, and so do history entries from a time it used an
+                email address that another account has now.
               </>
             )}
           </li>
