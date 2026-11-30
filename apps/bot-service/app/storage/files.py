@@ -86,6 +86,19 @@ try:
 except ImportError:  # pragma: no cover -- requirements.txt installs it
     logger.warning("pillow-heif not installed: HEIC photos can't be processed")
 
+# What a photo is opened as, and nothing else (review D2-third H2): the ways
+# in take JPEG (MPO: a phone's JPEG with a second picture), PNG, WebP and
+# HEIC, and Pillow picks the format by the content, not the name -- a TIFF
+# under a .jpg name had its tags decoded at open (~29 s, ~1 GB for 20 MB).
+Image.init()
+PHOTO_FORMATS = tuple(f for f in ("JPEG", "MPO", "PNG", "WEBP", "HEIF") if f in Image.OPEN)
+NOT_A_PHOTO = "isn't a readable photo (JPG, PNG, WebP or HEIC)."
+# At most this many photos as sent are opened at once in a process for
+# their header checks (photo_bomb, is_readable_image, photo_taken_at): the
+# 3-4 opens each upload makes never run without bound side by side.
+PHOTO_OPEN_CONCURRENCY = 4
+_OPEN_SLOTS = threading.BoundedSemaphore(PHOTO_OPEN_CONCURRENCY)
+
 # Wide enough to stay sharp on a retina display at the ~54px the cases
 # table and the ~110px the photo strip actually render, without carrying a
 # full-resolution phone photo across the wire.
@@ -239,7 +252,7 @@ def _header_size(path) -> tuple[int, int] | None:
     warnings were turned into errors (-W error; review L2): a bomb either
     way, never "unreadable"."""
     try:
-        with Image.open(path) as im:
+        with _OPEN_SLOTS, Image.open(path, formats=PHOTO_FORMATS) as im:
             return im.size
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise _Bomb(str(exc)) from exc
@@ -340,6 +353,24 @@ _TURNS = {
 MAX_EXIF = 256 * 1024
 _XMP_TURN = re.compile(rb'tiff:Orientation(="|>)([0-9])')
 
+# Pillow reads a JPEG's dpi from its EXIF at every open (JpegImageFile.
+# _read_dpi_from_exif), decoding the XResolution tag from ALL of it: a
+# 20 MB one cost ~25 s and ~1 GB per open (review D2-third H1). Nothing
+# here reads the dpi, so over MAX_EXIF it isn't read. Installed once, when
+# this module is imported -- before any way in opens a photo.
+from PIL import JpegImagePlugin as _JpegPlugin  # noqa: E402
+
+_pillow_read_dpi = getattr(_JpegPlugin.JpegImageFile, "_read_dpi_from_exif", None)
+if _pillow_read_dpi is not None and not getattr(_pillow_read_dpi, "_capped", False):
+    def _read_dpi_capped(self) -> None:
+        exif = self.info.get("exif")
+        if exif is not None and len(exif) > MAX_EXIF:
+            return
+        _pillow_read_dpi(self)
+
+    _read_dpi_capped._capped = True
+    _JpegPlugin.JpegImageFile._read_dpi_from_exif = _read_dpi_capped
+
 
 def capped_exif(im) -> "Image.Exif":
     """im's EXIF as Pillow's getexif reads it -- its EXIF block, else its
@@ -347,6 +378,14 @@ def capped_exif(im) -> "Image.Exif":
     No EXIF block of its own (a PNG's raw profile, a TIFF's tags): Pillow's
     own getexif, whose sources its own limits bound. Never raises."""
     raw = im.info.get("exif")
+    if raw is None and im.format == "PNG":
+        # An eXIf after the pixels is only found by loading them; Pillow's
+        # own getexif would then read it uncapped (review D2-third H3).
+        try:
+            im.load()
+        except Exception:
+            return Image.Exif()
+        raw = im.info.get("exif")
     if raw is None:
         try:
             return im.getexif()
@@ -415,7 +454,7 @@ def shrink_oversized(path) -> Path | None:
         logger.warning("Couldn't resize %s: no free slot within %ss", path.name, BIG_DECODE_WAIT_SECONDS)
         raise PhotoNotStored(PHOTO_BUSY, 503)
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=PHOTO_FORMATS) as im:
             width, height = im.size
             exif = capped_exif(im)
             kept_exif = _date_only_exif(exif) if exif else None
@@ -506,7 +545,7 @@ def generate_pdf_image(photo_path: str) -> str | None:
             return None
         # The slot is held until the decoded original is closed (the with
         # statement closes Image.open's first).
-        with _decode_slot(), Image.open(photo_path) as im:
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             im = upright(im)
             if im.mode != "RGB":
                 im = im.convert("RGB")
@@ -537,7 +576,7 @@ def generate_thumbnail(photo_path: str) -> str | None:
         dest = thumbnail_path_for(photo_path)
         if _too_large_to_decode(photo_path, "thumbnail"):
             return None
-        with _decode_slot(), Image.open(photo_path) as im:
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             # Phone photos carry EXIF rotation; without this the thumbnail
             # can come out sideways relative to the original.
             im = upright(im)
@@ -571,7 +610,7 @@ def generate_preview(photo_path: str) -> str | None:
         if _too_large_to_decode(photo_path, "preview"):
             return None
 
-        with _decode_slot(), Image.open(photo_path) as im:
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             im = upright(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
@@ -715,7 +754,7 @@ def photo_taken_at(photo_path) -> TakenAt | None:
     try:
         from PIL import Image
 
-        with Image.open(photo_path) as im:
+        with _OPEN_SLOTS, Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             if im.format == "PNG" and "exif" not in im.info:
                 return None
             found = _taken_from(capped_exif(im))
@@ -765,7 +804,7 @@ def compress_original(photo_path: str) -> int | None:
         from PIL import Image
 
         before = path.stat().st_size
-        with Image.open(path) as im:
+        with Image.open(path, formats=PHOTO_FORMATS) as im:
             # Both from the header: nothing is decoded yet.
             if im.format not in _COMPRESS_FORMATS:
                 return None

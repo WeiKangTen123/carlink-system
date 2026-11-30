@@ -136,6 +136,7 @@ from app.reports.taxonomy import (
 from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, SignOffInfo
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    NOT_A_PHOTO,
     PHOTO_TOO_LARGE,
     PhotoNotStored,
     generate_preview,
@@ -977,7 +978,7 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
             # A picture Pillow can open (Pillow's own limits first) before
             # anything else reads it: not a picture, not kept (review D2).
             if not is_readable_image(dest):
-                raise HTTPException(status_code=400, detail=f"'{photo.filename}' isn't a readable photo.")
+                raise HTTPException(status_code=400, detail=f"'{photo.filename}' {NOT_A_PHOTO}")
             try:
                 shrunk = shrink_oversized(dest)
                 if shrunk is not None:

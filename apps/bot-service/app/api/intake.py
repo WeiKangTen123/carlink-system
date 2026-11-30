@@ -60,6 +60,7 @@ from app.reports.schema import SecurityIncidentDraft, SignOffInfo
 from app.reports.taxonomy import body_type_for
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    NOT_A_PHOTO,
     PHOTO_RESIZED,
     PHOTO_TOO_LARGE,
     PhotoNotStored,
@@ -414,7 +415,7 @@ def upload_intake_photo(
         # pillow-heif, registered in storage/files.py).
         if not _is_readable_image(dest):
             dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail=f"'{file.filename}' isn't a readable photo.")
+            raise HTTPException(status_code=400, detail=f"'{file.filename}' {NOT_A_PHOTO}")
 
         # When it was taken (owner decision D7: the date, no location), read
         # from the file as sent, whatever settings.photo_store_compress says.

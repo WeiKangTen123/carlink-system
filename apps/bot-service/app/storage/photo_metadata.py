@@ -802,10 +802,12 @@ def _reencode(path: Path, wait: float = REENCODE_WAIT_SECONDS, refuse_when_busy:
     if not files._DECODE_SLOTS.acquire(timeout=wait):
         return _busy(path, refuse_when_busy)
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=files.PHOTO_FORMATS) as im:
+            # capped_exif loads a PNG first, so an eXIf after its pixels is
+            # read capped too (D2-third H3).
             kept = files.kept_exif(files.capped_exif(im))
             icc_profile = im.info.get("icc_profile")
-            files.upright(im, in_place=True)  # no second full-size copy; EXIF read capped (H1)
+            files.upright(im, in_place=True)  # no second full-size copy
             out = im
             if out.mode not in ("RGB", "L"):
                 if out.mode in ("CMYK", "YCbCr", "LAB", "HSV"):

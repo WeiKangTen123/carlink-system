@@ -89,7 +89,11 @@ def is_readable_image(path) -> bool:
     try:
         from PIL import Image
 
-        with Image.open(path) as im:
+        from app.storage.files import _OPEN_SLOTS, PHOTO_FORMATS
+
+        # Only as a photo format (review D2-third H2: a TIFF's tags are
+        # decoded at open), and only so many at once.
+        with _OPEN_SLOTS, Image.open(path, formats=PHOTO_FORMATS) as im:
             im.verify()
         return True
     except Exception:

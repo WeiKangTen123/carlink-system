@@ -106,6 +106,7 @@ from app.intake import public, telegram_bridge  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
 from app.reports.models import ChatLink, IntakePhoto, Report, User, gen_id  # noqa: E402
 from app.storage import files, photo_metadata  # noqa: E402
+from app.intake.photos import is_readable_image  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
 
 ORIENTATION, GPS_IFD, EXIF_IFD = 0x0112, 0x8825, 0x8769
@@ -721,20 +722,25 @@ def awkward_section() -> None:
               "a HEIC motion photo: the video box and trailer after the picture dropped, the date kept", why)
         _same_picture("HEIC motion photo", original, cleaned)
 
+    # A TIFF under a photo's name isn't a phone photo, and Pillow decodes its
+    # tags at open (review D2-third H2): refused at the ways in, never opened
+    # as a TIFF; strip_metadata alone leaves it, logged as NOT removed.
+    tiff = tiff_with_gps()
     for name in ("tiff-inside.jpg", "tiff-inside.png"):
+        check(not is_readable_image(put(name, tiff)), f"a TIFF under a {Path(name).suffix} name: not a readable photo")
         with captured_logs() as logs:
-            original, cleaned = cleaned_copy(name, tiff_with_gps())
-        ok, why = is_clean(cleaned)
-        diff = _upright_diff(cleaned, original)
-        check(ok and cleaned.suffix == ".jpg" and facts(cleaned)["format"] == "JPEG" and taken_kept(cleaned),
-              f"a TIFF with GPS under a {Path(name).suffix} name: a clean JPEG re-encode, the date kept",
-              (cleaned, why))
-        check(diff < 4 and facts(cleaned)["orientation"] is None,
-              f"...turned upright in its pixels (difference {diff:.1f}), no turn left to apply")
-        check(not (cleaned.parent / name).exists() or cleaned.name == name, "...the file as sent replaced")
-        check(logs and all(name not in m and "Leakville" not in m and "tiff" not in m.lower() for m in logs)
-              and any("unknown-format" in m for m in logs),
-              "...the log names the kind of failure only (no file name, nothing of the photo)", logs)
+            _, left = cleaned_copy(name, tiff)
+        check(left.read_bytes() == tiff and any("unknown-format" in m for m in logs)
+              and any("NOT removed" in m for m in logs) and not any("Leakville" in m for m in logs),
+              "...strip_metadata alone: left as it is, logged as NOT removed, by kind and where only", logs)
+    try:
+        main._save_temp_photos([UploadFile(file=io.BytesIO(tiff), filename="t.jpg")], [".jpg"],
+                               SimpleNamespace(id="tiff"))
+        refusal = None
+    except main.HTTPException as exc:
+        refusal = (exc.status_code, exc.detail)
+    check(refusal is not None and refusal[0] == 400 and "JPG, PNG, WebP or HEIC" in refusal[1],
+          "the website refuses it: 400, 'isn't a readable photo (JPG, PNG, WebP or HEIC)'", refusal)
 
     if HEIC:
         def cannot(_data):
@@ -1330,6 +1336,130 @@ def bombs_section() -> None:
           (status, left))
 
 
+# ------------------------------------------------------------- 9. Pillow's own reads at open
+
+
+def dpi_bomb(size: int) -> bytes:
+    """EXIF whose IFD0 XResolution holds `size` bytes of RATIONALs, with a
+    ResolutionUnit: what Pillow reads at every JPEG open (review D2-third H1)."""
+    n = size // 8
+    ifd = (2).to_bytes(2, "little")
+    ifd += (0x011A).to_bytes(2, "little") + (5).to_bytes(2, "little")
+    ifd += n.to_bytes(4, "little") + (38).to_bytes(4, "little")
+    ifd += (0x0128).to_bytes(2, "little") + (3).to_bytes(2, "little") + (1).to_bytes(4, "little") + b"\x02\x00\x00\x00"
+    ifd += bytes(4)
+    return b"Exif\x00\x00II*\x00" + (8).to_bytes(4, "little") + ifd + b"\x48\x00\x00\x00\x01\x00\x00\x00" * n
+
+
+def tiff_dpi_bomb(size: int) -> bytes:
+    """A real 64x48 grey TIFF whose XResolution holds `size` bytes (review D2-third H2)."""
+    n, w, h = size // 8, 64, 48
+    y_at, x_at = 8 + 2 + 12 * 12 + 4, 8 + 2 + 12 * 12 + 4 + 8
+    strip_at = x_at + 8 * n
+    entries = [(256, 3, 1, w), (257, 3, 1, h), (258, 3, 1, 8), (259, 3, 1, 1), (262, 3, 1, 1), (273, 4, 1, strip_at),
+               (277, 3, 1, 1), (278, 3, 1, h), (279, 4, 1, w * h), (282, 5, n, x_at), (283, 5, 1, y_at), (296, 3, 1, 2)]
+    ifd = len(entries).to_bytes(2, "little") + b"".join(
+        tag.to_bytes(2, "little") + kind.to_bytes(2, "little")
+        + count.to_bytes(4, "little") + value.to_bytes(4, "little")
+        for tag, kind, count, value in entries) + bytes(4)
+    rational = b"\x48\x00\x00\x00\x01\x00\x00\x00"
+    return b"II*\x00" + (8).to_bytes(4, "little") + ifd + rational + rational * n + bytes(w * h)
+
+
+def _bounded_call(label: str, make, fn, *, size: int, seconds: float) -> None:
+    """fn(make()) under `seconds` (one run) and a memory peak under 3 times
+    `size` plus 16 MB (tracemalloc, a second run on a fresh file)."""
+    t0 = time.perf_counter()
+    fn(make())
+    took = time.perf_counter() - t0
+    target = make()
+    tracemalloc.start()
+    try:
+        fn(target)
+    finally:
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    limit = 3 * size + 16 * 2**20
+    check(took < seconds and peak < limit,
+          f"{label} ({size:,} bytes): {took:.2f}s (limit {seconds:g}s), peak {peak / 2**20:.1f} MB "
+          f"(limit {limit / 2**20:.0f} MB)", (took, peak))
+
+
+def _fresh(name: str, data: bytes):
+    def make() -> Path:
+        path = Path(tempfile.mkdtemp(dir=_tmp)) / name
+        path.write_bytes(data)
+        return path
+    return make
+
+
+def opening_section() -> None:
+    size = 8 * 2**20
+    # A: a JPEG whose XResolution is 8 MB, through every open an upload makes.
+    a = _after_app0(plain_jpeg_bytes(), _app1s(dpi_bomb(size)))
+    make_a = _fresh("dpi.jpg", a)
+    for label, fn in (("photo_bomb", files.photo_bomb), ("is_readable_image", is_readable_image),
+                      ("photo_taken_at", files.photo_taken_at), ("shrink_oversized", files.shrink_oversized),
+                      ("strip_metadata", photo_metadata.strip_metadata)):
+        _bounded_call(f"JPEG with an 8 MB XResolution, {label} (D2-third H1)", make_a, fn, size=len(a), seconds=5)
+
+    def website(path: Path) -> None:
+        main._save_temp_photos([UploadFile(file=io.BytesIO(path.read_bytes()), filename="dpi.jpg")], [".jpg"],
+                               SimpleNamespace(id="dpi"))
+
+    # The upload itself is held twice here (the request body, the file).
+    _bounded_call("...the whole website upload (_save_temp_photos)", make_a, website, size=2 * len(a), seconds=10)
+
+    # E: a TIFF under a .jpg name: refused, never opened as a TIFF.
+    e = tiff_dpi_bomb(size)
+    make_e = _fresh("tiff.jpg", e)
+    _bounded_call("TIFF with an 8 MB XResolution under a .jpg name, is_readable_image (D2-third H2)", make_e,
+                  is_readable_image, size=len(e), seconds=2)
+
+    def refused(path: Path) -> None:
+        try:
+            main._save_temp_photos([UploadFile(file=io.BytesIO(path.read_bytes()), filename="t.jpg")], [".jpg"],
+                                   SimpleNamespace(id="tiffdpi"))
+        except main.HTTPException as exc:
+            assert exc.status_code == 400
+            return
+        raise AssertionError("accepted")
+
+    _bounded_call("...the website refuses it (400)", make_e, refused, size=len(e), seconds=3)
+
+    # B: a small PNG with 100,001 chunks (the cleaner gives up: a re-encode)
+    # and an 8 MB eXIf after its pixels.
+    chunk = photo_metadata._png_chunk
+    ihdr = chunk(b"IHDR", (64).to_bytes(4, "big") + (48).to_bytes(4, "big") + bytes([8, 0, 0, 0, 0]))
+    idat = chunk(b"IDAT", zlib.compress(b"\x00" * (65 * 48)))
+    b = (b"\x89PNG\r\n\x1a\n" + ihdr + idat + chunk(b"prVt", b"") * 100_001 + chunk(b"eXIf", exif_bomb(size)[6:])
+         + chunk(b"IEND", b""))
+    check(_cant(b) == "png-too-many-chunks",
+          "a PNG of 100,001 chunks: the cleaner gives up (png-too-many-chunks), so it is re-encoded")
+    _bounded_call("PNG of 100,001 chunks + an 8 MB eXIf after IDAT, strip_metadata's re-encode (D2-third H3)",
+                  _fresh("chunks.png", b), photo_metadata.strip_metadata, size=len(b), seconds=15)
+    out = photo_metadata.strip_metadata(_fresh("chunks.png", b)())
+    check(out.suffix == ".jpg" and is_clean(out)[0], "...and it is stored as a clean JPEG", out)
+
+    # C: a 61 MP PNG with the same eXIf after its pixels, made smaller.
+    big = io.BytesIO()
+    Image.new("L", (7810, 7811), 90).save(big, "PNG")
+    data = big.getvalue()
+    iend = data.rindex(b"IEND") - 4
+    c = data[:iend] + chunk(b"eXIf", exif_bomb(size)[6:]) + data[iend:]
+    check(not files.photo_bomb(_fresh("big.png", c)()), "a 61 MP PNG with an 8 MB eXIf after IDAT: not a bomb")
+    _bounded_call("...shrink_oversized makes it smaller (D2-third H3)", _fresh("big.png", c), files.shrink_oversized,
+                  size=len(c), seconds=20)
+
+
+def _cant(data: bytes) -> str | None:
+    try:
+        photo_metadata.clean_bytes(data)
+        return None
+    except photo_metadata._CantClean as exc:
+        return exc.args[0]
+
+
 # ------------------------------------------------------------- 6. old photos
 
 
@@ -1361,6 +1491,7 @@ def main_() -> int:
         ("6. old photos are not touched", old_photos_section),
         ("7. hostile files: bounded time and memory, refused at the ways in", hostile_section),
         ("8. EXIF bombs, HEIF layouts, the busy bound (review D2-fixes)", bombs_section),
+        ("9. Pillow's own reads at open: dpi, TIFF, PNG eXIf after IDAT (review D2-third)", opening_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
