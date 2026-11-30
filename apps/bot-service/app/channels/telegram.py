@@ -145,6 +145,7 @@ from app.storage.files import (
     save_photo,
     shrink_oversized,
 )
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -1164,6 +1165,9 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     dest = _new_temp_path(".jpg")
     await _download(update.message.photo[-1], dest, user)
+    # Its location and other metadata removed, the date kept (owner decision
+    # D7, review M4): this file is what Gemini reads and what is filed.
+    dest = await asyncio.to_thread(strip_metadata, dest)
     session.photo_paths.append(str(dest))
 
     caption = (update.message.caption or "").strip()
@@ -1244,6 +1248,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         if shrunk is not None:
             dest = shrunk
+        # An image FILE keeps its EXIF (a Telegram "photo" has none): its
+        # location and the rest removed, the date kept (owner decision D7,
+        # review M4) -- this file is what Gemini reads and what is filed.
+        dest = await asyncio.to_thread(strip_metadata, dest)
         session.photo_paths.append(str(dest))
 
         caption = (update.message.caption or "").strip()

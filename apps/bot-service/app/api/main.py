@@ -150,6 +150,7 @@ from app.storage.files import (
     to_public_url,
     to_thumbnail_url,
 )
+from app.storage.photo_metadata import strip_metadata
 
 
 @asynccontextmanager
@@ -955,7 +956,9 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
     25MB each at most (413), no bomb (storage/files.photo_bomb, by the
     header: 413), and one over MAX_PHOTO_PIXELS replaced by its smaller copy
     (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
-    -- all or none."""
+    -- all or none. Each one's location and other metadata removed, the
+    date kept (storage/photo_metadata.strip_metadata, owner decision D7):
+    analyze-photos sends these very files to Gemini."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -977,6 +980,7 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                 raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
             if shrunk is not None:
                 saved_paths[-1] = str(shrunk)
+            saved_paths[-1] = str(strip_metadata(saved_paths[-1]))
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)

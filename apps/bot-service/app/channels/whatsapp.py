@@ -39,6 +39,7 @@ from app.reports.filing import file_case_data
 from app.reports.models import Report
 from app.rendering.renderer import render_pdf
 from app.storage.files import confined_path, report_pdf_path, save_photo, tmp_dir
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,9 @@ async def _download_media(chat_id: str, url: str, index: int) -> str:
     if size > MAX_MEDIA_BYTES:
         dest.unlink(missing_ok=True)
         raise ValueError("media over the size limit")
-    return str(dest)
+    # Its location and other metadata removed, the date kept (owner decision
+    # D7, review M4): this file is what Gemini reads and what is filed.
+    return str(await asyncio.to_thread(strip_metadata, dest))
 
 
 def _finalize(chat_id: str, session, user) -> str:

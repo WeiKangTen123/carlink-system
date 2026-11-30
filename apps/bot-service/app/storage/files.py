@@ -461,7 +461,9 @@ def generate_pdf_image(photo_path: str) -> str | None:
             if im.mode != "RGB":
                 im = im.convert("RGB")
             im.thumbnail((PDF_IMAGE_MAX_EDGE, PDF_IMAGE_MAX_EDGE), Image.LANCZOS)
-            im.save(dest, "JPEG", quality=PDF_IMAGE_QUALITY, optimize=True, progressive=True)
+            # comment: Pillow would copy the original's JPEG comment
+            # otherwise (EXIF and XMP it writes only when passed).
+            im.save(dest, "JPEG", quality=PDF_IMAGE_QUALITY, optimize=True, progressive=True, comment=b"")
         return str(dest)
     except Exception as exc:
         logger.warning("Could not generate PDF image for %s: %s", photo_path, exc)
@@ -492,7 +494,8 @@ def generate_thumbnail(photo_path: str) -> str | None:
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE), Image.LANCZOS)
-            im.save(dest, "JPEG", quality=THUMBNAIL_QUALITY, optimize=True, progressive=True)
+            # comment: no copy of the original's JPEG comment (as for the PDF image).
+            im.save(dest, "JPEG", quality=THUMBNAIL_QUALITY, optimize=True, progressive=True, comment=b"")
         return str(dest)
     except Exception as exc:
         logger.warning("Could not generate thumbnail for %s: %s", photo_path, exc)
@@ -606,29 +609,42 @@ def _offset_stamp(offset: timedelta) -> str:
     return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
-def _date_only_exif(exif) -> bytes | None:
-    """The EXIF a compressed original keeps (owner decision D7: the date
-    taken, no location): only DateTimeOriginal -- the date photo_taken_at
-    reads, wherever it found it -- its OffsetTimeOriginal when the camera
-    wrote one, and DateTimeDigitized when it makes sense. No GPS, no
-    make/model/serial, no thumbnail, no orientation (the pixels are turned
-    already), nothing else. None: no sensible date, so no EXIF at all.
-    photo_taken_at reads the same date and offset back from it."""
-    found = _taken_from(exif)
-    if found is None:
-        return None
-    taken, offset = found
-    from PIL import Image
-
-    tags = {_DATE_ORIGINAL: _exif_stamp(taken.local)}
-    if offset is not None:
-        tags[_OFFSET_ORIGINAL] = _offset_stamp(offset)
-    digitized = _exif_datetime(exif.get_ifd(_EXIF_IFD).get(_DATE_DIGITIZED))
-    if digitized is not None and _sensible(digitized):
-        tags[_DATE_DIGITIZED] = _exif_stamp(digitized)
+def kept_exif(exif, orientation: int | None = None) -> bytes | None:
+    """The EXIF a stored photo keeps (owner decision D7: the date taken, no
+    location), as Image.Exif.tobytes writes it (b"Exif\\0\\0" first): only
+    DateTimeOriginal -- the date photo_taken_at reads, wherever it found it
+    -- its OffsetTimeOriginal when the camera wrote one, DateTimeDigitized
+    when it makes sense, and `orientation` when it is a turn (2-8: how to
+    show the pixels upright; passed only where the pixels are NOT turned,
+    storage/photo_metadata). No GPS, no make/model/serial, no thumbnail,
+    nothing else. None: neither a sensible date nor a turn, so no EXIF at
+    all. photo_taken_at reads the same date and offset back from it. Never
+    raises: EXIF it can't read gives no date."""
+    tags = {}
+    try:
+        found = _taken_from(exif)
+        if found is not None:
+            taken, offset = found
+            tags[_DATE_ORIGINAL] = _exif_stamp(taken.local)
+            if offset is not None:
+                tags[_OFFSET_ORIGINAL] = _offset_stamp(offset)
+            digitized = _exif_datetime(exif.get_ifd(_EXIF_IFD).get(_DATE_DIGITIZED))
+            if digitized is not None and _sensible(digitized):
+                tags[_DATE_DIGITIZED] = _exif_stamp(digitized)
+    except Exception:
+        tags = {}
     kept = Image.Exif()
-    kept[_EXIF_IFD] = tags
-    return kept.tobytes()
+    if isinstance(orientation, int) and orientation in _TURNS:
+        kept[0x0112] = orientation
+    if tags:
+        kept[_EXIF_IFD] = tags
+    return kept.tobytes() if len(kept) else None
+
+
+def _date_only_exif(exif) -> bytes | None:
+    """The EXIF a compressed or resized original keeps: kept_exif with no
+    orientation (its pixels are turned already)."""
+    return kept_exif(exif)
 
 
 def photo_taken_at(photo_path) -> TakenAt | None:
@@ -676,8 +692,10 @@ def compress_original(photo_path: str) -> int | None:
     accuracy run for it must have this switch on), the PDF's images, and a
     preview made later because one went missing.
 
-    JPEG only: a HEIC, PNG or WebP original is stored as sent, its EXIF --
-    a HEIC's GPS position included -- kept.
+    JPEG only: a HEIC, PNG or WebP original is stored at its own quality.
+    Its location is gone all the same, switch on or off: every way in
+    strips a photo's metadata when it arrives, all but the date taken
+    (storage/photo_metadata.strip_metadata, review M4).
 
     None, and the file left byte for byte as it was: the setting is off; not
     a .jpg/.jpeg name; not a JPEG inside (Pillow's format); over
@@ -776,6 +794,13 @@ def save_photo(incident_id: str, source_path: str, index: int) -> str:
             logger.warning("Kept %s as sent: %s", dest.name, exc.message)
     if shrunk is not None:
         dest = shrunk
+    # Its location and other metadata gone, the date kept, whatever the
+    # switch below says (owner decision D7, review M4). Every way in has
+    # done it already; this is for one that came some other way. The pixels
+    # are untouched, so the thumbnail and preview are the same.
+    from app.storage.photo_metadata import strip_metadata
+
+    dest = strip_metadata(dest)
     # The thumbnail and preview from the file as sent, then the original
     # compressed (settings.photo_store_compress): the preview -- what the AI
     # reads -- is the same either way. Not compressed when either failed:
