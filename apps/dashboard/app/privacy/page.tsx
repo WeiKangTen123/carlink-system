@@ -69,9 +69,11 @@ export default async function PrivacyPage() {
             {kept && (
               <>
                 {" "}
-                {years(kept.disabled_account_years)} after an account is disabled, we remove its name, email, username,
-                password and surveyor details, and the history on its cases names it &quot;Deleted user&quot;. Reports it
-                signed off keep the signature as signed, for as long as the case is kept.
+                {years(kept.disabled_account_years)} after an account is disabled (or after its last change, if that is
+                later), we remove its name, email, username, password and surveyor details, and the history names it
+                &quot;Deleted user&quot; instead of its name, email, username or Telegram. Reports it signed off keep the
+                name, licence and signature as printed, for as long as the case is kept, and so does its name where
+                someone typed it into a case (in a remark, for example).
               </>
             )}
           </li>
@@ -79,8 +81,9 @@ export default async function PrivacyPage() {
           {kept && (
             <li>
               What you did on a case stays in its history as long as the case is kept: {years(kept.case_years)} after it
-              is signed off. Other security log entries, such as sign-ins and account changes, which may hold your email,
-              are deleted after {years(kept.history_years)}.
+              is signed off (longer while it is reopened or held for a claim or dispute). Other security log entries,
+              such as sign-ins and account changes, which may hold your email, are deleted after{" "}
+              {years(kept.history_years)}.
             </li>
           )}
         </ul>
@@ -139,7 +142,9 @@ export default async function PrivacyPage() {
                 Once we take a report up and it becomes a case, it is kept like our other case files. When the case is
                 closed (signed off), we keep your name, phone number and location pin for{" "}
                 {years(kept.public_reporter_years)}, then delete them. The rest of the case file, with what you wrote and
-                your photos, is deleted {years(kept.case_years)} after the case is signed off.
+                your photos, is deleted {years(kept.case_years)} after the case is signed off. We keep them longer only
+                while the case is reopened or held for a claim or dispute, or if our records don&apos;t show when it was
+                closed.
               </li>
             ) : (
               <li>

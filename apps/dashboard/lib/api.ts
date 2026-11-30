@@ -1732,7 +1732,7 @@ export type RetentionRun = {
   accounts: { due: number; this_run: number };
   history: { due: number; this_run: number };
   held?: { cases?: number; public_reporters?: number };
-  skipped?: { reopened?: number; in_progress?: number; no_sign_off_date?: number };
+  skipped?: { reopened?: number; in_progress?: number; no_sign_off_date?: number; account_changed?: number };
   failed?: number;
 };
 
