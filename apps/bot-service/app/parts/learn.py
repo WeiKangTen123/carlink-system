@@ -77,7 +77,7 @@ def _number(value) -> float:
         return 0.0
 
 
-def past_case_from(report: Report) -> PastCase | None:
+def past_case_from(report: Report, hidden: set[str] | frozenset = frozenset()) -> PastCase | None:
     """The case's final Annex A as a past case, or None when there is
     nothing to learn: make or model unknown, or no priced line.
 
@@ -98,6 +98,9 @@ def past_case_from(report: Report) -> PastCase | None:
         return None
     annex = data.get("annex_a") if isinstance(data.get("annex_a"), dict) else {}
     rows = [r for r in (annex.get("items") or []) if isinstance(r, dict) and str(r.get("part_name") or "").strip()]
+    # A row whose learned component's text was removed for privacy is not
+    # learned (review-3c-privacy M2; components.hidden_keys).
+    rows = [r for r in rows if not (r.get("component_key") and r.get("component_key") in hidden)]
     # As the report prints them: List Items, then S/Nett Items.
     rows = [r for r in rows if not r.get("is_net_item")] + [r for r in rows if r.get("is_net_item")]
     if not rows:
@@ -181,7 +184,9 @@ def learn_case(db: Session, report_id: str, signature_date: str | None = None) -
     if not signed_off_as(report, signature_date):
         db.rollback()
         return None
-    case = past_case_from(report)
+    from app.parts.components import hidden_keys
+
+    case = past_case_from(report, hidden_keys(db, report.data if isinstance(report.data, dict) else None))
     if case is None:
         # A re-sign-off whose make or model has gone blank keeps nothing of
         # the earlier one.

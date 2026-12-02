@@ -264,6 +264,8 @@ DECISIONS = {
     ("POST", "/admin/components/{key}/redact"): ("admin", "3C (review M5): every text it had becomes [removed]; a version"),
     ("POST", "/admin/components/aliases"): ("admin", "3C: an other name for a library part; a version"),
     ("DELETE", "/admin/components/aliases/{alias_id}"): ("admin", "3C: an other name made inactive; a version"),
+    ("POST", "/admin/components/aliases/{alias_id}/redact"): ("admin", "3C (privacy M1): an other name's text "
+                                                                        "[removed] for good; a version"),
     ("POST", "/admin/components/rollback"): ("admin", "3C: the library back to a version, by new decisions"),
     ("POST", "/users"): ("admin", ""),
     ("PATCH", "/users/{user_id}"): ("admin", "sets the three ticks; each change in the audit log; own role 403 not_allowed, "

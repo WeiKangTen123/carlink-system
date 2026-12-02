@@ -15,6 +15,7 @@ Admins only; the logic is app/parts/component_queue.py's.
     POST /admin/components/{key}/redact          remove for privacy
     POST /admin/components/aliases               {target_key, text, kind}
     DELETE /admin/components/aliases/{alias_id}
+    POST /admin/components/aliases/{alias_id}/redact   remove for privacy
     POST /admin/components/rollback              {version}
 
 Each decision answers the page as GET does (with "decided": the version
@@ -124,6 +125,12 @@ def redact(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
 @router.post("/admin/components/aliases")
 def add_alias(body: AliasBody, admin: CurrentUser = Depends(require_admin)) -> dict:
     return _run(admin, lambda db: Q.add_alias(db, admin, body.target_key, body.text, body.kind))
+
+
+@router.post("/admin/components/aliases/{alias_id}/redact")
+def redact_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Review-3c-privacy M1: one other name removed for privacy, for good."""
+    return _run(admin, lambda db: Q.redact_alias(db, admin, alias_id))
 
 
 @router.delete("/admin/components/aliases/{alias_id}")

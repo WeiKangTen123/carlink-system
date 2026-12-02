@@ -690,6 +690,29 @@ def preview(
 # ------------------------------------------------------------ rows
 
 
+def hidden_keys(db, data: dict | None) -> set[str]:
+    """Review-3c-privacy M2: the components on a case's rows whose text, as
+    the row saved it, was removed for privacy -- the part removed whole, or
+    the revision the row is on. A sign-off learns no price-book line and no
+    observed name from those rows (the case itself still prints what it
+    saved until someone edits the row)."""
+    from app.reports.models import Component
+
+    items = [it for it in (data or {}).get("damage_summary") or [] if isinstance(it, dict) and it.get("component_key")]
+    if not items:
+        return set()
+    rows = {r.key: r for r in db.query(Component).filter(Component.key.in_({it["component_key"] for it in items}))}
+    out = set()
+    for it in items:
+        row = rows.get(it["component_key"])
+        if row is None:
+            continue
+        texts, _ = texts_of(row)
+        if row.name == REDACTED or texts[min(row_rev(it), len(texts) - 1)].get("name") == REDACTED:
+            out.add(row.key)
+    return out
+
+
 def texts_of(row) -> tuple[list[dict], int]:
     """(the component's texts per revision -- {name, firm_wording,
     firm_wording_hatch}, oldest first, as an admin's edits made them --,
@@ -1107,9 +1130,11 @@ def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict
     # (review-3c-fixes M1): a new row, or one retyped to an old name, takes
     # the current revision or loses the key.
     held: dict[str, set[int]] = {}
+    held_names: dict[str, set[str]] = {}
     for old in (stored or {}).get("damage_summary") or []:
         if isinstance(old, dict) and old.get("component_key"):
             held.setdefault(old["component_key"], set()).add(row_rev(old))
+            held_names.setdefault(old["component_key"], set()).add(tidy(old.get("other_part_name"))[0].lower())
     for item in items:
         key = item.get("component_key")
         if not key:
@@ -1121,11 +1146,16 @@ def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict
             and key in held
             and (meta["removed"] or meta["names"][min(row_rev(item), len(meta["names"]) - 1)] == REDACTED)
         ):
-            # Removed for privacy (review-3c-fixes M3): the link stays, so the
-            # admin can find every case still printing the old text.
-            if row_rev(item) not in held[key]:
-                item["component_rev"] = max(held[key])
-            continue
+            # Removed for privacy (review-3c-fixes M3): the link stays while the
+            # row still has the name it saved, so the admin finds every case
+            # still printing the old text. Renamed, the row is fixed: it is
+            # checked as any other (review-3c-privacy L1) -- the part's
+            # current name keeps it, on that revision; any other name drops
+            # the key, as on the Review step.
+            if tidy(item.get("other_part_name"))[0].lower() in held_names.get(key, set()):
+                if row_rev(item) not in held[key]:
+                    item["component_rev"] = max(held[key])
+                continue
         revs = (
             [
                 i
