@@ -216,11 +216,13 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
 check("remove for privacy: one other name too, and the dialogs say what is cleared and what isn't (review-3c-privacy)", () => {
   assert.ok(tab.includes("void run(() => redactAliasAction(a.id))"), "the other name's button");
   assert.match(actions, /decide\(`\/aliases\/\$\{seg\(aliasId\)\}\/redact`, \{ body: \{\} \}\)/);
-  assert.match(tab, /Removed automatically: the exact wording in the cases that used this part/);
-  assert.match(tab, /Elsewhere: we list exact copies for you to choose; nothing else is touched\./);
+  assert.match(tab, /Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove \(any case, spacing or punctuation\)/);
+  assert.match(tab, /Elsewhere -- the cases of parts merged into it included -- and for texts only taken along \(a removed part's other names, a merged part's texts\), we list exact copies for you to choose; nothing else is touched\./);
+  assert.match(tab, /The parts merged into it: their cases and texts are only listed for you, not changed\./);
+  assert.match(tab, /the cases of the part it was merged into are only listed, never changed/);
   assert.doesNotMatch(tab, /never touched|holding a word that is no part name/, "no promise the code doesn't keep");
   assert.match(tab, /Not changed: the reports of cases that saved it/);
-  assert.match(tab, /with the other names worded the same\s+and any you tick below -- the others stay\. \{PRIVACY_CLEARED\}/);
+  assert.match(tab, /with the other names worded as an old\s+name and any you tick below \(a merged part&apos;s name only when ticked\) -- the others stay\. \{PRIVACY_CLEARED\}/);
   assert.equal((tab.match(/PRIVACY_CLEARED/g) ?? []).length, 4, "one wording, in all three privacy dialogs");
 });
 check("copies found elsewhere: listed, nothing ticked for the admin, cleared only when ticked (review-3c-collateral-2)", () => {

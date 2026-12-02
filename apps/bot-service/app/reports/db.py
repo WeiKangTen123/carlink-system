@@ -190,6 +190,10 @@ _ADDED_INDEXES = [
     # same names as its __table_args__; new table.
     "CREATE INDEX IF NOT EXISTS ix_component_aliases_target_key ON component_aliases (target_key)",
     "CREATE INDEX IF NOT EXISTS ix_component_aliases_wording_key ON component_aliases (wording_key)",
+    # Step 3C (review-3c-copies L4): the "Copies found elsewhere" lists
+    # (models.ComponentCopy), the names create_all gives index=True.
+    "CREATE INDEX IF NOT EXISTS ix_component_copies_version ON component_copies (version)",
+    "CREATE INDEX IF NOT EXISTS ix_component_copies_status ON component_copies (status)",
 ]
 
 # One-off data changes, each safe to run on every start-up.
