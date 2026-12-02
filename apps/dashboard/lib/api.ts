@@ -4,6 +4,7 @@ import { cache } from "react";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { isPublicPage } from "./publicPages";
 import type { MustHaveItem, Review } from "./review";
+import type { AddComponentResult, ComponentPreview, ComponentsMap, NewComponentRequest } from "./addComponent";
 import { CATALOGUE_OFF, normalizeCatalogue, type CatalogueJob, type CatalogueRef, type CatalogueState, type CatalogueSuggestion } from "./catalogue";
 import { seg } from "./apiPath";
 import {
@@ -953,6 +954,10 @@ export type DamageSummaryItem = {
   link_type?: LinkType | null;
   hidden?: boolean;
   needs_strip_down?: boolean;
+  /** Step 3B: the learned component (lib/addComponent.ts) a named Other
+   * is: "+ Add new component", or the person's own pending one from the
+   * search. Absent on every other item: the server leaves it out. */
+  component_key?: string | null;
 };
 
 // ---- Contract 9: the evidence for every finding ------------------------------
@@ -1357,6 +1362,9 @@ export type AnnexAPartItem = {
    * wording, so it is sent back UNCHANGED. A new line has none until it is
    * saved; never set or copied by the page. */
   line_id?: string | null;
+  /** Step 3B: the learned component the line is (its part's own row, or a
+   * small fitting added under its part); sent back unchanged. */
+  component_key?: string | null;
 };
 
 export type AnnexAOrigin = "detection" | "history" | "lookup" | "typed";
@@ -1663,6 +1671,10 @@ export type ReportDetail = {
   channel: string;
   created_at: string;
   data: ReportData;
+  /** Step 3B: the learned components the case uses (key -> wording, kind,
+   * 3D zones, status), for "prints as" and the map's marker; absent when
+   * it uses none. */
+  components?: ComponentsMap;
   /** What the AI filled, what to check, what only a person knows (lib/review.ts); absent from an older API. */
   review?: Review | null;
   photo_urls: string[];
@@ -2318,6 +2330,8 @@ export type DamageItemPatch = {
 export type NewDamageItem = {
   part: string;
   other_part_name?: string | null;
+  /** Step 3B: a learned component's key (lib/addComponent.ts). */
+  component_key?: string | null;
   damage_type?: string | null;
   condition?: string | null;
   remarks?: DamageRemarks | null;
@@ -2353,6 +2367,35 @@ export async function patchDamageItem(reportId: string, itemIndex: number, patch
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw await apiError(res, "Failed to update the part");
+  return res.json();
+}
+
+/** POST /reports/{id}/components/preview (step 3B): the "+ Add new
+ * component" form's name check, main-part suggestions and wording, as the
+ * person types. Writes nothing; no AI. */
+export async function previewComponent(
+  reportId: string,
+  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null; prints_as?: string | null; side?: string | null }
+): Promise<ComponentPreview> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/components/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't check the name");
+  return res.json();
+}
+
+/** POST /reports/{id}/components (step 3B): the new component, pending, on
+ * this case; answers the pick to put on the list (a small fitting on a
+ * filed case is on Annex A already: annex_a, annex_c). */
+export async function addComponent(reportId: string, body: NewComponentRequest): Promise<AddComponentResult> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/components`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't add the component");
   return res.json();
 }
 

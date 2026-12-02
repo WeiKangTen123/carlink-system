@@ -10,6 +10,18 @@ together.
                         (forget_sign_off); the folders left to the caller
                         with remove_files=False
 
+    forget_case_rows    every row of the case's kept outside the Report row
+                        and its intake rows: its parts-catalogue look-ups,
+                        its pending new components (step 3B) and its
+                        sign-off records. EVERY way a case or a draft is
+                        deleted calls it -- DELETE /reports (delete_case_parts),
+                        the retention clean-up (the same), the idle-draft
+                        sweep (intake/cleanup.py) and a public draft's
+                        delete (intake/public._delete) -- so a table added
+                        later is forgotten on all of them by adding it here
+                        (review-3b H2; scripts/test_add_component.py checks
+                        no other place calls the forget steps).
+
 Never commits, and never deletes the Report row or the history: the caller
 writes its history entry, deletes the row and commits.
 """
@@ -17,7 +29,7 @@ import logging
 
 from app.intake import public
 from app.intake.photos import remove_intake_dir
-from app.parts import catalogue, learn
+from app.parts import catalogue, components, learn
 from app.reports import accuracy, observations
 from app.reports.models import IntakePhoto, IntakeSession
 from app.storage.files import remove_incident_dirs
@@ -39,6 +51,16 @@ def forget_sign_off(db, report_id: str) -> None:
             forget(db, report_id)
         except Exception:
             logger.exception("Could not drop the %s of case %s", what, report_id)
+
+
+def forget_case_rows(db, report_id: str) -> None:
+    """Everything of a case kept in other tables, in the caller's
+    transaction (see the module's docstring): its parts-catalogue look-ups
+    and suggestions, its pending new components and their decisions
+    (components.forget_case; B.5, PDPA) and its sign-off records."""
+    catalogue.forget_case(db, report_id)
+    components.forget_case(db, report_id)
+    forget_sign_off(db, report_id)
 
 
 def delete_intake_files(db, report_id: str, *, remove_files: bool = True) -> str | None:
@@ -71,7 +93,6 @@ def delete_case_parts(db, report_id: str, *, remove_files: bool = True) -> str |
     # Every month folder the case has files in, not only the PDF's.
     if remove_files:
         remove_incident_dirs(report_id)
-    # Its parts-catalogue look-ups and suggestions go with it.
-    catalogue.forget_case(db, report_id)
-    forget_sign_off(db, report_id)
+    # Its look-ups, pending new components and sign-off records.
+    forget_case_rows(db, report_id)
     return reference

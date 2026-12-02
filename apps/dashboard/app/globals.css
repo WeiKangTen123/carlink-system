@@ -12413,6 +12413,132 @@ html:has(.save-all-bar) {
 
 /* ---- end Everyday friction ---- */
 
+/* Step 3B: "+ Add new component" (components/AddComponentForm.tsx), in the
+   part picker's dialog. */
+.pp-addnew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px dashed var(--border-color);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.ac-form {
+  gap: 8px;
+}
+.ac-step {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ac-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 0;
+  padding-top: 4px;
+}
+.ac-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+.ac-inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.ac-input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.ac-qty {
+  width: 64px;
+}
+.ac-problem {
+  margin: 0;
+  font-size: 12px;
+  color: var(--badge-amber-text);
+}
+.ac-note {
+  margin: 0;
+  font-size: 12px;
+}
+.ac-dym {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.ac-dym-item {
+  white-space: nowrap;
+}
+.ac-radios {
+  gap: 2px;
+}
+.ac-radio,
+.ac-check {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.ac-where {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+}
+.ac-where-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ac-where-side select {
+  max-width: 100%;
+}
+.ac-diagram {
+  flex: 0 0 auto;
+  width: 90px;
+}
+.ac-zone {
+  cursor: pointer;
+}
+.ac-zone:hover {
+  stroke: var(--accent-primary);
+}
+.ac-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+@media (max-width: 560px) {
+  .ac-step {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
 /* ---- Stage 1: prices ---- */
 /* "My prices" and price safety (plans S1-contract.md): the source tag under
    an Annex A price and its "old" / "check" marks (components/PriceSource.tsx),

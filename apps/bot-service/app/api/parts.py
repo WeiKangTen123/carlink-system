@@ -35,6 +35,7 @@ from app.auth.core import CurrentUser, audit
 from app.auth.deps import CASE_NOT_FOUND, ApiError, current_user, editable_case, require_admin, visible_case
 from app.auth.permissions import PUBLIC_CHANNEL, can_view_all_cases
 from app.parts import catalogue
+from app.parts import components as learned_components
 from app.config import chain, settings
 from app.parts import prices
 from app.parts.history import (
@@ -717,6 +718,13 @@ def save_annex_a(report_id: str, body: AnnexASave, user: CurrentUser = Depends(e
             # client that doesn't know the field mustn't clear it.
             if "main" not in item.model_fields_set and before is not None:
                 row["main"] = bool(before.get("main"))
+            # Step 3B: a line's learned component likewise (a page from
+            # before it leaves the key out).
+            if "component_key" not in item.model_fields_set and before is not None and before.get("component_key"):
+                row["component_key"] = before["component_key"]
+        # Only a learned component this case may carry stays on a line.
+        if learned_components.keys_on({"annex_a": {"items": items}}):
+            learned_components.check_keys(db, r.id, user.id, {"annex_a": {"items": items}}, r.data)
         data = dict(r.data or {})
         data["annex_a"] = {"items": items}
         data = synthesize_annexes_for_report(data)

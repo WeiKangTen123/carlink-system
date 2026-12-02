@@ -65,6 +65,7 @@ from app.api.ai_keys import router as ai_keys_router
 from app.api.ai_runs import router as ai_usage_router
 from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
+from app.api.components import router as components_router
 from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
@@ -116,6 +117,7 @@ from app.intake.cleanup import draft_deletes_at, last_photo_at
 from app.intake.photos import first_photo_paths, is_readable_image, remove_intake_dir
 from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
 from app.parts import catalogue
+from app.parts import components as learned_components
 from app.parts import learn
 from app.parts.prefill import item_key, item_source, sync_annex_a, unpriced_rows
 from app.ops import health as ops_health
@@ -248,6 +250,7 @@ app.include_router(signup_router)
 app.include_router(parts_router)
 app.include_router(annexes_router)
 app.include_router(library_router)
+app.include_router(components_router)
 app.include_router(intake_router)
 app.include_router(ai_keys_router)
 app.include_router(telegram_link_router)
@@ -695,6 +698,7 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
                 "ai_read_photos": {},
                 "review": None,  # and its review
                 **access,
+                **_learned_components(db, r.data),
             }
 
         # Opening a case used to "ensure" annexes by synthesizing and saving
@@ -745,6 +749,10 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
             "ai_runs": run_log.summaries(db, r.id, viewer=user),
             "ai_last_read": run_log.last_read(db, r.id, len(r.photo_paths or [])),
             **access,
+            # Step 3B: the learned components the case uses (key -> its
+            # wording, 3D zone, status), for "prints as" and the 3D marker;
+            # absent when it uses none, as before.
+            **_learned_components(db, r.data),
             # For admins while RETENTION_CLEANUP isn't off: the case's hold
             # and when it (and a public reporter's details) is due
             # (reports/retention.case_fields); absent otherwise, as before.
@@ -752,6 +760,18 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
         }
     finally:
         db.close()
+
+
+def _learned_components(db, data) -> dict:
+    """{"components": {key: component}} for a case using learned
+    components (step 3B, parts/components.case_components); {} for one
+    using none -- its answer is as before -- or when they can't be read."""
+    try:
+        found = learned_components.case_components(db, data)
+    except Exception:
+        logger.exception("Could not read the learned components of a case")
+        return {}
+    return {"components": found} if found else {}
 
 
 def _audit_export(db, user: CurrentUser, r: Report, detail: str) -> None:
@@ -1171,6 +1191,11 @@ def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current
         # A new case has no catalogue look-up, so no line can carry one of
         # its rows: any catalogue_ref sent is taken off (never refused).
         data = catalogue.without_bad_refs(db, report_id, data)
+        # Step 3B (review M1): only a learned component this new case may
+        # carry -- its maker's own pending one, or one not pending -- stays
+        # on a damage item or an Annex A line, as on every other save path.
+        if learned_components.keys_on(data):
+            learned_components.check_keys(db, report_id, user.id, data, None)
         # Annex A lines sent with the case: new lines, their price fields
         # the server's (a typed price is "typed"; nothing arrives confirmed
         # as some other source), each with its own id (Stage 1 review Low 1).
@@ -1298,6 +1323,10 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
             sent["report_id"] = limits.checked_our_ref(user, sent["report_id"], (r.data or {}).get("report_id"))
         data = _merge_into(dict(r.data or {}), sent)
         data["sign_off"] = (r.data or {}).get("sign_off") or blank_sign_off()
+        # Step 3B: only a learned component this save may carry stays on an
+        # item or a line (parts/components.check_keys).
+        if learned_components.keys_on(data):
+            learned_components.check_keys(db, r.id, user.id, data, r.data)
         if "annex_a" in sent:
             # Annex A sent whole (the dashboard saves it with PUT .../annex-a,
             # but this route takes it too): a line's parts-catalogue row must
@@ -1471,6 +1500,10 @@ class DamageItemAddRequest(BaseModel):
     """A part the surveyor adds by hand (tab 1 "+ Add a part")."""
     part: str
     other_part_name: Optional[str] = None
+    # Step 3B: the learned component a named Other is ("+ Add new
+    # component", or one's own pending one from the search); dropped when
+    # the case may not carry it (parts/components.check_keys).
+    component_key: Optional[str] = Field(default=None, max_length=80)
     damage_type: Optional[str] = None
     condition: Optional[str] = None
     remarks: Optional[str] = None
@@ -1642,6 +1675,11 @@ def review_damage_item(
         renamed = part_changed or item_key(item) != before
         if renamed:
             _undismiss(data, item)  # renamed to a part dismissed earlier: as POST
+        # A learned component's key goes with its name, as on every save path
+        # (components.check_keys; review L4): retyped the same it stays,
+        # renamed or no longer an Other it goes.
+        if item.get("component_key"):
+            learned_components.check_keys(db, r.id, user.id, {"damage_summary": [item]}, r.data)
         # A side the pipeline inferred (resolve_sides) is confirmed only by
         # a person saying so: ticking Verified, or naming the part (and so
         # its side) themselves. A new photo, OEM number, condition or remark
@@ -1677,7 +1715,7 @@ def add_damage_item(report_id: str, body: DamageItemAddRequest, user: CurrentUse
         r = _damage_case(db, report_id)
         data = dict(r.data or {})
         damage_summary = list(data.get("damage_summary") or [])
-        fields = _damage_item_fields(body.model_dump(), r)
+        fields = _damage_item_fields(body.model_dump(exclude={"component_key"}), r)
         # As the drafting step does (extraction._firm_condition): a type with
         # no words gets the firm word for it; words with no type (the
         # dashboard's add row sends words only) get the type they imply --
@@ -1686,7 +1724,9 @@ def add_damage_item(report_id: str, body: DamageItemAddRequest, user: CurrentUse
             fields["condition_tokens"], fields["condition"] = firm_condition([], fields["damage_type"])
         if not fields.get("damage_type") and fields.get("condition_tokens"):
             fields["damage_type"] = damage_type_from_tokens(fields["condition_tokens"])
-        item = DamageSummaryItem(**fields, human_verified=True).model_dump()
+        item = DamageSummaryItem(**fields, human_verified=True, component_key=body.component_key or None).model_dump()
+        if item.get("component_key"):
+            learned_components.check_keys(db, r.id, user.id, {"damage_summary": [item]}, r.data)
         damage_summary.append(item)
         _undismiss(data, item)
         # Contract 10 (intake_links "on"): the part's own linked parts join
