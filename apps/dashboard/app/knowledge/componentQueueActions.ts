@@ -51,6 +51,11 @@ export async function rollbackLibraryAction(version: number, expectedLatest: num
   return decide("/rollback", { body: { version, expected_latest: expectedLatest } });
 }
 
+/** Review-3c-privacy M1: one other name removed for privacy, for good. */
+export async function redactAliasAction(aliasId: number) {
+  return decide(`/aliases/${seg(aliasId)}/redact`, { body: {} });
+}
+
 /** Review-3c M5: remove for privacy -- every text it had, for good. */
 export async function redactComponentAction(key: string) {
   return decide(`/${seg(key)}/redact`, { body: {} });

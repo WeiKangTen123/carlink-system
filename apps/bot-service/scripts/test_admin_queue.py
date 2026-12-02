@@ -23,6 +23,9 @@ component changes no AI request is scripts/test_add_component.py's section
      rolling forward again works;
   8. every decision is a queue_decisions row (the next version) and a
      history entry; refusals change nothing.
+  (9-17: the review rounds' fixes; 17, review-3c-privacy: a privacy edit
+     or removal takes every other name and what was learned from the cases
+     -- learned lines, remembered prices, observations, history text.)
 
     python scripts/test_admin_queue.py
 
@@ -874,6 +877,236 @@ def main_section() -> None:
                 r.status_code == 200 and r.json()["decided"]["skipped"] >= 1,
                 "L4: the rollback says what it couldn't put back (went with a deleted case)",
                 r.json().get("decided"),
+            )
+
+        with _section("17"):
+            print("\n17. review-3c-privacy: every other name, what was learned, renamed rows, the removed list")
+            import re
+
+            from app.parts import learn
+            from app.reports import observations
+            from app.reports.models import PartObservation, PastAnnexLine
+
+            def removed_cases(key: str) -> set[str]:
+                queue = admin.get("/admin/components").json()
+                return {c["id"] for e in queue["removed"] if e["key"] == key for c in e["cases"]}
+
+            def has_word(word: str, value) -> bool:
+                return bool(re.search(rf"\b{word}\b", json.dumps(value), re.I))
+
+            # M1: a privacy edit rewrites every other name pointing at it --
+            # an admin's and a merge's -- for good.
+            p1 = new_case(owner, "SZZ4001Z")
+            kl = add(owner, p1, "Lim spoiler lip", side_rule="none", side=None)["component"]["key"]
+            admin.post(f"/admin/components/{kl}/approve")
+            admin.post("/admin/components/aliases", json={"target_key": kl, "text": "Lim lip"})
+            p2 = new_case(other, "SZZ4002Z")
+            km = add(other, p2, "Lim Spoiler Lips", side_rule="none", side=None)["component"]["key"]
+            admin.post(f"/admin/components/{km}/merge", json={"into": kl})
+            lib = other.get("/library").json()
+            check(has_word("lim", lib["aliases"]), "M1 (setup): its other names are in search first")
+            v_lim = version()
+            r = admin.post(
+                f"/admin/components/{kl}/edit",
+                json={"name": "Spoiler lip", "prints_as": "Spoiler lip", "redact_old": True},
+            )
+            lib = other.get("/library").json()
+            check(
+                r.status_code == 200 and not has_word("lim", lib["aliases"]) and not has_word("lim", lib["learned"]),
+                "M1: after the privacy edit no other name says it (GET /library)",
+                r.text[:200],
+            )
+            check(
+                all(a.text == "[removed]" and not a.active for a in rows(ComponentAlias) if a.target_key == kl)
+                and rows(Component, key=km)[0].name == "[removed]",
+                "M1: the admin's and the merge's other names, and the merged part, are \"[removed]\"",
+            )
+            r = roll(v_lim)
+            lib = other.get("/library").json()
+            texts = [a.text for a in rows(ComponentAlias) if a.target_key == kl] + [
+                t.get("name") for t in rows(Component, key=kl)[0].text_history or []
+            ]
+            check(
+                r.status_code == 200
+                and not has_word("lim", lib)
+                and not any("lim" in (t or "").lower().split() for t in texts),
+                "M1: the rollback brings none of them back",
+                texts,
+            )
+            # L2: rolled back past the privacy edit it is approved and
+            # "[removed]": listed under "Removed for privacy" (even unused).
+            queue = admin.get("/admin/components").json()
+            check(
+                rows(Component, key=kl)[0].name == "[removed]" and any(c["key"] == kl for c in queue["removed"]),
+                "L2: an approved \"[removed]\" part is in the removed list",
+                [c["key"] for c in queue["removed"]],
+            )
+            # M1: one other name removed for privacy.
+            q1 = new_case(owner, "SZZ4003Z")
+            kq = add(owner, q1, "Tail garnish strip", side_rule="none", side=None)["component"]["key"]
+            admin.post(f"/admin/components/{kq}/approve")
+            admin.post("/admin/components/aliases", json={"target_key": kq, "text": "Tan garnish"})
+            admin.post("/admin/components/aliases", json={"target_key": kq, "text": "Garnish strip trim"})
+            tan = next(a for a in rows(ComponentAlias) if a.target_key == kq and a.text == "Tan garnish")
+            v_tan = version()
+            r = admin.post(f"/admin/components/aliases/{tan.id}/redact")
+            after = {a.id: a for a in rows(ComponentAlias) if a.target_key == kq}
+            check(
+                r.status_code == 200
+                and after[tan.id].text == "[removed]"
+                and not after[tan.id].active
+                and any(a.text == "Garnish strip trim" and a.active for a in after.values())
+                and version() == v_tan + 1,
+                "M1: \"Remove for privacy\" on one other name: its text only, a version",
+                r.text[:200],
+            )
+            roll(v_tan)
+            check(
+                rows(ComponentAlias, id=tan.id)[0].text == "[removed]"
+                and not rows(ComponentAlias, id=tan.id)[0].active
+                and not has_word("tan", other.get("/library").json()["aliases"]),
+                "M1: no rollback brings it back",
+            )
+            check(
+                admin.post(f"/admin/components/aliases/{tan.id}/redact").status_code == 404
+                and plain.post(f"/admin/components/aliases/{tan.id}/redact").status_code == 403,
+                "M1: removed already: 404; not an admin: 403",
+            )
+            check(
+                not any(has_word("tan", d.detail) or has_word("lim", d.detail) for d in rows(QueueDecision)),
+                "M1: no text in the version log",
+            )
+
+            # M2: what was learned from the cases goes too.
+            s1 = new_case(owner, "SZZ4010Z")
+            ks = add(owner, s1, "Siti rear bumper cap", side_rule="none", side=None)
+            put_on(owner, s1, ks["pick"])
+            ks = ks["component"]["key"]
+            admin.post(f"/admin/components/{ks}/approve")
+            db = SessionLocal()
+            try:
+                row = db.get(Report, s1)
+                annex = row.data["annex_a"]
+                items = [
+                    {**ln, "workshop_est": 120, "qty": 1} if ln.get("component_key") == ks else ln
+                    for ln in annex["items"]
+                ]
+                row.data = {**row.data, "annex_a": {**annex, "items": items}}
+                db.add(AuditEntry(report_id=s1, action="edited", detail="Renamed a part to Siti rear bumper cap"))
+                db.commit()
+            finally:
+                db.close()
+            test_annexes.set_signed_off(s1, True)
+            db = SessionLocal()
+            try:
+                learn.learn_case(db, s1)
+                observations.capture(db, s1)
+            finally:
+                db.close()
+            x1 = new_case(other, "SZZ4011Z")
+            hist_before = admin.get("/parts-history").json()
+            sugg_before = admin.get(f"/reports/{x1}/annex-suggestions").json()
+            obs_before = [o.other_name for o in rows(PartObservation, report_id=s1)]
+            check(
+                has_word("siti", hist_before["lines"])
+                and has_word("siti", sugg_before)
+                and any("siti" in (n or "") for n in obs_before),
+                "M2 (setup): the case was learned (a suggestion for a rear bumper) and observed with the text",
+                obs_before,
+            )
+            signed = data_of(s1)
+            r = admin.post(f"/admin/components/{ks}/redact")
+            hist = admin.get("/parts-history").json()
+            sugg = admin.get(f"/reports/{x1}/annex-suggestions").json()
+            check(
+                r.status_code == 200 and not has_word("siti", hist) and not has_word("siti", sugg),
+                "M2: no price-book line or suggestion offers the text (/parts-history, annex-suggestions)",
+                (has_word("siti", sugg_before), [ln["item"] for ln in hist["lines"] if "cap" in ln["item"].lower()]),
+            )
+            check(
+                not any(has_word("siti", ln.item) for ln in rows(PastAnnexLine)),
+                "M2: no learned line holds it",
+            )
+            check(
+                [o.other_name for o in rows(PartObservation, component_key=ks)] == ["[removed]"],
+                "M2: the observation's name is \"[removed]\"",
+                [o.other_name for o in rows(PartObservation, component_key=ks)],
+            )
+            check(
+                not any(has_word("siti", e.detail) for e in rows(AuditEntry))
+                and any("[removed]" in (e.detail or "") for e in rows(AuditEntry, report_id=s1)),
+                "M2: and the history entry's text",
+            )
+            check(data_of(s1) == signed, "M2: the signed-off case's own data is unchanged")
+            # Signed off again without the row edited: learned without it.
+            db = SessionLocal()
+            try:
+                learn.learn_case(db, s1)
+                observations.capture(db, s1)
+            finally:
+                db.close()
+            check(
+                not any(has_word("siti", ln.item) for ln in rows(PastAnnexLine))
+                and [o.other_name for o in rows(PartObservation, component_key=ks)] == ["[removed]"],
+                "M2: a later sign-off of that case learns no line or name from the row",
+            )
+
+            # L1: a case-page rename of a row on a removed text drops the
+            # key; the removed list shows only cases still printing one.
+            w1 = new_case(owner, "SZZ4020Z")
+            kw2 = add(owner, w1, "Wong mirror cap", side_rule="none", side=None)
+            put_on(owner, w1, kw2["pick"])
+            kw2 = kw2["component"]["key"]
+            admin.post(f"/admin/components/{kw2}/approve")
+            w2 = new_case(other, "SZZ4021Z")
+            put_on(other, w2, {"part": OTHER, "other_part_name": "Wong Mirror Cap", "component_key": kw2})
+            admin.post(
+                f"/admin/components/{kw2}/edit",
+                json={"name": "Mirror cap trim", "prints_as": "Mirror cap trim", "redact_old": True},
+            )
+            w3 = new_case(other, "SZZ4022Z")
+            put_on(other, w3, {"part": OTHER, "other_part_name": "Mirror Cap Trim", "component_key": kw2})
+            listed = removed_cases(kw2)
+            check(
+                {w1, w2} <= listed and w3 not in listed,
+                "L1: listed: the cases printing the old text; not one on the new name",
+                listed,
+            )
+            i2, _ = item_of(w2, kw2)
+            r = other.patch(f"/reports/{w2}/damage-items/{i2}", json={"other_part_name": "Door mirror shell"})
+            check(
+                r.status_code == 200 and "component_key" not in r.json()["damage_summary"][i2],
+                "L1: renamed on the case page, the row drops the key",
+            )
+            i1, _ = item_of(w1, kw2)
+            r = owner.patch(f"/reports/{w1}/damage-items/{i1}", json={"other_part_name": "Mirror Cap Trim"})
+            check(
+                r.status_code == 200 and r.json()["damage_summary"][i1].get("component_key") == kw2,
+                "L1: renamed to its current name, the row keeps it on the new text",
+            )
+            listed = removed_cases(kw2)
+            check(not listed, "L1: and neither is listed any more", listed)
+            # What the edit keeps is not cleared: a wording still printed.
+            d1 = new_case(owner, "SZZ4030Z")
+            kd = add(owner, d1, "Chan door visor", side_rule="none", side=None)["component"]["key"]
+            admin.post(f"/admin/components/{kd}/approve")
+            admin.post(
+                f"/admin/components/{kd}/edit", json={"name": "Door visor strip", "prints_as": "Door visor strip"}
+            )
+            db = SessionLocal()
+            try:
+                db.add(
+                    AuditEntry(report_id=d1, action="edited", detail="Door visor strip fitted; Chan door visor gone")
+                )
+                db.commit()
+            finally:
+                db.close()
+            admin.post(f"/admin/components/{kd}/edit", json={"name": "Door visor trim", "redact_old": True})
+            detail = next(e.detail for e in rows(AuditEntry, report_id=d1) if "fitted" in (e.detail or ""))
+            check(
+                detail == "Door visor strip fitted; [removed] gone",
+                "a privacy edit clears the old texts only, not a wording it keeps",
+                detail,
             )
 
 

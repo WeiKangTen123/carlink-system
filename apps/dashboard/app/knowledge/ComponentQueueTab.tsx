@@ -21,6 +21,7 @@ import {
   addComponentAliasAction,
   decideComponentAction,
   getComponentQueueAction,
+  redactAliasAction,
   redactComponentAction,
   removeComponentAliasAction,
   rollbackLibraryAction,
@@ -99,12 +100,13 @@ export function ComponentQueueTab() {
           <h4 className="cq-section">Removed for privacy: still printed on these cases</h4>
           <p className="intake-muted">
             These cases saved the text before it was removed and still print it on that row. Open each one and rename the row (signed-off
-            cases need reopening first; nothing is changed for you).
+            cases need reopening first; nothing is changed for you). A part removed whole is listed even with no case.
           </p>
           <ul className="cq-list">
             {(queue.removed ?? []).map((c) => (
               <li key={c.key}>
-                {c.key}:{" "}
+                {c.key} · {STATUS_LABELS[c.status] ?? c.status}:{" "}
+                {!c.cases.length && <span className="intake-muted">no case prints it</span>}
                 {c.cases.map((k, i) => (
                   <span key={k.id}>
                     {i ? ", " : ""}
@@ -162,6 +164,17 @@ export function ComponentQueueTab() {
               &quot;{a.text}&quot; → {a.target ?? a.target_key} <span className="intake-muted">({a.kind})</span>{" "}
               <button type="button" className="intake-link" disabled={busy} onClick={() => void run(() => removeComponentAliasAction(a.id))}>
                 Remove
+              </button>{" "}
+              <button
+                type="button"
+                className="intake-link"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(`Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back), with what was learned from cases that printed it.`))
+                    void run(() => redactAliasAction(a.id));
+                }}
+              >
+                Remove for privacy
               </button>
             </li>
           ))}
@@ -245,8 +258,9 @@ function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; o
       onClick={() => {
         if (
           window.confirm(
-            `Remove "${name}" for privacy? Every text it ever had, and its other names, become "[removed]" for good and it leaves search. ` +
-              "Cases that already saved it keep printing the name they saved until someone edits that row: they are listed afterwards, so each can be fixed. Signed-off cases are not changed."
+            `Remove "${name}" for privacy? Every text it ever had and all its other names become "[removed]" for good and it leaves search. ` +
+              "Also cleared: the price-book lines learned from cases that saved it, prices remembered under that text, the part observations' names, and the text in case history entries. " +
+              "Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
           )
         )
           onRedact();
@@ -433,7 +447,7 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
         </select>
       </label>
       <label className="ac-check">
-        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove it for good (no rollback can bring it back)
+        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove it, and every other name of this part, for good (no rollback brings them back); also cleared from learned price-book lines, remembered prices, observations and case history. Cases that saved it keep their row until edited.
       </label>
       <button type="button" className="btn-primary-modern" disabled={busy} onClick={save}>
         Save the fields

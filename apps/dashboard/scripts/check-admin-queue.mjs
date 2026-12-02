@@ -213,6 +213,14 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
   assert.match(tab, /Removed for privacy: still printed on these cases/);
   assert.match(tab, /keep printing the name they saved until someone edits that row/);
 });
+check("remove for privacy: one other name too, and the dialogs say what is cleared and what isn't (review-3c-privacy)", () => {
+  assert.ok(tab.includes("void run(() => redactAliasAction(a.id))"), "the other name's button");
+  assert.match(actions, /decide\(`\/aliases\/\$\{seg\(aliasId\)\}\/redact`, \{ body: \{\} \}\)/);
+  assert.match(tab, /Also cleared: the price-book lines learned from cases that saved it, prices remembered under that text, the part observations' names, and the text in case history entries/);
+  assert.match(tab, /Not changed: the reports of cases that saved it/);
+  assert.match(tab, /remove it, and every other name of this part, for good \(no rollback brings them back\)/);
+  assert.match(tab, /no case prints it/, "a part removed whole is listed with no case");
+});
 check("the notes on the case page and the Review step, never on a locked case", () => {
   assert.match(table, /componentNote\(item, components, readOnly\)/);
   assert.match(table, /edit\(idx, item, note\.keep\)/);
