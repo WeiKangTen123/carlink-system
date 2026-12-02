@@ -190,6 +190,22 @@ the deploy log record `release=`, `build=built|reused` and the image ids.
   the running release changed the data since it started (then 1b of the
   runbook). Step by step, with what to check after:
   `RUNBOOK-rollback-restore.md`.
+- **Before rolling back past the release that seals company AI keys**
+  (PR #70, `app/ai/company_seal.py`): an older release reads a sealed row as
+  if it were the key and Google refuses it, so every company key added in
+  Settings since that release (sealed whatever `SEAL_COMPANY_KEYS` says), or
+  sealed by the switch, stops working. First, in this order:
+  1. set `SEAL_COMPANY_KEYS=off` in `infra/.env` and recreate the api so it
+     takes effect (`bash infra/compose.sh prod up -d api`; a plain
+     `docker restart` keeps the old value) -- with it `on`, any api restart
+     after step 2 seals the rows again;
+  2. `docker exec carlink_api python -m app.ai.company_seal unseal` (a dry
+     run: counts only), then `... unseal --confirm`, then `... status`
+     (`0 sealed`);
+  3. add no company key in Settings > Company until the rollback is done:
+     a key added now is sealed again;
+  4. then roll the code back as above. The keys are plain in the database
+     (and its backups) again, as before that release.
 - **After rolling forward again** past a rollback to before step 2B (part
   observations): older code does not drop a case's observations when it is
   reopened or deleted, so run
@@ -516,8 +532,11 @@ drill. The steps and the checks after: `RUNBOOK-rollback-restore.md`.
 
 From the bucket (when one is set):
 `gcloud storage cp gs://<bucket>/db/carlink-nightly-<time>.db /tmp/` first. Own AI
-keys need `ai-keys.secret` from `infra_ai_secrets` when moving servers (see
-the header of `backup.sh`).
+keys, and company AI keys saved sealed, need `ai-keys.secret` from
+`infra_ai_secrets` when moving servers (see the header of `backup.sh`).
+Without it, Settings > Company marks each sealed company key "needs
+re-entering": the AI skips it (GEMINI_API_KEY still works) until an admin
+removes it and adds the key again.
 
 ### Offsite copies (later, only if the owner wants them)
 

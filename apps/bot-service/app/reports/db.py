@@ -25,7 +25,10 @@ def _resolve_database_url(url: str) -> str:
 
 db_url = _resolve_database_url(settings.database_url)
 _connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
-engine = create_engine(db_url, connect_args=_connect_args)
+# hide_parameters: an error's text (tracebacks, logs) never carries the
+# statement's values -- a company AI key being sealed, a case's data
+# (security review of PR #70, M1).
+engine = create_engine(db_url, connect_args=_connect_args, hide_parameters=True)
 
 
 @event.listens_for(engine, "connect")
@@ -33,6 +36,11 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     if db_url.startswith("sqlite"):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA busy_timeout=5000")
+        # Deleted or rewritten content is zeroed where that costs no extra
+        # I/O (in-page; FAST, not ON), so old values -- a company key from
+        # before it was sealed (ai/company_seal.py) -- don't linger in free
+        # space that the backup copies page by page.
+        cursor.execute("PRAGMA secure_delete=FAST")
         for attempt in range(20):
             try:
                 cursor.execute("PRAGMA journal_mode=WAL")
