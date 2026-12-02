@@ -9,7 +9,8 @@ Covers:
   - defaults identical to master: links.build_all and for_parent, with the
     car map off, give what master's links.py (git 99aaa85) gives, field for
     field and in order, over a sweep of lists, photos, intact reads,
-    dismissals, catalogue neighbours and every contract 10 knob;
+    dismissals, catalogue neighbours and every contract 10 knob (against
+    its stored hash, MASTER_SWEEP; --golden prints this tree's);
   - each setting's effect: the prior order inside a bucket (None counts as
     3); the per-group cap; strip-down "out" -- its own folded block after
     the others, outside max_items, capped by stripdown_max; a second hop's
@@ -249,19 +250,6 @@ def settings_section() -> None:
 # ---------------------------------------------------------------- defaults == master
 
 
-def _master_links():
-    """master's links.py, as deployed, exec'd as its own module (its
-    imports are this checkout's, unchanged since)."""
-    src = subprocess.run(["git", "-C", str(ROOT), "show", f"{MASTER}:apps/bot-service/app/intake/links.py"],
-                         capture_output=True, text=True, encoding="utf-8")
-    if src.returncode != 0:
-        return None
-    module = types.ModuleType("links_master")
-    module.__file__ = links.__file__
-    exec(compile(src.stdout, f"{MASTER}:app/intake/links.py", "exec"), module.__dict__)
-    return module
-
-
 def _sweep_cases():
     """Made-up lists: every L1 parent (both sides and undetermined) at a few
     hit words, multi-part ends, photos, intact reads, dismissals."""
@@ -291,10 +279,29 @@ def _sweep_cases():
     return cases
 
 
-def master_section() -> None:
-    master = _master_links()
-    if not check(master is not None, f"master's links.py ({MASTER}) read from git"):
-        return
+# master 99aaa85's links.py (contract 10, as deployed) on the sweep below:
+# sha256 of every build_all and for_parent result as JSON, in order (each
+# list's order and each item's key order too), and how many. Taken on 2 Dec
+# 2026 by running master's links.py (git show 99aaa85) on the sweep -- the
+# same as this tree gave at d6fb7e4, where this section still ran master's
+# links.py beside this one. Print anew with --golden.
+MASTER_SWEEP = {
+    "build_all": ["2eeb7d37f28c8463f7335a0da33c9383500df9d2e6462cf95146c67d0aafb0cb", 2850],
+    "for_parent": ["fe4ad236d963eafe181d5124a1e0091c7711f6464bd48787c3fcb394fdb9d4a3", 106],
+}
+
+
+def sweep(module=links) -> dict:
+    """The sweep through `module` (this tree's links, or master's exec'd
+    source for --golden): every contract 10 knob's variant on every made-up
+    case, and the re-links of a seventh of them."""
+    import hashlib
+
+    def options(opts):
+        if module is links:
+            return opts
+        return module.Options(**{k: v for k, v in opts.__dict__.items() if k in module.Options.__dataclass_fields__})
+
     variants = [ON, links.Options(mode="on", side="strict"), links.Options(mode="on", unknown_hit="light"),
                 links.Options(mode="on", unknown_hit="heavy"), links.Options(mode="on", intact="drop"),
                 links.Options(mode="on", intact="ignore"), links.Options(mode="on", types=("attached", "behind")),
@@ -304,33 +311,35 @@ def master_section() -> None:
                                   {"part": "Left Rear Wheel Arch Liner", "diagram": "REAR BUMPER"}],
                   "Front Bumper": [{"part": "Front Grille", "diagram": "GRILLE"}]}
     cases = _sweep_cases()
-    n, differ = 0, []
+    built, n = hashlib.sha256(), 0
     for opts in variants:
-        mopts = master.Options(**{k: v for k, v in opts.__dict__.items() if k in master.Options.__dataclass_fields__})
         for listed, others, photos, intact, dismissed in cases:
-            args = (copy.deepcopy(listed), copy.deepcopy(others), copy.deepcopy(photos), copy.deepcopy(intact), L1)
-            mine = links.build_all(*args, opts, dismissed=dismissed, neighbours=neighbours)
-            theirs = master.build_all(*copy.deepcopy(args[:4]), L1, mopts, dismissed=dismissed, neighbours=neighbours)
+            got = module.build_all(copy.deepcopy(listed), copy.deepcopy(others), copy.deepcopy(photos),
+                                   copy.deepcopy(intact), L1, options(opts), dismissed=dismissed,
+                                   neighbours=neighbours)
+            built.update(json.dumps(got, sort_keys=False).encode() + b"\n")
             n += 1
-            if json.dumps(mine, sort_keys=False) != json.dumps(theirs, sort_keys=False):
-                differ.append((parts(listed), opts))
-    check(not differ and n > 2000, f"build_all == master's on {n} builds (every field, in order, the joins too)",
-          differ[:3])
-    relinks, differ = 0, []
+    relinked, r = hashlib.sha256(), 0
     for listed, others, photos, intact, dismissed in cases[::7]:
         for added in listed:
             case = {"damage_summary": copy.deepcopy(listed),
                     "second_look": {"items": copy.deepcopy(others), "dismissed": list(dismissed), "decisions": []}}
             for opts in (ON, links.Options(mode="on", max_items=4)):
-                mopts = master.Options(**{k: v for k, v in opts.__dict__.items()
-                                          if k in master.Options.__dataclass_fields__})
-                mine = links.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, opts, zone_intact=intact)
-                theirs = master.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, mopts,
-                                           zone_intact=intact)
-                relinks += 1
-                if mine != theirs:
-                    differ.append(added["part"])
-    check(not differ and relinks > 50, f"for_parent == master's on {relinks} re-links", differ[:3])
+                got = module.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, options(opts),
+                                        zone_intact=intact)
+                relinked.update(json.dumps(got, sort_keys=False).encode() + b"\n")
+                r += 1
+    return {"build_all": [built.hexdigest(), n], "for_parent": [relinked.hexdigest(), r]}
+
+
+def master_section() -> None:
+    got = sweep()
+    check(got["build_all"] == MASTER_SWEEP["build_all"] and got["build_all"][1] > 2000,
+          f"build_all == master {MASTER}'s on {got['build_all'][1]} builds (every field, in order, the joins too; "
+          "its stored hash)", (got["build_all"], MASTER_SWEEP["build_all"]))
+    check(got["for_parent"] == MASTER_SWEEP["for_parent"] and got["for_parent"][1] > 50,
+          f"for_parent == master's on {got['for_parent'][1]} re-links (its stored hash)",
+          (got["for_parent"], MASTER_SWEEP["for_parent"]))
     sample = links.build([item("Rear Bumper", "Crumpled")], [], [], {}, L1, ON)
     check(sample and not any(k in it for it in sample for k in K4_FIELDS),
           "no K4 field on a linked part with the defaults (nothing new in a draft)")
@@ -845,6 +854,9 @@ _ROW_FIELDS = ("key", "part", "link_type", "link_rule", "hit", "bucket", "hidden
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        print(json.dumps(sweep()))
+        return 0
     init_db()
     check(L1 is not None, "the link table loads")
     for name, fn in (

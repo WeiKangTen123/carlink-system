@@ -63,9 +63,16 @@ Backend (`apps/bot-service`, Python 3.11):
 ```bash
 python -m pip install --require-hashes -r requirements.txt   # the lock: CI's and the image's versions (Linux)
 python -m playwright install chromium     # the PDF tests render real PDFs
-python scripts/run_ci_tests.py            # all tests, the way CI runs them
+python scripts/run_ci_tests.py            # all tests, one after another
+python scripts/run_ci_tests.py --jobs 4   # 4 at a time, the way CI runs them
 python scripts/run_ci_tests.py test_auth  # just one
 ```
+
+A test that waits on background work polls for it (`scripts/waiting.py`:
+`wait_until`, `ai_idle`) instead of sleeping a fixed time. A "byte for byte
+as master" check compares with stored hashes (`scripts/goldens.py`): when a
+change is meant to alter what those scenarios send or store, print the new
+hashes with the test's `--golden` and say why in the pull request.
 
 The runner removes key variables and blocks outside traffic, so tests never
 reach Gemini or Telegram. On Windows the Linux lock doesn't install (it has

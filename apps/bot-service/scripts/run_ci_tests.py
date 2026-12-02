@@ -2,11 +2,16 @@
 
     python scripts/run_ci_tests.py              # every scripts/test_*.py and check_*.py
     python scripts/run_ci_tests.py test_auth    # just these (names with or without .py)
+    python scripts/run_ci_tests.py --jobs 4     # 4 scripts at a time (CI's setting)
 
-Each script runs alone in its own process, one after another (several share
-cross-process files such as the AI rate-limit window, so running them side by
-side makes them flaky). Scripts named in scripts/ci_skip.txt are skipped; each
-line there must give a reason.
+Each script runs in its own process. With --jobs N (default 1: one after
+another), N run side by side. Every script keeps its own state, so they can:
+its own scratch database and STORAGE_DIR (each makes a temp one; the
+AI rate-limit window and the day allowance live there), its own SECRETS_DIR
+and its own temp folder (both given here, per script), and ports the system
+picks. A script's output is kept until it ends and printed whole, so the log
+reads as one script after another. Scripts named in scripts/ci_skip.txt are
+skipped; each line there must give a reason.
 
 No real secrets, ever: GEMINI_API_KEY, TELEGRAM_BOT_TOKEN and the other key
 variables are removed from the environment before any test starts. A test
@@ -15,15 +20,24 @@ traffic is pointed at a dead local proxy (--offline, on by default), so a test
 that tries to reach Gemini, Telegram or any other host fails fast instead of
 calling out; TestClient and localhost servers are not affected.
 
-Exit code 0 when every script that ran passed; 1 otherwise.
+A script in RETRY_ONCE that fails is run once more; a pass then is "flaky":
+listed at the end, and in the GitHub job summary ($GITHUB_STEP_SUMMARY) with
+the first try's output, so a pattern shows across runs. Never hidden.
+
+Exit code 0 when every script that ran passed (flaky ones included); 1
+otherwise.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # apps/bot-service
@@ -36,13 +50,22 @@ SECRET_VARS = (
     "TELEGRAM_BOT_TOKEN", "CATALOGUE_WORKER_TOKEN", "WHATSAPP_TOKEN", "WHATSAPP_ACCESS_TOKEN",
 )
 
-# Known to fail now and then when run straight after the others (shared
-# rate-limit / flood-control state between processes); each passes alone.
-# Retried once; a pass on the retry is reported as "flaky", not hidden.
+# Known to fail now and then; each passes alone. Retried once; a pass on the
+# retry is reported as "flaky" (and in the job summary), not hidden. Keep it
+# short: a test that flakes is fixed (scripts/waiting.py), not added here.
 RETRY_ONCE = {
-    "test_intake_flow": "sort-count check depends on the shared AI rate-limit window",
+    "test_intake_flow": "its sort-count check has failed now and then on CI, never alone",
     "test_telegram_public": "flood-control ('Please slow down') check is timing-sensitive",
 }
+
+# The slowest scripts (CI on 26 Nov 2026, and a Windows laptop), started
+# first with --jobs: a long one starting last would leave the other workers
+# idle at the end.
+START_FIRST = (
+    "test_auth", "test_case_access", "test_telegram_link_e2e", "test_signup", "test_permissions",
+    "test_public_e2e", "test_enh_batching", "test_quota_guard", "test_detect_r1", "test_upload_limits",
+    "test_photo_compress", "test_carmap_int", "test_enh_fixes", "test_car_map", "test_telegram_link",
+)
 
 # Port 9 (discard) on localhost: nothing listens, so a proxied request fails
 # at once with a connection error.
@@ -86,6 +109,22 @@ def test_env(offline: bool) -> dict[str, str]:
     return env
 
 
+def script_env(base: dict[str, str], scratch: Path) -> dict[str, str]:
+    """One script's environment: its own temp folder (tempfile.mkdtemp and
+    gettempdir land there, so no two scripts share a temp name) and, unless
+    the caller set one, its own SECRETS_DIR (the AI key secret; a script
+    that sets its own keeps it). STORAGE_DIR and DATABASE_URL are each
+    script's own business: they make temp ones and look inside them."""
+    env = dict(base)
+    tmp = scratch / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        env[var] = str(tmp)
+    if "SECRETS_DIR" not in base:
+        env["SECRETS_DIR"] = str(scratch / "secrets")
+    return env
+
+
 def run_one(name: str, env: dict[str, str], timeout: int) -> tuple[bool, float, str]:
     start = time.monotonic()
     try:
@@ -105,13 +144,67 @@ def run_one(name: str, env: dict[str, str], timeout: int) -> tuple[bool, float, 
     return ok, time.monotonic() - start, out
 
 
+def run_script(name: str, base_env: dict[str, str], timeout: int, scratch_root: Path) -> tuple[str, float, str, str]:
+    """(status, seconds, output, the first try's output if retried). Status:
+    pass, flaky (passed on its retry) or FAIL. A passing script's scratch
+    folder is removed; a failing one's is kept, to look at."""
+    try:
+        return _run_script(name, base_env, timeout, scratch_root)
+    except Exception as exc:  # the runner's own fault: still a FAIL, with why
+        import traceback
+
+        return "FAIL", 0.0, f"run_ci_tests could not run it: {type(exc).__name__}: {exc}\n{traceback.format_exc()}", ""
+
+
+def _run_script(name: str, base_env: dict[str, str], timeout: int, scratch_root: Path) -> tuple[str, float, str, str]:
+    scratch = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=scratch_root))
+    ok, secs, out = run_one(name, script_env(base_env, scratch / "1"), timeout)
+    first = ""
+    status = "pass" if ok else "FAIL"
+    if not ok and name in RETRY_ONCE:
+        first = out
+        ok, secs2, out2 = run_one(name, script_env(base_env, scratch / "2"), timeout)
+        out = out + "\n----- retry -----\n" + out2
+        secs += secs2
+        status = "flaky" if ok else "FAIL"
+    if status != "FAIL":
+        shutil.rmtree(scratch, ignore_errors=True)
+    return status, secs, out, first
+
+
+def step_summary(flaky: list[tuple[str, str]], failed: list[str], ran: int, wall: float, jobs: int) -> None:
+    """The job summary on GitHub ($GITHUB_STEP_SUMMARY): flaky scripts with
+    the first try's tail, so they show on the run's page, not only in the log."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    lines = [f"### bot-service scripts: {ran} ran, {len(failed)} failed, {len(flaky)} flaky "
+             f"({wall:.0f}s wall, {jobs} at a time)", ""]
+    if failed:
+        lines += ["**Failed:** " + ", ".join(f"`{n}`" for n in failed), ""]
+    if flaky:
+        lines += ["**Flaky** (failed, then passed on the retry -- fix it, don't rerun until green):", ""]
+        for name, first in flaky:
+            tail = "\n".join(first.rstrip().splitlines()[-30:])
+            lines += [f"<details><summary><code>{name}</code>: {RETRY_ONCE.get(name, '')}</summary>", "",
+                      "```", tail, "```", "", "</details>", ""]
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        print(f"(could not write the job summary: {exc})")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", help="only these scripts (default: all test_*.py and check_*.py)")
     parser.add_argument("--timeout", type=int, default=600, help="seconds per script (default 600)")
+    parser.add_argument("--jobs", type=int, default=1, help="scripts run side by side (default 1; CI uses 4)")
     parser.add_argument("--allow-network", action="store_true", help="do not point outside traffic at a dead proxy")
     parser.add_argument("--log-dir", type=Path, help="also write each script's output to <dir>/<name>.log")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be 1 or more")
     # A test's output can hold any character; a Windows console's code page
     # can't print them all, and the runner must not die reporting a failure.
     for stream in (sys.stdout, sys.stderr):
@@ -131,44 +224,69 @@ def main() -> int:
     github = os.environ.get("GITHUB_ACTIONS") == "true"
     if args.log_dir:
         args.log_dir.mkdir(parents=True, exist_ok=True)
+    scratch_root = Path(tempfile.mkdtemp(prefix="carlink-ci-"))
 
-    results: list[tuple[str, str, float]] = []  # name, status, seconds
+    results: dict[str, tuple[str, float]] = {}  # name -> (status, seconds)
+    flaky: list[tuple[str, str]] = []
+    print_lock = threading.Lock()
+
+    def report(name: str, status: str, secs: float, out: str, first: str) -> None:
+        with print_lock:
+            results[name] = (status, secs)
+            if args.log_dir:
+                (args.log_dir / f"{name}.log").write_text(out, encoding="utf-8")
+            print(f"{status.upper():5} {name}  {secs:.1f}s", flush=True)
+            if status == "flaky":
+                flaky.append((name, first))
+                print(f"      ({RETRY_ONCE[name]}: failed, then passed on the retry)", flush=True)
+                if github:
+                    print(f"::warning title={name} is flaky::scripts/{name}.py failed, then passed on its retry "
+                          "(see the job summary)")
+            if status == "FAIL":
+                if github:
+                    print(f"::group::{name} output")
+                print(out if github else out[-6000:], flush=True)
+                if github:
+                    print("::endgroup::")
+                    print(f"::error title={name} failed::scripts/{name}.py failed (output above)")
+
+    todo = []
     for name in names:
         if name in skips:
             print(f"SKIP  {name}  ({skips[name]})", flush=True)
-            results.append((name, "skip", 0.0))
-            continue
-        ok, secs, out = run_one(name, env, args.timeout)
-        status = "pass" if ok else "FAIL"
-        if not ok and name in RETRY_ONCE:
-            print(f"RETRY {name}  ({RETRY_ONCE[name]})", flush=True)
-            ok, secs2, out2 = run_one(name, env, args.timeout)
-            out = out + "\n----- retry -----\n" + out2
-            secs += secs2
-            status = "flaky" if ok else "FAIL"
-        if args.log_dir:
-            (args.log_dir / f"{name}.log").write_text(out, encoding="utf-8")
-        print(f"{status.upper():5} {name}  {secs:.1f}s", flush=True)
-        if status == "FAIL":
-            if github:
-                print(f"::group::{name} output")
-            print(out if github else out[-6000:], flush=True)
-            if github:
-                print("::endgroup::")
-                print(f"::error title={name} failed::scripts/{name}.py failed (output above)")
-        results.append((name, status, secs))
+            results[name] = ("skip", 0.0)
+        else:
+            todo.append(name)
+    if args.jobs > 1:
+        todo.sort(key=lambda n: START_FIRST.index(n) if n in START_FIRST else len(START_FIRST))
 
-    failed = [n for n, s, _ in results if s == "FAIL"]
-    flaky = [n for n, s, _ in results if s == "flaky"]
-    ran = [n for n, s, _ in results if s != "skip"]
+    started = time.monotonic()
+    if args.jobs == 1:
+        for name in todo:
+            report(name, *run_script(name, env, args.timeout, scratch_root))
+    else:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futures = {name: pool.submit(run_script, name, env, args.timeout, scratch_root) for name in todo}
+            for name, future in futures.items():
+                future.add_done_callback(lambda f, n=name: report(n, *f.result()))
+    wall = time.monotonic() - started
+    if not any(status == "FAIL" for status, _ in results.values()):
+        shutil.rmtree(scratch_root, ignore_errors=True)
+
+    failed = [n for n in names if results.get(n, ("FAIL",))[0] == "FAIL"]
+    ran = [n for n in names if results.get(n, ("",))[0] != "skip"]
+    busy = sum(s for _, s in results.values())
     print()
     print(f"{len(ran)} ran, {len(ran) - len(failed)} passed ({len(flaky)} on retry), "
-          f"{len(failed)} failed, {len(results) - len(ran)} skipped, "
-          f"{sum(s for _, _, s in results):.0f}s")
+          f"{len(failed)} failed, {len(names) - len(ran)} skipped; {wall:.0f}s wall, "
+          f"{busy:.0f}s of scripts, {args.jobs} at a time")
+    slowest = sorted(((s, n) for n, (st, s) in results.items() if st != "skip"), reverse=True)[:5]
+    print("slowest: " + ", ".join(f"{n} {s:.0f}s" for s, n in slowest))
     if flaky:
-        print("passed on retry: " + ", ".join(flaky))
+        print("FLAKY (passed on retry): " + ", ".join(n for n, _ in flaky))
     if failed:
         print("FAILED: " + ", ".join(failed))
+    step_summary(flaky, failed, len(ran), wall, args.jobs)
     return 1 if failed else 0
 
 

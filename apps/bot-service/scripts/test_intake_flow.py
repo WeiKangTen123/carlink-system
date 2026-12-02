@@ -111,6 +111,7 @@ from auth_helpers import sign_in  # noqa: E402
 from app.api.main import app  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.intake.pipeline import MAX_READ_PHOTOS, select_for_reading  # noqa: E402
+from app.intake import pipeline as pipeline_module  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import IntakePhoto, IntakeSession  # noqa: E402
 
@@ -202,6 +203,9 @@ def main() -> int:
         db.get(IntakeSession, rid).stage = "sorting"
         db.commit()
         db.close()
+        # As after a restart: a new process has no run, nor one that ended a
+        # moment ago (pipeline.ended_lately, the finished-run race).
+        pipeline_module._ended.pop(rid, None)
         stale = client.get(f"/intake/{rid}").json()
         assert stale["stage"] == "failed" and "restarted" in stale["error"]
         ok("run interrupted by a restart surfaces as retryable, not stuck")
