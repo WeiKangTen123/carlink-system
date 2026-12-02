@@ -103,6 +103,12 @@ BASE_REF = "ae0fde4"  # origin/master this branch is on (PR #57)
 # pipeline.py's definitions INTAKE_USER_FIELDS (PR #62) changes, behind its
 # own switch (scripts/test_user_fields.py): the rest must stay BASE_REF's.
 USER_FIELDS_DEFS = frozenset({"fallback_draft", "merge_redraft"})
+# A5 (plans/2026-11-26-system-check, the "Areas not checked" notice):
+# display only -- the zone reads' missed list carried to the AI draft and
+# worded in read_notice. scripts/test_zone_notice.py checks every request
+# and the stored case against master d6fb7e4's.
+ZONE_NOTICE_DEFS = frozenset({"_read_into", "ParallelZones", "read_notice", "unread_line", "=UNREAD_AREA_WORDS",
+                              "=UNREAD_REASON_WORDS", "=UNREAD_OTHER_WORDS", "=UNREAD_HINT"})
 
 
 def _changed_definitions(base_src: str, here_src: str) -> list[str]:
@@ -402,10 +408,10 @@ def settings_section() -> None:
     # other definition -- the photo choice A3 touched among them -- is
     # still ae0fde4's, byte for byte, and A3's code is nowhere.
     changed = _changed_definitions(base.stdout, here) if base.returncode == 0 else ["(no base)"]
-    check(base.returncode == 0 and not [name for name in changed if name not in USER_FIELDS_DEFS]
+    check(base.returncode == 0 and not [name for name in changed if name not in USER_FIELDS_DEFS | ZONE_NOTICE_DEFS]
           and "read_pick" not in here and "_priority_pick_v2" not in here,
           f"A3 dropped: app/intake/pipeline.py is {BASE_REF}'s, byte for byte, but for INTAKE_USER_FIELDS' "
-          f"{' and '.join(sorted(USER_FIELDS_DEFS))} (the photo choice untouched)", changed)
+          f"{' and '.join(sorted(USER_FIELDS_DEFS))} and A5's notice (the photo choice untouched)", changed)
     check("sorter_suggestions" in filing.AI_DRAFT_PHOTO_LISTS and "sorter" in accuracy.SUGGESTION_SOURCES,
           "filing relabels the shadow list's photos; the AI-accuracy record counts source \"sorter\"")
 

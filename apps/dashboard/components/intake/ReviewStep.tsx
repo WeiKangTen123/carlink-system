@@ -77,8 +77,10 @@ type Props = {
   onChange: (update: (d: ReportData) => ReportData) => void;
   photos: IntakePhoto[];
   readPhotoIds: string[];
-  /** F1: GET /intake/{id}'s read_notice -- the main read failed and the
-   * list comes from the area reads. Shown as a banner; null: none. */
+  /** GET /intake/{id}'s read_notice -- F1: the main read failed and the
+   * list comes from the area reads; A5: "Areas not checked: rear (Google
+   * was busy)..." when an area read gave no answer. A line each, shown as
+   * one banner, its lines kept; null: none. */
   readNotice?: string | null;
   taxonomy: Taxonomy;
   aiSkipped: boolean;
@@ -634,7 +636,7 @@ export function ReviewStep({
         {readNotice && (
           <div className="intake-alert danger" role="alert">
             <AlertTriangle style={{ width: 16, height: 16, flexShrink: 0 }} />
-            <span style={{ flex: "1 1 260px", minWidth: 0 }}>{readNotice}</span>
+            <span style={{ flex: "1 1 260px", minWidth: 0, whiteSpace: "pre-line" }}>{readNotice}</span>
           </div>
         )}
         <ReadByNotice readPhotoIds={readPhotoIds} />
