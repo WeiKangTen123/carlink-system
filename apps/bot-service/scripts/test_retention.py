@@ -1155,8 +1155,11 @@ def check_privacy_text() -> None:
           and "it is kept like our other case files, with your name, phone number and what you wrote." in page,
           "the dashboard's /privacy states the public reporter periods when the API sends them, the old text otherwise")
     check("{years(kept.disabled_account_years)} after an account was last disabled" in page
-          and "another account has the same name" in page and "an email address that another account has now" in page,
-          "... and for disabled accounts (from the last disable), with what stays")
+          and "another account has the same name" in page
+          and "in place of them and of its Telegram, unless that email address or username now belongs to someone else"
+          in page and "an email address or username it once used belongs to another account now" in page,
+          "... and for disabled accounts (from the last disable), with what stays (review L1: an address or username "
+          "someone else has now)")
     check(page.count("reopened or held for a claim or dispute") == 2 and "if our records don&apos;t show when it was closed"
           in page and "keep the name, licence and signature as printed" in page,
           "... with the exceptions: reopened, held, no closing date; what a signed report printed")
@@ -1563,10 +1566,18 @@ def check_pin_copies() -> None:
     section("16. the shared pin's coordinates, however rounded, wherever copied")
     pattern = retention.pin_pattern(PIN_TEXT)  # 1.30521, 103.83190
     for text in ("Near 1.31, 103.83 (Orchard)", "at 1.305, 103.832", "1.3052,103.8319", "lat 1.30521 lon 103.8319",
-                 "1.30, 103.83", "Location pin: 1.30521, 103.83190", "maps?q=1.3052,103.8319"):
+                 "1.30, 103.83", "Location pin: 1.30521, 103.83190", "maps?q=1.3052,103.8319", "1.3052 103.8319",
+                 "1.31;103.83", "1.31 / 103.83", "lat: 1.3052, lon: 103.8319", "?lat=1.3052&lng=103.8319"):
         check(pattern.search(text), f"found at 2-5 decimals, rounded or cut: {text!r}")
-    for text in ("Paid 12.50, 30.00", "1.4, 103.9", "11.31, 103.83", "1.31, 1103.83", "1.31, 103.8", "2.11, 104.55"):
-        check(not pattern.search(text), f"not another number pair: {text!r}")
+    for text in ("Paid 12.50, 30.00", "1.4, 103.9", "11.31, 103.83", "1.31, 1103.83", "1.31, 103.8", "2.11, 104.55",
+                 "1.31 km from 103.83", "1.31\n103.83"):
+        check(not pattern.search(text), f"not another number pair, nor the two apart: {text!r}")
+    # Review L3: a pin typed in the bot's exact format. Its numbers are found
+    # only as a pair, never with words between ("1.00 hr, paint 2.00").
+    typed_pin = retention.pin_pattern("Location pin: 1.00000, 2.00000")
+    check(typed_pin is not None and typed_pin.search("Near 1.00, 2.00") and typed_pin.search("1.0000 2.0000")
+          and not typed_pin.search("Labour 1.00 hr, paint 2.00 hr agreed"),
+          "a typed pin in the bot's format: found as a pair, never 'Labour 1.00 hr, paint 2.00 hr'")
     check(retention.pin_pattern("Yesterday 3pm, Orchard Rd") is None and retention.pin_pattern(None) is None,
           "no pin, no pattern")
     check(all(retention.pin_pattern(typed) is None for typed in ("Location pin: 1, 2", "Location pin: 1.3, 103.8",
@@ -1633,6 +1644,27 @@ def check_pin_copies() -> None:
     check(all(same.values()) and sub.statement == "Car 1 hit car 2 at the lights." and sub.when_where is None
           and r.data["reporter_name"] is None, "a typed 'Location pin: 1, 2': blanked with the name and phone, and every "
           "other number in the case, the statement and the signature as they were", str(same))
+
+    # Review L3, through a run: "Location pin: 1.00000, 2.00000" typed in the
+    # bot's exact format. Its pair goes; the labour hours stay.
+    rid = add_case(signed_at=years_ago(2), channel=public.PUBLIC_CHANNEL, pin=False, files=False)
+    db = SessionLocal()
+    try:
+        db.get(PublicSubmission, rid).when_where = "Location pin: 1.00000, 2.00000"
+        r = db.get(Report, rid)
+        data = copy.deepcopy(r.data)
+        data.update(location="Near 1.00, 2.00", remarks="Labour 1.00 hr, paint 2.00 hr agreed",
+                    annex_a=[{"item": "Paint", "hours": "1.00", "rate": "2.00"}])
+        r.data = data
+        db.commit()
+    finally:
+        db.close()
+    retention.run(NOW + DAY * 2, force=True)
+    r = get(Report, rid)
+    check(r.data["location"] == "Near (location pin removed)"
+          and r.data["remarks"] == "Labour 1.00 hr, paint 2.00 hr agreed" and r.data["annex_a"] == [{"item": "Paint", "hours": "1.00", "rate": "2.00"}],
+          "a typed pin in the bot's format: its pair removed, 'Labour 1.00 hr, paint 2.00 hr agreed' kept",
+          json.dumps({k: r.data[k] for k in ("location", "remarks", "annex_a")}))
 
 
 # ---------------------------------------------------------------- 17. dates, and what the plan loads (L9, L10)
@@ -1800,6 +1832,46 @@ def check_address_changed_hands() -> None:
               f"  '{key}': {'as it was (not Ada' + chr(39) + 's time with the address)' if want is None else 'scrubbed'}",
               repr(got))
     check(get(User, carol).email == "carol.now@example.com", "Carol untouched")
+
+    # A mailbox handed over in one sitting (review M1): Carol, still here,
+    # is moved off desk@ moments before Ada is made with it. Ada's time
+    # with the address starts just after that move, never up to 7 days
+    # before it: everything Carol wrote with it stays hers.
+    desk = "desk@example.com"
+    for gap, label in ((timedelta(seconds=30), "30 seconds"), (2 * DAY, "2 days")):
+        wipe()
+        set_mode("on")
+        handover = years_ago(3)
+        moved = handover - gap
+        carol = add_user(name="Carol Lim", email="carol.now@example.com", created_at=years_ago(6))
+        ada = add_user(name="Ada Tan", email=desk, active=False, disabled_at=years_ago(2), created_at=handover)
+        case = add_case(signed_at=moved - DAY * 3, owner_id=carol, files=False)
+        carol_as = f"Carol Lim (@{get(User, carol).username})"
+        db = SessionLocal()
+        try:
+            entries = [
+                AuditEntry(report_id=case, user_id=carol, user_name=carol_as, action="signed_off",
+                           detail=f"{desk}; no items open", created_at=moved - DAY * 3),
+                AuditEntry(user_id=carol, user_name=carol_as, action="telegram_linked",
+                           detail=f"{desk}: Telegram @carol_tg · Carol, id 999002", created_at=moved - DAY * 2),
+                AuditEntry(user_id="u-admin", user_name="Admin", action="user_updated",
+                           detail=f"carol.now@example.com: email: '{desk}' -> 'carol.now@example.com'; "
+                                  "name: 'Carol L' -> 'Carol Lim'", created_at=moved),
+            ]
+            ada_signs = AuditEntry(report_id=case, user_id=ada, user_name="Ada Tan", action="signed_off",
+                                   detail=f"{desk}; no items open", created_at=handover + DAY * 10)
+            db.add_all([*entries, ada_signs])
+            db.commit()
+            carols = {e.id: e.detail for e in entries}
+            ada_signs = ada_signs.id
+        finally:
+            db.close()
+        retention.run(NOW, force=True)
+        check(retention.is_anonymised(get(User, ada)), f"handover {label} apart: Ada is anonymised")
+        changed = {i: get(AuditEntry, i).detail for i in carols if get(AuditEntry, i).detail != carols[i]}
+        check(not changed, "... Carol's sign-off, Telegram and the move off desk@ exactly as they were", repr(changed))
+        check(get(AuditEntry, ada_signs).detail == f"deleted user #{ada}; no items open",
+              "... Ada's own sign-off with desk@ scrubbed", get(AuditEntry, ada_signs).detail)
 
 
 # ---------------------------------------------------------------- 19. the deploy smoke account

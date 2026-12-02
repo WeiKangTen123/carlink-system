@@ -71,10 +71,12 @@ export default async function PrivacyPage() {
                 {" "}
                 {years(kept.disabled_account_years)} after an account was last disabled, we remove its name, email,
                 username, password and surveyor details, and the history names it &quot;Deleted user&quot; in place of
-                them and of its Telegram. Reports it signed off keep the name, licence and signature as printed, for as
-                long as the case is kept. Its name also stays where someone typed it into a case (in a remark, for
-                example) or where another account has the same name, and so do history entries from a time it used an
-                email address that another account has now.
+                them and of its Telegram, unless that email address or username now belongs to someone else. Reports
+                it signed off keep the name, licence and signature as printed, for as long as the case is kept. Its
+                name also stays where someone typed it into a case (in a remark, for example) or where another account
+                has the same name. Where an email address or username it once used belongs to another account now,
+                history entries that show that address or username may keep its details as they were (its name and
+                licence too), so that the other person&apos;s history is never changed.
               </>
             )}
           </li>
