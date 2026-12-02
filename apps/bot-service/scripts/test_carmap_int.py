@@ -20,8 +20,9 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      decisions, autosave, filing, the case page, sign-off and its
      AI-accuracy row) gives the same requests and stored data as master
      ad597a5, in single mode, contract 9's zone mode, and zone mode with
-     the linked parts on (and the linked check) or in shadow -- the same
-     scenario run on a git archive of master and on this tree;
+     the linked parts on (and the linked check) or in shadow -- run here,
+     against the hashes stored from a git archive of master (GOLDEN,
+     scripts/goldens.py);
   5. everything on, end to end: car map K1.0, the walk with hops 2,
      strip-down out, prior order: a fake zone read answering signs yes
      gives grouped linked parts, a lifted beam, a second hop in the folded
@@ -48,7 +49,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
     python scripts/test_carmap_int.py
     python scripts/test_carmap_int.py --probe OUT.json   (section 4's
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
-        on that tree, as section 4 does with master's)
+        on that tree)
+    python scripts/test_carmap_int.py --golden   (their hashes, for GOLDEN)
 """
 import ast
 import copy
@@ -56,7 +58,6 @@ import json
 import os
 import subprocess
 import sys
-import tarfile
 import tempfile
 import traceback
 import types
@@ -120,6 +121,7 @@ from app.reports.models import AiAccuracy, IntakeSession, Report  # noqa: E402
 from app.reports.schema import SecondLookItem  # noqa: E402
 from app.reports.taxonomy import UNDETERMINED_SUFFIX, split_side  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+import goldens  # noqa: E402
 
 ROOT = HERE.parent
 REPO = ROOT.parent.parent
@@ -268,23 +270,36 @@ STORED_WALK = {"Rear Bumper": {"hit_at": "corner", "signs": {
     "rb-corner": {"answer": "yes", "photo": "@x", "zone": "zone:rear"}}}}
 
 
-def links_section() -> None:
+# Section 3's sweep through master ad597a5's links.py (L1, master's options):
+# sha256 of every build_all and for_parent result as JSON, in order (key
+# order too), and how many. Taken on 2 Dec 2026 by running master's links.py
+# (git show ad597a5) on the sweep -- the same as this tree gave through the
+# seam at 75b9bb6, where this section still ran master's links.py beside it.
+SEAM_GOLDEN = {
+    "build_all": ["dbc7e5af1efb7b05167d164c88d891c69497e1d8fb0711e6bcefac485d1bf5e2", 1425],
+    "for_parent": ["16dbafda445ec83e7de83fe31227fb2dfb288db930862801d3952ca1c72fa6fc", 72],
+}
+
+
+def _k4():
     env = dict(os.environ)
     try:
-        import test_carmap_review as k4  # its sweep and master's links.py; the app is loaded already
+        import test_carmap_review as k4  # its sweep; the app is loaded already
     finally:
         os.environ.clear()
         os.environ.update(env)
+    return k4
 
-    master = k4._master_links()
-    if not check(master is not None, f"master's links.py ({MASTER}) read from git"):
-        return
-    vehicle = {"make": "Honda", "model": "Civic"}
-    tables = car_map.link_tables(links.TABLE, vehicle)
-    check(tables.shown is links.TABLE and tables.shown_info is None and tables.shadow is None,
-          "the seam at the defaults: L1 itself, no facts, no shadow table (K1.0 loaded all the same)")
+
+def seam_sweep(master=None) -> dict:
+    """The sweep through the seam at the defaults (this tree), or -- with
+    master, its links.py exec'd as a module -- through master's links.py, as
+    the section compared them until 2 Dec 2026."""
+    import hashlib
+
+    k4 = _k4()
+    tables = car_map.link_tables(links.TABLE, {"make": "Honda", "model": "Civic"})
     walk = assembly_walk.from_settings({"assembly_walk": STORED_WALK}, settings)
-    check(walk is None, "a walk stored on the draft, the switch off: none")
     extra = {"walk": walk} if walk else {}
     base = links.Options(**{**links.options().__dict__, "mode": "on"})
     variants = [base, links.Options(**{**base.__dict__, "side": "strict"}),
@@ -293,31 +308,51 @@ def links_section() -> None:
                 links.Options(**{**base.__dict__, "catalogue": True})]
     neighbours = {"Rear Bumper": [{"part": "Rear Bumper Beam", "diagram": "REAR BUMPER"}],
                   "Front Bumper": [{"part": "Front Grille", "diagram": "GRILLE"}]}
-    n, differ = 0, []
+
+    def master_opts(opts):
+        return master.Options(**{k: v for k, v in opts.__dict__.items() if k in master.Options.__dataclass_fields__})
+
+    built, n = hashlib.sha256(), 0
     for opts in variants:
-        mopts = master.Options(**{k: v for k, v in opts.__dict__.items() if k in master.Options.__dataclass_fields__})
         for listed, others, photos, intact, dismissed in k4._sweep_cases():
             args = (copy.deepcopy(listed), copy.deepcopy(others), copy.deepcopy(photos), copy.deepcopy(intact))
-            mine = links.build_all(*args, tables.shown, opts, dismissed=dismissed, neighbours=neighbours,
-                                   info=tables.shown_info, **extra)
-            theirs = master.build_all(*copy.deepcopy(args), L1, mopts, dismissed=dismissed, neighbours=neighbours)
+            if master is None:
+                got = links.build_all(*args, tables.shown, opts, dismissed=dismissed, neighbours=neighbours,
+                                      info=tables.shown_info, **extra)
+            else:
+                got = master.build_all(*args, L1, master_opts(opts), dismissed=dismissed, neighbours=neighbours)
+            built.update(json.dumps(got).encode() + b"\n")
             n += 1
-            if json.dumps(mine) != json.dumps(theirs):
-                differ.append([it["part"] for it in listed])
-    check(not differ and n > 1000, f"build_all through the seam == master's on {n} builds", differ[:3])
-    relinks, differ = 0, []
+    relinked, r = hashlib.sha256(), 0
     for listed, others, photos, intact, dismissed in k4._sweep_cases()[::5]:
         for added in listed:
             case = {"damage_summary": copy.deepcopy(listed),
                     "second_look": {"items": copy.deepcopy(others), "dismissed": list(dismissed), "decisions": []}}
-            mine = links.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, tables.shown, base,
-                                    zone_intact=intact, info=tables.shown_info, **extra)
-            mopts = master.Options(**{k: v for k, v in base.__dict__.items() if k in master.Options.__dataclass_fields__})
-            theirs = master.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, mopts, zone_intact=intact)
-            relinks += 1
-            if mine != theirs:
-                differ.append(added["part"])
-    check(not differ and relinks > 50, f"for_parent == master's on {relinks} re-links", differ[:3])
+            if master is None:
+                got = links.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, tables.shown, base,
+                                       zone_intact=intact, info=tables.shown_info, **extra)
+            else:
+                got = master.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, master_opts(base),
+                                        zone_intact=intact)
+            relinked.update(json.dumps(got).encode() + b"\n")
+            r += 1
+    return {"build_all": [built.hexdigest(), n], "for_parent": [relinked.hexdigest(), r]}
+
+
+def links_section() -> None:
+    vehicle = {"make": "Honda", "model": "Civic"}
+    tables = car_map.link_tables(links.TABLE, vehicle)
+    check(tables.shown is links.TABLE and tables.shown_info is None and tables.shadow is None,
+          "the seam at the defaults: L1 itself, no facts, no shadow table (K1.0 loaded all the same)")
+    walk = assembly_walk.from_settings({"assembly_walk": STORED_WALK}, settings)
+    check(walk is None, "a walk stored on the draft, the switch off: none")
+    got = seam_sweep()
+    check(got["build_all"] == SEAM_GOLDEN["build_all"] and got["build_all"][1] > 1000,
+          f"build_all through the seam == master {MASTER}'s on {got['build_all'][1]} builds (its stored hash)",
+          (got["build_all"], SEAM_GOLDEN["build_all"]))
+    check(got["for_parent"] == SEAM_GOLDEN["for_parent"] and got["for_parent"][1] > 50,
+          f"for_parent == master's on {got['for_parent'][1]} re-links (its stored hash)",
+          (got["for_parent"], SEAM_GOLDEN["for_parent"]))
     # suggestions.relinked: an AI draft with a walk, the switch off -> as without it.
     data = {"damage_summary": [t_item("Rear Bumper", "Crumpled")], "vehicle_info": vehicle}
     look = {"items": [], "dismissed": [], "decisions": []}
@@ -352,37 +387,37 @@ def _first_diff(a, b, path="") -> str:
     return f"{path}: {json.dumps(a)[:300]} vs {json.dumps(b)[:300]}"
 
 
+# Section 4's scenarios on master ad597a5's tree, hashed (goldens.digest).
+# Taken on 2 Dec 2026 from a git archive of ad597a5 -- the same as this tree
+# gave at 75b9bb6, where section 4 still ran both trees and found them
+# equal. Print them anew with --golden.
+GOLDEN = {
+    "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
+    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
+    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "links_shadow": "737a8e2d0bdbf013a3797c871d8b38f63e7a78e46f46d7e028fe92f1cf7a6c06",
+}
+
+
 def end_to_end_off() -> None:
-    work = Path(tempfile.mkdtemp(prefix="carmap-int-master-"))
-    tar = work / "master.tar"
-    made = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), MASTER, "apps/bot-service"],
-                          capture_output=True, text=True)
-    if not check(made.returncode == 0, f"master {MASTER}'s bot-service from git (archive)", made.stderr[-300:]):
+    """Section 4's scenarios on this tree, against master ad597a5's stored
+    hashes (GOLDEN; until 2 Dec 2026 they ran a second time on a git archive
+    of master, which took about half this test's time and the full git
+    history)."""
+    here, where = goldens.probe(HERE / "test_carmap_int.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)))
+    if not check(here is not None, "the scenarios ran on this tree", where):
         return
-    with tarfile.open(tar) as archive:
-        archive.extractall(work / "tree", filter="data")
-    master_root = work / "tree" / "apps" / "bot-service"
-    outs = {}
-    for name, root in (("master", master_root), ("here", ROOT)):
-        out = work / f"{name}.json"
-        proc = subprocess.run([PY, str(HERE / "test_carmap_int.py"), "--probe", str(out)], capture_output=True,
-                              text=True, encoding="utf-8", cwd=str(root), env=clean_env(C10_TEST_ROOT=str(root)),
-                              timeout=1800)
-        if not check(proc.returncode == 0 and out.exists(), f"the scenarios ran on {name}'s tree",
-                     (proc.stdout + proc.stderr)[-1500:]):
-            return
-        outs[name] = json.loads(out.read_text(encoding="utf-8"))
-        tree = outs[name].get("_tree") or {}
-        check(Path(tree.get("app", "")).parent == root.resolve() and tree.get("has_walk") is (name == "here"),
-              f"... with {name}'s own app ({'with' if name == 'here' else 'no'} assembly walk)", tree)
+    tree = here.get("_tree") or {}
+    check(Path(tree.get("app", "")).parent == ROOT.resolve() and tree.get("has_walk") is True,
+          "... with this tree's own app (with the assembly walk)", tree)
     for mode, settings_of in PROBE_MODES.items():
-        mine, theirs = outs["here"][mode], outs["master"][mode]
-        facts = mine["facts"]
+        facts = here[mode]["facts"]
         check(facts.get("stage") == "ready" and facts.get("sign_off") == 200, f"{mode}: read, filed and signed off")
-        check(mine == theirs, f"{mode} ({', '.join(f'{k}={v}' for k, v in settings_of.items()) or 'the defaults'}): "
-                              "every request and the stored data byte for byte as master ad597a5's",
-              _first_diff(mine, theirs))
-    linked = [it for it in (outs["here"]["links_on"]["artefacts"]["case"].get("second_look") or {}).get("items") or []
+        check(goldens.digest(here[mode]) == GOLDEN[mode],
+              f"{mode} ({', '.join(f'{k}={v}' for k, v in settings_of.items()) or 'the defaults'}): "
+              "every request and the stored data byte for byte as master ad597a5's (its stored hash)",
+              goldens.mismatch(mode, here, GOLDEN, where, "test_carmap_int.py"))
+    linked = [it for it in (here["links_on"]["artefacts"]["case"].get("second_look") or {}).get("items") or []
               if it.get("source") == "link"]
     check(linked and not any(k in it for it in linked for k in ("assembly", "hop", "folded", "signs_yes", "prior")),
           "links on at the defaults: linked parts, none with a car map field")
@@ -933,6 +968,8 @@ def seams_section() -> None:
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        return goldens.print_golden(HERE / "test_carmap_int.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)), PROBE_MODES)
     t.init_db()
     check(L1 is not None and L1.get("version") == "L1", "the L1 table loads")
     for name, fn in (

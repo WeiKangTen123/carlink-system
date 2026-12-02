@@ -31,6 +31,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from waiting import ai_idle  # scripts/waiting.py: waits on background work, not a fixed sleep
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -674,7 +675,7 @@ def link_thinking() -> None:
                   round(time.monotonic() - started, 2))
         finally:
             lc.TIME_BOX_THINKING = old
-        time.sleep(1.5)
+        check(ai_idle(10), "L1: the hung call given up on has ended")
     ANSWER["fn"] = lambda kwargs: {"answers": []}
 
 

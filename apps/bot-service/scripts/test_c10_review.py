@@ -51,6 +51,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from waiting import ai_idle  # scripts/waiting.py: waits on background work, not a fixed sleep
 
 ROOT = Path(os.environ.get("C10_TEST_ROOT") or Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(ROOT))
@@ -465,7 +466,7 @@ def link_busy() -> None:
     HANDLER["fn"] = slow_busy
     try:
         got, took = _ask()
-        time.sleep(1.2)  # the given-up thread's 503 lands at 0.7 s; a retry would go at 0.9 s
+        ai_idle(10)  # the given-up thread has returned its 503 (at 0.7 s); a retry would have gone at 0.9 s
     finally:
         lc.TIME_BOX = old_box
     check(isinstance(got, TimeoutError) and took < 0.7 and len(REQUESTS) == 1,

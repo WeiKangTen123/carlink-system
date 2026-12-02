@@ -1194,8 +1194,9 @@ async def check_gate() -> None:
     await lock.acquire()
     try:
         tasks = [asyncio.create_task(big.command(tg.whoami_command, "/whoami")) for _ in range(40)]
-        await asyncio.sleep(0.3)
-        assert tg._in_flight.get(str(big.uid)) == 40, tg._in_flight.get(str(big.uid))
+        # Every one past its lookup (a worker thread) and held: polled, not
+        # after a fixed 0.3 s (M8).
+        assert await settled(lambda: tg._in_flight.get(str(big.uid)) == 40), tg._in_flight.get(str(big.uid))
         assert not any(t.done() for t in tasks)
     finally:
         lock.release()
