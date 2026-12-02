@@ -216,9 +216,13 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
 check("remove for privacy: one other name too, and the dialogs say what is cleared and what isn't (review-3c-privacy)", () => {
   assert.ok(tab.includes("void run(() => redactAliasAction(a.id))"), "the other name's button");
   assert.match(actions, /decide\(`\/aliases\/\$\{seg\(aliasId\)\}\/redact`, \{ body: \{\} \}\)/);
-  assert.match(tab, /Also cleared: the price-book lines learned from cases that saved it, prices remembered under that text, the part observations' names, and the text in case history entries/);
+  assert.match(tab, /In the cases that saved it, its wordings are also cleared from their learned price-book lines, the prices last set on them, their part observations, AI accuracy notes and history entries/);
+  assert.match(tab, /Elsewhere only a wording holding a word that is no part name \(such as a person's name\) is cleared, and only worded exactly so/);
+  assert.match(tab, /plain trade wordings such as \\"Bumper cap\\" are never touched/);
+  assert.match(tab, /Search the price book, All users' prices and the history for the name to fix the rest by hand/);
   assert.match(tab, /Not changed: the reports of cases that saved it/);
-  assert.match(tab, /remove it, and every other name of this part, for good \(no rollback brings them back\)/);
+  assert.match(tab, /with the other names worded the same or holding the same personal word -- other names stay\. \{PRIVACY_CLEARED\}/);
+  assert.equal((tab.match(/PRIVACY_CLEARED/g) ?? []).length, 4, "one wording, in all three privacy dialogs");
   assert.match(tab, /no case prints it/, "a part removed whole is listed with no case");
 });
 check("the notes on the case page and the Review step, never on a locked case", () => {
