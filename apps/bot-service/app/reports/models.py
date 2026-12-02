@@ -65,10 +65,13 @@ class ApiKey(Base):
     development, so this is a real operational need, not a nicety.
 
     The key itself is never returned by the API -- only `last4` and
-    whether one exists (see the /setup/llm-keys endpoints). It's stored
-    as-is rather than encrypted because any decryption key would have to
-    live on the same box, so encryption here would be theatre rather than
-    protection; the real control is not exposing it over HTTP.
+    whether one exists (see the /setup/llm-keys endpoints). `key` is sealed
+    with the AI key secret when it is added (ai/company_seal.py, security
+    review L2): the secret lives on the same box, but the nightly backup
+    copies this database off it and the secret is kept out of the backups,
+    so a backup no longer holds a usable key. Rows saved before that (or
+    while the secret couldn't be used) are plain: read every row through
+    company_seal.open_stored / value_or_none, which take both.
     """
     __tablename__ = "api_keys"
 

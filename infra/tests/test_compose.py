@@ -104,6 +104,11 @@ EXPECTED_PROD_NEW_ENV = {
     # checks them against config.py).
     "INTAKE_SORTER_HINTS": "off",
     "INTAKE_INTACT_RULE": "old",
+    # Company AI keys sealed (security review L2, app/ai/company_seal.py):
+    # the start-up step for the rows saved plain before, at config.py's
+    # default "off" = those rows untouched (scripts/test_company_key_seal.py
+    # checks the default against config.py).
+    "SEAL_COMPANY_KEYS": "off",
     # Personal-data retention (owner, 29 Nov 2026; app/reports/retention.py),
     # off = nothing of it runs (scripts/test_retention.py checks the default
     # against config.py).
