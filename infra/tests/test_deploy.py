@@ -38,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -80,6 +81,16 @@ case "$1" in
       "printenv TELEGRAM_BOT_TOKEN") [ -n "${MOCK_PROD_BOT:-}" ] && { echo "$MOCK_PROD_BOT"; exit 0; }; exit 1 ;;
       "printenv CATALOGUE_WORKER_TOKEN") exit 1 ;;
       *list-users*) echo "1 owner@example.com admin"; exit 0 ;;
+      *"-m app.ai.profile"*)
+        # C1. MOCK_PROFILE_HANG: a wedged api, whose read never answers.
+        # MOCK_PROFILE_FROM_HEAD: each release its own id -- the first 12 of
+        # the commit its clone has checked out (so a record shows whose).
+        [ -n "${MOCK_PROFILE_HANG:-}" ] && exec "$MOCK_PY" -c "import time; time.sleep(120)"
+        if [ -n "${MOCK_PROFILE_FROM_HEAD:-}" ]; then
+            clone=$CARLINK_PROD_DIR; [ "$name" = carlink_staging_api ] && clone=$CARLINK_STAGING_DIR
+            git -C "$clone" rev-parse HEAD | cut -c1-12; exit 0
+        fi
+        printf '%s\n' "${MOCK_PROFILE-0123456789ab}"; exit "${MOCK_PROFILE_EXIT:-0}" ;;
       *app.ops.smoke*)
         # Fails while production's clone has the BROKEN marker (a release
         # whose smoke fails), or with MOCK_INSMOKE_EXIT.
@@ -531,6 +542,56 @@ def staging_deploy(w: World) -> None:
     log = (w.home / "carlink-deploy.log").read_text()
     check(f"env=staging commit={w.B}" in log and "smoke=pass" in log, "a line in the deploy log", log)
     check(no_secret(out), "no key or token in the output")
+    # C1: the deployed stack's detection profile, read in its running api.
+    check("docker exec carlink_staging_api python -m app.ai.profile" in calls
+          and calls.index("127.0.0.1:8081/api/health") < calls.index("python -m app.ai.profile"),
+          "the detection profile is read in staging's api, after the smoke checks", calls)
+    check(rec.get("profile") == "0123456789ab", ".deployed: profile=<the api's id>", repr(rec))
+    last = log.strip().splitlines()[-1]
+    check(f"commit={w.B}" in last and "profile=0123456789ab" in last, "... and the deploy log line names it", last)
+    check("detection profile 0123456789ab" in out, "... and the output says it", out)
+
+
+def deploy_profile(w: World) -> None:
+    print("\n3b. the detection profile in the deploy record (C1)")
+    # A commit from before the profile (a rollback): no module, nothing
+    # printed -- recorded as unknown, the deploy still passes.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE="", MOCK_PROFILE_EXIT="1")
+    log = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and "smoke: PASS" in out and w.record("staging").get("profile") == "unknown"
+          and "profile=unknown" in log and "couldn't read the detection profile" in out,
+          "no profile from the api (an older commit): profile=unknown, a warning, still deployed", out + log)
+    # Anything but 12 hex on the last line (a traceback, a key-shaped value)
+    # is never written down.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE=f"oops {GEMINI}")
+    rec = w.record("staging")
+    log = (w.home / "carlink-deploy.log").read_text()
+    check(code == 0 and rec.get("profile") == "unknown" and GEMINI not in log and no_secret(out)
+          and GEMINI not in (w.staging / ".deployed").read_text(),
+          "an answer that isn't an id: unknown, nothing of it in the record, the log or the output", out)
+    # A wedged api (the read never answers): the read gives up after
+    # CARLINK_PROFILE_TIMEOUT seconds and the record is still written (L5).
+    started = time.monotonic()
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PROFILE_HANG="1",
+                      CARLINK_PROFILE_TIMEOUT="2")
+    took = time.monotonic() - started
+    last = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and took < 60 and w.record("staging").get("profile") == "unknown" and "profile=unknown" in last
+          and f"commit={w.B}" in last,
+          f"a wedged api: the profile read times out ({took:.0f} s), recorded as unknown, the record still written",
+          out + last)
+    check(re.search(r"timeout -k \d+ \"\$wait\" docker exec \"\$\{NAME\}_api\" python -m app\.ai\.profile",
+                    (REPO / "infra" / "deploy.sh").read_text(encoding="utf-8")),
+          "deploy.sh: the profile read runs under timeout")
+    # --smoke-only: the id the running containers have now goes in its log
+    # line (it differs from the record's once the stack was recreated with
+    # other switches); the record keeps the deployed one.
+    w.run("deploy.sh", "--env", "staging", "--ref", "feat/x")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_PROFILE="ba9876543210")
+    last = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(code == 0 and "smoke-only=pass" in last and "profile=ba9876543210" in last
+          and w.record("staging").get("profile") == "0123456789ab",
+          "--smoke-only logs the profile running now; the deploy record keeps the deployed one", last)
 
 
 def prod_checks(w: World) -> None:
@@ -600,6 +661,10 @@ def prod_deploy(w: World) -> None:
     check(no_secret(out), "no key or token in the output (they came from the running container)")
     rec = w.record("prod")
     check(rec.get("commit") == w.M and rec.get("backup", "").endswith("carlink-x.db"), "production's .deployed", repr(rec))
+    log = (w.home / "carlink-deploy.log").read_text().strip().splitlines()[-1]
+    check(rec.get("profile") == "0123456789ab" and "env=prod" in log and "profile=0123456789ab" in log
+          and "docker exec carlink_api python -m app.ai.profile" in calls,
+          "production's record and log line name the detection profile, read in carlink_api (C1)", log)
     shutil.rmtree(w.shared)
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--dry-run")
     check(code == 0 and "-f infra/docker-compose.ai-shared.yml" not in out and "keeps its own AI window" in out,
@@ -953,6 +1018,9 @@ def failed_start_records(w: World) -> None:
     check(rec.get("up") == "failed" and rec.get("smoke") == "fail" and rec.get("commit") == w.C3,
           "... .deployed says up=failed, smoke=fail", repr(rec))
     check("up=failed" in last_log_lines(w)[0] and "smoke=fail" in last_log_lines(w)[0], "... and so does the deploy log")
+    check(rec.get("profile") == "unknown" and "profile=unknown" in last_log_lines(w)[0]
+          and "python -m app.ai.profile" not in calls,
+          "C1: a failed up records profile=unknown without asking the api (set -u never trips on it)", calls)
     code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.C3, MOCK_NGINX_T_EXIT="1")
     check(code == 2 and "fails nginx -t" in out and w.record("staging").get("nginx") == "failed"
           and "nginx=failed" in last_log_lines(w)[0],
@@ -1016,6 +1084,20 @@ def auto_rollback(w: World) -> None:
           and f"previous={good}" in lines[1],
           "the deploy log has both: the failed deploy, then the rollback (previous= the good one)", "\n".join(lines))
     check("The database was NOT restored" in out, "... and says the database was not restored")
+
+    # C1 (review M3 trap B): each release answers its own profile here (its
+    # commit's first 12). The failed release's record: unknown (its api was
+    # stopped before the record); the rollback's: the release running again
+    # -- the failed one's id is never written.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, MOCK_PROFILE_FROM_HEAD="1")
+    rec = w.record("prod")
+    lines = last_log_lines(w, 2)
+    check(code == 3 and w.head("prod") == w.M and rec.get("commit") == w.M and rec.get("profile") == w.M[:12]
+          and f"commit={bad}" in lines[0] and "profile=unknown" in lines[0]
+          and f"commit={w.M}" in lines[1] and f"profile={w.M[:12]}" in lines[1]
+          and f"profile={bad[:12]}" not in "\n".join(lines) + (w.prod / ".deployed").read_text(),
+          "C1: a failed smoke rolled back: the failed release records profile=unknown, the rollback the profile of "
+          "the release running again, never the failed one's", "\n".join(lines) + "\n" + repr(rec))
 
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, "--no-auto-rollback", *lane)
     check(code == 2 and w.head("prod") == bad and "ROLLING BACK" not in out and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out,
@@ -1706,9 +1788,10 @@ BASH = find_bash()
 def main() -> int:
     static_checks()
     w = World()
-    for section in (options, staging_refusals, staging_deploy, prod_checks, prod_deploy, smoke_failures, compose_wrapper,
-                    env_parsing, bench_lane, release_images, health_and_inner_smoke, failed_start_records,
-                    data_compare, auto_rollback, rollback_safety, going_back, rehearsal, first_deploy_rollback):
+    for section in (options, staging_refusals, staging_deploy, deploy_profile, prod_checks, prod_deploy,
+                    smoke_failures, compose_wrapper, env_parsing, bench_lane, release_images, health_and_inner_smoke,
+                    failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, rehearsal,
+                    first_deploy_rollback):
         try:
             section(w)
         except Exception as exc:

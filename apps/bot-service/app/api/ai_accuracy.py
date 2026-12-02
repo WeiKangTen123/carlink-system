@@ -3,16 +3,31 @@ removed, added or changed of the AI's drafts before signing off -- the
 AiAccuracy rows app/reports/accuracy.py records at sign-off -- for admins.
 
     GET /admin/ai-accuracy?since=YYYY-MM-DD   a Singapore date; default every case
+    GET /admin/ai-accuracy?profile=<id>        C1: only the cases read under that
+                                               detection profile ("none": those
+                                               with no profile, from before C1)
 
 Answer: totals and the same per month (Singapore time, with that month's
 most missed and removed parts), each with the rates the page shows; the
 cases, newest first (id, Our Ref, make and model, when signed off, the
-models that read it, its metrics); and the parts the AI missed or people
-removed most often, by family (both sides together), with the Annex A
-lines people add or remove most often. Only
+models that read it, its detection profile, its metrics); and the parts the
+AI missed or people removed most often, by family (both sides together),
+with the Annex A lines people add or remove most often. Only
 cases signed off now: a row left by a reopen that couldn't remove it is
 not counted. Plus whether signed-off cases teach the parts history
 (settings.learn_from_signed_off) and how many are in it.
+
+C1 (plans/2026-11-26-system-check A1): "profiles", the same sums per
+detection profile (app/ai/profile.py: the switches that change what the AI
+finds), newest first, with when its first and last case were signed off,
+the models that read its cases (each with how many cases: one profile can
+read with other models, e.g. on the staging lane), its lanes and its
+releases -- over the newest MAX_CASES cases since `since`, whichever
+profile is picked, so the page can always list them. "profile" is the one
+picked (None: all); its cases are picked in the database, before the
+MAX_CASES cap. A case from before C1 has the profile None (and no lane or
+release). "profile_now" is the running settings' id, so the page can mark
+it. Each case also says its lane and release (None before C1).
 
 The rates (null when there is nothing to divide by):
   parts_kept / parts_removed / parts_added  of every part on either list
@@ -33,11 +48,13 @@ left, looked_first, and the same by source, read and re-check verdict
 Admin only, like AI usage: it lists every case. Never a plate: Our Ref and
 the make and model as the case data has them.
 """
+import re
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import defer
 
 from app.auth.core import CurrentUser
@@ -179,40 +196,142 @@ def _vehicle(data: dict) -> str | None:
     return name or None
 
 
-@router.get("/admin/ai-accuracy")
-def ai_accuracy(since: Optional[str] = None, admin: CurrentUser = Depends(require_admin)) -> dict:
-    start = _since(since)
-    db = SessionLocal()
+# C1: ?profile= for the cases with no profile (signed off before C1).
+NO_PROFILE = "none"
+_PROFILE_ID = re.compile(r"[0-9a-f]{6,40}")
+
+
+# A lane or release in a stamp: a short word ("prod", "unknown", 12 hex, a tag).
+_STAMP_WORD = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}")
+MAX_GROUP_MODELS = 6
+MAX_GROUP_RELEASES = 6
+
+
+def _profile_of(row: AiAccuracy) -> str | None:
+    """The case's detection profile id, from its row's knowledge stamp (C1);
+    None for a row from before, or a stamp without one."""
+    stamp = row.knowledge if isinstance(row.knowledge, dict) else {}
+    value = stamp.get("profile")
+    return value.strip()[:40] if isinstance(value, str) and _PROFILE_ID.fullmatch(value.strip()) else None
+
+
+def _stamp_word(row: AiAccuracy, key: str) -> str | None:
+    """The row's stamped lane or release (C1); None when it has none."""
+    stamp = row.knowledge if isinstance(row.knowledge, dict) else {}
+    value = stamp.get(key)
+    return value.strip() if isinstance(value, str) and _STAMP_WORD.fullmatch(value.strip()) else None
+
+
+def _measured(row: AiAccuracy) -> dict:
+    """What the sums and the profile groups need of a row."""
+    return {
+        "signed_off_at": iso_utc(row.signed_off_at),
+        "month": _month(row.signed_off_at),
+        "models": row.models if isinstance(row.models, list) else [],
+        "version": row.version,
+        "profile": _profile_of(row),
+        "lane": _stamp_word(row, "lane"),
+        "release": _stamp_word(row, "release"),
+        "metrics": row.metrics if isinstance(row.metrics, dict) else {},
+    }
+
+
+def _profile_filter(picked: str):
+    """The database's side of ?profile= (C1), so the MAX_CASES cap counts
+    that profile's cases only: the stamp's profile, or none at all (a row
+    from before C1, or no stamp). The exact rule (_profile_of) still runs
+    on the rows it returns."""
+    value = func.json_extract(AiAccuracy.knowledge, "$.profile")
+    return value.is_(None) if picked == NO_PROFILE else value == picked
+
+
+def _picked(value: Optional[str]) -> str | None:
+    """?profile= checked: an id (hex), "none", or nothing (every case)."""
+    text = (value or "").strip().lower()
+    if not text:
+        return None
+    if text != NO_PROFILE and not _PROFILE_ID.fullmatch(text):
+        raise HTTPException(status_code=400, detail="profile must be a detection profile id (hex) or \"none\".")
+    return text
+
+
+def _group_models(group: list[dict]) -> list[dict]:
+    """The models that read a profile's cases, each with how many cases, the
+    most first: the same switches can read with other models (M1)."""
+    counts: Counter = Counter()
+    for case in group:
+        counts.update({m.strip()[:60] for m in case["models"] if isinstance(m, str) and m.strip()})
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [{"model": model, "cases": n} for model, n in ranked[:MAX_GROUP_MODELS]]
+
+
+def _profiles(cases: list[dict]) -> list[dict]:
+    """The sums per detection profile, the profile used most recently first
+    (cases are newest first); a None profile is the cases from before C1.
+    Each with its reading models, its lanes and its releases (newest
+    first)."""
+    groups: dict[str | None, list[dict]] = {}
+    for case in cases:
+        groups.setdefault(case["profile"], []).append(case)
+    return [
+        {"profile": profile, "first_signed_off_at": group[-1]["signed_off_at"],
+         "last_signed_off_at": group[0]["signed_off_at"], "models": _group_models(group),
+         "lanes": sorted({c["lane"] for c in group if c["lane"]}),
+         "releases": list(dict.fromkeys(c["release"] for c in group if c["release"]))[:MAX_GROUP_RELEASES],
+         **_summed([c["metrics"] for c in group])}
+        for profile, group in groups.items()
+    ]
+
+
+def _profile_now() -> str | None:
     try:
-        query = (
-            db.query(AiAccuracy, Report)
-            .join(Report, Report.id == AiAccuracy.report_id)
-            .options(defer(Report.ai_draft))
-            .filter(Report.status == "Signed Off")
-        )
+        from app.ai.profile import profile_id
+
+        return profile_id()
+    except Exception:
+        return None
+
+
+@router.get("/admin/ai-accuracy")
+def ai_accuracy(since: Optional[str] = None, profile: Optional[str] = None,
+                admin: CurrentUser = Depends(require_admin)) -> dict:
+    start = _since(since)
+    picked = _picked(profile)
+    db = SessionLocal()
+
+    def newest(query):
+        """Signed-off cases only (since `start`), the newest MAX_CASES."""
+        query = query.join(Report, Report.id == AiAccuracy.report_id).filter(Report.status == "Signed Off")
         if start is not None:
             query = query.filter(AiAccuracy.signed_off_at >= start)
-        rows = query.order_by(AiAccuracy.signed_off_at.desc(), AiAccuracy.report_id).limit(MAX_CASES).all()
+        return query.order_by(AiAccuracy.signed_off_at.desc(), AiAccuracy.report_id).limit(MAX_CASES).all()
 
-        cases, by_month = [], {}
-        for row, report in rows:
-            metrics = row.metrics if isinstance(row.metrics, dict) else {}
+    try:
+        query = db.query(AiAccuracy, Report).options(defer(Report.ai_draft))
+        if picked is not None:
+            query = query.filter(_profile_filter(picked))
+        cases = []
+        for row, report in newest(query):
             data = report.data if isinstance(report.data, dict) else {}
-            month = _month(row.signed_off_at)
-            by_month.setdefault(month, []).append(metrics)
             cases.append({
                 "report_id": row.report_id,
                 "our_ref": str(data.get("report_id") or "").strip() or None,
                 "vehicle": _vehicle(data),
-                "signed_off_at": iso_utc(row.signed_off_at),
-                "month": month,
-                "models": row.models if isinstance(row.models, list) else [],
-                "version": row.version,
-                "metrics": metrics,
+                **_measured(row),
             })
+        cases = [c for c in cases if picked is None or (c["profile"] or NO_PROFILE) == picked]
+        # The profile list covers every profile, whichever is picked: with
+        # one picked, the rows again without the case data (L6).
+        every = cases if picked is None else [_measured(row) for row in newest(db.query(AiAccuracy))]
+        by_month: dict[str, list[dict]] = {}
+        for case in cases:
+            by_month.setdefault(case["month"], []).append(case["metrics"])
         all_metrics = [c["metrics"] for c in cases]
         return {
             "since": start and since.strip(),
+            "profile": picked,
+            "profile_now": _profile_now(),
+            "profiles": _profiles(every),
             "totals": _summed(all_metrics),
             "months": [
                 {"month": month, **_summed(metrics), "most_missed": _top_parts(metrics, "added_parts"),

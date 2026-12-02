@@ -107,6 +107,10 @@ _ADDED_COLUMNS = [
     # The knowledge stamp of an AI run (models.AiRun.knowledge; step 2B,
     # L-library D.3): None on the rows from before.
     ("ai_runs", "knowledge", "JSON"),
+    # C1: the case's knowledge stamp on its AI-accuracy row
+    # (models.AiAccuracy.knowledge: its detection profile, for grouping):
+    # None on the rows from before.
+    ("ai_accuracy", "knowledge", "JSON"),
     # The retention clean-up (app/reports/retention.py, owner 29 Nov 2026):
     # an admin's hold on a case, and when an account was disabled.
     ("reports", "retention_hold", "BOOLEAN"),

@@ -131,6 +131,9 @@ def decide(*, purpose: str = PURPOSE, input_parts: list[dict], questions: dict[s
     keys = resolve_keys(actor)
     payload = json.dumps({"model": model, "input": input_parts, "questions": questions}).encode("utf-8")
     runs.note_input(_input_size(" ".join(str(q.get("instructions") or "") for q in questions.values()), input_parts))
+    # C1: the questions as sent, hashed, on each try sent (no system prompt
+    # or schema here; the questions name the case's photos and parts).
+    prompt_sha = runs.json_sha(questions)
     left = float(budget)
     spent = 0.0
     last: _TryFailed | None = None
@@ -167,14 +170,15 @@ def decide(*, purpose: str = PURPOSE, input_parts: list[dict], questions: dict[s
             until = None
             if failed.why == "day_spent":
                 until = allowance.mark_spent(key.fingerprint, model, failed.limit)
-            _note(key, model, failed.outcome, waited, started, status=failed.status, spent_until=until)
+            _note(key, model, failed.outcome, waited, started, status=failed.status, spent_until=until,
+                  prompt_sha=prompt_sha)
             logger.warning("Decisions API %s on %s: %s", failed.why, key.label, failed.detail or "-")
             last = failed
             if failed.why in _NEXT_KEY:
                 continue
             raise DecisionFailed(failed.why, failed.detail, failed.status) from None
         took = time.monotonic() - started
-        _note(key, model, "ok", waited, started, status=200, tokens=tokens)
+        _note(key, model, "ok", waited, started, status=200, tokens=tokens, prompt_sha=prompt_sha)
         record_result(actor, key, "ok")
         logger.info("Decisions API answered %d of %d question(s) on %s in %.1fs",
                     len(answers), len(questions), key.label, took)
@@ -288,9 +292,10 @@ def _detail(raw: str, key_value: str, status: int) -> str | None:
 
 
 def _note(key, model: str, outcome: str, waited, started: float, *, status: int | None = None,
-          tokens: dict | None = None, spent_until=None) -> None:
+          tokens: dict | None = None, spent_until=None, prompt_sha: str | None = None) -> None:
     """One try for the run log, as structured._note_attempt writes them (the
-    benchmark counts them the same way). Never raises."""
+    benchmark counts them the same way). Never raises. prompt_sha (C1): the
+    hash of the questions a try sent; None for a try never sent."""
     try:
         attempt = {
             "model": model,
@@ -306,6 +311,8 @@ def _note(key, model: str, outcome: str, waited, started: float, *, status: int 
             attempt["busy"] = True
         if spent_until is not None:
             attempt["spent_until"] = allowance.iso(spent_until)
+        if prompt_sha:
+            attempt["prompt_sha"] = prompt_sha
         attempt.update(tokens or {})
         runs.note_attempt(attempt)
     except Exception:

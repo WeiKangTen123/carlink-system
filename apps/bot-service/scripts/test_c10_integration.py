@@ -861,12 +861,31 @@ def _without_2b(o):
     return o
 
 
+# C1's additions (the detection profile, plans/2026-11-26-system-check A1):
+# a knowledge stamp's keys, and each run-log try's hashes of what it sent.
+C1_STAMP_KEYS = ("profile", "lane", "release", "prompts")
+C1_TRY_KEYS = ("prompt_sha", "schema_sha")
+
+
+def _without_c1(o):
+    """o without C1's deliberate additions: each run-log try's prompt_sha /
+    schema_sha (a knowledge stamp goes whole, _without_2b). scripts/test_
+    detection_profile.py checks them, and that the requests are master's
+    byte for byte."""
+    if isinstance(o, dict):
+        drop = C1_TRY_KEYS if "outcome" in o and "model" in o else ()
+        return {k: _without_c1(v) for k, v in o.items() if k not in drop}
+    if isinstance(o, (list, tuple)):
+        return [_without_c1(v) for v in o]
+    return o
+
+
 def normalised(obj, ids: dict[str, str]):
     """obj as JSON with the run's ids as placeholders, times as "<t>", the
     durations as null and image bytes as their sha256: what is the same on
     every run of the same case. Phase 1's and step 2B's additions are left
     out (_without_p1, _without_2b)."""
-    obj = _without_2b(_without_p1(obj))
+    obj = _without_c1(_without_2b(_without_p1(obj)))
 
     def walk(o):
         if isinstance(o, dict):
@@ -998,8 +1017,24 @@ def everything_off() -> None:
         # The stamp of what made the draft, from the case's own runs: the
         # linked parts and the car map off here, the reading prompt v1, the
         # models that read it (the accuracy row's); the same at filing.
+        # C1's keys (the detection profile, the lane and release beside it,
+        # and each step's prompt hashes) compared apart, below.
         want = {"library": None, "links": None, "car_map": None, "prompt": "v1",
                 "models": KNOWLEDGE_SEEN.get(f"{mode}:models")}
+        seen = {m: dict(KNOWLEDGE_SEEN.get(m) or {}) for m in (mode, f"{mode}:filed")}
+        c1 = {m: {k: seen[m].pop(k, None) for k in C1_STAMP_KEYS} for m in seen}
+        from app.ai.profile import profile_id
+
+        # The profile of the settings the scenario ran under (zone mode's).
+        with Settings(**OFF_MODES[mode]):
+            want_profile = profile_id()
+        steps = ("sort", "read") + (("read_zones", "check") if mode == "zones" else ())
+        check(c1[mode]["profile"] == want_profile and set(c1[mode]["prompts"] or {}) == set(steps)
+              and (c1[mode]["lane"], c1[mode]["release"]) == ("prod", "unknown")
+              and c1[f"{mode}:filed"] == c1[mode],
+              f"{mode}: C1 -- the stamp names the detection profile, its lane and release, and each step's prompt "
+              "hashes, at filing too", c1)
+        KNOWLEDGE_SEEN[mode], KNOWLEDGE_SEEN[f"{mode}:filed"] = seen[mode], seen[f"{mode}:filed"]
         check(KNOWLEDGE_SEEN.get(mode) == want and want["models"],
               f"{mode}: the sign-off's knowledge stamp (step 2B), its values compared apart", KNOWLEDGE_SEEN.get(mode))
         check(KNOWLEDGE_SEEN.get(f"{mode}:filed") == want, f"{mode}: and the same stamp at filing",

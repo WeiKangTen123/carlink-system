@@ -2049,6 +2049,14 @@ export type AiAccuracyCase = {
   /** The models whose reading drafted the case, from the run log. */
   models: string[];
   version: number;
+  /** C1: the detection profile it was read under (12 hex); null for a case
+   * read before profiles were recorded. Absent from an older API. */
+  profile?: string | null;
+  /** C1: the stack's quota lane ("prod" / "staging") and the code release
+   * ("unknown" when the deploy didn't hand it in) it was read under; null
+   * before C1. Absent from an older API. */
+  lane?: string | null;
+  release?: string | null;
   metrics: {
     damage?: Partial<AiAccuracyDamage> & { removed_parts?: string[]; added_parts?: string[] };
     annex_a?: Partial<AiAccuracyAnnex>;
@@ -2070,11 +2078,38 @@ export type AiAccuracy = {
   lines_removed_most: Array<{ line: string; cases: number }>;
   /** Whether signed-off cases teach the parts history, and how many have. */
   learning: { on: boolean; cases: number };
+  /** C1 (absent from an older API): the profile picked (null: every case),
+   * the running settings' profile, and the sums per profile over every
+   * case -- whichever is picked -- the most recently used first. */
+  profile?: string | null;
+  profile_now?: string | null;
+  profiles?: AiAccuracyProfile[];
 };
 
-/** Admin only, like AI usage. since: a Singapore date, YYYY-MM-DD. */
-export async function getAiAccuracy(since?: string): Promise<AiAccuracy> {
-  const query = since ? `?since=${encodeURIComponent(since)}` : "";
+/** One detection profile's cases summed (C1); profile null: the cases
+ * read before profiles were recorded. The same switches can read with
+ * other models (the staging lane never uses a model without a known daily
+ * limit), so each group names the models that read its cases, its lanes
+ * and its releases -- absent from an API before them. */
+export type AiAccuracyProfile = AiAccuracySums & {
+  profile: string | null;
+  first_signed_off_at: string;
+  last_signed_off_at: string;
+  models?: Array<{ model: string; cases: number }>;
+  lanes?: string[];
+  releases?: string[];
+};
+
+/** ?profile= for the cases with no profile (before C1). */
+export const NO_PROFILE = "none";
+
+/** Admin only, like AI usage. since: a Singapore date, YYYY-MM-DD.
+ * profile: a detection profile id, or NO_PROFILE (C1). */
+export async function getAiAccuracy(since?: string, profile?: string): Promise<AiAccuracy> {
+  const params = new URLSearchParams();
+  if (since) params.set("since", since);
+  if (profile) params.set("profile", profile);
+  const query = params.toString() ? `?${params.toString()}` : "";
   const res = await apiFetch(`${API_BASE_URL}/admin/ai-accuracy${query}`, { cache: "no-store" }, { timeoutMs: 8000 });
   if (!res.ok) throw await apiError(res, "Failed to load AI accuracy");
   return res.json();
@@ -3274,6 +3309,22 @@ export type SystemInfo = {
    * Absent from an API older than round 3, which the screen treats the
    * same way -- it can't vouch for a backup it can't see. */
   last_backup?: LastBackup | null;
+  /** C1: the switches that change what the AI finds or suggests, by name,
+   * and the id of them all (bot-service app/ai/profile.py), with the lane
+   * and release beside it. Names and values only -- never a key, token, URL
+   * or folder. Null when the API couldn't make it; absent from an older API. */
+  detection_profile?: DetectionProfile | null;
+};
+
+export type DetectionProfileValue = string | number | boolean | null;
+export type DetectionProfile = {
+  id: string;
+  values: Record<string, DetectionProfileValue>;
+  /** This stack's quota lane ("prod" / "staging") and the code release
+   * ("unknown" when the deploy didn't hand it in): beside the id, not in
+   * it. Null or absent from an API before them. */
+  lane?: string | null;
+  release?: string | null;
 };
 
 export type LastBackup = {

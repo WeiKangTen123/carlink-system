@@ -28,8 +28,10 @@
    stack and tagged per release (CARLINK_RELEASE, which deploy.sh and
    compose.sh set), so a rollback can start a kept image; api, telegram-bot,
    dashboard and nginx have a container healthcheck that runs a program the
-   image has, with no shell and no compose variable in it. These are the
-   only other differences production's render may show (EXPECTED_OPS_CHANGES).
+   image has, with no shell and no compose variable in it. And (C1) api and
+   telegram-bot get CARLINK_RELEASE in their environment, on both stacks,
+   for the detection profile's stamp. These are the only other differences
+   production's render may show (EXPECTED_OPS_CHANGES).
 
 Offline, no Docker, no real .env: only the repo's files and placeholders.
 """
@@ -59,8 +61,12 @@ LIVE_URL = "https://carlink.34-16-92-98.sslip.io"
 # Ops safety (section 4): the release-tagged image names and the healthchecks.
 OPS_IMAGES = {"api": "api", "telegram-bot": "telegram-bot", "dashboard": "dashboard", "parts-worker": "parts-worker"}
 OPS_HEALTHCHECKED = ("api", "telegram-bot", "dashboard", "nginx")
+# C1 (the detection profile): api and telegram-bot are told their release
+# (CARLINK_RELEASE, the image tag's value), which every AI run's stamp keeps.
+RELEASE_ENV_SERVICES = ("api", "telegram-bot")
 EXPECTED_OPS_CHANGES = ({f"services.{s}.image" for s in OPS_IMAGES}
-                        | {f"services.{s}.healthcheck" for s in OPS_HEALTHCHECKED})
+                        | {f"services.{s}.healthcheck" for s in OPS_HEALTHCHECKED}
+                        | {f"services.{s}.environment.CARLINK_RELEASE" for s in RELEASE_ENV_SERVICES})
 
 # Release 1 (int/release-1): the switches of PR #38 (detection fixes F1-F7,
 # batching B2-B5/B9) and Wave 2 (E7, E9a, E11, E12) are passed through the
@@ -414,6 +420,15 @@ def ops_safety() -> None:
                             for i in st_images.values())
           and not set(st_images.values()) & {b.get("image") for b in tagged["services"].values()},
           "staging's images are its own (carlink_staging-*), never production's tags", repr(st_images))
+    # C1: the release reaches the api and the bot (their AI runs stamp it),
+    # on both stacks; "unknown" from a bare `docker compose`; nothing else
+    # gets it.
+    release = {name: {s: (b.get("environment") or {}).get("CARLINK_RELEASE") for s, b in r["services"].items()}
+               for name, r in (("prod default", prod), ("prod", tagged), ("staging", staging))}
+    want = {name: {s: (value if s in RELEASE_ENV_SERVICES else None) for s in release[name]}
+            for name, value in (("prod default", "unknown"), ("prod", "0123456789ab"), ("staging", "0123456789ab"))}
+    check(release == want, "CARLINK_RELEASE reaches api and telegram-bot on production and staging (\"unknown\" "
+                           "without deploy.sh), and no other service", repr(release))
     wants = {
         "api": ["CMD", "python", "-m", "app.ops.health", "--http", "http://127.0.0.1:8000/health/deep"],
         "telegram-bot": ["CMD", "python", "-m", "app.ops.health"],

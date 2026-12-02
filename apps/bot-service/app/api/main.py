@@ -190,6 +190,17 @@ async def lifespan(app: FastAPI):
     # with SEAL_COMPANY_KEYS=on (ai/company_seal.py). Never stops the start.
     company_seal.startup()
     Path(settings.storage_dir).mkdir(parents=True, exist_ok=True)
+    # C1: which switches this process reads with, once (ai/profile.py; each
+    # AI run's stamp carries the id too). A failure is one warning line, no
+    # traceback: the stamp is not critical, and staging's log check fails on
+    # tracebacks.
+    try:
+        from app.ai.profile import lane, profile_id, release
+
+        logger.info("Detection profile: %s, lane %s, release %s (python -m app.ai.profile --json lists its "
+                    "settings)", profile_id(), lane(), release())
+    except Exception as exc:
+        logger.warning("Couldn't make the detection profile (%s)", type(exc).__name__)
     if settings.run_background_cleanup:
         from app.intake.cleanup import start_background_cleanup
 
@@ -2570,9 +2581,29 @@ def get_system_info(admin: CurrentUser = Depends(require_admin)) -> dict:
             # ai/quota_guard.py): this stack's lane, and today's requests per
             # model and lane on each key, by label; None if unreadable.
             "ai_quota": _ai_quota(),
+            # C1: the detection profile -- the switches that change what
+            # the AI finds or suggests, by name, and their id (ai/
+            # profile.py), with this stack's lane and release beside it.
+            # Names and values only: no key, token, URL or folder is ever in
+            # it (a value shaped like one is masked). None if it can't be
+            # made.
+            "detection_profile": _detection_profile(),
         }
     finally:
         db.close()
+
+
+def _detection_profile() -> dict | None:
+    """System info's detection_profile: {id, values, lane, release}. Never
+    fails system info; a failure is one warning line, no traceback (each
+    Company page view asks, and staging's log check fails on tracebacks)."""
+    try:
+        from app.ai.profile import profile
+
+        return profile()
+    except Exception as exc:
+        logger.warning("System info: couldn't make the detection profile (%s)", type(exc).__name__)
+        return None
 
 
 def _ai_quota() -> dict | None:

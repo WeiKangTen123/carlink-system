@@ -175,6 +175,12 @@ x-bot-service: &bot-service
     # strict). Defaults are config.py's: today's behaviour byte for byte.
     - INTAKE_SORTER_HINTS=${INTAKE_SORTER_HINTS:-off}
     - INTAKE_INTACT_RULE=${INTAKE_INTACT_RULE:-old}
+    # The release this stack runs (C1: app/ai/profile.py stamps it beside the
+    # detection profile on every AI run and case). infra/deploy.sh and
+    # compose.sh set CARLINK_RELEASE to the commit's first 12, as for the
+    # image tags below; a bare `docker compose` gives "unknown". Staging gets
+    # it from here too (its override adds to this list).
+    - CARLINK_RELEASE=${CARLINK_RELEASE:-unknown}
     # Company AI keys (security review L2; app/ai/company_seal.py): new ones
     # are sealed with the AI key secret whatever this says. "on": the api
     # also seals the rows saved plain before, at start-up (idempotent; the
