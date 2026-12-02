@@ -44,6 +44,7 @@ from app.api.auth import (
     checked_username,
     clean_full_name,
     client_ip,
+    refuse_anonymised,
     username_input,
     username_issue,
     visible_name,
@@ -462,6 +463,8 @@ def create_reset_link(user_id: str, body: ResetLinkIn | None = None, admin: Curr
             raise HTTPException(status_code=404, detail="User not found.")
         if user.id == admin.id:
             raise HTTPException(status_code=409, detail="Use Change password for your own account.")
+        # Disabled anyway; said as it is (the data retention clean-up).
+        refuse_anonymised(user)
         if not user.active:
             raise HTTPException(status_code=409, detail="Enable the account first.")
         link, token = new_link(

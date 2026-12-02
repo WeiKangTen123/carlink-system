@@ -1098,6 +1098,16 @@ async def check_withdraw() -> None:
 
 # --- the gate and the reply budget ----------------------------------------------------------
 
+async def settled(condition, deadline: float = 5.0) -> bool:
+    """Polls condition() until it holds or the deadline (seconds) passes."""
+    end = time.monotonic() + deadline
+    while not condition():
+        if time.monotonic() >= end:
+            return False
+        await asyncio.sleep(0.01)
+    return True
+
+
 async def check_gate() -> None:
     print("the gate (H1) and the reply budget (M3)")
     fresh()
@@ -1122,13 +1132,23 @@ async def check_gate() -> None:
     # photos at most, in Telegram) always fits.
     assert tg.PUBLIC_CHAT_IN_FLIGHT == 12 and 10 <= tg.PUBLIC_CHAT_IN_FLIGHT <= tg.PUBLIC_IN_FLIGHT // 2
     assert (tg.BURST, tg.BURST_LINKED, tg.CHAT_IN_FLIGHT, tg.PUBLIC_IN_FLIGHT) == (45, 60, 48, 24)
+    # Each update's lookup runs in a worker thread, so the counts are read
+    # once every update is past it -- held (waiting for the chat's lock),
+    # or dropped and done -- polled with a deadline, not after a fixed wait.
+    def past_lookup(tasks) -> bool:
+        return sum(t.done() for t in tasks) + tg._public_in_flight[0] == len(tasks)
+
+    # This chat was told "Please slow down" already (as after its first
+    # drop, for 10 minutes): every drop then gives its slot back at once,
+    # whatever order the lookups come back in -- exactly the cap.
     q = Person("Queue Person", "+6589990002")
     other = Person("Other Person", "+6589990003")
+    tg._told_at[f"slow:{q.uid}"] = time.monotonic()
     lock = tg._lock_for(str(q.uid))
     await lock.acquire()
     try:
         tasks = [asyncio.create_task(q.text("x")) for _ in range(tg.PUBLIC_IN_FLIGHT + 6)]
-        await asyncio.sleep(0.3)
+        assert await settled(lambda: past_lookup(tasks)), (tg._in_flight.get(str(q.uid)), tg._public_in_flight[0])
         held = tg._in_flight.get(str(q.uid), 0)
         assert held == tg.PUBLIC_CHAT_IN_FLIGHT == tg._public_in_flight[0], (held, tg._public_in_flight[0])
         assert sum(t.done() for t in tasks) == len(tasks) - held
@@ -1140,6 +1160,28 @@ async def check_gate() -> None:
     assert str(q.uid) not in tg._in_flight and tg._public_in_flight[0] == 0
     ok(f"a stranger: at most {tg.PUBLIC_CHAT_IN_FLIGHT} updates in flight per chat (waiting for its lock), half "
        f"the {tg.PUBLIC_IN_FLIGHT} public slots; the rest dropped at once, and another stranger still gets in")
+
+    # A chat's first drop sends "Please slow down": a reply (a network round
+    # trip), and that update keeps its slot until the reply is out. When the
+    # lookups all come back in one go (the event loop was busy -- a garbage
+    # collection, a loaded server), one more update is dropped meanwhile:
+    # one fewer is held, never one more.
+    q2 = Person("Queue Person Two", "+6589990004")
+    lock = tg._lock_for(str(q2.uid))
+    await lock.acquire()
+    try:
+        tasks = [asyncio.create_task(q2.text("x")) for _ in range(tg.PUBLIC_IN_FLIGHT + 6)]
+        assert await settled(lambda: past_lookup(tasks) and tp.SLOW_DOWN in q2.out.texts), q2.out.texts[:2]
+        held = tg._in_flight.get(str(q2.uid), 0)
+        assert tg.PUBLIC_CHAT_IN_FLIGHT - 1 <= held <= tg.PUBLIC_CHAT_IN_FLIGHT and held == tg._public_in_flight[0], (
+            held, tg._public_in_flight[0])
+        assert q2.out.texts.count(tp.SLOW_DOWN) == 1, q2.out.texts
+    finally:
+        lock.release()
+    await asyncio.gather(*tasks)
+    assert str(q2.uid) not in tg._in_flight and tg._public_in_flight[0] == 0
+    ok(f"... and while its 'Please slow down' is being sent: {tg.PUBLIC_CHAT_IN_FLIGHT - 1} or "
+       f"{tg.PUBLIC_CHAT_IN_FLIGHT} held, never more; said once")
 
     # Every photo in an album is its own update, and the gate runs before
     # it knows who's staff: a linked staff member's 40-photo send right

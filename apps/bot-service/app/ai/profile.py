@@ -227,6 +227,14 @@ EXCLUDED = {
                          "intake_links_catalogue)",
     "catalogue_makes": "the parts-catalogue look-up after the reading",
 }
+# Personal-data retention (app/reports/retention.py): what is kept and for how
+# long, never what a request asks. Deleting old cases is state, like the
+# past-case kits (module docstring, known limits).
+_RETENTION = "personal-data retention (how long cases, reporters, accounts and history are kept): not what the AI is asked"
+EXCLUDED.update({name: _RETENTION for name in (
+    "retention_cleanup", "retention_case_years", "retention_public_reporter_years",
+    "retention_disabled_account_years", "retention_history_years", "retention_max_cases_per_run",
+    "retention_max_history_per_run")})
 
 
 # A value with one of these in it is shown masked (review L11): no INCLUDED
