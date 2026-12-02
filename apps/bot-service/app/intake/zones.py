@@ -598,6 +598,35 @@ class _NoZoneAnswered(Exception):
     """Every zone call failed or was skipped: the zone run is "failed"."""
 
 
+# A5 (plans/2026-11-26-system-check): why a zone read gave no answer, kept
+# as ai_draft["zones_unread"] = [{"zone": "rear", "why": <code>}] for the
+# review step's notice (pipeline.read_notice words it). A failed call's
+# code is "busy" when Google's last answer was "busy, try again" (503),
+# else runs.error_code_for's (rate_limited, timeout, bad_answer,
+# day_allowance_used, an AiUnavailable code, photo_missing, ai_error...).
+UNREAD_OUT_OF_TIME = "out_of_time"
+UNREAD_NO_ALLOWANCE = "no_allowance"
+UNREAD_CANCELLED = "cancelled"
+UNREAD_BUSY = "busy"
+UNREAD_ERROR = "error"
+
+
+def unread_reason(exc: BaseException, tries: list[dict]) -> str:
+    """A failed zone call's code for zones_unread (above)."""
+    failed = [a for a in tries if a.get("outcome") != "ok"]
+    if failed and failed[-1].get("busy"):
+        return UNREAD_BUSY
+    return runs.error_code_for(exc, tries)
+
+
+def _unread(jobs: list[ZoneJob], entries: list[dict], why: dict[int, str]) -> list[dict]:
+    """The zones that gave no answer, in the jobs' order, each with its
+    reason; a call that ended without a status (its worker broke) is
+    "error"."""
+    return [{"zone": job.zone, "why": why.get(i) or UNREAD_ERROR}
+            for i, (job, entry) in enumerate(zip(jobs, entries)) if entry.get("status") != "ok"]
+
+
 def read_and_merge(
     report_id: str,
     actor: AiActor,
@@ -608,6 +637,7 @@ def read_and_merge(
     walk: dict | None = None,
     *,
     extras: ZoneExtras | None = None,
+    missed: list[dict] | None = None,
 ) -> tuple[list[dict], set[str], list[str]]:
     """The zone stage, for pipeline._read_into once the overall reading has
     answered: one call per job, then merge_reads. items: the overall
@@ -625,8 +655,12 @@ def read_and_merge(
     (assembly_walk.merge_all, photos as "@<photo id>"; ai_draft[
     "assembly_walk"]); left empty when no zone read walked.
 
-    extras (Wave 2, ZoneExtras): passed on to zone_reads only when given."""
-    reads = zone_reads(report_id, actor, jobs, progress, intact, walk, **({"extras": extras} if extras else {}))
+    extras (Wave 2, ZoneExtras): passed on to zone_reads only when given.
+
+    missed (A5), when given, is filled with the zones that gave no answer
+    and why ({"zone", "why"}, zone_reads)."""
+    reads = zone_reads(report_id, actor, jobs, progress, intact, walk, **({"extras": extras} if extras else {}),
+                       missed=missed)
     return merged_with(report_id, items, reads)
 
 
@@ -640,6 +674,7 @@ def zone_reads(
     *,
     cancel: threading.Event | None = None,
     extras: ZoneExtras | None = None,
+    missed: list[dict] | None = None,
 ) -> list[tuple[str, list[dict]]]:
     """read_and_merge's calls alone: each zone read that answered as (read
     name, items), intact and walk filled as there. Never raises: [] when
@@ -648,21 +683,29 @@ def zone_reads(
     intake_parallel_reads) beside the overall reading, then merged_with.
     cancel (B2): once set, no zone call starts (each left "skipped",
     "cancelled"); the ones in flight finish. extras (Wave 2): the zone
-    reads' E7 / E11 options, its wrong_end filled (ZoneExtras)."""
+    reads' E7 / E11 options, its wrong_end filled (ZoneExtras). missed
+    (A5), when given, gets each zone that gave no answer as {"zone",
+    "why"} (UNREAD_* or a run-log error code); every zone, "error", when
+    the stage itself broke. Display only: no call changes for it."""
     seen_intact: dict[str, list[str]] = {}
     seen_walk: dict = {}
+    seen_missed: list[dict] = []
     try:
         extra = {"cancel": cancel} if cancel is not None else {}
         if extras is not None:
             extra["extras"] = extras
-        reads = _read_zones(report_id, actor, jobs, progress, seen_intact, seen_walk, **extra) if jobs else []
+        reads = _read_zones(report_id, actor, jobs, progress, seen_intact, seen_walk, missed=seen_missed,
+                            **extra) if jobs else []
     except Exception:
         logger.exception("Zone reading for %s failed; the overall reading stands", report_id)
         reads, seen_intact, seen_walk = [], {}, {}
+        seen_missed = [{"zone": job.zone, "why": UNREAD_ERROR} for job in jobs]
     if intact is not None:
         intact.update(seen_intact)
     if walk is not None:
         walk.update(seen_walk)
+    if missed is not None:
+        missed.extend(seen_missed)
     return reads
 
 
@@ -684,7 +727,8 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
                 intact: dict[str, list[str]] | None = None,
                 walk: dict | None = None,
                 cancel: threading.Event | None = None,
-                extras: ZoneExtras | None = None) -> list[tuple[str, list[dict]]]:
+                extras: ZoneExtras | None = None,
+                missed: list[dict] | None = None) -> list[tuple[str, list[dict]]]:
     models = zone_chain()
     if cancel is not None:
         # B2's cancel also stops a zone call in flight at its current model
@@ -698,6 +742,8 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
     started = time.monotonic()
     answers: dict[int, ZoneAnswer] = {}
     entries: list[dict] = [{"zone": job.zone, "photos": [f"@{pid}" for _, pid, _, _ in job.photos]} for job in jobs]
+    # A5: why each zone that gave no answer didn't (each worker its own key).
+    why: dict[int, str] = {}
     stop = threading.Event()
     lock = threading.Lock()
     finished = [0]
@@ -709,12 +755,15 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
         try:
             if stop.is_set():
                 entry.update(status="skipped", note="no AI allowance left")
+                why[i] = UNREAD_NO_ALLOWANCE
                 return
             if cancel is not None and cancel.is_set():
                 entry.update(status="skipped", note="cancelled")
+                why[i] = UNREAD_CANCELLED
                 return
             if time.monotonic() - started > TIME_BOX:
                 entry.update(status="skipped", note="out of time")
+                why[i] = UNREAD_OUT_OF_TIME
                 return
             try:
                 # This worker's Gemini tries, kept apart for the zone's own
@@ -759,6 +808,7 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
                 run.attempts.add_input(size)
             if error is not None:
                 entry.update(status="failed", error_code=runs.error_code_for(error, tries))
+                why[i] = unread_reason(error, tries)
             # Counted and shown under the lock: two calls ending together
             # must not write their counts in the wrong order.
             with lock:
@@ -783,6 +833,8 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
                 "zones": entries,
             }
             run.parts_found = sum(len(a.items) for a in answers.values())
+            if missed is not None:
+                missed.extend(_unread(jobs, entries, why))
             if not answers:
                 run.error_code = next((e.get("error_code") for e in reversed(entries) if e.get("error_code")), "skipped")
                 raise _NoZoneAnswered("no zone call answered")
