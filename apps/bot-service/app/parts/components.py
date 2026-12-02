@@ -691,17 +691,18 @@ def preview(
 
 
 def phrase_pattern(texts) -> "re.Pattern | None":
-    """These texts as whole words or phrases -- any case, any spacing, never
-    inside a longer word ("Side cap" is not in "Inside caption"); None for
-    none (review-3c-collateral M1)."""
+    """These texts as whole words or phrases -- any case, spacing or
+    punctuation between the words ("Aminah-Mudflap", review-3c-copies L2),
+    never inside a longer word ("Side cap" is not in "Inside caption");
+    None for none (review-3c-collateral M1)."""
     phrases = []
     for text in sorted({t for t in texts if t and t != REDACTED}, key=len, reverse=True):
-        tokens = [re.escape(tok) for tok in str(text).split()]
+        tokens = [re.escape(tok) for tok in re.findall(r"[^\W_]+", str(text))]
         if tokens:
-            phrases.append(r"\s+".join(tokens))
+            phrases.append(r"[\W_]+".join(tokens))
     if not phrases:
         return None
-    return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(phrases) + r")(?![A-Za-z0-9])", re.I)
+    return re.compile(r"(?<![^\W_])(?:" + "|".join(phrases) + r")(?![^\W_])", re.I)
 
 
 def redact_in(value, pattern):

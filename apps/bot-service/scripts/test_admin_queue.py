@@ -27,7 +27,8 @@ component changes no AI request is scripts/test_add_component.py's section
      or removal takes every other name and what was learned from the cases
      -- learned lines, remembered prices, observations, history text;
      18, review-3c-collateral(-2): the exact wording in its own cases;
-     copies elsewhere listed for the admin, nothing else touched.)
+     copies elsewhere listed for the admin, nothing else touched;
+     19, review-3c-copies: own cases are the removed part's own only.)
 
     python scripts/test_admin_queue.py
 
@@ -1501,6 +1502,185 @@ def main_section() -> None:
                 "the copies table holds no text",
             )
 
+        with _section("19"):
+            print("\n19. review-3c-copies: own cases are the removed part's own; merged parts' cases and texts "
+                  "are only listed")
+
+            def case_world(rid: str) -> dict:
+                """Everything of one case: its learned lines, the prices last
+                set on it, its observations, history and accuracy row."""
+                acc = rows(AiAccuracy, report_id=rid)
+                return {
+                    "lines": sorted(ln.item for ln in rows(PastAnnexLine, case_ref=learn.case_ref(rid))),
+                    "prices": sorted((p.make, p.wording) for p in rows(UserPrice) if p.last_case_id == rid),
+                    "observations": sorted(o.other_name or "" for o in rows(PartObservation, report_id=rid)),
+                    "history": sorted(e.detail or "" for e in rows(AuditEntry, report_id=rid)),
+                    "accuracy": acc[0].metrics if acc else None,
+                }
+
+            def owner_of(rid: str) -> str:
+                return rows(Report, id=rid)[0].owner_id
+
+            def add_prices(user_id: str, case_id: str, texts, *, shared: bool) -> None:  # noqa: F811
+                """Remembered prices for two makes, under a model of this case's
+                own (section 18's world holds the same wordings)."""
+                db = SessionLocal()
+                try:
+                    for text in {normalise_item(t): t for t in texts}.values():
+                        for make in ("Proton", "Perodua"):
+                            db.add(UserPrice(user_id=user_id, make=make, model_key=f"m-{case_id}",
+                                             item_key=normalise_item(text), wording=text, unit_price=150,
+                                             last_case_id=case_id))
+                    db.commit()
+                finally:
+                    db.close()
+
+            def on_list(version: int, text: str, kinds=("line", "price", "history")) -> bool:
+                found = listed(version)
+                flat = " ".join(text.lower().split())
+                return all(any(flat in " ".join(t.lower().split()) for t in found.get(k, [])) for k in kinds)
+
+            # P1: Oscar's pending "Wind Deflector" merged into Olive's "Siti
+            # Wind Deflector" (prints as "Wind deflector"); then removed.
+            o1 = new_case(other, "SZZ6001Z")
+            kp = add(other, o1, "Wind Deflector", side_rule="none", side=None)
+            put_on(other, o1, kp["pick"])
+            kp = kp["component"]["key"]
+            sign_and_learn(o1, lines=["Wind deflector LH", "Rear wind deflector bracket"],
+                           metrics={"annex_a": {"added_lines": ["Wind Deflector", "Rear wind deflector bracket"]}})
+            add_prices(owner_of(o1), o1, ["Wind Deflector"], shared=False)
+            add_history(o1, ["Wind Deflector fitted"])
+            s1 = new_case(owner, "SZZ6002Z")
+            ks = add(owner, s1, "Siti Wind Deflector", side_rule="none", side=None, prints_as="Wind deflector")
+            put_on(owner, s1, ks["pick"])
+            ks = ks["component"]["key"]
+            admin.post(f"/admin/components/{ks}/approve")
+            sign_and_learn(s1, lines=["Wind deflector clip"], others=["Wind deflector clip"])
+            admin.post(f"/admin/components/{kp}/merge", json={"into": ks})
+            before = case_world(o1)
+            check(before["lines"] and before["prices"] and before["observations"] and before["history"],
+                  "P1 (setup): Oscar's signed-off case: lines, prices, observation, history, accuracy", before)
+            r, v1 = remove(ks)
+            check(r.status_code == 200 and case_world(o1) == before,
+                  "P1: removing a part with a merged duplicate: the merged part's case is unchanged (nothing ticked)",
+                  case_world(o1))
+            check(on_list(v1, "Wind Deflector"), "P1: and its copies are listed for ticking", listed(v1))
+            own = case_world(s1)
+            check(
+                "Wind deflector clip" in own["lines"] and "wind deflector clip" in own["observations"]
+                and not [t for t in own["lines"] if t.lower() == "wind deflector"]
+                and any(t == "Wind deflector clip" for t in listed(v1).get("line", [])),
+                "L1: in its own case only a line that IS the wording goes; Wind deflector clip stays (listed)",
+                own,
+            )
+
+            # P6: Olive's "Siti Wind Deflector" (prints as "Wind deflector")
+            # merged into Oscar's approved "Wind Deflector Visor"; the admin
+            # removes that other name.
+            o6 = new_case(other, "SZZ6003Z")
+            kv = add(other, o6, "Wind Deflector Visor", side_rule="none", side=None)
+            put_on(other, o6, kv["pick"])
+            kv = kv["component"]["key"]
+            admin.post(f"/admin/components/{kv}/approve")
+            sign_and_learn(o6, lines=["Wind deflector", "Wind deflector clip"])
+            add_prices(owner_of(o6), o6, ["Wind deflector"], shared=False)
+            add_history(o6, ["Wind deflector fitted"])
+            s6 = new_case(owner, "SZZ6004Z")
+            k6s = add(owner, s6, "Siti Wind Deflector", side_rule="none", side=None, prints_as="Wind deflector")
+            put_on(owner, s6, k6s["pick"])
+            k6s = k6s["component"]["key"]
+            sign_and_learn(s6, lines=["Siti Wind Deflector"])
+            admin.post(f"/admin/components/{k6s}/merge", json={"into": kv})
+            merged = next(a for a in rows(ComponentAlias, target_key=kv) if a.source_key == k6s)
+            before6, olive6 = case_world(o6), case_world(s6)
+            r = admin.post(f"/admin/components/aliases/{merged.id}/redact")
+            v6 = r.json().get("decided")
+            after_olive = case_world(s6)
+            check(r.status_code == 200 and case_world(o6) == before6,
+                  "P6: removing a merge's other name: every case of the target part is unchanged", case_world(o6))
+            check(on_list(v6, "Wind deflector"), "P6: and the target's copies are listed", listed(v6))
+            check(
+                "Siti Wind Deflector" not in after_olive["lines"]
+                and [t for t in after_olive["lines"] if t.lower() == "wind deflector"]
+                and rows(Component, key=k6s)[0].name == "[removed]",
+                "P6: the merged part's own case loses the removed name only; its plain wording stays (listed)",
+                (olive6["lines"], after_olive["lines"]),
+            )
+
+            # P7: Oscar's pending "Sun Visor Strip" merged into Olive's "Kak Ros
+            # Visor" (prints as "Sun visor strip"); a privacy edit, nothing ticked.
+            o7 = new_case(other, "SZZ6005Z")
+            kr = add(other, o7, "Sun Visor Strip", side_rule="none", side=None)
+            put_on(other, o7, kr["pick"])
+            kr = kr["component"]["key"]
+            sign_and_learn(o7, lines=["Sun visor strip LH"])
+            add_prices(owner_of(o7), o7, ["Sun Visor Strip"], shared=False)
+            add_history(o7, ["Sun Visor Strip fitted", "Kak Ros Visor noted"])
+            s7 = new_case(owner, "SZZ6006Z")
+            kk = add(owner, s7, "Kak Ros Visor", side_rule="none", side=None, prints_as="Sun visor strip")
+            put_on(owner, s7, kk["pick"])
+            kk = kk["component"]["key"]
+            admin.post(f"/admin/components/{kk}/approve")
+            admin.post(f"/admin/components/{kr}/merge", json={"into": kk})
+            before7 = case_world(o7)
+            r = admin.post(f"/admin/components/{kk}/edit",
+                           json={"name": "Side window visor", "prints_as": "Side window visor", "redact_old": True})
+            alias7 = next(a for a in rows(ComponentAlias, target_key=kk) if a.source_key == kr)
+            check(
+                r.status_code == 200 and case_world(o7) == before7
+                and rows(Component, key=kr)[0].name != "[removed]" and alias7.active and alias7.text != "[removed]",
+                "P7: a privacy edit takes no merged part unticked; its person's case is unchanged",
+                (case_world(o7), rows(Component, key=kr)[0].name),
+            )
+            found7 = listed(r.json()["decided"])
+            check(on_list(r.json()["decided"], "Kak Ros Visor", kinds=("history",))
+                  and not any("sun visor" in t.lower() for v in found7.values() for t in v),
+                  "P7: the old name's copies are listed; the wording still the part's other name is not removed",
+                  found7)
+
+            # L2 and L3: two removals listing one history entry; a hyphenated copy.
+            o8 = new_case(other, "SZZ6007Z")
+            sign_and_learn(o8, lines=["Rosnah-Bumper-Lip"])
+            shared_entry = add_history(o8, ["Rosnah Bumper Lip and Faridah Door Trim noted"])[0]
+            hyphen_entry = add_history(o8, ["rosnah_bumper lip noted"])[0]
+            versions = []
+            for name in ("Rosnah Bumper Lip", "Faridah Door Trim"):
+                c = new_case(owner, "SZZ6008Z")
+                k = add(owner, c, name, side_rule="none", side=None)["component"]["key"]
+                admin.post(f"/admin/components/{k}/approve")
+                versions.append(remove(k)[1])
+            first = listed(versions[0])
+            check(
+                "Rosnah-Bumper-Lip" in first.get("line", []) and "rosnah_bumper lip noted" in first.get("history", []),
+                "L2: copies with hyphens or underscores are listed",
+                first,
+            )
+
+            def items_of(version):
+                group = next(g for g in admin.get("/admin/components").json()["copies"] if g["version"] == version)
+                return group
+
+            g1 = items_of(versions[0])
+            tick = [i["id"] for i in g1["items"] if i["kind"] == "history"
+                    and i["text"] == "Rosnah Bumper Lip and Faridah Door Trim noted"]
+            admin.post("/admin/components/copies/clear", json={"version": versions[0], "ids": tick})
+            g2 = items_of(versions[1])
+            shared_item = [i for i in g2["items"] if i["kind"] == "history"]
+            check(
+                rows(AuditEntry, id=shared_entry)[0].detail == "[removed] and Faridah Door Trim noted"
+                and [i["text"] for i in shared_item] == ["[removed] and Faridah Door Trim noted"]
+                and not g2["gone"],
+                "L3: after the first list clears it, the second list still has the entry, moved to its new text",
+                (g2, rows(AuditEntry, id=shared_entry)[0].detail),
+            )
+            admin.post("/admin/components/copies/clear",
+                       json={"version": versions[1], "ids": [i["id"] for i in shared_item]})
+            check(
+                rows(AuditEntry, id=shared_entry)[0].detail == "[removed] and [removed] noted"
+                and rows(AuditEntry, id=hyphen_entry)[0].detail == "rosnah_bumper lip noted",
+                "L3: the second clears its own phrase; an unticked entry stays",
+                rows(AuditEntry, id=shared_entry)[0].detail,
+            )
 
 def main() -> int:
     try:

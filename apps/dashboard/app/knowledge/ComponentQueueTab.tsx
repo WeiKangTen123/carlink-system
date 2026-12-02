@@ -176,7 +176,15 @@ export function ComponentQueueTab() {
                 className="intake-link"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm(`Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back). ${PRIVACY_CLEARED}`))
+                  if (
+                    window.confirm(
+                      `Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back). ` +
+                        (a.kind === "merged"
+                          ? "It came from merging another part: that part goes too (its own cases count as this name's cases); the cases of the part it was merged into are only listed, never changed. "
+                          : "") +
+                        PRIVACY_CLEARED
+                    )
+                  )
                     void run(() => redactAliasAction(a.id));
                 }}
               >
@@ -259,8 +267,8 @@ export function ComponentQueueTab() {
 /** What a removal for privacy clears besides the library's own texts, said
  * exactly (review-3c-collateral L3). */
 const PRIVACY_CLEARED =
-  "Removed automatically: the exact wording in the cases that used this part (their learned price-book lines, part observations, AI accuracy notes, history entries, and a price last set there worded exactly so). " +
-  "Elsewhere: we list exact copies for you to choose; nothing else is touched.";
+  "Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove (any case, spacing or punctuation) -- a learned price-book line or a price last set there worded so, a part observation, and that phrase in their history entries and AI accuracy notes. " +
+  "Elsewhere -- the cases of parts merged into it included -- and for texts only taken along (a removed part's other names, a merged part's texts), we list exact copies for you to choose; nothing else is touched.";
 
 /** Review-3c-collateral-2: a removal's exact copies elsewhere, each to
  * tick; nothing is ticked for the admin. */
@@ -321,6 +329,7 @@ function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; o
         if (
           window.confirm(
             `Remove "${name}" for privacy? Every text it ever had, its other names and the parts merged into it become "[removed]" for good, and it leaves search. ` +
+              "The parts merged into it: their cases and texts are only listed for you, not changed. " +
               PRIVACY_CLEARED +
               " Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
           )
@@ -514,8 +523,8 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
         </select>
       </label>
       <label className="ac-check">
-        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded the same
-        and any you tick below -- the others stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
+        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded as an old
+        name and any you tick below (a merged part&apos;s name only when ticked) -- the others stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
       </label>
       {redact && ownNames.length > 0 && (
         <fieldset className="cq-edit">
