@@ -16,6 +16,7 @@ Admins only; the logic is app/parts/component_queue.py's.
     POST /admin/components/aliases               {target_key, text, kind}
     DELETE /admin/components/aliases/{alias_id}
     POST /admin/components/aliases/{alias_id}/redact   remove for privacy
+    POST /admin/components/copies/clear          {version, ids}: copies elsewhere
     POST /admin/components/rollback              {version}
 
 Each decision answers the page as GET does (with "decided": the version
@@ -50,12 +51,22 @@ class EditBody(BaseModel):
     # review-3c M5: "the old text held personal data": every earlier text
     # becomes "[removed]" for good.
     redact_old: bool = False
+    # Review-3c-collateral-2: with redact_old, other names of this part the
+    # admin ticked to remove for privacy too (none is guessed).
+    redact_aliases: list[int] = Field(default_factory=list, max_length=200)
 
 
 class AliasBody(BaseModel):
     target_key: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=300)
     kind: Literal["synonym", "typo"] = "synonym"
+
+
+class CopiesBody(BaseModel):
+    # The removal (its library version) whose "Copies found elsewhere" list
+    # this closes, and the copies ticked to clear (none: keep them all).
+    version: int = Field(ge=1)
+    ids: list[int] = Field(default_factory=list, max_length=5000)
 
 
 class RollbackBody(BaseModel):
@@ -131,6 +142,13 @@ def add_alias(body: AliasBody, admin: CurrentUser = Depends(require_admin)) -> d
 def redact_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> dict:
     """Review-3c-privacy M1: one other name removed for privacy, for good."""
     return _run(admin, lambda db: Q.redact_alias(db, admin, alias_id))
+
+
+@router.post("/admin/components/copies/clear")
+def clear_copies(body: CopiesBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Review-3c-collateral-2: clears the ticked copies for good, keeps the
+    rest, closes the list."""
+    return _run(admin, lambda db: Q.clear_copies(db, admin, body.version, body.ids))
 
 
 @router.delete("/admin/components/aliases/{alias_id}")

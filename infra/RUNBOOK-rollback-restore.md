@@ -210,8 +210,9 @@ account's username (or email, as the message says), then
 
 ### Rolling back from step 3C (the admin queue) to 3B
 
-The 3C release only adds (table `component_aliases`, column
-`components.text_history`), so the code rollback above is enough. What the
+The 3C release only adds (tables `component_aliases` and
+`component_copies`, column `components.text_history`), so the code rollback
+above is enough. What the
 older 3B code then does with rows an admin decided under 3C (no data is
 lost; a roll forward again picks them up as they are):
 
@@ -228,6 +229,10 @@ To undo an admin decision itself, use the queue's own **Roll back to here**
 brings back a part (or its other names) that went with a deleted case, nor
 a text removed for privacy: the page says how many it couldn't put back
 ("went with a deleted case"). That is on purpose (PDPA).
+
+A "Copies found elsewhere" list still open when 3C is rolled back stays in
+`component_copies` (ids only, no text); 3B never reads it, and the list is
+there again after a roll forward. Nothing on it was changed.
 
 ------
 

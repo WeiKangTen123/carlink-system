@@ -1145,6 +1145,34 @@ class QueueDecision(Base):
     detail: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
+class ComponentCopy(Base):
+    """An exact copy of a text removed for privacy, found outside the
+    removed part's own cases (review-3c-collateral-2; app/parts/
+    component_queue._clear_own_and_list): a learned price-book line, a
+    person's remembered price, a shared price, a part observation or a
+    history entry. Nothing clears it by itself: the admin's "Copies found
+    elsewhere" list ticks which to clear (clear_copies); the rest are kept.
+
+    Never holds the text: which removal found it (version, component_key),
+    where it is (kind and the row's id), a short hash of the field to
+    clear it only if unchanged (dropped once decided) and, for a history
+    entry, where in it the phrase is. New table, made by create_all."""
+    __tablename__ = "component_copies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    component_key: Mapped[str] = mapped_column(String, nullable=False)
+    # line | price | shared_price | observation | history
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    ref: Mapped[str] = mapped_column(String, nullable=False)
+    fingerprint: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    spans: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # open | cleared | kept | changed
+    status: Mapped[str] = mapped_column(String, nullable=False, default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class ComponentAlias(Base):
     """Another name of a parts-library component (L-library-cycle.md A.4
     "aliases", B.6; step 3C): a new component an admin merged into an
