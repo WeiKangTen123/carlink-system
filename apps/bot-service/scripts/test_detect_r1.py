@@ -437,10 +437,17 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as master
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return clean_env(C10_TEST_ROOT=str(root))
+
+
 # Section 1's scenarios on master ae0fde4's tree, hashed (goldens.digest).
 # Taken on 2 Dec 2026 from a git archive of ae0fde4 -- the same as this tree
 # gave at d6fb7e4, where section 1 still ran both trees and found them
-# equal. Print them anew with --golden.
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
     "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
@@ -467,12 +474,12 @@ def base_equal() -> None:
         check(goldens.digest(here[mode]) == GOLDEN[mode],
               f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
               f"every request and the stored data byte for byte as {BASE_REF}'s (its stored hash)",
-              goldens.mismatch(mode, here, GOLDEN, where, "test_detect_r1.py"))
+              goldens.mismatch(mode, here, GOLDEN, where, HERE / "test_detect_r1.py", BASE_REF, golden_env))
     for name in READ_SCENARIOS:
         check(here[name]["stage"] == "ready", f"{name}: read")
         check(goldens.digest(here[name]) == GOLDEN[name],
               f"{name}: the requests, the run log, the photos and the stored draft as {BASE_REF}'s (its stored hash)",
-              goldens.mismatch(name, here, GOLDEN, where, "test_detect_r1.py"))
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_detect_r1.py", BASE_REF, golden_env))
     check(not any(it.get("source") == "sorter" for name in READ_SCENARIOS
                   for it in (here[name]["data"].get("second_look") or {}).get("items") or [])
           and not any("sorter_suggestions" in (here[name]["ai_draft"] or {}) for name in READ_SCENARIOS),
@@ -1410,7 +1417,7 @@ def bench_section() -> None:
 
 def main() -> int:
     if "--golden" in sys.argv:
-        return goldens.print_golden(HERE / "test_detect_r1.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)),
+        return goldens.print_golden(HERE / "test_detect_r1.py", BASE_REF, golden_env,
                                     list(PROBE_MODES) + list(READ_SCENARIOS))
     t.init_db()
     for name, fn in (

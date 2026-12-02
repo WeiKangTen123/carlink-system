@@ -60,7 +60,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.reports.models import AiAccuracy, IntakePhoto, IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
 import goldens  # noqa: E402
-from waiting import ai_idle, wait_until  # noqa: E402
+from waiting import ai_idle, ai_threads, wait_until  # noqa: E402
 
 ZONES, LINKS = fx.ZONES, fx.LINKS
 
@@ -295,10 +295,17 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as master
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return fx.clean_env(C10_TEST_ROOT=str(root))
+
+
 # Section 1's scenarios on master 5ee5e03's tree, hashed (goldens.digest).
 # Taken on 2 Dec 2026 from a git archive of 5ee5e03 -- the same as this tree
 # gave at d6fb7e4, where section 1 still ran both trees and found them
-# equal. Print them anew with --golden.
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
 GOLDEN = {
     "regroup": "21ea71d3c7f208483e9de5d222b59b0a578335a3eee1561bc34d66416bdcd317",
     "sixty_photos": "482426a2a9e440bdf5d774e4d87b82d322a817b58fe6ca7d4e3baa063849a5e8",
@@ -317,7 +324,7 @@ def master_equal() -> None:
     for name in PROBES:
         check(goldens.digest(here[name]) == GOLDEN[name],
               f"{name}: every request and everything stored as master {MASTER}'s (its stored hash)",
-              goldens.mismatch(name, here, GOLDEN, where, "test_enh_batching.py"))
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_enh_batching.py", MASTER, golden_env))
     reg = here["regroup"]
     check(reg["sign_off"] == 200 and all(code == 200 for code, _ in reg["patches"])
           and "ai_kind" not in json.dumps(reg) and "regroups" not in json.dumps(reg),
@@ -389,7 +396,8 @@ def b2_parallel_reads() -> None:
             client, rid, pids, uid, state):
         still_running = pipeline.is_running(rid)
         wait_until(lambda: not pipeline.is_running(rid), 30)
-        ai_idle()  # the zone reads' threads too: nothing left that could write "reading"
+        check(ai_idle(), "(the zone reads' threads too: nothing left that could write \"reading\")",
+              "still running: " + ", ".join(ai_threads()))
         later = client.get(f"/intake/{rid}").json()
         zone_runs = [r for r in t._run_rows(rid) if r["kind"] == "read_zones"]
     check(state["stage"] == "failed" and still_running and later["stage"] == "failed"
@@ -785,7 +793,7 @@ def b9_rescue() -> None:
 
 def main() -> int:
     if "--golden" in sys.argv:
-        return goldens.print_golden(HERE / "test_enh_batching.py", ROOT, fx.clean_env(C10_TEST_ROOT=str(ROOT)), PROBES)
+        return goldens.print_golden(HERE / "test_enh_batching.py", MASTER, golden_env, PROBES)
     t.init_db()
     for name, fn in (
         ("0. settings: defaults and compose", settings_section),

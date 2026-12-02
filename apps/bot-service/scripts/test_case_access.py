@@ -40,7 +40,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from waiting import ai_idle  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 # Response bodies can hold any character; never let printing one crash the run
 # (a redirected stdout on Windows is cp1252).
 for _stream in (sys.stdout, sys.stderr):
@@ -703,7 +703,8 @@ def hidden_cases() -> None:
           f"{len(d.get('photos') or [])} photos")
     check((d.get("data") or {}).get("description") == "", "the draft's form is unchanged", repr((d.get("data") or {}).get("description")))
     check(d.get("stage") == "uploading", "no AI run was started on it", repr(d.get("stage")))
-    ai_idle()  # nothing runs in the background (had something started, its calls are in)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(len(GEMINI_CALLS) == calls_before, "no Gemini call was made for B", f"{len(GEMINI_CALLS) - calls_before} calls")
 
     print("  Unassigned and other people's cases")

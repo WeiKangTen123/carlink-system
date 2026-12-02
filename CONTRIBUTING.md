@@ -69,10 +69,14 @@ python scripts/run_ci_tests.py test_auth  # just one
 ```
 
 A test that waits on background work polls for it (`scripts/waiting.py`:
-`wait_until`, `ai_idle`) instead of sleeping a fixed time. A "byte for byte
-as master" check compares with stored hashes (`scripts/goldens.py`): when a
-change is meant to alter what those scenarios send or store, print the new
-hashes with the test's `--golden` and say why in the pull request.
+`wait_until`, `ai_idle`) instead of sleeping a fixed time; a new thread the
+app starts needs a name in one of `waiting.py`'s lists (`check_ai_threads`
+fails it otherwise). A "byte for byte as master" check compares with hashes
+stored from its pinned commit (`scripts/goldens.py`); a mismatch names the
+first field that differs from that commit. The test's `--golden` runs the
+scenarios here and on the pinned commit and prints new hashes only when the
+two agree. When the app is meant to change at the defaults, pin the test to
+a merged commit that has the change (its `MASTER` / `BASE_REF`) first.
 
 The runner removes key variables and blocks outside traffic, so tests never
 reach Gemini or Telegram. On Windows the Linux lock doesn't install (it has

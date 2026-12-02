@@ -41,7 +41,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from waiting import ai_idle  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(errors="backslashreplace")
@@ -1081,7 +1081,8 @@ def no_ai() -> None:
         check(r.status_code == 409 and body.get("code") == code, f"POST /intake/{{id}}/process -> 409 {code}", brief(r))
         check(body.get("detail") == MESSAGES[code], "...detail is the brief's message", repr(body.get("detail")))
         check(activity() == act, "...and no Gemini call (nor a key check)", f"{activity() - act} request(s) to the fake Google")
-        ai_idle()  # nothing runs in the background (had something started, its calls are in)
+        check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+              "still running: " + ", ".join(ai_threads()))
         after = stage_of(p, rid)
         check(after == before, "the stage is unchanged", f"{before} -> {after}")
         check(activity() == act, "and nothing started in the background")

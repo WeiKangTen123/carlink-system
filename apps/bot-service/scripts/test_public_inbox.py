@@ -59,7 +59,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from waiting import ai_idle  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(errors="backslashreplace")
@@ -824,7 +824,8 @@ def before_take() -> None:
     check(r.status_code == 409 and code_of(r) == "owner_draft", "PATCH /reports/{id}/owner -> 409 owner_draft", brief(r))
     r = W.ada.c.patch(f"/reports/{W.pat_draft}/owner", json={"owner_id": W.vera.id})
     check(r.status_code == 409 and code_of(r) == "owner_draft", "  as for a staff draft", brief(r))
-    ai_idle()  # nothing runs in the background (had something started, its calls are in)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "no Gemini call was made", describe(calls_since(mark)))
     check(set(held_in(rid)) == set(ALL_FOUR) and report_row(rid).get("owner_id") is None, "still there, untaken")
 
@@ -895,7 +896,8 @@ def ai_section() -> None:
     check(r.status_code == 409 and code_of(r) == "ai_key_missing" and jd(r).get("detail") == PUBLIC_KEY_ONLY,
           "company_key_billed false, Sam (company tick, no own key) presses Start -> 409 ai_key_missing, the decision's words",
           brief(r))
-    ai_idle()  # nothing runs in the background (had something started, its calls are in)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "  no Gemini call", describe(calls_since(mark)))
 
     W.sam.save_key(billed=False)
@@ -904,7 +906,8 @@ def ai_section() -> None:
     check(r.status_code == 409 and code_of(r) == "ai_key_missing" and jd(r).get("detail") == PUBLIC_KEY_ONLY,
           "company_key_billed false, Sam with an own FREE key presses Start -> 409 ai_key_missing (a free key never reads one)",
           brief(r))
-    ai_idle()  # nothing runs in the background (had something started, its calls are in)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "  no Gemini call, on his free key or any other", describe(calls_since(mark)))
     r = W.sam.c.get("/auth/me")
     check(r.status_code == 200 and jd(r).get("ai_allowed") is True, "  (his free key still runs his other cases: ai_allowed)",
@@ -926,7 +929,8 @@ def ai_section() -> None:
     check(data.get("reporter_name") == s["name"] and (data.get("vehicle_info") or {}).get("plate_number") == "SBA1234A",
           "after the run the reporter's name and the typed plate are kept",
           f"{data.get('reporter_name')!r} {(data.get('vehicle_info') or {}).get('plate_number')!r}")
-    ai_idle()  # the run's thread has ended: Sam's one AI turn is handed back
+    check(ai_idle(), "(the run's thread has ended: the person's one AI turn is handed back)",
+          "still running: " + ", ".join(ai_threads()))
 
     W.sam.drop_key()
     set_billed(True)
@@ -937,7 +941,8 @@ def ai_section() -> None:
     calls = calls_since(mark)
     check(state.get("stage") == "ready" and calls and all(c["key"] == COMPANY_KEY for c in calls),
           "  the run used the company key", describe(calls))
-    ai_idle()  # the run's thread has ended: Sam's one AI turn is handed back
+    check(ai_idle(), "(the run's thread has ended: the person's one AI turn is handed back)",
+          "still running: " + ", ".join(ai_threads()))
     set_billed(False)
     r = W.vera.c.post(f"/intake/{rid}/process", json={"mode": "read"})
     check(r.status_code == 403, "other staff's Start on Sam's public draft -> 403", brief(r))
@@ -1278,7 +1283,8 @@ def analyze_section() -> None:
         r = _analyze(p, untaken)
         check(r.status_code == 403 and code_of(r) == "not_allowed",
               f"{who} with an untaken public report -> 403 not_allowed (no AI on one in the inbox)", brief(r))
-    ai_idle()  # nothing runs in the background (had something started, its calls are in)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "  no Gemini call for any of those", describe(calls_since(mark)))
     r = W.vera.c.post(f"/inbox/{untaken}/discard", json={"reason": "test"})
     need(r.status_code == 200, "(the untaken one is discarded again)", brief(r))

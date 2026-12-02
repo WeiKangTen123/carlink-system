@@ -10,7 +10,8 @@ Covers:
     car map off, give what master's links.py (git 99aaa85) gives, field for
     field and in order, over a sweep of lists, photos, intact reads,
     dismissals, catalogue neighbours and every contract 10 knob (against
-    its stored hash, MASTER_SWEEP; --golden prints this tree's);
+    its stored hash, MASTER_SWEEP; --golden runs master's links.py again
+    and prints new hashes only when the two agree);
   - each setting's effect: the prior order inside a bucket (None counts as
     3); the per-group cap; strip-down "out" -- its own folded block after
     the others, outside max_items, capped by stripdown_max; a second hop's
@@ -68,6 +69,7 @@ from app import config  # noqa: E402
 from app.ai import link_check, second_look  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.intake import car_map, links  # noqa: E402
+import goldens  # noqa: E402  (scripts/goldens.py: the stored sweep, and master's links.py for --golden)
 from app.reports import filing, suggestions  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
 from app.reports.models import IntakeSession, Report  # noqa: E402
@@ -284,17 +286,26 @@ def _sweep_cases():
 # list's order and each item's key order too), and how many. Taken on 2 Dec
 # 2026 by running master's links.py (git show 99aaa85) on the sweep -- the
 # same as this tree gave at d6fb7e4, where this section still ran master's
-# links.py beside this one. Print anew with --golden.
+# links.py beside this one. --golden runs the sweep through both again and
+# prints new ones only if they agree; a mismatch names the first result
+# that differs from master's (scripts/goldens.py).
 MASTER_SWEEP = {
     "build_all": ["2eeb7d37f28c8463f7335a0da33c9383500df9d2e6462cf95146c67d0aafb0cb", 2850],
     "for_parent": ["fe4ad236d963eafe181d5124a1e0091c7711f6464bd48787c3fcb394fdb9d4a3", 106],
 }
 
 
-def sweep(module=links) -> dict:
-    """The sweep through `module` (this tree's links, or master's exec'd
-    source for --golden): every contract 10 knob's variant on every made-up
-    case, and the re-links of a seventh of them."""
+def _master_links():
+    """master's links.py, as deployed, exec'd as its own module (its imports
+    are this checkout's, unchanged since); a str if git can't give it."""
+    return goldens.module_at(MASTER, "apps/bot-service/app/intake/links.py", "links_master", links)
+
+
+def sweep(module=links, lines: dict | None = None) -> dict:
+    """The sweep through `module` (this tree's links, or master's from
+    _master_links, for --golden and a mismatch's first difference): every
+    contract 10 knob's variant on every made-up case, and the re-links of a
+    seventh of them. With `lines`, each result's JSON is kept there too."""
     import hashlib
 
     def options(opts):
@@ -317,8 +328,11 @@ def sweep(module=links) -> dict:
             got = module.build_all(copy.deepcopy(listed), copy.deepcopy(others), copy.deepcopy(photos),
                                    copy.deepcopy(intact), L1, options(opts), dismissed=dismissed,
                                    neighbours=neighbours)
-            built.update(json.dumps(got, sort_keys=False).encode() + b"\n")
+            text = json.dumps(got, sort_keys=False)
+            built.update(text.encode() + b"\n")
             n += 1
+            if lines is not None:
+                lines.setdefault("build_all", []).append(text)
     relinked, r = hashlib.sha256(), 0
     for listed, others, photos, intact, dismissed in cases[::7]:
         for added in listed:
@@ -327,19 +341,28 @@ def sweep(module=links) -> dict:
             for opts in (ON, links.Options(mode="on", max_items=4)):
                 got = module.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, options(opts),
                                         zone_intact=intact)
-                relinked.update(json.dumps(got, sort_keys=False).encode() + b"\n")
+                text = json.dumps(got, sort_keys=False)
+                relinked.update(text.encode() + b"\n")
                 r += 1
+                if lines is not None:
+                    lines.setdefault("for_parent", []).append(text)
     return {"build_all": [built.hexdigest(), n], "for_parent": [relinked.hexdigest(), r]}
+
+
+def _run_sweep(module, lines: dict) -> dict:
+    return sweep(module or links, lines)
 
 
 def master_section() -> None:
     got = sweep()
     check(got["build_all"] == MASTER_SWEEP["build_all"] and got["build_all"][1] > 2000,
           f"build_all == master {MASTER}'s on {got['build_all'][1]} builds (every field, in order, the joins too; "
-          "its stored hash)", (got["build_all"], MASTER_SWEEP["build_all"]))
+          "its stored hash)",
+          goldens.sweep_mismatch("build_all", got["build_all"], MASTER_SWEEP["build_all"], _run_sweep, _master_links))
     check(got["for_parent"] == MASTER_SWEEP["for_parent"] and got["for_parent"][1] > 50,
           f"for_parent == master's on {got['for_parent'][1]} re-links (its stored hash)",
-          (got["for_parent"], MASTER_SWEEP["for_parent"]))
+          goldens.sweep_mismatch("for_parent", got["for_parent"], MASTER_SWEEP["for_parent"], _run_sweep,
+                                 _master_links))
     sample = links.build([item("Rear Bumper", "Crumpled")], [], [], {}, L1, ON)
     check(sample and not any(k in it for it in sample for k in K4_FIELDS),
           "no K4 field on a linked part with the defaults (nothing new in a draft)")
@@ -855,8 +878,7 @@ _ROW_FIELDS = ("key", "part", "link_type", "link_rule", "hit", "bucket", "hidden
 
 def main() -> int:
     if "--golden" in sys.argv:
-        print(json.dumps(sweep()))
-        return 0
+        return goldens.print_sweep_golden("MASTER_SWEEP", _run_sweep, _master_links)
     init_db()
     check(L1 is not None, "the link table loads")
     for name, fn in (
