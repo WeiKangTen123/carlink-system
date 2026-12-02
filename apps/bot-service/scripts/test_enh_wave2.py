@@ -9,7 +9,8 @@ made-up cases only.
      byte as fix/enh-backend's (94db193) -- the full routes in single mode,
      zone mode, links on and links capped hard, and the reads Wave 2
      touches: a 40-photo case, an end zone that sees the other end, a side
-     zone -- the same scenarios on a git archive of that commit and here;
+     zone -- run here, against the hashes stored from a git archive of
+     that commit (GOLDEN, scripts/goldens.py);
   2. E12: the main read's photos -- the priority order kept when more fit
      (32 among 40 among 64), the byte budget above 32, the main read's own
      resolution on its photos only (the zone reads' as before), the limit
@@ -33,15 +34,14 @@ made-up cases only.
     python scripts/test_enh_wave2.py
     python scripts/test_enh_wave2.py --probe OUT.json   (section 1's
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
-        on that tree, as section 1 does with fix/enh-backend's)
+        on that tree)
+    python scripts/test_enh_wave2.py --golden   (their hashes, for GOLDEN)
 """
 import contextlib
 import copy
 import json
 import os
-import subprocess
 import sys
-import tarfile
 import tempfile
 import traceback
 from collections import Counter
@@ -73,6 +73,7 @@ from app.intake.photos import ordered_photos  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import AiRun, IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+import goldens  # noqa: E402
 
 ZONES = dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason")
 LINKS = dict(ZONES, intake_links="on", intake_link_check="lite")
@@ -411,40 +412,48 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as fix/enh-backend
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return clean_env(C10_TEST_ROOT=str(root))
+
+
+# Section 1's scenarios on fix/enh-backend 94db193's tree, hashed (goldens.digest).
+# Taken on 2 Dec 2026 from a git archive of 94db193 -- the same as this tree
+# gave at 75b9bb6, where section 1 still ran both trees and found them
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
+GOLDEN = {
+    "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
+    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
+    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
+    "big_case_links": "fe303c1c683a6322c32fcea6a2c38c4e1164c9f3272f7a0f6601ce79d21fe277",
+    "wrong_end": "0818fd07f5bf94a3b66489e7f78ea0f0da234f827721cf8f838a9545b44bfb21",
+    "side_zone": "9c55ba937bec0ea720cb3407eff0462ed0be42899c94c16da3862281626cbda1",
+}
+
+
 def base_equal() -> None:
-    work = Path(tempfile.mkdtemp(prefix="enh-wave2-base-"))
-    tar = work / "base.tar"
-    made = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), BASE_REF,
-                           "apps/bot-service"], capture_output=True, text=True)
-    if not check(made.returncode == 0, f"fix/enh-backend {BASE_REF}'s bot-service from git (archive)", made.stderr[-300:]):
+    """Section 1's scenarios on this tree, against fix/enh-backend 94db193's stored hashes
+    (GOLDEN; until 2 Dec 2026 they ran a second time on a git archive of
+    94db193, which took about half this test's time and the full git
+    history)."""
+    here, where = goldens.probe(HERE / "test_enh_wave2.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)))
+    if not check(here is not None, "the scenarios ran on this tree", where):
         return
-    with tarfile.open(tar) as archive:
-        archive.extractall(work / "tree", filter="data")
-    base_root = work / "tree" / "apps" / "bot-service"
-    outs = {}
-    for name, root in (("base", base_root), ("here", ROOT)):
-        out = work / f"{name}.json"
-        proc = subprocess.run([PY, str(HERE / "test_enh_wave2.py"), "--probe", str(out)], capture_output=True,
-                              text=True, encoding="utf-8", cwd=str(root), env=clean_env(C10_TEST_ROOT=str(root)),
-                              timeout=1800)
-        if not check(proc.returncode == 0 and out.exists(), f"the scenarios ran on {name}'s tree",
-                     (proc.stdout + proc.stderr)[-1500:]):
-            return
-        outs[name] = json.loads(out.read_text(encoding="utf-8"))
-        check(Path(outs[name]["_tree"]["app"]).parent == root.resolve(), f"... with {name}'s own app",
-              outs[name]["_tree"])
+    check(Path(here["_tree"]["app"]).parent == ROOT.resolve(), "... with this tree's own app", here["_tree"])
     for mode, values in PROBE_MODES.items():
-        mine, theirs = outs["here"][mode], outs["base"][mode]
-        check(mine["facts"].get("stage") == "ready" and mine["facts"].get("sign_off") == 200,
+        check(here[mode]["facts"].get("stage") == "ready" and here[mode]["facts"].get("sign_off") == 200,
               f"{mode}: read, filed and signed off")
-        check(mine == theirs, f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
-                              f"every request and the stored data byte for byte as {BASE_REF}'s",
-              _first_diff(mine, theirs))
+        check(goldens.digest(here[mode]) == GOLDEN[mode],
+              f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
+              f"every request and the stored data byte for byte as {BASE_REF}'s (its stored hash)",
+              goldens.mismatch(mode, here, GOLDEN, where, HERE / "test_enh_wave2.py", BASE_REF, golden_env))
     for name in READ_SCENARIOS:
-        mine, theirs = outs["here"][name], outs["base"][name]
-        check(mine == theirs, f"{name}: the requests, the run log, the photos and the stored draft as {BASE_REF}'s",
-              _first_diff(mine, theirs))
-    here = outs["here"]
+        check(goldens.digest(here[name]) == GOLDEN[name],
+              f"{name}: the requests, the run log, the photos and the stored draft as {BASE_REF}'s (its stored hash)",
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_enh_wave2.py", BASE_REF, golden_env))
     check(len(here["big_case_links"]["read_photo_ids"] or []) == 32, "... the 40-photo case reads 32 at the defaults",
           len(here["big_case_links"]["read_photo_ids"] or []))
     sugg = [it.get("part") for it in (here["wrong_end"]["data"].get("second_look") or {}).get("items") or []]
@@ -1273,6 +1282,9 @@ def replay_section() -> None:
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        return goldens.print_golden(HERE / "test_enh_wave2.py", BASE_REF, golden_env,
+                                    list(PROBE_MODES) + list(READ_SCENARIOS))
     t.init_db()
     for name, fn in (
         ("0. settings: defaults and compose", settings_section),

@@ -62,6 +62,8 @@ from app.api.main import app  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.intake import cleanup  # noqa: E402
+from app.intake import pipeline as pipeline_module  # noqa: E402
+from waiting import wait_until  # noqa: E402
 from app.intake.pipeline import merge_redraft  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import AuditEntry, IntakePhoto, IntakeSession, Report, User  # noqa: E402
@@ -170,7 +172,7 @@ def main() -> int:
         gate.clear()
         draft_answers.append(ai_draft())
         client.post(f"/intake/{rid}/process", json={"mode": "read"})
-        time.sleep(0.3)
+        assert wait_until(lambda: pipeline_module.is_running(rid), 10)  # the run holds the draft (gate shut)
         assert client.put(f"/intake/{rid}/data", json={"data": after}).status_code == 409
         pid = client.get(f"/intake/{rid}").json()["photos"][0]["id"]
         assert client.patch(f"/intake/{rid}/photos/{pid}", json={"excluded": True}).status_code == 409
@@ -231,6 +233,55 @@ def main() -> int:
         for r in (client.get(f"/intake/{rid}"), client.post(f"/intake/{rid}/finalize", json={"data": final})):
             assert r.status_code == 409 and "already been turned into a case" in r.json()["detail"], (r.status_code, r.text)
         ok("a filed draft: GET /intake/{id} and finalize say 409 'already been turned into a case', not 404")
+
+        # A run that ends while a GET is half way (the test_enh_batching
+        # flake, 26 Nov): the GET loaded the row ("reading"), then the run
+        # committed "ready" and left _running, then the GET asked whether it
+        # lives (run_ends_now plays that order). Shown as loaded, never
+        # "failed / the server restarted" (the wizard stopped polling at
+        # "Press Retry" on a finished read).
+        rid_r = new_draft(client)
+        draft_answers.append(ai_draft())
+        client.post(f"/intake/{rid_r}/process", json={"mode": "all"})
+        assert wait_done(client, rid_r)["stage"] == "ready"
+
+        def set_stage(stage: str) -> None:
+            db = SessionLocal()
+            db.get(IntakeSession, rid_r).stage = stage
+            db.commit()
+            db.close()
+
+        real_is_live = pipeline_module.is_live
+
+        def run_ends_now(session, now=None):
+            set_stage("ready")  # the run's last commit, then it leaves _running
+            return real_is_live(session, now)
+
+        set_stage("reading")
+        pipeline_module.is_live = run_ends_now
+        try:
+            state = client.get(f"/intake/{rid_r}").json()
+        finally:
+            pipeline_module.is_live = real_is_live
+        assert state["stage"] == "reading" and state["error"] is None, (state["stage"], state["error"])
+        assert client.get(f"/intake/{rid_r}").json()["stage"] == "ready"
+        ok("a run ending between a GET's load and its check: shown as loaded (reading), then ready -- never failed")
+        # A row still reading with no run behind it once the moment has
+        # passed (the run's last write lost), or after a restart (nothing
+        # ended lately in a new process): cut off, as before.
+        set_stage("reading")
+        grace = pipeline_module.ENDED_GRACE_SECONDS
+        pipeline_module.ENDED_GRACE_SECONDS = 0.0
+        try:
+            state = client.get(f"/intake/{rid_r}").json()
+        finally:
+            pipeline_module.ENDED_GRACE_SECONDS = grace
+        assert state["stage"] == "failed" and state["error"] == pipeline_module.RUN_INTERRUPTED_MESSAGE, state["stage"]
+        pipeline_module._ended.pop(rid_r, None)
+        state = client.get(f"/intake/{rid_r}").json()
+        assert state["stage"] == "failed" and state["error"] == pipeline_module.RUN_INTERRUPTED_MESSAGE, state["stage"]
+        ok("a row still reading with no run behind it, past the moment or after a restart: failed (unchanged)")
+        set_stage("ready")
 
         # A filing a restart cut off (round 3, B1a): "finalizing" for over
         # 10 minutes reads as failed, File case claims it again, the sweep

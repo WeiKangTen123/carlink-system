@@ -7,16 +7,16 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      behaviour, take their choices, refuse a typo, and are passed through
      docker-compose.prod.yml once, in the block both containers share, at
      config.py's default (and test_compose's allow-list has them); A3
-     (intake_read_pick) dropped: app/intake/pipeline.py is master's, every
-     definition but the two INTAKE_USER_FIELDS changes behind its own
-     switch (fallback_draft, merge_redraft; scripts/test_user_fields.py);
+     (intake_read_pick) dropped: its code nowhere, and the photo choice it
+     touched still master's, definition for definition (PHOTO_CHOICE);
   1. everything at the defaults: the requests and the stored data byte for
      byte as master 27e4ebf's -- the full routes (read, decisions,
      autosave, filing, the case page, sign-off) in single mode, zone mode,
      links on and links capped hard, and the reads Round 1 touches: a case
      whose sorter saw parts no read listed (single mode, and zones + links
      with intake_links_intact "drop"), and a 44-photo case with 16 photos of
-     one part -- the same scenarios on a git archive of that commit and here;
+     one part -- run here, against the hashes stored from a git archive
+     of that commit (GOLDEN, scripts/goldens.py);
   2. A1 (units, intake/sorter_hints.py): the note parser on the review's
      M1 notes (negation, the first part mentioned, the other end, whole
      words, locators, sub-parts we have no name for), what the sorter saw
@@ -50,7 +50,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
     python scripts/test_detect_r1.py
     python scripts/test_detect_r1.py --probe OUT.json   (section 1's
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
-        on that tree, as section 1 does with master's)
+        on that tree)
+    python scripts/test_detect_r1.py --golden   (their hashes, for GOLDEN)
 """
 import contextlib
 import json
@@ -58,7 +59,6 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import traceback
 from pathlib import Path
@@ -89,6 +89,7 @@ from app.intake.photos import ordered_photos  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+import goldens  # noqa: E402
 
 ZONES = dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason")
 LINKS = dict(ZONES, intake_links="on", intake_link_check="lite")
@@ -100,38 +101,59 @@ PROBE_MODES = {
     "links_capped": CAPPED,
 }
 BASE_REF = "27e4ebf"  # origin/master this branch is on (PR #57)
-# pipeline.py's definitions INTAKE_USER_FIELDS (PR #62) changes, behind its
-# own switch (scripts/test_user_fields.py): the rest must stay BASE_REF's.
-USER_FIELDS_DEFS = frozenset({"fallback_draft", "merge_redraft"})
-# A5 (plans/2026-11-26-system-check, the "Areas not checked" notice):
-# display only -- the zone reads' missed list carried to the AI draft and
-# worded in read_notice. scripts/test_zone_notice.py checks every request
-# and the stored case against master 75b9bb6's.
-ZONE_NOTICE_DEFS = frozenset({"_read_into", "ParallelZones", "read_notice", "unread_line", "=UNREAD_AREA_WORDS",
-                              "=UNREAD_REASON_WORDS", "=UNREAD_OTHER_WORDS", "=UNREAD_HINT"})
+
+# The photo choice A3 (intake_read_pick, dropped) touched: select_for_reading
+# and every definition of app/intake/pipeline.py it reaches, as 27e4ebf had
+# them -- sha256 of each one's source (CRLF read as LF). Taken on 2 Dec 2026
+# from git show 27e4ebf:apps/bot-service/app/intake/pipeline.py (equal to
+# this tree's at 75b9bb6). Until then section 0 compared the whole file with
+# 27e4ebf's, which needed the git history and failed on any later change to
+# pipeline.py, to the photo choice or not.
+PHOTO_CHOICE = {
+    "select_for_reading": "6162dd470a39ffc99401cf12a2e44f0d8fbf09f3b355c92450180df44f48cf0e",
+    "_extra_photos": "69ca79811c6c0513fa62b296a5c2685c0cab2f608afd0bdbfcb2c2686ba04f5e",
+    "_sent_bytes": "85e9eed46562980c1abc19aa30d51fa56353d9493054fdd635fa9084bb6cbad9",
+    "_file_bytes": "bfd076437817271ca7a9528d1d7d37b01394bccabcf9b2cbd6933bd43baae2ba",
+    "_priority_pick": "eb67261c8eab93076411f5435332414cf5f009c09c688d836d1ba67604515b9b",
+    "_by_tiers": "6b3ef4b9d6ff4162c790a0925feeb1652cd23c6e8f0b8e87fa1424af9f612f8d",
+    "_spread_order": "74a4d679b15302cc7bfa916e624b0c516f779fa20a38d07bf025cb92bf18d8ce",
+    "UNSORTED_BUDGET": "351214c9b95714c88d5a18d6c5a0957bea1595aee1df5e3385b55c0101e2bb75",
+    "_is_damage_evidence": "a8ebd9dac291ccc8384bf15c065d1579fda607d239b227ac3c78da82343f391b",
+    "_DAMAGE_EVIDENCE_KINDS": "3d2f9e90938f57c02749428ec95fc52b6c305b0b3e0531ae7e5f5a6e48bcbf66",
+    "_top_up_order": "55f6392abac77ac5d976f8599a3582be8a43739584de91d79e2b8c1a87611e72",
+    "_damage_order": "4e8e7e293a155cab8953e05b94de8a6f17ca2d9c504ac00504f8ad95c1193cec",
+    "_round_robin": "6b3694a42be5b4e27890337b5993713a73ccdebbe11c43923807b372748faf0f",
+    "_CAR_KINDS": "b76cdef40594fd1a1da1340ecfc46e826fbfc5432433aac7080fa649f1caff6d",
+    "_LAST_KINDS": "a702a65d4f001fa8c6cd88ed0d177315e75d74d12cca57181fb7605cacf20ef0",
+    "OVERVIEW_BUDGET": "55ea772c0decf5c971fd10c8e8bc76ace1f6ec87aa0e2d844ac85468a3f1ef3b",
+    "FACT_BUDGET": "d20d570db1fe68091ddf781cbdf23a2bc2fb67dcec51e3d925b7ce3ec6f181ea",
+    "read_bytes_budget": "f5dc7e4a0576df4de011e8d49fa7820810c46072b7eafd6226e1047d92532924",
+    "READ_BYTES_BUDGET": "9b138d5b031599797d0699782ecc7e8b7b26a216ec3a073e4e99f81a4e5d19c9",
+    "CROP_RESERVE_BYTES": "1e2869303967d609d146a2db9d344bfdeb631da01252ae594137bcf408ffe4be",
+    "MAX_READ_PHOTOS": "590482648307cc02ea8a941ad3c41ff05bed958c1457cc13584ebc26c6a45120",
+    "read_limit": "b379b6fc6906891caf492288ee9a9fd6e229d1715febb681a4feff4bac1c5b6b",
+}
 
 
-def _changed_definitions(base_src: str, here_src: str) -> list[str]:
-    """The top-level definitions (functions, classes, assignments) whose
-    source differs between two versions of a module, or that only one of
-    them has, by name; imports are left out."""
+def _definition_hashes(src: str) -> dict[str, str]:
+    """sha256 of each top-level definition's source (functions, classes,
+    assignments; by name), CRLF read as LF."""
     import ast
+    import hashlib
 
-    def definitions(src: str) -> dict[str, str]:
-        src = src.replace("\r\n", "\n")
-        out = {}
-        for node in ast.parse(src).body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                out[node.name] = ast.get_source_segment(src, node)
-            elif isinstance(node, ast.Assign):
-                names = [t.id for t in node.targets if isinstance(t, ast.Name)]
-                out["=" + ",".join(names or ["?"]) + f"@{node.lineno}" * (not names)] = ast.get_source_segment(src, node)
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                out["=" + node.target.id] = ast.get_source_segment(src, node)
-        return out
-
-    base, here = definitions(base_src), definitions(here_src)
-    return sorted(name for name in set(base) | set(here) if base.get(name) != here.get(name))
+    src = src.replace("\r\n", "\n")
+    out = {}
+    for node in ast.parse(src).body:
+        names = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        for name in names:
+            out[name] = hashlib.sha256(ast.get_source_segment(src, node).encode()).hexdigest()
+    return out
 
 # --------------------------------------------------------------- the fakes' cases
 
@@ -399,19 +421,15 @@ def settings_section() -> None:
     check(not missing and "INTAKE_READ_PICK" not in allow and "INTAKE_READ_PICK" not in compose,
           "infra/tests/test_compose.py allows each as an added line at its default only (A3's gone from both)",
           missing)
-    base = subprocess.run(["git", "-C", str(REPO), "show", f"{BASE_REF}:apps/bot-service/app/intake/pipeline.py"],
-                          capture_output=True, text=True, encoding="utf-8")
     here = (ROOT / "app" / "intake" / "pipeline.py").read_text(encoding="utf-8")
-    # INTAKE_USER_FIELDS (PR #62) changes two of pipeline.py's functions
-    # behind its own switch, off = as before (scripts/test_user_fields.py
-    # checks that byte for byte): fallback_draft and merge_redraft. Every
-    # other definition -- the photo choice A3 touched among them -- is
-    # still 27e4ebf's, byte for byte, and A3's code is nowhere.
-    changed = _changed_definitions(base.stdout, here) if base.returncode == 0 else ["(no base)"]
-    check(base.returncode == 0 and not [name for name in changed if name not in USER_FIELDS_DEFS | ZONE_NOTICE_DEFS]
-          and "read_pick" not in here and "_priority_pick_v2" not in here,
-          f"A3 dropped: app/intake/pipeline.py is {BASE_REF}'s, byte for byte, but for INTAKE_USER_FIELDS' "
-          f"{' and '.join(sorted(USER_FIELDS_DEFS))} and A5's notice (the photo choice untouched)", changed)
+    # A3 dropped: its code is nowhere, and the photo choice it touched is
+    # still 27e4ebf's, definition for definition (PHOTO_CHOICE). What the
+    # reads then send is section 1's (the 44-photo case among them).
+    hashes = _definition_hashes(here)
+    moved = sorted(name for name, want in PHOTO_CHOICE.items() if hashes.get(name) != want)
+    check(not moved and "read_pick" not in here and "_priority_pick_v2" not in here,
+          f"A3 dropped: app/intake/pipeline.py's photo choice is {BASE_REF}'s, definition for definition "
+          f"({len(PHOTO_CHOICE)} of them), and A3's code is nowhere", moved)
     check("sorter_suggestions" in filing.AI_DRAFT_PHOTO_LISTS and "sorter" in accuracy.SUGGESTION_SOURCES,
           "filing relabels the shadow list's photos; the AI-accuracy record counts source \"sorter\"")
 
@@ -419,49 +437,54 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as master
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return clean_env(C10_TEST_ROOT=str(root))
+
+
+# Section 1's scenarios on master 27e4ebf's tree, hashed (goldens.digest).
+# Taken on 2 Dec 2026 from a git archive of 27e4ebf -- the same as this tree
+# gave at 75b9bb6, where section 1 still ran both trees and found them
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
+GOLDEN = {
+    "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
+    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
+    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
+    "sorter_single": "9e74221331a272fd9d085054d13c9363e83ffcadce84c42eb308de1df89efbf0",
+    "sorter_links_drop": "7e3f2e1e89b113e0ec69d488eda0d37a35cac40ebeef406d7b8578f4baf9b69b",
+    "big_one_part": "2bd5796fdf32585cf5b314828654c25f45af0143b94c8401688d997e67c6c1f4",
+}
+
+
 def base_equal() -> None:
-    work = Path(tempfile.mkdtemp(prefix="detect-r1-base-"))
-    tar = work / "base.tar"
-    made = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), BASE_REF,
-                           "apps/bot-service"], capture_output=True, text=True)
-    if not check(made.returncode == 0, f"master {BASE_REF}'s bot-service from git (archive)", made.stderr[-300:]):
+    """Section 1's scenarios on this tree, against master 27e4ebf's stored hashes
+    (GOLDEN; until 2 Dec 2026 they ran a second time on a git archive of
+    27e4ebf, which took about half this test's time and the full git
+    history)."""
+    here, where = goldens.probe(HERE / "test_detect_r1.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)))
+    if not check(here is not None, "the scenarios ran on this tree", where):
         return
-    with tarfile.open(tar) as archive:
-        archive.extractall(work / "tree", filter="data")
-    base_root = work / "tree" / "apps" / "bot-service"
-    outs = {}
-    for name, root in (("base", base_root), ("here", ROOT)):
-        out = work / f"{name}.json"
-        proc = subprocess.run([PY, str(HERE / "test_detect_r1.py"), "--probe", str(out)], capture_output=True,
-                              text=True, encoding="utf-8", cwd=str(root), env=clean_env(C10_TEST_ROOT=str(root)),
-                              timeout=1800)
-        if not check(proc.returncode == 0 and out.exists(), f"the scenarios ran on {name}'s tree",
-                     (proc.stdout + proc.stderr)[-1500:]):
-            return
-        outs[name] = json.loads(out.read_text(encoding="utf-8"))
-        check(Path(outs[name]["_tree"]["app"]).parent == root.resolve(), f"... with {name}'s own app",
-              outs[name]["_tree"])
+    check(Path(here["_tree"]["app"]).parent == ROOT.resolve(), "... with this tree's own app", here["_tree"])
     for mode, values in PROBE_MODES.items():
-        mine, theirs = outs["here"][mode], outs["base"][mode]
-        check(mine["facts"].get("stage") == "ready" and mine["facts"].get("sign_off") == 200,
+        check(here[mode]["facts"].get("stage") == "ready" and here[mode]["facts"].get("sign_off") == 200,
               f"{mode}: read, filed and signed off")
-        check(mine == theirs, f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
-                              f"every request and the stored data byte for byte as {BASE_REF}'s",
-              _first_diff(mine, theirs))
+        check(goldens.digest(here[mode]) == GOLDEN[mode],
+              f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
+              f"every request and the stored data byte for byte as {BASE_REF}'s (its stored hash)",
+              goldens.mismatch(mode, here, GOLDEN, where, HERE / "test_detect_r1.py", BASE_REF, golden_env))
     for name in READ_SCENARIOS:
-        mine, theirs = outs["here"][name], outs["base"][name]
-        check(mine["stage"] == "ready", f"{name}: read")
-        check(mine == theirs, f"{name}: the requests, the run log, the photos and the stored draft as {BASE_REF}'s",
-              _first_diff(mine, theirs))
-    here = outs["here"]
+        check(here[name]["stage"] == "ready", f"{name}: read")
+        check(goldens.digest(here[name]) == GOLDEN[name],
+              f"{name}: the requests, the run log, the photos and the stored draft as {BASE_REF}'s (its stored hash)",
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_detect_r1.py", BASE_REF, golden_env))
     check(not any(it.get("source") == "sorter" for name in READ_SCENARIOS
                   for it in (here[name]["data"].get("second_look") or {}).get("items") or [])
           and not any("sorter_suggestions" in (here[name]["ai_draft"] or {}) for name in READ_SCENARIOS),
           "... no sorter suggestion anywhere at the defaults")
     check(len(here["big_one_part"]["read_photo_ids"] or []) == 32, "... the 44-photo case reads 32 at the defaults")
-    import shutil
-
-    shutil.rmtree(work, ignore_errors=True)
 
 
 # ------------------------------------------------------------- 2. A1 units
@@ -1393,6 +1416,9 @@ def bench_section() -> None:
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        return goldens.print_golden(HERE / "test_detect_r1.py", BASE_REF, golden_env,
+                                    list(PROBE_MODES) + list(READ_SCENARIOS))
     t.init_db()
     for name, fn in (
         ("0. settings: defaults and compose", settings_section),
