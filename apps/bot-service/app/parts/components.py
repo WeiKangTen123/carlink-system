@@ -690,6 +690,48 @@ def preview(
 # ------------------------------------------------------------ rows
 
 
+def phrase_pattern(texts) -> "re.Pattern | None":
+    """These texts as whole words or phrases -- any case, any spacing, never
+    inside a longer word ("Side cap" is not in "Inside caption"); None for
+    none (review-3c-collateral M1)."""
+    phrases = []
+    for text in sorted({t for t in texts if t and t != REDACTED}, key=len, reverse=True):
+        tokens = [re.escape(tok) for tok in str(text).split()]
+        if tokens:
+            phrases.append(r"\s+".join(tokens))
+    if not phrases:
+        return None
+    return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(phrases) + r")(?![A-Za-z0-9])", re.I)
+
+
+def redact_in(value, pattern):
+    """A JSON value with every match of `pattern` in its strings made
+    "[removed]" (an AI accuracy row's metrics); unchanged without one."""
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return pattern.sub(REDACTED, value)
+    if isinstance(value, list):
+        return [redact_in(v, pattern) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_in(v, pattern) for k, v in value.items()}
+    return value
+
+
+def hidden_texts(db, data: dict | None) -> list[str]:
+    """What the case's rows on a hidden component (hidden_keys) say: their
+    typed names and the Annex A lines they print. A sign-off's AI accuracy
+    row leaves them out (review-3c-collateral L2)."""
+    hidden = hidden_keys(db, data)
+    if not hidden:
+        return []
+    items = [it for it in (data or {}).get("damage_summary") or [] if isinstance(it, dict)]
+    lines = [ln for ln in ((data or {}).get("annex_a") or {}).get("items") or [] if isinstance(ln, dict)]
+    texts = [it.get("other_part_name") for it in items if it.get("component_key") in hidden]
+    texts += [ln.get("part_name") for ln in lines if ln.get("component_key") in hidden]
+    return [str(t) for t in texts if t]
+
+
 def hidden_keys(db, data: dict | None) -> set[str]:
     """Review-3c-privacy M2: the components on a case's rows whose text, as
     the row saved it, was removed for privacy -- the part removed whole, or

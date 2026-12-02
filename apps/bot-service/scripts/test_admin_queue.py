@@ -25,7 +25,8 @@ component changes no AI request is scripts/test_add_component.py's section
      history entry; refusals change nothing.
   (9-17: the review rounds' fixes; 17, review-3c-privacy: a privacy edit
      or removal takes every other name and what was learned from the cases
-     -- learned lines, remembered prices, observations, history text.)
+     -- learned lines, remembered prices, observations, history text;
+     18, review-3c-collateral: and never another case's trade wording.)
 
     python scripts/test_admin_queue.py
 
@@ -1107,6 +1108,284 @@ def main_section() -> None:
                 detail == "Door visor strip fitted; [removed] gone",
                 "a privacy edit clears the old texts only, not a wording it keeps",
                 detail,
+            )
+
+        with _section("18"):
+            print("\n18. review-3c-collateral: a removal takes the removed text, never another case's trade wording")
+            import re
+            from datetime import datetime
+
+            from app.parts import learn
+            from app.reports import accuracy, observations
+            from app.reports.models import AiAccuracy, BookPrice, PartObservation, PastAnnexLine, UserPrice
+
+            def has_word(word: str, value) -> bool:
+                return bool(re.search(rf"\b{word}\b", json.dumps(value), re.I))
+
+            def typed_line(text: str) -> dict:
+                return {"part_name": text, "condition": "Cracked", "action": "Replace", "qty": 1,
+                        "workshop_est": 100, "discount_pct": 0.2, "is_net_item": False}
+
+            def sign_and_learn(rid: str, lines=(), others=(), metrics=None) -> None:
+                """Prices every line, adds typed lines and Other rows (no
+                key), signs off, learns, observes; an accuracy row."""
+                db = SessionLocal()
+                try:
+                    row = db.get(Report, rid)
+                    annex = row.data.get("annex_a") or {"items": []}
+                    items = [{**ln, "workshop_est": 100, "qty": 1} for ln in annex.get("items") or []]
+                    items += [typed_line(t) for t in lines]
+                    damage = list(row.data.get("damage_summary") or []) + [
+                        {"part": OTHER, "other_part_name": t, "damage_type": "Crack", "condition": "Cracked"}
+                        for t in others
+                    ]
+                    row.data = {**row.data, "annex_a": {**annex, "items": items}, "damage_summary": damage}
+                    if metrics is not None:
+                        db.add(AiAccuracy(report_id=rid, signed_off_at=datetime(2026, 11, 30), models=[],
+                                          metrics=metrics, version=1))
+                    db.commit()
+                finally:
+                    db.close()
+                test_annexes.set_signed_off(rid, True)
+                db = SessionLocal()
+                try:
+                    learn.learn_case(db, rid)
+                    observations.capture(db, rid)
+                finally:
+                    db.close()
+
+            # The legit world: Oscar's signed-off, learned case with typed
+            # lines and Other rows (no key), his remembered prices (two
+            # makes), shared prices, history entries -- and four copies of
+            # the private wordings below, and a variant.
+            LEGIT = ["Bumper cap", "Bumper cap RH", "Bumper cap assy", "Front bumper cap", "Bumper caps",
+                     "Rear bumper cap trim", "Wind deflector", "Wind deflector LH", "Tail lamp cover",
+                     "Tail lamp cover LH", "Bumper cap cover", "Side cap"]
+            COPIES = ["Lim Bumper Cap", "Siti wind deflector", "Tan tail lamp cover", "Kumar bumper cap"]
+            oscar_case = new_case(other, "SZZ5001Z")
+            sign_and_learn(
+                oscar_case,
+                lines=LEGIT + COPIES + ["Lim's bumper cap"],
+                others=["Bumper cap", "Wind deflector", "Tail lamp cover", "Bumper cap cover", "Front bumper cap",
+                        "Siti wind deflector"],
+                metrics={"damage": {"added_parts": ["Other / Not Listed: Wind deflector",
+                                                    "Other / Not Listed: Siti wind deflector"]}},
+            )
+            oscar = rows(Report, id=oscar_case)[0].owner_id
+            from app.parts.history import normalise_item
+
+            db = SessionLocal()
+            try:
+                for text in ["Bumper cap", "Front bumper cap", "Bumper caps", "Wind deflector", "Tail lamp cover",
+                             "Bumper cap cover", "Side cap"] + COPIES:
+                    for make, model in (("Honda", "vezel"), ("Toyota", "corolla")):
+                        db.add(UserPrice(user_id=oscar, make=make, model_key=model, item_key=normalise_item(text),
+                                         wording=text, unit_price=150, last_case_id=oscar_case))
+                    db.add(BookPrice(make="Honda", model_key="vezel", item_key=normalise_item(text), wording=text,
+                                     decision="update", unit_price=150, decided_by="admin", active=True))
+                legit_history = [
+                    AuditEntry(report_id=oscar_case, action="edited", detail=d)
+                    for d in ("Other / Not Listed: Wind deflector LH", "Front bumper caps fitted",
+                              "Outside caption updated", "Inside cap trim replaced", "Side cap swapped",
+                              "Bumper cap cover added")
+                ]
+                legit_history.append(
+                    AuditEntry(
+                        report_id=None, action="book_price_promoted", detail="Honda vezel: Wind deflector -> 150"
+                    )
+                )
+                copy_history = [AuditEntry(report_id=oscar_case, action="edited", detail=f"{t} noted") for t in COPIES]
+                db.add_all(legit_history + copy_history)
+                db.commit()
+                legit_ids = [e.id for e in legit_history]
+                copy_ids = [e.id for e in copy_history]
+            finally:
+                db.close()
+
+            private = {"lim", "siti", "tan", "kumar"}
+
+            def is_copy(text) -> bool:
+                return any(w in private for w in re.findall(r"[a-z]+", str(text or "").lower()))
+
+            def legit_world() -> dict:
+                ref = learn.case_ref(oscar_case)
+                return {
+                    "lines": sorted(ln.item for ln in rows(PastAnnexLine, case_ref=ref) if not is_copy(ln.item)),
+                    "prices": sorted((p.make, p.item_key, p.wording) for p in rows(UserPrice, user_id=oscar)
+                                     if not is_copy(p.wording)),
+                    "book": sorted((b.item_key, b.wording, b.active) for b in rows(BookPrice)
+                                   if b.item_key != "[removed]" and not is_copy(b.wording)),
+                    "observations": sorted(o.other_name or "" for o in rows(PartObservation, report_id=oscar_case)
+                                           if not is_copy(o.other_name) and o.other_name != "[removed]"),
+                    "history": [rows(AuditEntry, id=i)[0].detail for i in legit_ids],
+                    "accuracy": rows(AiAccuracy, report_id=oscar_case)[0].metrics["damage"]["added_parts"][0],
+                }
+
+            base = legit_world()
+            check(
+                len(base["lines"]) == len(LEGIT) and len(base["prices"]) == 14 and len(base["book"]) == 7
+                and len(base["observations"]) >= 5,
+                "(setup) the legit world: lines, prices for two makes, shared prices, observations",
+                {k: len(v) for k, v in base.items()},
+            )
+
+            def copy_gone(text: str) -> bool:
+                key = normalise_item(text)
+                ref = learn.case_ref(oscar_case)
+                return (
+                    not any(ln.item_key == key for ln in rows(PastAnnexLine, case_ref=ref))
+                    and not any(p.item_key == key for p in rows(UserPrice))
+                    and not any(b.item_key == key for b in rows(BookPrice))
+                    and rows(AuditEntry, id=copy_ids[COPIES.index(text)])[0].detail == "[removed] noted"
+                )
+
+            # Scenario 1: Remove for privacy on "Lim Bumper Cap".
+            c1 = new_case(owner, "SZZ5011Z")
+            k1 = add(owner, c1, "Lim Bumper Cap", side_rule="none", side=None)
+            put_on(owner, c1, k1["pick"])
+            k1 = k1["component"]["key"]
+            admin.post(f"/admin/components/{k1}/approve")
+            sign_and_learn(c1)
+            r = admin.post(f"/admin/components/{k1}/redact")
+            check(r.status_code == 200 and legit_world() == base,
+                  "H1 scenario 1 (Lim Bumper Cap): every other case's Bumper cap data survives",
+                  (legit_world(), base))
+            check(copy_gone("Lim Bumper Cap") and not any(has_word("lim", ln.item) for ln in rows(PastAnnexLine)
+                                                          if ln.case_ref == learn.case_ref(c1)),
+                  "H1 scenario 1: the exact copy elsewhere and its own case's line are gone")
+            check(any(ln.item == "Lim's bumper cap" for ln in rows(PastAnnexLine)),
+                  "H1 scenario 1: a variant typed elsewhere stays (the dialog says so)")
+
+            # Scenario 2: "Siti Wind Deflector", printing as "Wind deflector".
+            c2 = new_case(owner, "SZZ5012Z")
+            k2 = add(owner, c2, "Siti Wind Deflector", side_rule="none", side=None, prints_as="Wind deflector")
+            put_on(owner, c2, k2["pick"])
+            k2 = k2["component"]["key"]
+            admin.post(f"/admin/components/{k2}/approve")
+            sign_and_learn(
+                c2,
+                metrics={"damage": {"added_parts": ["Other / Not Listed: Siti Wind Deflector"]},
+                         "annex_a": {"added_lines": ["Wind deflector"]}},
+            )
+            db = SessionLocal()
+            try:
+                row = db.get(Report, c2)
+                row.ai_draft = {"damage_summary": [{"part": "Rear Bumper", "condition": "Deformed"}]}
+                db.commit()
+                measured = accuracy.measure(db, db.get(Report, c2))
+            finally:
+                db.close()
+            check(has_word("siti", measured), "L2 (setup): the accuracy measure names it before the removal")
+            owner_id = rows(Report, id=c2)[0].owner_id
+            db = SessionLocal()
+            try:
+                db.add(UserPrice(user_id=owner_id, make="Honda", model_key="vezel", item_key="wind deflector",
+                                 wording="Wind deflector", unit_price=90, last_case_id=c2))
+                db.commit()
+            finally:
+                db.close()
+            check(any(ln.item_key == "wind deflector" for ln in rows(PastAnnexLine, case_ref=learn.case_ref(c2))),
+                  "H1 (setup): its own case learned its Wind deflector line")
+            r = admin.post(f"/admin/components/{k2}/redact")
+            check(r.status_code == 200 and legit_world() == base,
+                  "H1 scenario 2 (Siti Wind Deflector): every other case's Wind deflector data survives",
+                  (legit_world(), base))
+            check(copy_gone("Siti wind deflector")
+                  and "[removed]" in [o.other_name for o in rows(PartObservation, report_id=oscar_case)]
+                  and rows(AiAccuracy, report_id=oscar_case)[0].metrics["damage"]["added_parts"][1]
+                  == "Other / Not Listed: [removed]",
+                  "H1 scenario 2: the exact copy elsewhere is gone (lines, prices, observation, accuracy)")
+            check(
+                not any(ln.item_key == "wind deflector" for ln in rows(PastAnnexLine, case_ref=learn.case_ref(c2)))
+                and not rows(UserPrice, user_id=owner_id, item_key="wind deflector"),
+                "H1: within its own case the removed wording goes (its learned line, the price last set there)",
+            )
+            own = rows(AiAccuracy, report_id=c2)[0].metrics
+            check(not has_word("siti", own) and own["annex_a"]["added_lines"] == ["[removed]"],
+                  "L2: the component's own case's accuracy row is cleared", own)
+            db = SessionLocal()
+            try:
+                measured = accuracy.measure(db, db.get(Report, c2))
+            finally:
+                db.close()
+            check(not has_word("siti", measured), "L2: a later sign-off's accuracy measure leaves it out")
+
+            # Scenario 3: one other name, "Tan tail lamp cover"; and "Side cap"
+            # in its own case's history, as whole words only.
+            c3 = new_case(owner, "SZZ5013Z")
+            k3 = add(owner, c3, "Tail lamp garnish", side_rule="none", side=None)
+            put_on(owner, c3, k3["pick"])
+            k3 = k3["component"]["key"]
+            admin.post(f"/admin/components/{k3}/approve")
+            admin.post("/admin/components/aliases", json={"target_key": k3, "text": "Tan tail lamp cover"})
+            admin.post("/admin/components/aliases", json={"target_key": k3, "text": "Side cap"})
+            db = SessionLocal()
+            try:
+                own_entry = AuditEntry(report_id=c3, action="edited",
+                                       detail="Inside cap trim replaced; Outside caption updated; Side cap swapped")
+                db.add(own_entry)
+                db.commit()
+                own_id = own_entry.id
+            finally:
+                db.close()
+            tan = next(a for a in rows(ComponentAlias) if a.target_key == k3 and a.text == "Tan tail lamp cover")
+            side = next(a for a in rows(ComponentAlias) if a.target_key == k3 and a.text == "Side cap")
+            r = admin.post(f"/admin/components/aliases/{tan.id}/redact")
+            check(r.status_code == 200 and legit_world() == base,
+                  "H1 scenario 3 (other name Tan tail lamp cover): every other case's Tail lamp cover data survives",
+                  (legit_world(), base))
+            check(copy_gone("Tan tail lamp cover"), "H1 scenario 3: the exact copy elsewhere is gone")
+            admin.post(f"/admin/components/aliases/{side.id}/redact")
+            check(
+                rows(AuditEntry, id=own_id)[0].detail
+                == "Inside cap trim replaced; Outside caption updated; [removed] swapped"
+                and legit_world() == base,
+                "M1: its own case's history: whole words only; no other case's entry touched",
+                rows(AuditEntry, id=own_id)[0].detail,
+            )
+
+            # Scenario 4: a privacy edit, with a legit other name and a legit
+            # merged part, and a private merged one.
+            c4 = new_case(owner, "SZZ5014Z")
+            k4 = add(owner, c4, "Kumar bumper cap", side_rule="none", side=None)
+            put_on(owner, c4, k4["pick"])
+            k4 = k4["component"]["key"]
+            admin.post(f"/admin/components/{k4}/approve")
+            admin.post("/admin/components/aliases", json={"target_key": k4, "text": "Bumper cap cover"})
+            c4b = new_case(other, "SZZ5015Z")
+            km_ok = add(other, c4b, "Bumper cap moulding", side_rule="none", side=None)["component"]["key"]
+            km_bad = add(other, c4b, "Kumar bumper caps", side_rule="none", side=None)["component"]["key"]
+            admin.post(f"/admin/components/{km_ok}/merge", json={"into": k4})
+            admin.post(f"/admin/components/{km_bad}/merge", json={"into": k4})
+            r = admin.post(
+                f"/admin/components/{k4}/edit",
+                json={"name": "Rear bumper end cap", "prints_as": "Rear bumper end cap", "redact_old": True},
+            )
+            names = {a.text.lower(): a.active for a in rows(ComponentAlias) if a.target_key == k4}
+            check(r.status_code == 200 and legit_world() == base,
+                  "H1 scenario 4 (privacy edit): every other case's data survives", (r.text[:200], legit_world()))
+            check(copy_gone("Kumar bumper cap"), "H1 scenario 4: the exact copy elsewhere is gone")
+            check(
+                names.get("bumper cap cover") is True and names.get("bumper cap moulding") is True
+                and rows(Component, key=km_ok)[0].name.lower() == "bumper cap moulding"
+                and rows(Component, key=km_bad)[0].name == "[removed]"
+                and not any("kumar" in t.lower() for t in names),
+                "L1: a privacy edit takes only the other names holding the removed text; "
+                "a synonym and a merged part stay",
+                names,
+            )
+            # Nothing private anywhere a person looks.
+            hist = admin.get("/parts-history").json()
+            mine = other.get("/me/prices").json()
+            x = new_case(other, "SZZ5016Z")
+            sugg = admin.get(f"/reports/{x}/annex-suggestions").json()
+            check(
+                not any(has_word(w, v) for w in ("siti", "tan", "kumar") for v in (hist, mine, sugg))
+                and not has_word("lim", [ln for ln in hist["lines"] if "'" not in ln["item"]])
+                and len(mine["prices"]) == 14,
+                "the private wordings are gone from /parts-history, annex-suggestions and /me/prices; "
+                "his 14 own prices stay",
+                len(mine["prices"]),
             )
 
 

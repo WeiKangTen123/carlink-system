@@ -839,7 +839,13 @@ def measure(db: Session, report: Report) -> dict | None:
     a draft the AI never read)."""
     if not isinstance(report.ai_draft, dict) or not report.ai_draft:
         return None
-    return compare(report.ai_draft, report.data, machine_annex_a(db, report))
+    metrics = compare(report.ai_draft, report.data, machine_annex_a(db, report))
+    # A row whose learned component's text was removed for privacy: its
+    # text is not kept here either (review-3c-collateral L2).
+    from app.parts.components import hidden_texts, phrase_pattern, redact_in
+
+    data = report.data if isinstance(report.data, dict) else None
+    return redact_in(metrics, phrase_pattern(hidden_texts(db, data)))
 
 
 def record(db: Session, report_id: str, signature_date: str | None = None) -> dict | None:

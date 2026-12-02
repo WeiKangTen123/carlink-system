@@ -170,7 +170,7 @@ export function ComponentQueueTab() {
                 className="intake-link"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm(`Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back), with what was learned from cases that printed it.`))
+                  if (window.confirm(`Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back). ${PRIVACY_CLEARED}`))
                     void run(() => redactAliasAction(a.id));
                 }}
               >
@@ -249,6 +249,14 @@ export function ComponentQueueTab() {
 
 /** Review-3c M5: every text the component had becomes "[removed]" for
  * good; asked first. */
+
+/** What a removal for privacy clears besides the library's own texts, said
+ * exactly (review-3c-collateral L3). */
+const PRIVACY_CLEARED =
+  "In the cases that saved it, its wordings are also cleared from their learned price-book lines, the prices last set on them, their part observations, AI accuracy notes and history entries. " +
+  "Elsewhere only a wording holding a word that is no part name (such as a person's name) is cleared, and only worded exactly so: the same name typed another way (with \"'s\", in another order) stays, and plain trade wordings such as \"Bumper cap\" are never touched. " +
+  "Search the price book, All users' prices and the history for the name to fix the rest by hand.";
+
 function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; onRedact: () => void }) {
   return (
     <button
@@ -258,9 +266,9 @@ function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; o
       onClick={() => {
         if (
           window.confirm(
-            `Remove "${name}" for privacy? Every text it ever had and all its other names become "[removed]" for good and it leaves search. ` +
-              "Also cleared: the price-book lines learned from cases that saved it, prices remembered under that text, the part observations' names, and the text in case history entries. " +
-              "Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
+            `Remove "${name}" for privacy? Every text it ever had, its other names and the parts merged into it become "[removed]" for good, and it leaves search. ` +
+              PRIVACY_CLEARED +
+              " Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
           )
         )
           onRedact();
@@ -447,7 +455,7 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
         </select>
       </label>
       <label className="ac-check">
-        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove it, and every other name of this part, for good (no rollback brings them back); also cleared from learned price-book lines, remembered prices, observations and case history. Cases that saved it keep their row until edited.
+        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded the same or holding the same personal word -- other names stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
       </label>
       <button type="button" className="btn-primary-modern" disabled={busy} onClick={save}>
         Save the fields
