@@ -114,10 +114,10 @@ def _cut(data: bytes, box: list[int], dest: Path) -> bool:
     (crop_window). The box is on the image the sorter was sent -- the
     preview, turned upright by its EXIF (storage/files.generate_preview) --
     so the original is turned the same way before it is cut."""
-    from PIL import Image, ImageOps
+    from PIL import Image
 
-    with Image.open(io.BytesIO(data)) as opened:
-        image = ImageOps.exif_transpose(opened)
+    with Image.open(io.BytesIO(data), formats=_files.PHOTO_FORMATS) as opened:
+        image = _files.upright(opened)
         window = crop_window(box, image.width, image.height)
         if window is None:
             return False
@@ -130,7 +130,7 @@ def _cut(data: bytes, box: list[int], dest: Path) -> bool:
         # close-up at once never hand Gemini half a file.
         tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
-            piece.save(tmp, "JPEG", quality=QUALITY)
+            piece.save(tmp, "JPEG", quality=QUALITY, comment=b"")  # no copy of the source's JPEG comment
             os.replace(tmp, dest)
         finally:
             tmp.unlink(missing_ok=True)

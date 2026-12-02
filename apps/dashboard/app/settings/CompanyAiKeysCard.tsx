@@ -114,24 +114,37 @@ export function CompanyAiKeysCard({ envKeyConfigured }: { envKeyConfigured: bool
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
           {keys.map((k) => (
-            <div key={k.id} className="setup-key-row">
-              <Key style={{ width: 15, height: 15, color: "var(--accent-cyan)" }} />
-              <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700 }}>
-                ••••••••••••{k.last4}
-              </span>
-              {k.label && <span className="chip-severity minor" style={{ fontSize: 10 }}>{k.label}</span>}
-              <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-muted)" }}>
-                added {new Date(k.created_at).toLocaleDateString()}
-              </span>
-              <button
-                type="button"
-                className="btn-secondary-modern"
-                style={{ fontSize: 11, padding: "4px 10px", color: "var(--danger, #ef4444)" }}
-                onClick={() => void handleRemove(k)}
-                disabled={removing === k.id}
-              >
-                {removing === k.id ? "…" : "Remove"}
-              </button>
+            <div key={k.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div className="setup-key-row">
+                <Key style={{ width: 15, height: 15, color: "var(--accent-cyan)" }} />
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700 }}>
+                  ••••••••••••{k.last4}
+                </span>
+                {k.label && <span className="chip-severity minor" style={{ fontSize: 10 }}>{k.label}</span>}
+                <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-muted)" }}>
+                  added {new Date(k.created_at).toLocaleDateString()}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary-modern"
+                  style={{ fontSize: 11, padding: "4px 10px", color: "var(--danger, #ef4444)" }}
+                  onClick={() => void handleRemove(k)}
+                  disabled={removing === k.id}
+                >
+                  {removing === k.id ? "…" : "Remove"}
+                </button>
+              </div>
+              {/* Sealed with a secret this server doesn't have (a restore onto
+                  a new server): the AI skips it until it is re-entered. */}
+              {k.readable === false ? (
+                <p role="alert" className="setup-note" style={{ margin: 0, color: "var(--badge-amber-text)" }}>
+                  {k.problem || "This company key needs re-entering: this server can't open it. Remove it and add the key again."}
+                </p>
+              ) : k.sealed === false ? (
+                <p className="setup-note" style={{ margin: 0 }}>
+                  Saved before keys were sealed: add the same key again to seal it.
+                </p>
+              ) : null}
             </div>
           ))}
 

@@ -33,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
+from app.ai import company_seal
 
 class _QuietHealthProbes(logging.Filter):
     """Drops uvicorn's access line for a passing health probe: the
@@ -64,6 +65,7 @@ from app.api.ai_keys import router as ai_keys_router
 from app.api.ai_runs import router as ai_usage_router
 from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
+from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
 from app.api.inbox import clear_stale_run, router as inbox_router
@@ -111,7 +113,7 @@ from app.channels.whatsapp import router as whatsapp_router
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.cleanup import draft_deletes_at, last_photo_at
-from app.intake.photos import first_photo_paths, remove_intake_dir
+from app.intake.photos import first_photo_paths, is_readable_image, remove_intake_dir
 from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
 from app.parts import catalogue
 from app.parts import learn
@@ -157,6 +159,7 @@ from app.reports.taxonomy import (
 from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, SignOffInfo
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    NOT_A_PHOTO,
     PHOTO_TOO_LARGE,
     PhotoNotStored,
     generate_preview,
@@ -171,6 +174,7 @@ from app.storage.files import (
     to_public_url,
     to_thumbnail_url,
 )
+from app.storage.photo_metadata import REQUEST_WAIT_SECONDS, strip_metadata
 
 
 @asynccontextmanager
@@ -182,6 +186,9 @@ async def lifespan(app: FastAPI):
     # Own AI keys: this process is the one that makes the secret if there
     # isn't one, and seals the canary the bot checks (ai/secretbox.py).
     secretbox.startup(create=True)
+    # Company AI keys saved plain before they were sealed: sealed now only
+    # with SEAL_COMPANY_KEYS=on (ai/company_seal.py). Never stops the start.
+    company_seal.startup()
     Path(settings.storage_dir).mkdir(parents=True, exist_ok=True)
     # C1: which switches this process reads with, once (ai/profile.py; each
     # AI run's stamp carries the id too). A failure is one warning line, no
@@ -251,6 +258,8 @@ app.include_router(catalogue_router)
 app.include_router(ai_accuracy_router)
 app.include_router(observations_router)
 app.include_router(prices_router)
+# Browsers' CSP Report-Only reports (infra/nginx.conf): public, log-only.
+app.include_router(csp_report_router)
 app.include_router(retention_router)
 
 
@@ -1009,7 +1018,9 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
     25MB each at most (413), no bomb (storage/files.photo_bomb, by the
     header: 413), and one over MAX_PHOTO_PIXELS replaced by its smaller copy
     (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
-    -- all or none."""
+    -- all or none. Each one's location and other metadata removed, the
+    date kept (storage/photo_metadata.strip_metadata, owner decision D7):
+    analyze-photos sends these very files to Gemini."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -1023,14 +1034,19 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                     status_code=413,
                     detail=f"File '{photo.filename}' exceeds maximum allowed size of 25MB.",
                 )
-            if photo_bomb(dest):
-                raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
             try:
+                if photo_bomb(dest):
+                    raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+                # A picture Pillow can open (Pillow's own limits first) before
+                # anything else reads it: not a picture, not kept (review D2).
+                if not is_readable_image(dest):
+                    raise HTTPException(status_code=400, detail=f"'{photo.filename}' {NOT_A_PHOTO}")
                 shrunk = shrink_oversized(dest)
+                if shrunk is not None:
+                    saved_paths[-1] = str(shrunk)
+                saved_paths[-1] = str(strip_metadata(saved_paths[-1], wait=REQUEST_WAIT_SECONDS))
             except PhotoNotStored as exc:
                 raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
-            if shrunk is not None:
-                saved_paths[-1] = str(shrunk)
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)
@@ -2663,8 +2679,11 @@ def list_llm_keys(admin: CurrentUser = Depends(require_admin)) -> dict:
     try:
         rows = db.query(ApiKey).filter(ApiKey.provider == "gemini").order_by(ApiKey.created_at).all()
         return {
+            # sealed: stored sealed (ai/company_seal.py); readable: this
+            # server can open it -- if not, problem says it needs re-entering.
             "keys": [
-                {"id": r.id, "label": r.label or "", "last4": _mask(r.key), "created_at": iso_utc(r.created_at)}
+                {"id": r.id, "label": r.label or "", "created_at": iso_utc(r.created_at),
+                 **company_seal.describe(r.key)}
                 for r in rows
             ],
             # Surfaces that drafting still works off the deploy-time env var
@@ -2681,16 +2700,44 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
     key = body.apiKey.strip()
     if not key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
+    if company_seal.looks_sealed(key):
+        # Stored plain (the secret off), it would read as a sealed row.
+        raise HTTPException(status_code=400, detail="That isn't an API key")
 
     # Someone's own key can't become everyone's: compared by fingerprint
     # (worked out first; it may read the secret).
     fingerprint = own_keys.fingerprint_if_readable(key)
     db = SessionLocal()
     try:
-        existing = db.query(ApiKey).filter(ApiKey.provider == "gemini", ApiKey.key == key).first()
+        # Rows are sealed (ai/company_seal.py), so compared opened, not in SQL.
+        rows = db.query(ApiKey).filter(ApiKey.provider == "gemini").all()
+        existing = company_seal.matching_row(rows, key)
         if existing:
-            raise HTTPException(status_code=409, detail="That API key has already been added")
-        row = ApiKey(provider="gemini", key=key, label=(body.label or "").strip())
+            if company_seal.is_sealed(existing.key):
+                raise HTTPException(status_code=409, detail="That API key has already been added")
+            # The same key again, on a row saved plain before sealing (or
+            # while the secret couldn't be used): re-saving seals that row,
+            # with one snapshot of the secret for the seal and the check.
+            try:
+                snap = secretbox.snapshot()
+                existing.key = company_seal.seal(key, snap)
+            except secretbox.Unreadable:
+                raise HTTPException(status_code=409, detail="That API key has already been added")
+            if (body.label or "").strip():
+                existing.label = body.label.strip()
+            # The plain key's old bytes are zeroed in the page, not left in
+            # the file's free space (which the backup copies).
+            with company_seal.zeroing(db):
+                db.flush()
+            if not snap.still_current(db):
+                # A reset or a restore since the secret was read: left plain.
+                db.rollback()
+                raise HTTPException(status_code=409, detail="That API key has already been added")
+            audit(db, admin, "company_key_sealed", detail=f"company key ...{_mask(key)} sealed (added again)")
+            db.commit()
+            return {"id": existing.id, "label": existing.label, "last4": _mask(key), "sealed": True, "resealed": True}
+        stored, snap = company_seal.for_storage(key)
+        row = ApiKey(provider="gemini", key=stored, label=(body.label or "").strip())
         db.add(row)
         # Checked once flushed, holding SQLite's write lock: an own key being
         # saved meanwhile waits, then finds this one (api/ai_keys.py).
@@ -2701,9 +2748,15 @@ def add_llm_key(body: AddApiKeyRequest, admin: CurrentUser = Depends(require_adm
             audit(db, admin, "ai_key_refused", detail=f"company key ...{_mask(key)} is {owner}'s own key")
             db.commit()
             raise ApiError(409, own_keys.IN_USE, "ai_key_in_use")
+        if snap is not None and not snap.still_current(db):
+            # Sealed with a secret a reset or a restore has just replaced: kept
+            # plain instead, as while the secret can't be used (sealed later).
+            row.key = key
+            db.flush()
+            logger.warning("A company AI key was saved unsealed: the AI key secret changed while it was saved")
         db.commit()
         reset_client_cache()
-        return {"id": row.id, "label": row.label, "last4": _mask(row.key)}
+        return {"id": row.id, "label": row.label, "last4": _mask(key), "sealed": company_seal.is_sealed(row.key)}
     finally:
         db.close()
 
@@ -2732,8 +2785,14 @@ async def test_service(service: str, admin: CurrentUser = Depends(require_admin)
     if service == "llm":
         # The company keys, as always: own keys are tested on My AI key.
         keys = own_keys.company_keys()
+        # Sealed ones this server can't open are left out of keys (ai/company_seal.py).
+        try:
+            stuck = company_seal.counts()["unreadable"]
+        except Exception:
+            stuck = 0
+        stuck_note = f"{stuck} company key(s) need re-entering (this server can't open them)" if stuck else ""
         if not keys:
-            return {"ok": False, "message": "No API key configured"}
+            return {"ok": False, "message": stuck_note or "No API key configured"}
 
         def _probe(key: own_keys.AiKey) -> tuple[bool, str]:
             try:
@@ -2755,8 +2814,10 @@ async def test_service(service: str, admin: CurrentUser = Depends(require_admin)
             elif not first_error:
                 first_error = msg
         if working:
-            return {"ok": True, "message": f"{working} of {len(keys)} key(s) working"}
-        return {"ok": False, "message": first_error or "No key accepted"}
+            message = f"{working} of {len(keys)} key(s) working"
+            return {"ok": True, "message": f"{message}; {stuck_note}" if stuck_note else message}
+        failed = first_error or "No key accepted"
+        return {"ok": False, "message": f"{failed}; {stuck_note}" if stuck_note else failed}
 
     if service == "telegram":
         if not settings.telegram_bot_token:

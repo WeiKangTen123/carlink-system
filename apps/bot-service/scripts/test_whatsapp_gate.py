@@ -167,6 +167,20 @@ def media_urls() -> None:
           "the URL fetched is rebuilt from the ids, on https://api.twilio.com")
 
 
+def _photo() -> bytes:
+    """A real (tiny) JPEG: what isn't a picture is refused (review D2)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (90, 140, 200)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+PHOTO = _photo()
+
+
 def downloads() -> None:
     seen: list[tuple[str, str | None]] = []
     answers = {"big": False}
@@ -175,8 +189,9 @@ def downloads() -> None:
         seen.append((request.url.host, request.headers.get("authorization")))
         if request.url.host == "api.twilio.com":
             return httpx.Response(307, headers={"location": "https://media.twiliocdn.example/abc.jpg"})
-        size = whatsapp.MAX_MEDIA_BYTES + 1024 if answers["big"] else 2048
-        return httpx.Response(200, content=b"\xff\xd8" + b"0" * size)
+        if answers["big"]:
+            return httpx.Response(200, content=b"\xff\xd8" + b"0" * (whatsapp.MAX_MEDIA_BYTES + 1024))
+        return httpx.Response(200, content=PHOTO)
 
     real_async = httpx.AsyncClient
 
@@ -191,7 +206,7 @@ def downloads() -> None:
     try:
         url = TWILIO_MEDIA
         path = asyncio.run(whatsapp._download_media("whatsapp:+6511111111", url, 0))
-        check(Path(path).exists() and Path(path).stat().st_size == 2050, "a Twilio photo is fetched, through Twilio's redirect")
+        check(Path(path).exists() and Path(path).read_bytes() == PHOTO, "a Twilio photo is fetched, through Twilio's redirect")
         check(seen[0][0] == "api.twilio.com" and (seen[0][1] or "").startswith("Basic "), "...the credentials go to api.twilio.com")
         check(seen[1][0] == "media.twiliocdn.example" and seen[1][1] is None, "...and not on to the host it redirects to", repr(seen))
 

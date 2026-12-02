@@ -63,7 +63,7 @@ from datetime import timedelta
 from sqlalchemy import delete, or_, update
 from sqlalchemy.orm import Session
 
-from app.ai import secretbox
+from app.ai import company_seal, secretbox
 from app.auth.core import as_utc, audit, utc_now
 from app.auth.permissions import may_use_company_key
 from app.config import settings
@@ -164,8 +164,11 @@ def probe_key(key: str) -> tuple[str, str | None]:
 
 def company_key_matches(db: Session, key: str) -> bool:
     """Whether this is one of the company's keys (Settings > Company, or
-    GEMINI_API_KEY). Those are already shared by everyone allowed them."""
-    candidates = [k for (k,) in db.query(ApiKey.key).filter(ApiKey.provider == PROVIDER).all() if k]
+    GEMINI_API_KEY). Those are already shared by everyone allowed them.
+    Sealed rows are opened to compare (ai/company_seal.py); one this server
+    can't open can't be compared."""
+    rows = db.query(ApiKey.id, ApiKey.key).filter(ApiKey.provider == PROVIDER).all()
+    candidates = [v for v in (company_seal.value_or_none(row_id, stored) for row_id, stored in rows) if v]
     if settings.gemini_api_key:
         candidates.append(settings.gemini_api_key)
     sent = key.encode("utf-8")
@@ -521,7 +524,10 @@ def company_keys() -> list[AiKey]:
     Settings > Company (oldest first), then GEMINI_API_KEY -- so an
     env-var-only deployment works untouched, and adding a key needs no
     redeploy. Each is its own allowance across every model in the chain.
-    Read afresh every call, as before P4."""
+    Read afresh every call, as before P4. A sealed row this server can't
+    open (ai/company_seal.py) is left out, never an error: the others and
+    GEMINI_API_KEY still work, and Settings > Company says it needs
+    re-entering."""
     values: list[str] = []
     # Imported here rather than at module scope: app.reports.db makes the
     # engine, and this module is imported by every AI path.
@@ -530,8 +536,16 @@ def company_keys() -> list[AiKey]:
 
         db = SessionLocal()
         try:
-            rows = db.query(ApiKey.key).filter(ApiKey.provider == PROVIDER).order_by(ApiKey.created_at).all()
-            values.extend(k for (k,) in rows if k)
+            rows = (
+                db.query(ApiKey.id, ApiKey.key)
+                .filter(ApiKey.provider == PROVIDER)
+                .order_by(ApiKey.created_at)
+                .all()
+            )
+            for row_id, stored in rows:
+                value = company_seal.value_or_none(row_id, stored)
+                if value:
+                    values.append(value)
         finally:
             db.close()
     except Exception:
