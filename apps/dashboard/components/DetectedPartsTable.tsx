@@ -13,12 +13,15 @@ import {
   damagePartLabel,
   fileUrl,
   toDamageRemarks,
+  type AnnexAInfo,
   type AnnexAPartItem,
+  type AnnexCInfo,
   type DamageItemPatch,
   type DamageItemsResponse,
   type DamageSummaryItem,
   type Taxonomy,
 } from "@/lib/api";
+import type { AddComponentResult } from "@/lib/addComponent";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
@@ -74,6 +77,9 @@ interface Props {
    * a locked case too: they only look. */
   onShowEvidence?: (index: number) => void;
   onShowOnMap?: (index: number) => void;
+  /** Step 3B: a new component added from the picker ("+ Add new
+   * component"): the page keeps it for "prints as" and the 3D marker. */
+  onComponentAdded?: (result: AddComponentResult) => void;
   /** Step 3A: the car, for the part picker's "prints as" (tail gate or
    * boot lid). */
   vehicle?: { make?: string | null; model?: string | null; body_type?: string | null } | null;
@@ -128,6 +134,7 @@ export function DetectedPartsTable({
   onShowOnMap,
   vehicle,
   addRequest,
+  onComponentAdded,
 }: Props) {
   const router = useRouter();
   const [savingIdx, setSavingIdx] = useState<number | "new" | null>(null);
@@ -140,6 +147,7 @@ export function DetectedPartsTable({
     condition: string;
     remarks: string;
     photo_reference: string;
+    component_key?: string | null;
   } | null>(null);
   // Step 3A: the part picker, open; the photo an add from the photo viewer
   // links ("P07"); `fresh`: a new add (not "Change the part"), which starts
@@ -345,6 +353,8 @@ export function DetectedPartsTable({
       addDamageItemAction(reportId, {
         part: draft.part.trim(),
         other_part_name: draft.part === OTHER_PART ? cleanPartName(draft.other_part_name) : null,
+        // Step 3B: a learned component picked or just added.
+        ...(draft.part === OTHER_PART && draft.component_key ? { component_key: draft.component_key } : {}),
         condition: draft.condition || null,
         remarks: toDamageRemarks(draft.remarks),
         photo_reference: draft.photo_reference || null,
@@ -708,7 +718,8 @@ export function DetectedPartsTable({
                           maxLength={MAX_OTHER_NAME}
                           placeholder="Name the part…"
                           aria-label="Name of the new part"
-                          onChange={(e) => setAdding({ ...adding, other_part_name: e.target.value })}
+                          // A new name is another part: a learned component's key goes (3B).
+                          onChange={(e) => setAdding({ ...adding, other_part_name: e.target.value, component_key: null })}
                         />
                       )}
                     </td>
@@ -807,6 +818,16 @@ export function DetectedPartsTable({
           vehicle={vehicle}
           preset={picker.preset}
           listed={damageEntries}
+          addNew={{
+            reportId,
+            surface: "case",
+            onAdded: (res: AddComponentResult) => {
+              onComponentAdded?.(res);
+              // A small fitting went on Annex A under its part (D4).
+              if (res.annex_a)
+                onApplied({ damage_summary: damageEntries, annex_a: res.annex_a as AnnexAInfo, annex_c: res.annex_c as AnnexCInfo });
+            },
+          }}
           onPick={(pick) => {
             const { photoLabel, fresh } = picker;
             closePicker();

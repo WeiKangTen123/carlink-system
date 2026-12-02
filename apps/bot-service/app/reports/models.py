@@ -1047,3 +1047,93 @@ class PartObservation(Base):
     # Which definitions made the row (observations.VERSION).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     captured_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+
+
+class Component(Base):
+    """A learned component of the parts library (plans/2026-11-23-report-
+    and-parts/L-library-cycle.md A.4, A.5; step 3B): one a person added
+    with "+ Add new component" because the library had nothing for it.
+    The core (app/parts/library_core.json, generated from the code) is
+    never in here.
+
+    3B writes PENDING rows only: usable on the case it was made on
+    (created_case_id) at once, and in its creator's own search marked
+    "pending" (decision G3); never offered to anyone else until an admin
+    decides (3C). A pending row goes when its case is deleted
+    (app/parts/components.forget_case; PDPA, as agreed).
+
+    NEVER reaches the AI: no prompt, schema or list reads this table (the
+    rule "what the AI sees is code"; promotion is a code release, C.4).
+    Holds no customer data: the name is refused when it holds the case's
+    plate, VIN or a person's name, or a run of 3+ digits
+    (components.problem), and no price is stored (B.7).
+
+    key: stable id, the name's slug and a short random tail (two people
+    may each add "Rear bumper side retainer" on their own cases; 3C merges
+    them). name: Title Case, no side; firm_wording / firm_wording_hatch:
+    how it prints (sentence case, no side code -- LH / RH go last when
+    printed); wording_key: history.normalise_item(name), for the duplicate
+    checks. zones: the 3D zone per side ({"left", "right"} or {"plain"};
+    a null zone: no panel on the map). New table, made by create_all:
+    nothing in db._ADDED_COLUMNS."""
+    __tablename__ = "components"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES (create_all adds each index on its own).
+        Index("ux_components_key", "key", unique=True),
+        Index("ix_components_created_case_id", "created_case_id"),
+        Index("ix_components_created_by_created_at", "created_by", "created_at"),
+        Index("ix_components_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    wording_key: Mapped[str] = mapped_column(String, nullable=False)
+    firm_wording: Mapped[str] = mapped_column(String, nullable=False)
+    firm_wording_hatch: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # sided (LH / RH) | none
+    side_rule: Mapped[str] = mapped_column(String, nullable=False, default="none")
+    # library.KINDS: panel | part | mechanical | electrical | interior | fitting
+    kind: Mapped[str] = mapped_column(String, nullable=False, default="part")
+    area: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    zones: Mapped[dict] = mapped_column(JSON, default=dict)
+    # The main part it belongs to (a core component's key), for a fitting
+    # its Annex A parent.
+    parent_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # pending (3B); approved | merged | rejected | retired come with 3C.
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    # person (3B) | seed (3D: never promotion evidence).
+    source: Mapped[str] = mapped_column(String, nullable=False, default="person")
+    created_case_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    # The library version (queue_decisions.version) its "added" made.
+    version_added: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class QueueDecision(Base):
+    """The parts library's version log (L-library-cycle.md D.3; step 3B):
+    one row per decision on a learned component, its version the next
+    library version. The library at version N is every decision up to N.
+    3B writes "added" (a person's new pending component); 3C adds
+    approved / merged / edited / rejected / retired / rolled_back.
+
+    version is SQLite AUTOINCREMENT: a number is never given twice, also
+    after the rows of a deleted case's pending component went with it
+    (components.forget_case). Holds no name or wording: the component's key,
+    who (users.id), the case it was made on, when, and a detail of fixed
+    words. New table, made by create_all."""
+    __tablename__ = "queue_decisions"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES.
+        Index("ix_queue_decisions_component_key", "component_key"),
+        {"sqlite_autoincrement": True},
+    )
+
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    component_key: Mapped[str] = mapped_column(String, nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    decided_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    report_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    detail: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

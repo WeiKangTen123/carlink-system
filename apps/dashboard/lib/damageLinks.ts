@@ -104,14 +104,15 @@ export function buildLinks(findings: Finding[], canon: CanonRef = sameRef): Dama
   for (const f of findings) if (f.kind === "item" && !listedByKey.has(f.partKey)) listedByKey.set(f.partKey, f.key);
 
   for (const f of findings) {
-    const match = zoneKeysFor(f.part, f.kind === "item" ? hint : undefined);
+    // Step 3B: a learned component is marked where it was placed.
+    const match = f.zones ? { keys: f.zones, sideUnknown: false } : zoneKeysFor(f.part, f.kind === "item" ? hint : undefined);
     const zones = match?.keys ?? [];
     const areas = zones.length ? [...new Set(zones.map(zoneArea))] : (["none"] as MapArea[]);
     places.set(f.key, {
       key: f.key,
       zones,
       sideUnknown: Boolean(match?.sideUnknown),
-      standIn: zones.length ? standInFor(f.part) : null,
+      standIn: zones.length ? (f.zones ? (f.standIn ?? null) : standInFor(f.part)) : null,
       areas,
       number: f.kind === "item" && f.index !== null ? f.index + 1 : null,
     });

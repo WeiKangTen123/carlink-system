@@ -278,7 +278,8 @@ check("ReviewStep: the checks are wired in (map add, add warnings, undo, prints 
   assert.match(tsx, /const check = checkAdd\(damage, part, otherName\)/);
   assert.match(tsx, /restoreRemoved\(/);
   assert.match(tsx, /<UndoToast/);
-  assert.match(tsx, /printsAs\(item, taxonomy, v\)/);
+  // Step 3B: with the draft's learned components (their own wording).
+  assert.match(tsx, /printsAs\(item, taxonomy, v(?:, learned)?\)/);
   assert.match(tsx, /reviewRowState\(item\)/);
 });
 

@@ -7,7 +7,9 @@ import {
   updateReport,
   reopenReport,
   patchDamageItem,
+  addComponent,
   addDamageItem,
+  previewComponent,
   removeDamageItem,
   decideReportSuggestion,
   getTaxonomy,
@@ -70,6 +72,7 @@ import {
   type UnconfirmedPriceLine,
   type ShownPrice,
 } from "@/lib/api";
+import type { AddComponentResult, ComponentPreview, NewComponentRequest } from "@/lib/addComponent";
 import type { MustHaveItem, Review } from "@/lib/review";
 import type { CatalogueJob, CatalogueSuggestion } from "@/lib/catalogue";
 import { buildReportPayload } from "./form-payload";
@@ -247,6 +250,32 @@ export async function addDamageItemAction(reportId: string, body: NewDamageItem)
   } catch (err) {
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Failed to add the part" };
+  }
+}
+
+/** "+ Add new component" (step 3B): the form's live check and suggestions. */
+export async function previewComponentAction(
+  reportId: string,
+  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null }
+): Promise<ComponentPreview | { error: string }> {
+  try {
+    return await previewComponent(reportId, body);
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Couldn't check the name" };
+  }
+}
+
+/** "+ Add new component" (step 3B): saves it, pending, on this case. A
+ * small fitting on a filed case is on Annex A at once (the page refreshes). */
+export async function addComponentAction(reportId: string, body: NewComponentRequest): Promise<AddComponentResult | { error: string }> {
+  try {
+    const result = await addComponent(reportId, body);
+    revalidatePath(`/reports/${reportId}`);
+    return result;
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Couldn't add the component" };
   }
 }
 

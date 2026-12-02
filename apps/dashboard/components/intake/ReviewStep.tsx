@@ -37,6 +37,7 @@ import { partsToPick } from "@/lib/partsList";
 import { PartPicker } from "@/components/PartPicker";
 import { presetFromPhoto, presetFromZone, type PartPick, type PickerPreset } from "@/lib/partPicker";
 import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
+import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
 import { CoverPageFields } from "@/components/CoverPageFields";
 import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
@@ -93,6 +94,8 @@ type Props = {
   review?: Review | null;
   /** The draft as the server last sent it -- what `review` describes. */
   savedData?: ReportData | null;
+  /** Step 3B: the learned components the draft uses (GET /intake/{id}). */
+  components?: ComponentsMap | null;
   /** Phase 1 F: a damage row to bring into view on arrival (the check
    * before filing's [Go to it]), and what to put the cursor in; a new
    * nonce asks again. */
@@ -182,6 +185,7 @@ export function ReviewStep({
   aiReadPhotos,
   review,
   savedData,
+  components,
   reveal,
   onRevealed,
   onBack,
@@ -198,6 +202,10 @@ export function ReviewStep({
   // "+ Add part here" then has the panel's parts at once (review M2).
   useEffect(() => prefetchPartsLibrary(), []);
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+  // Step 3B: the learned components the draft uses -- the server's, and
+  // the ones added here since (for "prints as" and the 3D marker).
+  const [added, setAdded] = useState<ComponentsMap>({});
+  const learned = useMemo<ComponentsMap>(() => ({ ...added, ...(components ?? {}) }), [added, components]);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const damage = data.damage_summary || [];
   const v = data.vehicle_info || {};
@@ -341,11 +349,15 @@ export function ReviewStep({
         if (i !== index) return it;
         const partChanged = patch.part !== undefined && patch.part !== it.part;
         const sidePending = Boolean(it.side_inferred) && !partChanged;
+        // Step 3B: a learned component's key goes with its name (as the
+        // API's PATCH does): another part or another name is another part.
+        const renamed = partChanged || (patch.other_part_name !== undefined && patch.other_part_name !== it.other_part_name);
         return carryKey(it, {
           ...it,
           ...patch,
           // The name is an Other's alone, as the API keeps it.
           ...(partChanged && patch.part !== OTHER_PART ? { other_part_name: null } : {}),
+          ...(renamed && it.component_key ? { component_key: null } : {}),
           human_verified: sidePending ? it.human_verified : true,
           side_inferred: sidePending ? it.side_inferred : false,
         });
@@ -416,7 +428,7 @@ export function ReviewStep({
    * a photo with that photo linked, as Photos by part links it. The cursor:
    * an unnamed Other's name box; after a map's or a photo's add (far from
    * the new row) that row's Condition; else back on the opener. */
-  const addPicked = ({ part, other_part_name }: PartPick, photoId: string | null, toRow = false) =>
+  const addPicked = ({ part, other_part_name, component_key }: PartPick, photoId: string | null, toRow = false) =>
     askBeforeAdd(
       part,
       () =>
@@ -424,6 +436,8 @@ export function ReviewStep({
           {
             part,
             ...(other_part_name ? { other_part_name } : {}),
+            // Step 3B: a learned component (a new one, or the person's own pending one).
+            ...(component_key && other_part_name ? { component_key } : {}),
             severity: null,
             ...(photoId ? { photo_reference: `@${photoId}`, bbox_2d: null } : {}),
             human_verified: true,
@@ -481,8 +495,8 @@ export function ReviewStep({
       second_look: secondLook,
       dismissed_parts: dismissedParts,
     };
-    return buildFindings(listOnly, { showDismissed: true });
-  }, [damageList, secondLook, dismissedParts]);
+    return buildFindings(listOnly, { showDismissed: true, components: learned });
+  }, [damageList, secondLook, dismissedParts, learned]);
   const suggestionFindings = useMemo(() => findings.filter((f) => f.kind === "suggestion"), [findings]);
 
   // "@<photo id>" and "P07" both find a photo; one gone from the draft is null.
@@ -777,7 +791,7 @@ export function ReviewStep({
                     // (P-parts gap 3), even on a row a person added.
                     const gaps = rowGaps(item);
                     const rowState = reviewRowState(item);
-                    const wording = printsAs(item, taxonomy, v);
+                    const wording = printsAs(item, taxonomy, v, learned);
                     const picked = selectedKey === findingKey || flashKey === key;
                     const hovered = hoverKey === findingKey;
                     return (
@@ -1077,6 +1091,7 @@ export function ReviewStep({
           vehicle={v}
           preset={addPicker.preset}
           listed={damage}
+          addNew={{ reportId: draftId, surface: "review", onAdded: (res: AddComponentResult) => setAdded((m) => withComponent(m, res.component)) }}
           onPick={(pick) => {
             const { photoId, toRow } = addPicker;
             setAddPicker(null);

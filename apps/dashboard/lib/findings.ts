@@ -25,6 +25,7 @@ import type {
   SuggestionCheck,
   SuggestionDecision,
 } from "./api";
+import type { ComponentsMap } from "./addComponent";
 
 export type FindingStatus = "confirmed" | "ai" | "check" | "suggestion" | "dismissed";
 
@@ -40,6 +41,12 @@ export type Finding = {
   /** The canonical part, and its display wording. */
   part: string;
   name: string;
+  /** Step 3B: a learned component's 3D zones (its chosen panel, by its
+   * side; lib/addComponent componentZones): the map marks these instead of
+   * reading the part's name. Absent on everything else. */
+  zones?: string[];
+  /** With `zones`: the map's note for the marker. */
+  standIn?: string | null;
   /** item: lib/reviewRows damageState (you = confirmed, check, ai);
    * suggestion: dismissed when its key is in second_look.dismissed. */
   status: FindingStatus;
@@ -286,6 +293,39 @@ function carMapFields(s: SecondLookItem): Partial<Finding> {
   return out;
 }
 
+/** Step 3B: the map's note for a learned component's marker. */
+export const PLACED_BY_HAND = "placed by hand (a new component)";
+
+/** The side a named Other's LH / RH gives. */
+export function sideOfName(name: string | null | undefined): "left" | "right" | null {
+  const m = / (LH|RH)$/.exec(String(name ?? "").trim());
+  return m ? (m[1] === "LH" ? "left" : "right") : null;
+}
+
+/** Step 3B: the 3D zones a learned component's row marks (B.5: the panel
+ * it was placed on): its side's, both when the side isn't known; [] for
+ * none or not a learned component. Here, not in lib/addComponent.ts, so
+ * this file keeps importing types only. */
+export function componentZones(
+  item: { other_part_name?: string | null; component_key?: string | null },
+  components: ComponentsMap | null | undefined
+): string[] {
+  const c = item.component_key && components ? components[item.component_key] : null;
+  if (!c) return [];
+  const zones = c.zones || {};
+  if (c.side_rule !== "sided") return zones.plain ? [zones.plain] : [];
+  const side = sideOfName(item.other_part_name);
+  if (side) return zones[side] ? [zones[side] as string] : [];
+  return [...new Set([zones.left, zones.right].filter(Boolean) as string[])];
+}
+
+/** Step 3B: a learned component's row is marked on the panel it was placed
+ * on (B.5), with the note that a person placed it. */
+function withComponentZones(f: Finding, item: DamageSummaryItem, components: ComponentsMap | null | undefined): Finding {
+  if (!item.component_key || !components?.[item.component_key]) return f;
+  return { ...f, zones: componentZones(item, components), standIn: PLACED_BY_HAND };
+}
+
 function itemFinding(item: DamageSummaryItem, index: number): Finding {
   const evidence = evidenceOf(item);
   // An item added from a linked part no read found carries the link
@@ -332,9 +372,9 @@ type WithDismissedParts = ReportData & { dismissed_parts?: string[] | null };
  * key), when a person removed that part from the list (data.dismissed_parts),
  * or when it was marked Not damaged -- unless showDismissed, then it is
  * there with status "dismissed". */
-export function buildFindings(data: ReportData, opts?: { showDismissed?: boolean }): Finding[] {
+export function buildFindings(data: ReportData, opts?: { showDismissed?: boolean; components?: ComponentsMap | null }): Finding[] {
   const items = data.damage_summary || [];
-  const out: Finding[] = items.map(itemFinding);
+  const out: Finding[] = items.map((item, i) => withComponentZones(itemFinding(item, i), item, opts?.components));
   // Contract 10: each linked finding names its listed parts (the first item
   // with that key, as the server's linked_from means it).
   const listed = new Map<string, Finding>();

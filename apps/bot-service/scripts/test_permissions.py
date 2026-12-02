@@ -305,6 +305,11 @@ DECISIONS = {
     ("PATCH", "/reports/{report_id}/damage-items/{item_index}"): ("case-edit", "409 intake / signed off, as PUT /annex-a; Annex A follows"),
     ("POST", "/reports/{report_id}/damage-items"): ("case-edit", "as PATCH; tested in scripts/test_damage_items.py"),
     ("DELETE", "/reports/{report_id}/damage-items/{item_index}"): ("case-edit", "as PATCH; records the part in dismissed_parts"),
+    # 3B "+ Add new component" (app/api/components.py; tested in scripts/test_add_component.py).
+    ("POST", "/reports/{report_id}/components/preview"): ("case-edit", "3B: the form's name check, main-part suggestions "
+                                                                       "and wording; no AI, writes nothing; 409 signed_off"),
+    ("POST", "/reports/{report_id}/components"): ("case-edit", "3B (G1 a): a PENDING component on this case, its "
+                                                               "maker's search only; 409 signed_off, 429 component_limit"),
     ("POST", "/reports/{report_id}/suggestions"): ("case-edit", "contract 9: add / dismiss / undo an AI suggestion; 409 intake / "
                                                                 "signed_off; tested in scripts/test_suggestion_decisions.py"),
     ("POST", "/reports/{report_id}/ai-enrich"): ("case-edit", "not a Gemini call"),

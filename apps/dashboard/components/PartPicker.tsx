@@ -5,8 +5,10 @@ import { createPortal } from "react-dom";
 import { Search, X } from "lucide-react";
 import type { Taxonomy } from "@/lib/api";
 import { OUTLINE_KEYS, QUARTER_SHAPES, ZONE_SHAPES, type Shape } from "@/components/ImpactSketch";
+import { AddComponentForm } from "@/components/AddComponentForm";
+import type { AddComponentResult, FormSurface } from "@/lib/addComponent";
 import { TIER_LABELS } from "@/lib/partSearch";
-import { usePartsLibrary } from "@/lib/usePartsLibrary";
+import { addPendingToLibrary, usePartsLibrary } from "@/lib/usePartsLibrary";
 import { zoneLabel } from "@/lib/vehicleZones";
 import {
   SIDE_LABELS,
@@ -14,6 +16,7 @@ import {
   emptyText,
   enterHit,
   highlightFor,
+  isHatchBody,
   isTabbable,
   listedNote,
   listedRows,
@@ -28,6 +31,7 @@ import {
   pickerView,
   printsAsFor,
   querySide,
+  searchText,
   sideChoices,
   twinNote,
   zonePreferred,
@@ -65,6 +69,12 @@ export type PartPickerProps = {
   /** The parts on the list now: marked "already row 3", and the map
    * panel's own part not put first when it is (review M1). */
   listed?: readonly ListedItem[] | null;
+  /** Step 3B: "+ Add new component" when the search finds nothing (the
+   * guided form, components/AddComponentForm.tsx); absent: not offered.
+   * onAdded hears every add; a damage row's pick then comes to onPick as
+   * any pick does, and a small fitting already on Annex A (a filed case)
+   * closes the picker. */
+  addNew?: { reportId: string; surface: FormSurface; onAdded: (result: AddComponentResult) => void } | null;
   onPick: (pick: PartPick) => void;
   onClose: () => void;
 };
@@ -114,12 +124,14 @@ function whereText(zones: readonly string[]): string {
 
 function kindText(entry: PickerEntry): string {
   if (entry.type === "wording") return `past wording${entry.parent ? ` · under ${entry.parent}` : ""}`;
+  // Step 3B: the person's own new component, not yet checked by an admin.
+  if (entry.type === "pending") return `${entry.kind ?? "part"} · yours, pending${entry.parent ? ` · under ${entry.parent}` : ""}`;
   return entry.kind ?? "part";
 }
 
 type Row = { key: string; kind: "hit"; hit: PickerHit } | { key: string; kind: "other" };
 
-function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClose }: PartPickerProps) {
+function PickerDialog({ title, taxonomy, vehicle, preset, listed, addNew, onPick, onClose }: PartPickerProps) {
   const headingId = useId();
   const listId = useId();
   const idBase = useId();
@@ -158,6 +170,8 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
   const [askSide, setAskSide] = useState<PickerEntry | null>(null);
   // "Other" with typed words: one confirmation, "Did you mean" first.
   const [confirm, setConfirm] = useState<{ pick: PartPick; suggestions: PickerHit[]; otherFirst: boolean; sideNote: string | null } | null>(null);
+  // Step 3B: the "+ Add new component" form, open.
+  const [adding, setAdding] = useState(false);
 
   const preferArea = preset?.preferArea ?? null;
   const view = useMemo(
@@ -229,7 +243,22 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
   const backToSearch = () => {
     setAskSide(null);
     setConfirm(null);
-    inputRef.current?.focus({ preventScroll: true });
+    setAdding(false);
+    window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 0);
+  };
+
+  /** "+ Add new component" (step 3B): the guided form, from what was typed. */
+  const openAddNew = () => {
+    if (!ready || !addNew) return;
+    setAskSide(null);
+    setConfirm(null);
+    setAdding(true);
+  };
+  const added = (result: AddComponentResult) => {
+    addPendingToLibrary(result.component);
+    addNew?.onAdded(result);
+    if (result.annex_a) onClose();
+    else onPick(result.pick);
   };
 
   const onQuery = (text: string) => {
@@ -299,7 +328,7 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      if (askSide || confirm) backToSearch();
+      if (askSide || confirm || adding) backToSearch();
       else onClose();
       return;
     }
@@ -376,7 +405,8 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
           )}
           {note && <span className="pp-note">{note}</span>}
           {ends && <span className="pp-note">{ends}</span>}
-          {!entry.onList && <span className="pp-note">Adds as &quot;Other&quot;: {pick?.other_part_name ?? entry.name}</span>}
+          {!entry.onList && entry.type !== "pending" && <span className="pp-note">Adds as &quot;Other&quot;: {pick?.other_part_name ?? entry.name}</span>}
+          {entry.type === "pending" && <span className="pp-note">Your new component: an admin will check it for the library</span>}
         </span>
       </div>
     );
@@ -389,7 +419,26 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
   const hint = sideFrom === "photo" ? "from the photo: check" : sideFrom === "zone" ? "from the map: check" : null;
 
   let body;
-  if (confirm) {
+  if (adding && addNew) {
+    body = (
+      <AddComponentForm
+        reportId={addNew.reportId}
+        surface={addNew.surface}
+        typed={searchText(query)}
+        side={side === "left" || side === "right" ? side : null}
+        zone={zone ?? preset?.zone ?? null}
+        hatch={isHatchBody(taxonomy, vehicle)}
+        entries={entries}
+        listed={listed ?? []}
+        onUse={(entry) => {
+          setAdding(false);
+          choose(entry, side);
+        }}
+        onAdded={added}
+        onBack={backToSearch}
+      />
+    );
+  } else if (confirm) {
     const name = confirm.pick.other_part_name ?? "";
     const otherFirst = confirm.otherFirst || !confirm.suggestions.length;
     const addOther = (
@@ -434,7 +483,14 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
         </p>
         {otherFirst ? (
           <>
-            <div className="pp-dym-actions pp-dym-first">{addOther}</div>
+            <div className="pp-dym-actions pp-dym-first">
+              {addOther}
+              {addNew && (
+                <button type="button" className="btn-secondary-modern" onClick={openAddNew}>
+                  + Add as a new component
+                </button>
+              )}
+            </div>
             {suggestions && <p className="pp-dym-or">Or is it one of these parts?</p>}
             {suggestions}
             <div className="pp-dym-actions">
@@ -450,6 +506,11 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
               <button type="button" className="btn-secondary-modern" onClick={backToSearch}>
                 Back to the list
               </button>
+              {addNew && (
+                <button type="button" className="btn-secondary-modern" onClick={openAddNew}>
+                  + Add as a new component
+                </button>
+              )}
               {addOther}
             </div>
           </>
@@ -503,6 +564,14 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, onPick, onClos
                 {typed ? <>Adds &quot;{typed}&quot; as a part not on the list (you confirm it next)</> : "Adds a part not on the list: name it on its row"}
                 {sideNote && <span className="pp-note"> · {sideNote}</span>}
               </span>
+            </div>
+          )}
+          {ready && addNew && (
+            <div className="pp-addnew">
+              <span>Not here?</span>
+              <button type="button" className="intake-link" onClick={openAddNew}>
+                + Add {typed ? <>&quot;{typed}&quot; as a new component</> : "a new component"}
+              </button>
             </div>
           )}
         </div>
