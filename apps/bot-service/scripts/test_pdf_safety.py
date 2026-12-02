@@ -21,7 +21,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-os.environ.setdefault("STORAGE_DIR", tempfile.mkdtemp(prefix="pdf-safety-"))
+_tmp = tempfile.mkdtemp(prefix="pdf-safety-")
+os.environ.setdefault("STORAGE_DIR", _tmp)
+# Its own database too (something it imports opens one): never the
+# checkout's carlink.db, so it can run beside the other scripts.
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posix()}")
 
 from PIL import Image  # noqa: E402
 

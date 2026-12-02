@@ -111,6 +111,14 @@ def shown_state(session: IntakeSession, now: datetime | None = None) -> tuple[st
     # it's working, and the wizard would poll forever. A run in the Telegram
     # bot's process (contract 10) is alive while it keeps beating (is_live).
     if session.stage in RUNNING_STAGES and not is_live(session, now):
+        # Unless the run ended here a moment ago: the row was loaded while it
+        # still worked, then it committed its last stage and left _running
+        # (in that order) before this look. Not cut off: shown as loaded,
+        # and the next look shows how it ended. (Calling it failed stopped
+        # the wizard at "Press Retry" on a read that had finished -- the
+        # test_enh_batching and test_public_inbox flakes in CI, Nov 2026.)
+        if ended_lately(session.report_id):
+            return session.stage, session.error, session.error_code, session.error_by
         return "failed", RUN_INTERRUPTED_MESSAGE, None, None
     # Left mid-filing by a restart: failed, with File case enabled again
     # (the wizard words filing_interrupted and opens on the File case step).
@@ -188,11 +196,25 @@ _LABEL_RE = re.compile(r"^P0*(\d+)$")
 
 _running: set[str] = set()
 _lock = threading.Lock()
+# Runs that ended in this process lately: report id -> time.monotonic() when
+# it left _running. A row loaded just before a run's last commit still says
+# "sorting"/"reading" with no run behind it (shown_state). In memory, like
+# _running: after a restart nothing ended lately, and a run cut off reads
+# failed as before.
+_ended: dict[str, float] = {}
+ENDED_GRACE_SECONDS = 30.0
 
 
 def is_running(report_id: str) -> bool:
     with _lock:
         return report_id in _running
+
+
+def ended_lately(report_id: str) -> bool:
+    """Whether a run on this draft ended here within ENDED_GRACE_SECONDS."""
+    with _lock:
+        at = _ended.get(report_id)
+    return at is not None and time.monotonic() - at < ENDED_GRACE_SECONDS
 
 
 def reserve(report_id: str) -> bool:
@@ -382,6 +404,10 @@ def _run(report_id: str, mode: str, actor: AiActor, on_done: Callable[[], None] 
     finally:
         with _lock:
             _running.discard(report_id)
+            now = time.monotonic()
+            for rid in [rid for rid, at in _ended.items() if now - at >= ENDED_GRACE_SECONDS]:
+                del _ended[rid]
+            _ended[report_id] = now
         done()
 
 
