@@ -430,7 +430,7 @@ export function ReviewStep({
    * a photo with that photo linked, as Photos by part links it. The cursor:
    * an unnamed Other's name box; after a map's or a photo's add (far from
    * the new row) that row's Condition; else back on the opener. */
-  const addPicked = ({ part, other_part_name, component_key }: PartPick, photoId: string | null, toRow = false) =>
+  const addPicked = ({ part, other_part_name, component_key, component_rev }: PartPick, photoId: string | null, toRow = false) =>
     askBeforeAdd(
       part,
       () =>
@@ -439,7 +439,7 @@ export function ReviewStep({
             part,
             ...(other_part_name ? { other_part_name } : {}),
             // Step 3B: a learned component (a new one, or the person's own pending one).
-            ...(component_key && other_part_name ? { component_key } : {}),
+            ...(component_key && other_part_name ? { component_key, ...(typeof component_rev === "number" ? { component_rev } : {}) } : {}),
             severity: null,
             ...(photoId ? { photo_reference: `@${photoId}`, bbox_2d: null } : {}),
             human_verified: true,

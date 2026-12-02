@@ -43,7 +43,7 @@ export interface LearnedComponent {
    * the revision now; a row prints the revision it was picked with
    * (component_rev) until its person takes the new one. */
   rev?: number;
-  texts?: { name: string; firm_wording: string; firm_wording_hatch: string | null }[] | null;
+  texts?: ({ name: string; firm_wording: string; firm_wording_hatch: string | null } | null)[] | null;
 }
 
 export type ComponentsMap = Record<string, LearnedComponent>;
@@ -104,6 +104,8 @@ export interface ComponentPick {
   part: string;
   other_part_name: string | null;
   component_key: string;
+  /** The revision of its texts it is picked with (step 3C). */
+  component_rev?: number;
 }
 
 export interface AddComponentResult {

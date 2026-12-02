@@ -95,6 +95,8 @@ export interface PickerEntry extends SearchEntry {
   shownUses: number | null;
   /** The library's order, for browsing. */
   order: number;
+  /** A learned component's revision now (step 3C): a pick carries it. */
+  rev?: number;
 }
 
 export interface PartPick {
@@ -102,6 +104,8 @@ export interface PartPick {
   other_part_name: string | null;
   /** Step 3B: a learned component's key (a pending one, or a new one). */
   component_key?: string | null;
+  /** Step 3C: the revision of its texts it is picked with. */
+  component_rev?: number;
 }
 
 /** taxonomy.clean_part_name: spaces collapsed, at most 80 characters,
@@ -356,6 +360,7 @@ export function pickerEntries(lib: PickerLibrary | null | undefined, t: PickerTa
       firm_wording: c.firm_wording,
       firm_wording_hatch: c.firm_wording_hatch,
       order: out.length,
+      ...(typeof c.rev === "number" ? { rev: c.rev } : {}),
     });
   }
 
@@ -407,7 +412,12 @@ export function pickFor(entry: PickerEntry, side: PickSide | null): PartPick | n
   }
   const code = entry.sided && side === "left" ? " LH" : entry.sided && side === "right" ? " RH" : "";
   if (entry.type === "pending" || entry.type === "learned")
-    return { part: OTHER_PART, other_part_name: withSide(entry.name, code), component_key: entry.key };
+    return {
+      part: OTHER_PART,
+      other_part_name: withSide(entry.name, code),
+      component_key: entry.key,
+      ...(typeof entry.rev === "number" ? { component_rev: entry.rev } : {}),
+    };
   return { part: OTHER_PART, other_part_name: withSide(entry.name, code) };
 }
 

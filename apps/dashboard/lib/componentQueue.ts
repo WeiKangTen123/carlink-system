@@ -70,6 +70,12 @@ export interface QueueDecisionRow {
 
 export interface ComponentQueue {
   version: number;
+  /** The latest ADMIN decision's version: what a rollback sends as the
+   * version the page saw (a person's Add doesn't make the page stale). */
+  admin_version?: number;
+  /** Removed for privacy but still printed on cases that saved it, each to
+   * fix by hand (review-3c-fixes M3). */
+  removed?: QueueComponent[];
   pending: QueueComponent[];
   groups: string[][];
   approved: QueueComponent[];
@@ -78,7 +84,7 @@ export interface ComponentQueue {
   decisions: QueueDecisionRow[];
   core: { key: string; name: string; kind: string | null; area: string | null }[];
   /** After a decision: the version it made (or a rollback's {version, changed}). */
-  decided?: number | { version: number; changed: number };
+  decided?: number | { version: number; changed: number; skipped?: number };
 }
 
 export type QueueAction = "approve" | "merge" | "edit" | "reject" | "retire";
@@ -208,9 +214,12 @@ export function componentNote(item: Item, components: Components | null | undefi
       keep: { component_kept: true },
     };
   if (locked || !item.component_key) return null;
-  const c = components?.[item.component_key] as (LearnedComponent & { rev?: number; texts?: { name: string; firm_wording: string }[] | null }) | undefined;
-  const rev = item.component_rev;
-  if (!c || c.status === "merged" || typeof rev !== "number" || typeof c.rev !== "number") return null;
+  const c = components?.[item.component_key] as
+    | (LearnedComponent & { rev?: number; texts?: ({ name: string; firm_wording: string } | null)[] | null })
+    | undefined;
+  // A row saved before 3C has no revision: revision 0 (review-3c-fixes L1).
+  const rev = typeof item.component_rev === "number" ? item.component_rev : 0;
+  if (!c || c.status === "merged" || typeof c.rev !== "number") return null;
   if (rev === c.rev || item.component_seen === c.rev || c.name === REDACTED) return null;
   const old = c.texts?.[rev];
   if (!old) return null;

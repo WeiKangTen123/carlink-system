@@ -558,7 +558,7 @@ check("Review step: the add row opens the picker; a pick adds the old row; liste
   assert.match(tsx, /<PartPicker[\s\S]*?listed=\{damage\}[\s\S]*?addPicked\(pick, photoId, toRow\)/);
   // A list part: { part, severity: null, human_verified: true } as before.
   // Step 3B adds a learned component's key between the name and the rest.
-  assert.match(tsx, /\{\s*part,\s*\.\.\.\(other_part_name \? \{ other_part_name \} : \{\}\),\s*(?:\/\/[^\n]*\s*\.\.\.\(component_key && other_part_name \? \{ component_key \} : \{\}\),\s*)?severity: null,\s*\.\.\.\(photoId \? \{ photo_reference: `@\$\{photoId\}`, bbox_2d: null \} : \{\}\),\s*human_verified: true,\s*\}/);
+  assert.match(tsx, /\{\s*part,\s*\.\.\.\(other_part_name \? \{ other_part_name \} : \{\}\),\s*(?:\/\/[^\n]*\s*\.\.\.\(component_key && other_part_name \? \{ component_key(?:, \.\.\.\(typeof component_rev === "number" \? \{ component_rev \} : \{\}\))? \} : \{\}\),\s*)?severity: null,\s*\.\.\.\(photoId \? \{ photo_reference: `@\$\{photoId\}`, bbox_2d: null \} : \{\}\),\s*human_verified: true,\s*\}/);
   assert.match(tsx, /onAddDamage=\{addForZone\}/);
   assert.match(tsx, /onAddFromPhoto=\{addFromViewer\}/);
   assert.match(tsx, /useEffect\(\(\) => prefetchPartsLibrary\(\), \[\]\)/);

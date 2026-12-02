@@ -66,6 +66,7 @@ export function ComponentQueueTab() {
 
   if (!queue) return <div className="card-glass">{error ? <p className="ac-problem">{error}</p> : <p className="intake-muted">Loading the queue…</p>}</div>;
   const groups = groupedPending(queue);
+  const decided = typeof queue.decided === "object" ? queue.decided : null;
   const active = queue.aliases.filter((a) => a.active);
 
   return (
@@ -85,6 +86,35 @@ export function ComponentQueueTab() {
         <p className="ac-problem" role="alert">
           {error}
         </p>
+      )}
+      {decided && (
+        <p className="intake-muted" role="status">
+          Rolled back: {decided.changed} change{decided.changed === 1 ? "" : "s"} undone.
+          {decided.skipped ? ` ${decided.skipped} couldn't be put back: they went with a deleted case (personal data is never restored).` : ""}
+        </p>
+      )}
+
+      {(queue.removed ?? []).length > 0 && (
+        <section className="card-glass">
+          <h4 className="cq-section">Removed for privacy: still printed on these cases</h4>
+          <p className="intake-muted">
+            These cases saved the text before it was removed and still print it on that row. Open each one and rename the row (signed-off
+            cases need reopening first; nothing is changed for you).
+          </p>
+          <ul className="cq-list">
+            {(queue.removed ?? []).map((c) => (
+              <li key={c.key}>
+                {c.key}:{" "}
+                {c.cases.map((k, i) => (
+                  <span key={k.id}>
+                    {i ? ", " : ""}
+                    <Link href={k.draft ? `/intake/${k.id}` : `/reports/${k.id}`}>{caseLine(k)}</Link>
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       <section className="card-glass">
@@ -188,7 +218,7 @@ export function ComponentQueueTab() {
                       disabled={busy}
                       onClick={() => {
                         if (window.confirm(`Roll the library back to version ${d.version}? Every later decision is undone by a new one.`))
-                          void run(() => rollbackLibraryAction(d.version, queue.version));
+                          void run(() => rollbackLibraryAction(d.version, queue.admin_version ?? queue.version));
                       }}
                     >
                       Roll back to here
@@ -213,7 +243,12 @@ function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; o
       className="intake-link"
       disabled={busy}
       onClick={() => {
-        if (window.confirm(`Remove "${name}" for privacy? Every text it ever had becomes "[removed]" for good and it leaves search; cases print their own name.`))
+        if (
+          window.confirm(
+            `Remove "${name}" for privacy? Every text it ever had, and its other names, become "[removed]" for good and it leaves search. ` +
+              "Cases that already saved it keep printing the name they saved until someone edits that row: they are listed afterwards, so each can be fixed. Signed-off cases are not changed."
+          )
+        )
           onRedact();
       }}
     >
@@ -426,6 +461,7 @@ function AliasForm({ queue, busy, onAdd }: { queue: ComponentQueue; busy: boolea
         <option value="synonym">same thing in other words</option>
         <option value="typo">a misspelling</option>
       </select>
+      <span className="intake-muted">A built-in part&apos;s other name is checked by the general rules and your own name only.</span>
       <button
         type="button"
         className="btn-secondary-modern"
