@@ -133,9 +133,12 @@ _COORDS = re.compile(r"(?:Location pin:\s*)?-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\
 # of the case (people involved, witnesses, a statement staff copied in),
 # however many decimals the AI or a person kept: 2 to 5, rounded or cut.
 PIN_DECIMALS = range(2, 6)
-# What may stand between the latitude and the longitude ("1.31, 103.83",
-# "lat 1.3052 lon 103.8319").
-_PIN_GAP = r"[^\d\n]{1,12}?"
+# What may stand between the latitude and the longitude: only a separator,
+# so the two numbers are copied as a pair ("1.31, 103.83", "1.31 103.83",
+# "1.31;103.83", "lat 1.3052 lon 103.8319", "lat=1.3052&lon=103.8319").
+# Never any words: a pin typed as "Location pin: 1.00000, 2.00000" must not
+# take "Labour 1.00 hr, paint 2.00 hr" for its copy (review L3).
+_PIN_GAP = r"°?(?:[ \t]*[,;/&][ \t]*|[ \t]+)(?:(?:longitude|long|lon|lng)\b[ \t]*(?:[:=][ \t]*)?)?"
 PIN_REMOVED = "(location pin removed)"
 # The history entries this writes (never a name, plate or phone).
 ACTIONS = {
@@ -267,7 +270,8 @@ def _number_forms(text: str) -> list[str]:
 
 def pin_pattern(when_where) -> re.Pattern | None:
     """The shared pin's own coordinates in any text, at 2 or more decimals
-    (_number_forms), the latitude then the longitude; None when when_where
+    (_number_forms), the latitude then the longitude with only a separator
+    between them (_PIN_GAP); None when when_where
     isn't the bot's own pin (_PIN_VALUES: 5 decimals each)."""
     found = _PIN_VALUES.fullmatch(when_where.strip()) if is_pin(when_where) else None
     if found is None:
@@ -830,12 +834,14 @@ def _account_changes(db, email: str, since: datetime, until: datetime | None) ->
 def _first_start(db, email: str, created: datetime) -> datetime:
     """Since when the address the account was made with is its own: up to
     INVITE_BEFORE before the account (its invite), but never before the
-    moment someone else's change moved them off that address."""
+    moment someone else's change moved them off that address -- a move up
+    to the account's own creation (a handover done in one sitting)."""
     start = created - INVITE_BEFORE
     left = db.query(func.max(AuditEntry.created_at)).filter(
         AuditEntry.action.in_(_ACCOUNT_CHANGES), AuditEntry.detail.like(f"%email: '{_like(email)}' -> %", escape="\\"),
-        AuditEntry.created_at >= start, AuditEntry.created_at < created - DISABLE_SLACK).scalar()
-    return max(start, naive_utc(left)) if left is not None else start
+        AuditEntry.created_at >= start, AuditEntry.created_at <= created).scalar()
+    # Exclusive: the entry that moved the other holder off is theirs.
+    return max(start, naive_utc(left) + timedelta(microseconds=1)) if left is not None else start
 
 
 def _timeline(current: str | None, changes: list[tuple[datetime, str, str]], start: datetime) -> Windows:
