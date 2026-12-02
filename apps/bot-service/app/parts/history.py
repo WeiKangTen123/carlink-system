@@ -488,10 +488,43 @@ def family_and_side(part: str) -> tuple[str, str | None]:
     return part, None
 
 
+_QTY_AT = re.compile(r"\bx\s*\d+\b")
+
+
+def _drop_parens_and_qty(t: str) -> str:
+    """re.sub(r"\([^)]*\)|\bx\s*\d+\b", " ", t) in one linear pass (CodeQL
+    py/polynomial-redos): a "(" up to the next ")", or an "x 2" quantity,
+    becomes a space, left to right, exactly as that single re.sub does."""
+    out: list[str] = []
+    i = last = 0
+    n = len(t)
+    closes = True  # once a "(" finds no ")" after it, no later "(" can
+    while i < n:
+        c = t[i]
+        if c == "(" and closes:
+            j = t.find(")", i + 1)
+            if j >= 0:
+                out.append(t[last:i])
+                out.append(" ")
+                i = last = j + 1
+                continue
+            closes = False
+        elif c == "x":
+            m = _QTY_AT.match(t, i)
+            if m:
+                out.append(t[last:i])
+                out.append(" ")
+                i = last = m.end()
+                continue
+        i += 1
+    out.append(t[last:])
+    return "".join(out)
+
+
 def normalise_item(item: str) -> str:
     """Wording-level key: "Tail lamp LH" and "Tail Lamp L.H." are one line."""
     t = item.lower()
-    t = re.sub(r"\([^)]*\)|\bx\s*\d+\b", " ", t)
+    t = _drop_parens_and_qty(t)
     # The panel itself goes by several names: "Tail gate", "Tail gate assy",
     # "Rear bumper fascia", "Rear bumper assy".
     t = re.sub(r"\b(assy|assembly|complete|fascia)\b|\bc/w\b.*$", " ", t)

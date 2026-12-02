@@ -95,7 +95,7 @@ def lift_side(text: str | None) -> tuple[str, str | None]:
     side = None
     expect = None  # "hand" after "left" / "right", then "side"
     for raw in str(text or "").split():
-        word = library._EDGE.sub("", raw)
+        word = library.edge_strip(raw)
         key = word.lower()
         if expect and key == expect:
             expect = "side" if key == "hand" else None
@@ -356,12 +356,12 @@ def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
     named = [t for t, w in zip(tokens, words) if w and w in name_words] or [p for p in pairs if p in name_words]
     if named:
         return (
-            f'"{library._EDGE.sub("", named[0])}" is the name of a person on this case (or yours). A component '
+            f'"{library.edge_strip(named[0])}" is the name of a person on this case (or yours). A component '
             "name is shared with other cases, so it can't hold a name: type the part's name only."
         )
     banned = _banned(make, model)
     for token in tokens:
-        word = library._EDGE.sub("", token)
+        word = library.edge_strip(token)
         key = library._key_of(word)
         if key in banned and (key not in _COMMON_WORDS or word.isupper()):
             return (
