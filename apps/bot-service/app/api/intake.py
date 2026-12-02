@@ -252,7 +252,9 @@ def _state(db, report: Report, session: IntakeSession, user: CurrentUser) -> dic
         # F1 (settings.intake_main_read_fallback): "The overall read failed.
         # This list is from the area reads. Press Re-read." when the newest
         # reading's list came from the zone reads alone (ai_draft
-        # ["main_read"]); else None.
+        # ["main_read"]); A5: a line "Areas not checked: rear (Google was
+        # busy)..." when a zone read gave no answer (ai_draft
+        # ["zones_unread"]); else None.
         "read_notice": pipeline.read_notice(session.ai_draft),
         "photos":[serialize_photo(p, photo_label(i)) for i, p in enumerate(photos)],
         "data": report.data or {},
