@@ -21,10 +21,13 @@ _sleep = time.sleep
 
 # The threads the app does AI work on: an intake run (pipeline.start_reserved),
 # its sort batches and zone reads, the linked check's areas, the second look,
-# and one Gemini request (ai/structured._create_within). Not the cleanup
-# sweep or a run's heartbeat, which live on.
+# and one Gemini request (ai/structured._create_within).
 AI_THREAD_PREFIXES = ("intake-", "sort-", "zones-", "link-", "second-look", "gemini-call")
-NOT_AI_PREFIXES = ("intake-cleanup", "intake-beat-")
+# The threads that live on and are never waited for: the cleanup sweep, a
+# run's heartbeat, and the Telegram bots' handler pools (an AI call made from
+# one still runs on a "gemini-call" thread). Every thread the app names is in
+# one list or the other: scripts/check_ai_threads.py fails a new one.
+NOT_AI_PREFIXES = ("intake-cleanup", "intake-beat-", "telegram", "public")
 
 
 def wait_until(condition: Callable[[], object], timeout: float = 10.0, interval: float = 0.02) -> bool:

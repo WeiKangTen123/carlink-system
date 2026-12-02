@@ -50,7 +50,9 @@ scripts/test_c10_integration.py, no server, made-up cases only.
     python scripts/test_carmap_int.py --probe OUT.json   (section 4's
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
         on that tree)
-    python scripts/test_carmap_int.py --golden   (their hashes, for GOLDEN)
+    python scripts/test_carmap_int.py --golden   (section 4's hashes, for
+        GOLDEN, and section 3's sweep's, for SEAM_GOLDEN: each only when this
+        tree and master agree)
 """
 import ast
 import copy
@@ -275,6 +277,8 @@ STORED_WALK = {"Rear Bumper": {"hit_at": "corner", "signs": {
 # order too), and how many. Taken on 2 Dec 2026 by running master's links.py
 # (git show ad597a5) on the sweep -- the same as this tree gave through the
 # seam at 75b9bb6, where this section still ran master's links.py beside it.
+# --golden runs both again and prints new ones only if they agree; a
+# mismatch names the first result that differs (scripts/goldens.py).
 SEAM_GOLDEN = {
     "build_all": ["dbc7e5af1efb7b05167d164c88d891c69497e1d8fb0711e6bcefac485d1bf5e2", 1425],
     "for_parent": ["16dbafda445ec83e7de83fe31227fb2dfb288db930862801d3952ca1c72fa6fc", 72],
@@ -291,10 +295,18 @@ def _k4():
     return k4
 
 
-def seam_sweep(master=None) -> dict:
+def _master_links():
+    """master's links.py (ad597a5), exec'd as its own module; a str if git
+    can't give it."""
+    return goldens.module_at(MASTER, "apps/bot-service/app/intake/links.py", "links_master", links)
+
+
+def seam_sweep(master=None, lines: dict | None = None) -> dict:
     """The sweep through the seam at the defaults (this tree), or -- with
-    master, its links.py exec'd as a module -- through master's links.py, as
-    the section compared them until 2 Dec 2026."""
+    master, its links.py from _master_links -- through master's links.py, as
+    the section compared them until 2 Dec 2026 (now: --golden, and a
+    mismatch's first difference). With `lines`, each result's JSON is kept
+    there too."""
     import hashlib
 
     k4 = _k4()
@@ -321,8 +333,11 @@ def seam_sweep(master=None) -> dict:
                                       info=tables.shown_info, **extra)
             else:
                 got = master.build_all(*args, L1, master_opts(opts), dismissed=dismissed, neighbours=neighbours)
-            built.update(json.dumps(got).encode() + b"\n")
+            text = json.dumps(got)
+            built.update(text.encode() + b"\n")
             n += 1
+            if lines is not None:
+                lines.setdefault("build_all", []).append(text)
     relinked, r = hashlib.sha256(), 0
     for listed, others, photos, intact, dismissed in k4._sweep_cases()[::5]:
         for added in listed:
@@ -334,8 +349,11 @@ def seam_sweep(master=None) -> dict:
             else:
                 got = master.for_parent(copy.deepcopy(added), copy.deepcopy(case), photos, L1, master_opts(base),
                                         zone_intact=intact)
-            relinked.update(json.dumps(got).encode() + b"\n")
+            text = json.dumps(got)
+            relinked.update(text.encode() + b"\n")
             r += 1
+            if lines is not None:
+                lines.setdefault("for_parent", []).append(text)
     return {"build_all": [built.hexdigest(), n], "for_parent": [relinked.hexdigest(), r]}
 
 
@@ -349,10 +367,11 @@ def links_section() -> None:
     got = seam_sweep()
     check(got["build_all"] == SEAM_GOLDEN["build_all"] and got["build_all"][1] > 1000,
           f"build_all through the seam == master {MASTER}'s on {got['build_all'][1]} builds (its stored hash)",
-          (got["build_all"], SEAM_GOLDEN["build_all"]))
+          goldens.sweep_mismatch("build_all", got["build_all"], SEAM_GOLDEN["build_all"], seam_sweep, _master_links))
     check(got["for_parent"] == SEAM_GOLDEN["for_parent"] and got["for_parent"][1] > 50,
           f"for_parent == master's on {got['for_parent'][1]} re-links (its stored hash)",
-          (got["for_parent"], SEAM_GOLDEN["for_parent"]))
+          goldens.sweep_mismatch("for_parent", got["for_parent"], SEAM_GOLDEN["for_parent"], seam_sweep,
+                                 _master_links))
     # suggestions.relinked: an AI draft with a walk, the switch off -> as without it.
     data = {"damage_summary": [t_item("Rear Bumper", "Crumpled")], "vehicle_info": vehicle}
     look = {"items": [], "dismissed": [], "decisions": []}
@@ -387,10 +406,17 @@ def _first_diff(a, b, path="") -> str:
     return f"{path}: {json.dumps(a)[:300]} vs {json.dumps(b)[:300]}"
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return clean_env(C10_TEST_ROOT=str(root))
+
+
 # Section 4's scenarios on master ad597a5's tree, hashed (goldens.digest).
 # Taken on 2 Dec 2026 from a git archive of ad597a5 -- the same as this tree
 # gave at 75b9bb6, where section 4 still ran both trees and found them
-# equal. Print them anew with --golden.
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
     "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
@@ -416,7 +442,7 @@ def end_to_end_off() -> None:
         check(goldens.digest(here[mode]) == GOLDEN[mode],
               f"{mode} ({', '.join(f'{k}={v}' for k, v in settings_of.items()) or 'the defaults'}): "
               "every request and the stored data byte for byte as master ad597a5's (its stored hash)",
-              goldens.mismatch(mode, here, GOLDEN, where, "test_carmap_int.py"))
+              goldens.mismatch(mode, here, GOLDEN, where, HERE / "test_carmap_int.py", MASTER, golden_env))
     linked = [it for it in (here["links_on"]["artefacts"]["case"].get("second_look") or {}).get("items") or []
               if it.get("source") == "link"]
     check(linked and not any(k in it for it in linked for k in ("assembly", "hop", "folded", "signs_yes", "prior")),
@@ -969,7 +995,8 @@ def seams_section() -> None:
 
 def main() -> int:
     if "--golden" in sys.argv:
-        return goldens.print_golden(HERE / "test_carmap_int.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)), PROBE_MODES)
+        sections = goldens.print_golden(HERE / "test_carmap_int.py", MASTER, golden_env, PROBE_MODES)
+        return goldens.print_sweep_golden("SEAM_GOLDEN", seam_sweep, _master_links) or sections
     t.init_db()
     check(L1 is not None and L1.get("version") == "L1", "the L1 table loads")
     for name, fn in (

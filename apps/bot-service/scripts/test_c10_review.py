@@ -459,18 +459,21 @@ def link_busy() -> None:
     old_box = lc.TIME_BOX
     lc.TIME_BOX = 0.5
 
+    # The busy answer comes at 2.0 s, the box ends at 0.5 s: given up well
+    # before (under 1.5 s, room for a busy runner with --jobs 4).
     def slow_busy(kwargs):
-        time.sleep(0.7)
+        time.sleep(2.0)
         return Busy()
 
     HANDLER["fn"] = slow_busy
     try:
         got, took = _ask()
-        ai_idle(10)  # the given-up thread has returned its 503 (at 0.7 s); a retry would have gone at 0.9 s
+        idle = ai_idle(10)  # the given-up thread has returned its 503 (at 2.0 s); a retry would follow it
     finally:
         lc.TIME_BOX = old_box
-    check(isinstance(got, TimeoutError) and took < 0.7 and len(REQUESTS) == 1,
-          "given up after its box: nothing more sent in the background", (type(got).__name__, len(REQUESTS)))
+    check(idle and isinstance(got, TimeoutError) and took < 1.5 and len(REQUESTS) == 1,
+          "given up after its box: nothing more sent in the background",
+          (type(got).__name__, round(took, 2), len(REQUESTS), "idle" if idle else "an AI thread still running"))
 
     # Every other call: as before -- each model twice, then the chain once more.
     REQUESTS.clear()
