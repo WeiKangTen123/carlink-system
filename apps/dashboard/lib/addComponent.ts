@@ -232,8 +232,9 @@ export function quickProblem(name: string): string | null {
   if (!text) return "Type the component's name, for example \"Rear bumper side retainer\".";
   if (text.length > MAX_NAME) return `Keep the name to ${MAX_NAME} characters or fewer: it is a part's name, not a note.`;
   if (text.includes("@")) return "An e-mail address can't go in a component name. Type the part's name only.";
-  if (/\d(?:[\s\-./]?\d){2,}/.test(text))
-    return "A component name can't hold a number of 3 or more digits: it could be a plate, VIN, phone or claim number. Type the part's name only; the case keeps its own numbers.";
+  // Digits anywhere, however split (the API also reads look-alikes: review M4).
+  if ((text.normalize("NFKC").match(/\d/g) ?? []).length >= 3)
+    return "A component name can't hold 3 or more digits: they could be a plate, VIN, phone or claim number. Type the part's name only; the case keeps its own numbers.";
   return null;
 }
 

@@ -22,6 +22,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.api.limits import _RenderBudget
 from app.api.parts import own_prices_for_case, price_book_for_case
 from app.auth.core import CurrentUser, audit
 from app.auth.deps import ApiError, editable_case
@@ -29,7 +30,6 @@ from app.parts import components
 from app.parts.prefill import item_source, sync_annex_a
 from app.reports.db import SessionLocal
 from app.reports.models import Report
-from app.reports.observations import case_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +82,24 @@ def _case(db, report_id: str) -> Report:
     return r
 
 
+# The form asks as the person types (a moment after the last key): a
+# generous rolling budget per account, so the preview is no tool for
+# trying names in bulk (review M3, L5). In memory: the api is one process.
+PREVIEWS_PER_MINUTE = 60
+previews = _RenderBudget(PREVIEWS_PER_MINUTE, 60)
+PREVIEW_LIMIT = "That's a lot of checks in a minute. Wait a moment, then carry on typing."
+
+
 @router.post("/reports/{report_id}/components/preview")
 def preview_component(report_id: str, body: ComponentPreview, user: CurrentUser = Depends(editable_case)) -> dict:
+    """429 rate_limited past PREVIEWS_PER_MINUTE for the account."""
+    if not previews.take(user.id):
+        raise ApiError(429, PREVIEW_LIMIT, "rate_limited")
     db = SessionLocal()
     try:
         r = _case(db, report_id)
         vehicle = (r.data or {}).get("vehicle_info") or {}
-        secrets_, name_words = case_secrets(r, db)
+        secrets_, name_words = components.guards_for(r, user)
         return components.preview(
             body.name,
             zone=body.zone,
@@ -152,14 +163,16 @@ def add_component(report_id: str, body: ComponentNew, user: CurrentUser = Depend
                 "filed: add it from the case page after filing, or add it here as a part.",
                 "fitting_after_filing",
             )
-        secrets_, name_words = case_secrets(r, db)
+        secrets_, name_words = components.guards_for(r, user)
         try:
             row, reused = components.create(db, r, user.id, body.model_dump(), secrets_=secrets_, name_words=name_words)
         except components.Refused as exc:
             raise ApiError(exc.status, exc.message, exc.code)
         out: dict = {"component": components.info(row), "reused": reused, "pick": components.pick_for(row, body.side)}
         if not reused:
-            audit(db, user, "component_added", r.id, detail=f"new component (pending): {row.name}")
+            # Its key only, never its name (review L1): the history outlives
+            # a deleted case.
+            audit(db, user, components.ADDED_ACTION, r.id, detail=f"new component (pending) {row.key}")
         if body.line is not None:
             data = dict(r.data or {})
             annex = dict(data.get("annex_a") or {})
@@ -174,7 +187,7 @@ def add_component(report_id: str, body: ComponentNew, user: CurrentUser = Depend
             )
             r.data = data
             r.pdf_path = None
-            audit(db, user, "annex_line_added", r.id, detail=f"small fitting: {line['part_name']}")
+            audit(db, user, "annex_line_added", r.id, detail=f"small fitting {row.key}")
             out.update(annex_a=data["annex_a"], annex_c=data.get("annex_c"))
         db.commit()
         return out

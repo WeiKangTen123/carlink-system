@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import String, cast
@@ -56,6 +57,10 @@ SIDE_RULES = ("sided", "none")
 KINDS = library.KINDS
 PENDING = "pending"
 ADDED = "added"
+MOVED = "moved"
+# The history action of an add (api/components.py): the day's limit counts
+# these, which outlive a deleted draft (review L2).
+ADDED_ACTION = "component_added"
 
 # B.4 rule 4: the words that make a component a small fitting.
 FITTING_WORDS = library.FITTING_WORDS
@@ -63,8 +68,6 @@ FITTING_WORDS = library.FITTING_WORDS
 _LEFT = re.compile(r"^(?:l\.?/?h\.?s?|left|near-?side|n/s)\.?$", re.I)
 # Words joining a name that stay lower case in its Title Case.
 _SMALL = frozenset({"and", "or", "of", "for", "with", "the", "to", "in", "on", "at", "a", "an", "c/w"})
-# A run of 3 or more digits, however spaced or split ("1 2 3", "12-345").
-_DIGITS = re.compile(r"\d(?:[\s\-./]?\d){2,}")
 
 
 class Refused(Exception):
@@ -169,6 +172,66 @@ def _banned(make: str | None = None, model: str | None = None) -> set[str]:
     return words
 
 
+# Characters a component name may hold (review M4): plain letters, digits,
+# spaces and the punctuation part names use. Anything else -- another
+# alphabet's look-alike letter, a symbol, a superscript digit -- is refused
+# with a reason, never quietly changed.
+_ALLOWED = re.compile(r"[A-Za-z0-9 &()'/.,+\-]*")
+# Look-alike letters of the Cyrillic and Greek alphabets, read as the Latin
+# letter they look like, so the checks below see "Ahmad" in a Cyrillic "Ahmad".
+_CONFUSABLES = str.maketrans(
+    "АВЕКМНОРСТХУаеорсухіІјѕԁӏΑΒΕΖΗΙΚΜΝΟΡΤΥΧοικνρτυχα",
+    "ABEKMHOPCTXYaeopcyxiIjsdlABEZHIKMNOPTYXoikvptuxa",
+)
+# Short letters before a small number that are not a plate's (a quantity, a
+# row, a bolt size): "Clip x 2", "Row 2 seat belt", "Bolt M8".
+_NOT_PLATE = frozenset(
+    {
+        "x",
+        "no",
+        "nos",
+        "row",
+        "pc",
+        "pcs",
+        "set",
+        "qty",
+        "m",
+        "mm",
+        "cm",
+        "v",
+        "ver",
+        "gen",
+        "mk",
+        "st",
+        "nd",
+        "rd",
+        "th",
+    }
+)
+# 1-3 letters, a number of 1-4 digits and maybe a check letter: a plate's
+# shape, in any case (review M4: "Bracket wa 12", "BRACKET WA 12").
+_PLATE_SHAPE = re.compile(r"(?<![0-9A-Za-z])([A-Za-z]{1,3})[\s\-]?(\d{1,4})(?:[\s\-]?[A-Za-z])?(?![0-9A-Za-z])")
+_DIGIT_TOKEN = re.compile(r"\S*\d\S*")
+_AS_DIGITS = str.maketrans("OoIl|", "00111")
+
+
+def checked_form(text: str | None) -> str:
+    """A text as the checks read it (never as it is saved): NFKC (full-width
+    letters and "@", superscript and circled digits become plain ones), the
+    look-alike letters as Latin, spaces collapsed."""
+    return " ".join(unicodedata.normalize("NFKC", str(text or "")).translate(_CONFUSABLES).split())
+
+
+def as_digits(text: str) -> str:
+    """In a token holding a digit, O / o read as 0 and I / l / | as 1
+    ("12O4" is 1204, "Bl2" is B12): how a number is disguised."""
+    return _DIGIT_TOKEN.sub(lambda m: m.group(0).translate(_AS_DIGITS), text)
+
+
+def _plate_like(text: str) -> bool:
+    return any(m.group(1).lower() not in _NOT_PLATE for m in _PLATE_SHAPE.finditer(text))
+
+
 def problem(
     text: str | None,
     secrets_: list[str] | tuple = (),
@@ -176,50 +239,53 @@ def problem(
     make: str | None = None,
     model: str | None = None,
 ) -> str | None:
-    """Why a typed component name (or its wording) may not be kept, in a
-    sentence that says what to do instead; None when it may. `secrets_`,
-    `name_words`: the case's identifiers and name words, and every
-    account's (observations.case_secrets)."""
+    """Why a component name (or its wording) may not be kept, in a sentence
+    that says what to do instead; None when it may. Checked on the text as
+    checked_form reads it, numbers also with as_digits; the text itself is
+    never changed (the owner's rule: explain, don't alter). `secrets_`,
+    `name_words`: the case's identifiers and its people's name words, and
+    the person's own (guards_for)."""
     from app.parts.catalogue import _scrubbed
     from app.parts.history import _COMMON_WORDS
     from app.reports.observations import _TITLES, _letters
 
-    raw = " ".join(str(text or "").split())
+    typed = " ".join(str(text or "").split())
+    raw = checked_form(typed)
+    digits = as_digits(raw)
     if not raw:
         return 'Type the component\'s name, for example "Rear bumper side retainer".'
-    if len(raw) > MAX_NAME:
+    if len(typed) > MAX_NAME:
         return f"Keep the name to {MAX_NAME} characters or fewer: it is a part's name, not a note."
     if "@" in raw:
         return "An e-mail address can't go in a component name. Type the part's name only."
-    if _DIGITS.search(raw):
+    if sum(ch.isdigit() for ch in digits) >= 3:
         return (
-            "A component name can't hold a number of 3 or more digits: it could be a plate, VIN, phone or "
-            "claim number. Type the part's name only; the case keeps its own numbers."
+            "A component name can't hold 3 or more digits: they could be a plate, VIN, phone or claim "
+            "number. Type the part's name only; the case keeps its own numbers."
         )
-    if library._PLATE.search(raw) or (raw != raw.upper() and library._PLATE_NO_CHECK.search(raw)):
+    if library._PLATE.search(raw) or _plate_like(digits):
         return (
             "This looks like a number plate. A component name is shared with other cases, so it can't hold "
             "one: type the part's name only."
         )
-    if secrets_ and _scrubbed(raw, list(secrets_)) != raw:
+    if secrets_ and (_scrubbed(raw, list(secrets_)) != raw or _scrubbed(digits, list(secrets_)) != digits):
         return (
             "The name holds this case's own details (its plate, VIN, engine or chassis no., policy or claim "
             "no., or a name on it). A component name is shared with other cases: type the part's name only."
         )
     tokens = raw.split()
     words = [_letters(t) for t in tokens]
-    for word in words:
-        if word in _TITLES:
-            return (
-                "A person's title or name can't go in a component name (it is shared with other cases). "
-                "Type the part's name only."
-            )
+    if any(word in _TITLES for word in words):
+        return (
+            "A person's title or name can't go in a component name (it is shared with other cases). "
+            "Type the part's name only."
+        )
     pairs = {f"{a} {b}" for a, b in zip(words, words[1:])}
     named = [t for t, w in zip(tokens, words) if w and w in name_words] or [p for p in pairs if p in name_words]
     if named:
         return (
-            f"\"{library._EDGE.sub('', named[0])}\" is a person's name on this case or an account's. A "
-            "component name is shared with other cases, so it can't hold a name: type the part's name only."
+            f'"{library._EDGE.sub("", named[0])}" is the name of a person on this case (or yours). A component '
+            "name is shared with other cases, so it can't hold a name: type the part's name only."
         )
     banned = _banned(make, model)
     for token in tokens:
@@ -230,7 +296,46 @@ def problem(
                 f'"{word}" is a make or model name. Name the part only (for example "Boot lid emblem"): '
                 "a badge's lettering stays on the case's own line."
             )
+    if not _ALLOWED.fullmatch(typed):
+        odd = next(ch for ch in typed if not _ALLOWED.fullmatch(ch))
+        return (
+            f'"{odd}" can\'t go in a component name: type it with plain letters A-Z, digits, spaces and '
+            "- / ( ) & . , ' + only, so the name can be checked and searched."
+        )
     return None
+
+
+def first_problem(texts, secrets_=(), name_words=frozenset(), make=None, model=None) -> str | None:
+    """problem() of each text in turn (review H1: every text that is saved
+    -- the name as typed, as tidied, with its side, the wording -- is
+    checked, not only the one typed); the first refusal, or None."""
+    for text in texts:
+        if text is None:
+            continue
+        why = problem(text, secrets_, name_words, make, model)
+        if why:
+            return why
+    return None
+
+
+def guards_for(report, user) -> tuple[list[str], set[str]]:
+    """(identifiers, name words) a component name made on `report` is
+    checked against (review M3): the case's own -- its plate, VIN, numbers
+    and its people (observations.case_secrets without the accounts) -- and
+    the person's own account. Never every account's: that refusal told an
+    open-signup user which names have an account, and a signup named
+    "bracket" blocked the word for everyone. The admin's check of every new
+    component (step 3C) is the backstop for anything else."""
+    from app.reports.observations import _key, _name_words, case_secrets
+
+    secrets_, names = case_secrets(report, None)
+    own = [v for v in (getattr(user, "name", None), getattr(user, "username", None)) if v]
+    email = getattr(user, "email", None)
+    for value in own + ([str(email).split("@")[0]] if email else []):
+        key = _key(value)
+        if len(key) >= 5 and key not in secrets_:
+            secrets_.append(key)
+    return secrets_, set(names) | _name_words(own)
 
 
 # ------------------------------------------------------------ the library
@@ -385,7 +490,11 @@ def preview(
     Pure but for the core file: no database, no AI."""
     core = core or library.load_core()
     tidied, side = tidy(name)
-    refusal = problem(name, secrets_, name_words, make, model)
+    # Every text it would be saved as (review H1): as typed, as tidied, with
+    # its side.
+    refusal = first_problem(
+        [name, tidied, with_side(tidied, side)] if tidied else [name], secrets_, name_words, make, model
+    )
     same = existing(tidied, core) if tidied else None
     suggested_kind = kind_of(tidied) if tidied else "part"
     use_kind = kind if kind in KINDS else suggested_kind
@@ -410,10 +519,12 @@ def preview(
 # ------------------------------------------------------------ rows
 
 
-def info(row) -> dict:
+def info(row, *, on_case: bool = False) -> dict:
     """A component as the API and the dashboard read it: the library
-    entry's own fields (library.get's shape, A.4), with its status."""
-    return {
+    entry's own fields (library.get's shape, A.4), with its status. On a
+    case read (on_case) without the case it was made on: that can be
+    another case (review L3)."""
+    out = {
         "key": row.key,
         "name": row.name,
         "kind": row.kind,
@@ -429,6 +540,9 @@ def info(row) -> dict:
         "created_case_id": row.created_case_id,
         "version_added": row.version_added,
     }
+    if on_case:
+        del out["created_case_id"]
+    return out
 
 
 def prints_as(entry: dict | None, side: str | None = None, body_type: str | None = None) -> str | None:
@@ -444,8 +558,28 @@ def prints_as(entry: dict | None, side: str | None = None, body_type: str | None
     return wording
 
 
-def _key_for(name: str) -> str:
-    return f"{library.slug(name)[:48].strip('-') or 'component'}-{secrets.token_hex(3)}"
+def _key_for() -> str:
+    """A new component's key: random, never made from its name (review L1),
+    so the key copied into cases, Annex A lines, observations, the version
+    log and the history holds nothing of what was typed."""
+    return f"c-{secrets.token_hex(8)}"
+
+
+def _write_lock(db, report_id: str) -> None:
+    """SQLite's write lock for the rest of the caller's transaction, with a
+    write that changes nothing (as api/intake.hold_write_lock): the day's
+    count, the one-per-name check and a deleted case's components are then
+    read and written with no other save in between (review M2, L2, L5)."""
+    from sqlalchemy import update
+
+    from app.reports.models import Component
+
+    db.execute(
+        update(Component)
+        .where(Component.created_case_id == report_id)
+        .values(status=Component.status)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _utc_now() -> datetime:
@@ -459,14 +593,18 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     is that component (B.7: one pending per name per case). Refused (with
     its message) for a name problem() refuses, a name the library has, an
     unknown kind / zone / main part, or the day's limit."""
-    from app.reports.models import Component, QueueDecision
+    from app.reports.models import AuditEntry, Component, QueueDecision
 
     core = library.load_core()
     data = report.data if isinstance(report.data, dict) else {}
     vehicle = data.get("vehicle_info") or {}
+    guard = dict(secrets_=secrets_, name_words=name_words, make=vehicle.get("make"), model=vehicle.get("model"))
     typed = fields.get("name")
     name, typed_side = tidy(typed)
-    why = problem(typed, secrets_, name_words, vehicle.get("make"), vehicle.get("model"))
+    case_side = fields.get("side") if fields.get("side") in ("left", "right") else None
+    # Exactly what is saved, and what goes on the case (review H1): the name
+    # as typed, as saved, and with this case's side.
+    why = first_problem([typed, name, with_side(name, case_side)] if name else [typed], **guard)
     if why:
         raise Refused(why, "bad_name")
     if not name:
@@ -492,19 +630,28 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     comps = {c["key"]: c for c in core["components"]}
     if parent_key and parent_key not in comps:
         raise Refused('Choose the main part it belongs to from the list, or "none".', "bad_parent")
-    wording = " ".join(str(fields.get("prints_as") or "").split()) or wording_of(name, kind)
-    wording_hatch = " ".join(str(fields.get("prints_as_hatch") or "").split()) or hatch_wording(wording)
-    for text in (wording, wording_hatch):
-        why = (
-            problem(lift_side(text)[0], secrets_, name_words, vehicle.get("make"), vehicle.get("model"))
-            if text
-            else None
-        )
-        if why:
-            raise Refused("How it prints: " + why[0].lower() + why[1:], "bad_wording")
-    wording = lift_side(wording)[0] or wording_of(name, kind)
-    wording_hatch = lift_side(wording_hatch)[0] if wording_hatch else None
+    typed_wording = " ".join(str(fields.get("prints_as") or "").split()) or wording_of(name, kind)
+    typed_hatch = " ".join(str(fields.get("prints_as_hatch") or "").split()) or hatch_wording(typed_wording)
+    wording = lift_side(typed_wording)[0] or wording_of(name, kind)
+    wording_hatch = lift_side(typed_hatch)[0] if typed_hatch else None
+    # As typed, as saved and as printed on this case (review H1).
+    why = first_problem(
+        [
+            typed_wording,
+            wording,
+            with_side(wording, case_side),
+            typed_hatch,
+            wording_hatch,
+            with_side(wording_hatch, case_side) if wording_hatch else None,
+        ],
+        **guard,
+    )
+    if why:
+        raise Refused("How it prints: " + why[0].lower() + why[1:], "bad_wording")
 
+    # Under the write lock: the same name twice at once is one component,
+    # and two adds at once can't both pass the day's limit.
+    _write_lock(db, report.id)
     wording_key = normalise_item(name)
     again = (
         db.query(Component)
@@ -515,8 +662,14 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     )
     if again is not None:
         return again, True
+    # By its maker over 24 hours, counted from the history (review L2): a
+    # deleted draft takes its components with it, not its history entries.
     since = _utc_now() - timedelta(days=1)
-    made = db.query(Component).filter(Component.created_by == user_id, Component.created_at >= since).count()
+    made = (
+        db.query(AuditEntry)
+        .filter(AuditEntry.user_id == user_id, AuditEntry.action == ADDED_ACTION, AuditEntry.created_at >= since)
+        .count()
+    )
     if made >= DAILY_LIMIT:
         raise Refused(
             f'You have added {DAILY_LIMIT} new components today, the most for one day. Use "Other / '
@@ -528,7 +681,7 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     zones = zones_for(zone, side_rule)
     parent = comps.get(parent_key) if parent_key else None
     row = Component(
-        key=_key_for(name),
+        key=_key_for(),
         name=name,
         wording_key=wording_key,
         firm_wording=wording,
@@ -587,44 +740,54 @@ def keys_on(data: dict | None) -> list[str]:
 
 def case_components(db, data: dict | None) -> dict[str, dict]:
     """{key: info} for the learned components a case uses: what the case
-    read adds (B.5: its 3D zone and wording for the map and "prints as").
-    A key whose component has gone (its case deleted) is left out."""
+    read adds (B.5: its 3D zone and wording for the map and "prints as"),
+    without the case each was made on (review L3). A key whose component
+    has gone (its case deleted) is left out."""
     from app.reports.models import Component
 
     keys = keys_on(data)
     if not keys:
         return {}
-    return {row.key: info(row) for row in db.query(Component).filter(Component.key.in_(keys))}
+    return {row.key: info(row, on_case=True) for row in db.query(Component).filter(Component.key.in_(keys))}
 
 
-def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | None = None) -> set[str]:
-    """Which of `keys` a save of this case may carry: a component that is
-    not pending (3C's approved ones), one made on this case, one its saver
-    made (their own search offers it), or one the case carries already
-    (someone else keeps editing the case)."""
+def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | None = None) -> dict[str, str]:
+    """Which of `keys` a save of this case may carry, with each one's name:
+    a component that is not pending (3C's approved ones), one made on this
+    case, one its saver made (their own search offers it), or one the case
+    carries already (someone else keeps editing the case). A key with no
+    component (made up, or its case deleted) is never one."""
     from app.reports.models import Component
 
     keys = {k for k in keys if isinstance(k, str) and k}
     if not keys:
-        return set()
+        return {}
     already = set(keys_on(stored))
-    out = set()
+    out = {}
     for row in db.query(Component).filter(Component.key.in_(keys)):
         if row.status != PENDING or row.created_case_id == report_id or row.created_by == user_id or row.key in already:
-            out.add(row.key)
+            out[row.key] = row.name
     return out
 
 
+def same_name(other_part_name: str | None, name: str | None) -> bool:
+    """An Other's name, without its side, is still the component's (review
+    L4): retyped the same way it keeps its key, renamed it doesn't."""
+    return bool(name) and tidy(other_part_name)[0].lower() == str(name).lower()
+
+
 def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict | None = None) -> None:
-    """In place: a damage item's or Annex A line's component_key that this
-    save may not carry (allowed_keys) is taken off, and so is one on an
-    item that is no longer a named Other -- the key goes with its name."""
+    """In place, on every save path: a damage item's or Annex A line's
+    component_key that this save may not carry (allowed_keys) is taken off,
+    and so is one on an item that is no longer a named Other or no longer
+    has the component's name -- the key goes with its name (L4)."""
     items = [it for it in data.get("damage_summary") or [] if isinstance(it, dict)]
     lines = [it for it in ((data.get("annex_a") or {}).get("items") or []) if isinstance(it, dict)]
     ok = allowed_keys(db, report_id, user_id, keys_on(data), stored)
     for item in items:
-        if item.get("component_key") and (
-            item["component_key"] not in ok or item.get("part") != OTHER_PART or not item.get("other_part_name")
+        key = item.get("component_key")
+        if key and (
+            key not in ok or item.get("part") != OTHER_PART or not same_name(item.get("other_part_name"), ok[key])
         ):
             del item["component_key"]
     for line in lines:
@@ -646,20 +809,52 @@ def own_pending(db, user_id: str) -> list[dict]:
     return [info(row) for row in rows]
 
 
+def _case_using(db, row, report_id: str) -> str | None:
+    """Another case of the component's maker that really uses it -- its key
+    in a damage item's or Annex A line's component_key (keys_on), never a
+    text that merely contains it (review M2) -- or None."""
+    from app.reports.models import Report
+
+    query = db.query(Report.id, Report.data).filter(
+        Report.id != report_id,
+        Report.owner_id == row.created_by,
+        cast(Report.data, String).like(f'%"{row.key}"%'),
+    )
+    for case_id, data in query:
+        if row.key in keys_on(data):
+            return case_id
+    return None
+
+
 def forget_case(db, report_id: str) -> int:
     """A deleted case's pending components go with it (B.5; PDPA, as
-    agreed), with their decisions -- unless another case uses one (its
-    maker picked it from their own search there): it then moves to that
-    case. In the caller's transaction; the number removed."""
-    from app.reports.models import Component, QueueDecision, Report
+    agreed), with their decisions -- unless another case of the same maker
+    uses one (picked from their own search there): it then moves to that
+    case, and the log says so (a "moved" decision; the "added" one names
+    the new case). Under the write lock, in the caller's transaction (all
+    delete paths: reports/case_delete.forget_case_rows). The number
+    removed."""
+    from app.reports.models import Component, QueueDecision
 
+    _write_lock(db, report_id)
     removed = 0
     for row in db.query(Component).filter(Component.created_case_id == report_id, Component.status == PENDING).all():
-        other = (
-            db.query(Report.id).filter(Report.id != report_id, cast(Report.data, String).like(f'%"{row.key}"%')).first()
-        )
-        if other is not None:
-            row.created_case_id = other[0]
+        target = _case_using(db, row, report_id)
+        if target is not None:
+            row.created_case_id = target
+            db.query(QueueDecision).filter(
+                QueueDecision.component_key == row.key, QueueDecision.report_id == report_id
+            ).update({QueueDecision.report_id: target}, synchronize_session=False)
+            db.add(
+                QueueDecision(
+                    component_key=row.key,
+                    action=MOVED,
+                    decided_by=None,
+                    report_id=target,
+                    decided_at=_utc_now(),
+                    detail={"status": PENDING, "why": "its case was deleted"},
+                )
+            )
             continue
         db.query(QueueDecision).filter(QueueDecision.component_key == row.key).delete(synchronize_session=False)
         db.delete(row)

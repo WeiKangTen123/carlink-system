@@ -49,12 +49,21 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 AI_CHILD = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--ai=")), None)
 GOLDEN_MODE = "--golden" in sys.argv
 ROOT = Path(os.environ.get("ADD_TEST_ROOT") or HERE.parent)
+
+# Labels hold look-alike letters and digits: never let printing one crash
+# the run (a redirected stdout on Windows is cp1252).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
 
 PASSED = [0]
 FAILURES: list[str] = []
@@ -97,8 +106,9 @@ def ai_child(variant: str) -> int:
     import threading
     from types import SimpleNamespace
 
-    import app.ai.structured as structured
     from PIL import Image
+
+    import app.ai.structured as structured
 
     requests: list[dict] = []
     lock = threading.Lock()
@@ -193,11 +203,12 @@ def ai_child(variant: str) -> int:
     structured.OVERLOADED_RETRY_SECONDS = 0.0
     structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
 
+    from auth_helpers import sign_in
+    from fastapi.testclient import TestClient
+
     import app.api.intake as intake_api
     import app.api.main as main_api
     from app.config import settings
-    from auth_helpers import sign_in
-    from fastapi.testclient import TestClient
 
     def fake_render(*a, output_path=None, **kw):
         path = output_path or (a[2] if len(a) > 2 else None)
@@ -459,16 +470,40 @@ def section_rules() -> None:
         "a middle panel for both sides; no panel: no marker",
     )
 
-    secrets_, names = ["szz1234z", "wba3a5c55df123456", "tanahkow"], {"tan", "kow", "tan ah", "ah kow", "zainal"}
+    secrets_ = ["szz1234z", "wba3a5c55df123456", "tanahkow", "wxy1204"]
+    names = {"tan", "kow", "tan ah", "ah kow", "zainal", "ahmad"}
+    digits = "3 or more digits"
     refused = {
-        "Rear bumper bracket 1234": "number of 3 or more digits",
-        "Bracket 1 2 3": "number of 3 or more digits",
-        "WBA3A5C55DF123456 clip": "number of 3 or more digits",
+        "Rear bumper bracket 1234": digits,
+        "Bracket 1 2 3": digits,
+        "WBA3A5C55DF123456 clip": digits,
+        # Review H1: a side word can't split a number past the check.
+        "Spoiler cap 12 left 34": digits,
+        "Bracket 1 n/s 2 o/s 3": digits,
+        "Bracket 01 n/s 23 o/s 45": digits,
+        # Review M4: other separators, look-alike digits and letters.
+        "Bracket 1 - 2 - 3": digits,
+        "Bracket 1_2_3": digits,
+        "Bracket 1,2,3": digits,
+        "Bracket 1:2:3": digits,
+        "Bracket 1a2b3": digits,
+        "Bracket ¹²³": digits,
+        "Bracket ①②③": digits,
+        "Bracket １２３": digits,
+        "Bracket 1O2": digits,
+        "Bracket WXY 12O4": digits,
+        "Bracket Аhmad": "the name of a person",
+        "BRACKET WA 12": "number plate",
+        "Bracket wa 12": "number plate",
+        "Bracket W 1l": "number plate",
+        "clip a＠b.com": "e-mail",
+        "Weatherstrip – rear": "plain letters A-Z",
+        "Clip©": "plain letters A-Z",
         "Rear clip SBA 12 A": "number plate",
         "Spoiler WXY 12": "number plate",
-        "Rear bumper SZZ-1234-Z": "number of 3 or more digits",
+        "Rear bumper SZZ-1234-Z": digits,
         "Tanahkow bracket": "this case's own details",
-        "Zainal's bumper clip": "a person's name",
+        "Zainal's bumper clip": "the name of a person",
         "Mr Lim clip": "title or name",
         "clip for a.b@example.com": "e-mail",
         "Vezel emblem": "make or model",
@@ -479,6 +514,18 @@ def section_rules() -> None:
     for text, why in refused.items():
         msg = C.problem(text, secrets_, names, make="Gammamotors", model="Vezel")
         check(msg and why in msg, f"refused with a reason: {text[:30]!r} ({why})", msg)
+    check(
+        C.problem("Spoiler cap 12 left 34") and C.tidy("Spoiler cap 12 left 34")[0] == "Spoiler Cap 12 34",
+        "H1: the text that would be saved (side words out) is what the check reads too",
+    )
+    check(
+        C.first_problem(["Spoiler cap", None, "Spoiler 1 left 23"]) is not None,
+        "H1: first_problem checks every text it is given",
+    )
+    check(
+        C.checked_form("Аhmad ＠ ¹") == "Ahmad @ 1" and C.as_digits("WXY 12O4 Bl2") == "WXY 1204 B12",
+        "M4: the checks read NFKC, look-alikes as Latin, O / l in numbers as digits (the text is never changed)",
+    )
     for text in (
         "Rear bumper side retainer",
         "A pillar trim clip",
@@ -486,6 +533,10 @@ def section_rules() -> None:
         "Door visor",
         "Fog lamp cover clip",
         "Seal for boot lid",
+        "Row 2 seat belt",
+        "Clip x 2",
+        "Bolt M8 bracket",
+        "Door visor (front) & clip",
     ):
         check(
             C.problem(text, secrets_, names, make="Gammamotors", model="Vezel") is None,
@@ -570,12 +621,17 @@ def section_rules() -> None:
 
 def section_routes() -> None:
     import test_annexes
-    from app.api.main import app
-    from app.parts import components as C
-    from app.reports.db import SessionLocal
-    from app.reports.models import Component, QueueDecision, Report
     from auth_helpers import sign_in
     from fastapi.testclient import TestClient
+
+    from app.api import components as components_api
+    from app.api.main import app
+    from app.auth.permissions import PUBLIC_CHANNEL
+    from app.intake import cleanup, public
+    from app.parts import components as C
+    from app.reports import retention
+    from app.reports.db import SessionLocal
+    from app.reports.models import AuditEntry, Component, QueueDecision, Report, gen_id
 
     print("\n2. the routes")
 
@@ -647,9 +703,23 @@ def section_routes() -> None:
         r = owner.post(f"/reports/{rid}/components/preview", json={"name": "Zainal spoiler"})
         check(r.json()["problem"] and "name" in r.json()["problem"], "... nor a name on the case", r.json()["problem"])
         r = owner.post(f"/reports/{rid}/components/preview", json={"name": "Olive clip"})
+        check(r.json()["problem"] and "name" in r.json()["problem"], "... nor your own name", r.json()["problem"])
+        # Review M3: another account's name is no refusal (no look-up of who
+        # has an account), nor is a word someone signed up as.
+        r = owner.post(f"/reports/{rid}/components/preview", json={"name": "Oscar clip"})
         check(
-            r.json()["problem"] and "account" in r.json()["problem"], "... nor an account's name", r.json()["problem"]
+            r.status_code == 200 and r.json()["problem"] is None,
+            "M3: another account's name is not checked (the preview tells nothing of other accounts)",
+            r.text,
         )
+        # Review M3 / L5: the preview has a per-account budget.
+        before_budget = components_api.previews.limit
+        components_api.previews.reset()
+        components_api.previews.limit = 2
+        codes = [owner.post(f"/reports/{rid}/components/preview", json={"name": "clip"}).status_code for _ in range(3)]
+        components_api.previews.limit = before_budget
+        components_api.previews.reset()
+        check(codes == [200, 200, 429], "M3: past its budget the preview answers 429 rate_limited", codes)
         r = owner.post(f"/reports/{rid}/components/preview", json={"name": "Rear bumper fascia"})
         check(
             r.json()["existing"] and r.json()["existing"]["key"] == "rear-bumper", "preview: already exists -> use it"
@@ -677,6 +747,14 @@ def section_routes() -> None:
         )
         comp = rows(Component, key=key)
         dec = rows(QueueDecision, component_key=key)
+        added_rows = rows(AuditEntry, report_id=rid, action="component_added")
+        check(
+            bool(re.fullmatch(r"c-[0-9a-f]{16}", key or ""))
+            and added_rows
+            and all("spoiler" not in (a.detail or "").lower() and key in a.detail for a in added_rows),
+            "L1: the key is random, nothing of the name in it; the history names the key, not the name",
+            [key, [a.detail for a in added_rows]],
+        )
         check(
             len(comp) == 1
             and comp[0].created_case_id == rid
@@ -717,6 +795,22 @@ def section_routes() -> None:
         check(r.status_code == 400 and r.json().get("code") == "bad_zone", "a zone the map doesn't have: 400 bad_zone")
         r = owner.post(f"/reports/{rid}/components", json={**new, "name": "Spoiler cap", "prints_as": "Spoiler Mr Tan"})
         check(r.status_code == 400 and r.json().get("code") == "bad_wording", "the wording is scrubbed too", r.text)
+        # Review H1, through create(): the saved texts are checked, not only
+        # the typed one.
+        for name in ("Spoiler cap 12 left 34", "Bracket 1 n/s 2 o/s 3"):
+            r = owner.post(f"/reports/{rid}/components", json={**new, "name": name, "prints_as": "Spoiler cap"})
+            check(
+                r.status_code == 400 and r.json().get("code") == "bad_name",
+                f"H1: {name!r} refused (400 bad_name)",
+                r.text[:200],
+            )
+        r = owner.post(
+            f"/reports/{rid}/components", json={**new, "name": "Spoiler stay", "prints_as": "Spoiler 12 left 3"}
+        )
+        check(
+            r.status_code == 400 and r.json().get("code") == "bad_wording", "H1: ... and the wording as saved", r.text
+        )
+        check(not any("12" in c.name for c in rows(Component)), "H1: no such name was saved")
 
         # Put on the case as the case page does.
         r = owner.post(f"/reports/{rid}/damage-items", json={**body["pick"], "condition": "Cracked"})
@@ -739,6 +833,11 @@ def section_routes() -> None:
             case.get("components", {}).get(key, {}).get("zones") == {"left": "tailgate", "right": "tailgate"},
             "the case read adds its 3D zones (the map's marker) and wording",
         )
+        check(
+            "created_case_id" not in case.get("components", {}).get(key, {})
+            and owner.get("/library").json()["pending"][0].get("created_case_id") == rid,
+            "L3: the case read leaves out the case it was made on (the maker's own list keeps it)",
+        )
         case_x = new_case(other, plate="SZZ5678Z")
         check("components" not in other.get(f"/reports/{case_x}").json(), 'a case using none: no "components" key')
         lib_owner = owner.get("/library").json()
@@ -756,8 +855,15 @@ def section_routes() -> None:
             r.status_code == 200 and "component_key" not in r.json()["damage_summary"][-1],
             "another person's pending component isn't theirs to use: the key is dropped (the name stays)",
         )
-        # A rename drops it.
+        # Review L4: the same on every path -- retyped the same it stays,
+        # renamed it goes.
         index = len(res["damage_summary"]) - 1
+        r = owner.patch(f"/reports/{rid}/damage-items/{index}", json={"other_part_name": "boot lid spoiler end cap lh"})
+        check(
+            r.status_code == 200 and r.json()["damage_summary"][index].get("component_key") == key,
+            "L4: PATCH retyping the same name keeps the key",
+        )
+        # A rename drops it.
         r = owner.patch(f"/reports/{rid}/damage-items/{index}", json={"other_part_name": "Spoiler end cap LH"})
         check(
             r.status_code == 200 and "component_key" not in r.json()["damage_summary"][index],
@@ -835,11 +941,103 @@ def section_routes() -> None:
             and dkey in state.get("components", {}),
             "a draft's autosave keeps the key; its state has the component",
         )
-        data["damage_summary"] = [{**data["damage_summary"][0], "component_key": key}]
+        data["damage_summary"] = [
+            {**data["damage_summary"][0], "other_part_name": "Boot Lid Spoiler End Cap LH", "component_key": key}
+        ]
         owner.put(f"/intake/{did}/data", json={"data": data})
         check(
             owner.get(f"/intake/{did}").json()["data"]["damage_summary"][0].get("component_key") == key,
             "the maker's own pending component from another case is theirs to use (their search offers it)",
+        )
+
+        # Review M5: a key this save may not carry is dropped on autosave and
+        # at filing -- another person's pending one, and a made-up one -- and
+        # the maker's own stays (above). These fail without the guards.
+        oid = other.post("/intake").json()["id"]
+        odata = other.get(f"/intake/{oid}").json()["data"]
+        odata["damage_summary"] = [
+            {
+                "part": "Other / Not Listed",
+                "other_part_name": "Boot Lid Spoiler End Cap LH",
+                "component_key": key,
+                "human_verified": True,
+                "condition": "Cracked",
+            },
+            {
+                "part": "Other / Not Listed",
+                "other_part_name": "Made Up Cap",
+                "component_key": "c-0000000000000000",
+                "human_verified": True,
+                "condition": "Cracked",
+            },
+        ]
+        r = other.put(f"/intake/{oid}/data", json={"data": odata})
+        saved = other.get(f"/intake/{oid}").json()["data"]["damage_summary"]
+        check(
+            r.status_code == 200 and not any(it.get("component_key") for it in saved),
+            "M5: autosave drops another person's pending key and a made-up one",
+            saved,
+        )
+        r = other.post(f"/intake/{oid}/finalize", json={"data": odata})
+        filed = other.get(f"/reports/{oid}").json()["data"]["damage_summary"] if r.status_code == 200 else None
+        check(
+            filed is not None and not any(it.get("component_key") for it in filed),
+            "M5: filing drops them too",
+            r.text[:200],
+        )
+        # Review M1: POST /reports and PUT /reports, the same.
+        foreign = [
+            {"part": "Other / Not Listed", "other_part_name": "Boot Lid Spoiler End Cap LH", "component_key": key},
+            {"part": "Other / Not Listed", "other_part_name": "Made Up Cap", "component_key": "c-0000000000000001"},
+        ]
+        draft = {
+            "category": ["Vehicle Collision or Damage"],
+            "description": "Hit at the rear",
+            "vehicle_info": {"plate_number": "SZZ7777Z", "make": "Honda", "model": "Vezel"},
+            "damage_summary": foreign,
+            "annex_a": {"items": [{"part_name": "Cap", "component_key": key}]},
+        }
+        r = other.post("/reports", json={"draft": draft})
+        made = other.get(f"/reports/{r.json()['id']}").json() if r.status_code == 200 else {}
+        check(
+            r.status_code == 200
+            and "component_key" not in json.dumps(made.get("data", {}))
+            and "components" not in made,
+            "M1: POST /reports drops another person's pending key and a made-up one (items and lines)",
+            r.text[:200],
+        )
+        r = other.put(
+            f"/reports/{case_x}", json={"draft": {"description": "Hit at the rear", "damage_summary": foreign}}
+        )
+        got = other.get(f"/reports/{case_x}").json()
+        check(
+            r.status_code == 200 and "component_key" not in json.dumps(got["data"]) and "components" not in got,
+            "M1: PUT /reports drops them too",
+            r.text[:200],
+        )
+        r = owner.post("/reports", json={"draft": {**draft, "damage_summary": foreign[:1], "annex_a": {}}})
+        own_case = r.json().get("id")
+        check(
+            r.status_code == 200
+            and owner.get(f"/reports/{own_case}").json()["data"]["damage_summary"][0].get("component_key") == key,
+            "M1: ... while the maker's own pending key stays",
+        )
+        # Review L4 on PUT: renamed, the key goes.
+        r = owner.put(
+            f"/reports/{own_case}",
+            json={
+                "draft": {
+                    "description": "Hit at the rear",
+                    "damage_summary": [
+                        {"part": "Other / Not Listed", "other_part_name": "Spoiler end cap LH", "component_key": key}
+                    ],
+                }
+            },
+        )
+        check(
+            r.status_code == 200
+            and "component_key" not in json.dumps(owner.get(f"/reports/{own_case}").json()["data"]),
+            "L4: PUT /reports with a renamed part drops the key",
         )
 
         # Permissions and the lock.
@@ -854,9 +1052,10 @@ def section_routes() -> None:
         check(r.status_code == 409 and r.json().get("code") == "signed_off", "a signed-off case is locked")
         test_annexes.set_signed_off(rid, False)
 
-        # The day's limit.
+        # The day's limit: counted from the history by maker (review L2).
         before = C.DAILY_LIMIT
-        C.DAILY_LIMIT = len(rows(Component, created_by=owner_id))
+        made_today = len(rows(AuditEntry, user_id=owner_id, action="component_added"))
+        C.DAILY_LIMIT = made_today
         r = owner.post(f"/reports/{rid}/components", json={**new, "name": "Rear spoiler wing"})
         C.DAILY_LIMIT = before
         check(
@@ -873,6 +1072,12 @@ def section_routes() -> None:
         check(left == {key}, "its pending components went, but the one its maker also used on a draft", sorted(left))
         check(rows(Component, key=key)[0].created_case_id == did, "... which moved to that draft")
         check(not any(rows(QueueDecision, component_key=k) for k in made_here - {key}), "their decisions went too")
+        moved = rows(QueueDecision, component_key=key)
+        check(
+            any(d.action == "moved" and d.report_id == did for d in moved) and all(d.report_id == did for d in moved),
+            "M2: the move is in the log, and the log names the case it moved to",
+            [(d.action, d.report_id) for d in moved],
+        )
         r = owner.delete(f"/reports/{did}")
         check(
             r.status_code == 200
@@ -886,6 +1091,122 @@ def section_routes() -> None:
             check(db.get(Report, rid) is None, "(the case row is gone)")
         finally:
             db.close()
+
+        # Review L2: deleting the drafts doesn't give the day's adds back.
+        C.DAILY_LIMIT = made_today
+        fresh = new_case(owner, plate="SZZ8888Z")
+        r = owner.post(f"/reports/{fresh}/components", json={**new, "name": "Rear spoiler wing"})
+        C.DAILY_LIMIT = before
+        check(
+            r.status_code == 429 and r.json().get("code") == "component_limit",
+            "L2: the day's limit still counts the adds of deleted drafts",
+            r.text[:200],
+        )
+
+        # Review M2: a move goes only to a case of the SAME maker that really
+        # uses it (a component_key field), never one that merely mentions it.
+        a2 = new_case(owner, plate="SZZ8889Z")
+        k2 = owner.post(f"/reports/{a2}/components", json={**new, "name": "Rear spoiler fin"}).json()["component"][
+            "key"
+        ]
+        y2 = new_case(owner, plate="SZZ8890Z")
+        owner.put(f"/reports/{y2}", json={"draft": {"description": k2}})
+        db = SessionLocal()
+        try:
+            x2 = db.get(Report, case_x)
+            x2.data = {
+                **x2.data,
+                "damage_summary": [
+                    *x2.data["damage_summary"],
+                    {"part": "Other / Not Listed", "other_part_name": "Rear Spoiler Fin LH", "component_key": k2},
+                ],
+            }
+            db.commit()
+        finally:
+            db.close()
+        admin.delete(f"/reports/{a2}")
+        check(
+            not rows(Component, key=k2) and not rows(QueueDecision, component_key=k2),
+            "M2: not moved to the maker's case that only mentions the key, nor another person's case: deleted",
+        )
+
+        print("\n3b. every way a case or a draft is deleted forgets its components (review H2)")
+        guard_files = [p for p in (ROOT / "app").rglob("*.py") if p.name != "case_delete.py"]
+        stray = [
+            str(p.relative_to(ROOT))
+            for p in guard_files
+            if re.search(r"\b(catalogue|components)\.forget_case\(", p.read_text(encoding="utf-8"))
+        ]
+        check(not stray, "only reports/case_delete.forget_case_rows calls the forget steps (one helper for all)", stray)
+
+        # A taken public draft (DELETE /reports, the reporter's withdraw and
+        # the 30-day sweep all go through public._delete).
+        pid = gen_id()
+        db = SessionLocal()
+        try:
+            db.add(
+                Report(
+                    id=pid,
+                    type="security_incident",
+                    status="intake",
+                    channel=PUBLIC_CHANNEL,
+                    reporter_chat_id="public-test",
+                    owner_id=owner_id,
+                    data={"vehicle_info": {}},
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+        r = owner.post(f"/reports/{pid}/components", json={**new, "name": "Rear spoiler lip"})
+        pkey = r.json().get("component", {}).get("key")
+        db = SessionLocal()
+        try:
+            gone = public.delete_submission(db, pid, seen_owner=owner_id, actor=None, action="deleted", detail="test")
+            db.commit()
+        finally:
+            db.close()
+        check(
+            r.status_code == 200
+            and gone
+            and not rows(Component, key=pkey)
+            and not rows(QueueDecision, component_key=pkey),
+            "a public draft's delete",
+            r.text[:200],
+        )
+
+        # The retention clean-up (a case signed off long ago).
+        old = new_case(owner, plate="SZZ8891Z")
+        r = owner.post(f"/reports/{old}/components", json={**new, "name": "Rear spoiler end"})
+        okey = r.json().get("component", {}).get("key")
+        db = SessionLocal()
+        try:
+            row = db.get(Report, old)
+            row.status = "Signed Off"
+            row.data = {**row.data, "sign_off": {"status": "Signed Off", "signature_date": "2015-01-05T10:00:00+00:00"}}
+            db.commit()
+        finally:
+            db.close()
+        counts = retention.delete_case(old, datetime(2040, 1, 1))
+        check(
+            counts is not None and not rows(Component, key=okey) and not rows(QueueDecision, component_key=okey),
+            "the retention clean-up",
+            counts,
+        )
+
+        # The idle-draft sweep (last: it also ends the test's sign-ins).
+        sid = owner.post("/intake").json()["id"]
+        r = owner.post(f"/reports/{sid}/components", json={**new, "name": "Rear spoiler foot"})
+        skey = r.json().get("component", {}).get("key")
+        cleanup.sweep(now=datetime.now(timezone.utc) + timedelta(days=400))
+        check(
+            r.status_code == 200
+            and not rows(Report, id=sid)
+            and not rows(Component, key=skey)
+            and not rows(QueueDecision, component_key=skey),
+            "the idle-draft sweep",
+            r.text[:200],
+        )
 
 
 def out_damage(client, rid: str) -> list[dict]:
