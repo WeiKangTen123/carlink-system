@@ -1,0 +1,556 @@
+"""The admin queue of new components and the library's versions
+(plans/2026-11-23-report-and-parts/L-library-cycle.md A.5, B.6, D.3; step
+3C). Admins only (app/api/component_queue.py). No AI call, and nothing here
+reaches the AI: approved components are data people see, the AI's lists
+are code (the rule; promotion is a code release, C.4).
+
+Decisions (each one queue_decisions row, the next library version, and a
+history entry -- never a name or a wording in either):
+
+    approve   pending -> approved: in everyone's search, prints in its own
+              wording on every case that picks it
+    merge     pending -> merged into X (a core or approved component): its
+              name becomes an other name of X (component_aliases); an open
+              case using it gets a note "An admin merged this into X. [Use
+              X] [Keep mine]" (components.case_components); signed-off
+              cases never change
+    edit      a pending or approved component's name, wording, kind,
+              sides, 3D zone or main part; the texts it had are kept on its
+              row (Component.text_history), the decision holds their index
+    reject    pending -> rejected: stays on its case only, never offered
+    retire    approved -> retired: offered no more; cases keep it
+    alias     an other name added to a core or approved entry, or removed
+    rollback  "roll back to version N": every component and other name an
+              admin decision changed after N is put back as it was at N, by
+              new decisions ("rolled_back") -- nothing is deleted, and the
+              search set (approved components and active other names) is
+              exactly version N's again
+
+A case's printed text never changes here: a signed-off case is locked and
+keeps its stored Annex A lines; an open one prints from its own rows until a
+person changes them.
+"""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timezone
+
+from sqlalchemy import String, cast, func
+
+from app.parts import components as C
+from app.parts import library
+from app.parts.history import normalise_item
+
+Refused = C.Refused
+
+# What a decision's snapshot holds of a component: its state, and the index
+# of its texts in text_history -- never a text itself.
+STATE_FIELDS = ("status", "kind", "side_rule", "zones", "parent_key", "area")
+TEXT_FIELDS = ("name", "firm_wording", "firm_wording_hatch", "wording_key")
+ACTIONS = ("approved", "merged", "edited", "rejected", "retired", "alias_added", "alias_removed", "rolled_back")
+ALIAS_KINDS = ("synonym", "typo", "merged")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _lock(db) -> None:
+    """SQLite's write lock for the decision (a no-op write): versions are
+    given and states read with no other decision in between."""
+    C._write_lock(db, "-")
+
+
+# ------------------------------------------------------------ snapshots
+
+
+def _texts(row) -> dict:
+    return {f: getattr(row, f) for f in TEXT_FIELDS}
+
+
+def _text_rev(row) -> int:
+    """The index of the row's texts in its text_history, added when new."""
+    history = list(row.text_history or [])
+    current = _texts(row)
+    for i, texts in enumerate(history):
+        if texts == current:
+            return i
+    history.append(current)
+    row.text_history = history
+    return len(history) - 1
+
+
+def snapshot(row) -> dict:
+    """A component's state as a decision records it (no text)."""
+    snap = {f: copy.deepcopy(getattr(row, f)) for f in STATE_FIELDS}
+    snap["zones"] = dict(row.zones or {})
+    snap["text_rev"] = _text_rev(row)
+    return snap
+
+
+def _restore(row, snap: dict) -> None:
+    for f in STATE_FIELDS:
+        setattr(row, f, copy.deepcopy(snap[f]))
+    texts = (row.text_history or [])[snap["text_rev"]]
+    for f in TEXT_FIELDS:
+        setattr(row, f, texts[f])
+
+
+def _decide(db, admin, key: str, action: str, *, before=None, after=None, aliases=(), extra=None) -> int:
+    """One decision: the next library version, and its history entry (the
+    key and the version only)."""
+    from app.auth.core import audit
+    from app.reports.models import QueueDecision
+
+    detail = {"before": before, "after": after}
+    if aliases:
+        detail["aliases"] = [list(a) for a in aliases]
+    detail.update(extra or {})
+    row = QueueDecision(
+        component_key=key, action=action, decided_by=admin.id, report_id=None, decided_at=_now(), detail=detail
+    )
+    db.add(row)
+    db.flush()
+    audit(db, admin, f"component_{action}", None, detail=f"{key}: library version {row.version}")
+    return row.version
+
+
+# ------------------------------------------------------------ look-ups
+
+
+def _component(db, key: str):
+    from app.reports.models import Component
+
+    row = db.query(Component).filter(Component.key == key).first()
+    if row is None:
+        raise Refused("That component isn't in the library or the queue (any more).", "unknown_component", 404)
+    return row
+
+
+def target_info(db, key: str) -> dict | None:
+    """A core component or an approved learned one, as a merge target or
+    an other name's: what the note and the queue show."""
+    from app.reports.models import Component
+
+    entry = library.get(key)
+    if entry and "names" in entry:
+        return {
+            "key": key,
+            "name": entry["name"],
+            "kind": entry.get("kind"),
+            "status": "core",
+            "side_rule": entry.get("side_rule"),
+            "names": entry.get("names"),
+            "twin": entry.get("twin"),
+            "firm_wording": entry.get("firm_wording"),
+            "firm_wording_hatch": entry.get("firm_wording_hatch"),
+        }
+    row = db.query(Component).filter(Component.key == key, Component.status == C.APPROVED).first()
+    if row is None:
+        return None
+    return {**C.info(row, on_case=True), "names": None, "twin": None}
+
+
+def merged_targets(db, keys) -> dict[str, dict]:
+    """{merged component key: what it was merged into}, by its active
+    "merged" other name."""
+    from app.reports.models import ComponentAlias
+
+    out = {}
+    rows = db.query(ComponentAlias).filter(
+        ComponentAlias.source_key.in_(list(keys)), ComponentAlias.kind == "merged", ComponentAlias.active.is_(True)
+    )
+    for alias in rows:
+        target = target_info(db, alias.target_key)
+        if target:
+            out[alias.source_key] = target
+    return out
+
+
+def _duplicate(db, name: str, except_key: str | None = None) -> dict | None:
+    """The library entry (core, approved, or an active other name) that
+    already is this name, but not the component itself."""
+    from app.reports.models import Component, ComponentAlias
+
+    same = C.existing(name)
+    if same:
+        return same
+    key = normalise_item(name)
+    row = (
+        db.query(Component)
+        .filter(Component.status == C.APPROVED, Component.wording_key == key, Component.key != (except_key or ""))
+        .first()
+    )
+    if row is not None:
+        return {"key": row.key, "name": row.name}
+    alias = (
+        db.query(ComponentAlias)
+        .filter(
+            ComponentAlias.active.is_(True),
+            ComponentAlias.wording_key == key,
+            ComponentAlias.target_key != (except_key or ""),
+        )
+        .first()
+    )
+    if alias is not None:
+        return {"key": alias.target_key, "name": (target_info(db, alias.target_key) or {}).get("name", alias.text)}
+    return None
+
+
+# ------------------------------------------------------------ decisions
+
+
+def approve(db, admin, key: str) -> int:
+    _lock(db)
+    row = _component(db, key)
+    if row.status != C.PENDING:
+        raise Refused("Only a component waiting in the queue can be approved.", "bad_status", 409)
+    same = _duplicate(db, row.name, except_key=key)
+    if same:
+        raise Refused(f'The library already has "{same["name"]}": merge this into it instead.', "component_exists", 409)
+    before = snapshot(row)
+    row.status = C.APPROVED
+    return _decide(db, admin, key, "approved", before=before, after=snapshot(row))
+
+
+def merge(db, admin, key: str, into: str) -> int:
+    from app.reports.models import ComponentAlias
+
+    _lock(db)
+    row = _component(db, key)
+    if row.status != C.PENDING:
+        raise Refused("Only a component waiting in the queue can be merged.", "bad_status", 409)
+    target = target_info(db, into) if into != key else None
+    if target is None:
+        raise Refused("Merge it into a library part (a built-in one or an approved one).", "bad_target", 400)
+    alias = ComponentAlias(
+        text=row.name,
+        wording_key=row.wording_key,
+        target_key=into,
+        kind="merged",
+        source_key=key,
+        active=True,
+        created_by=admin.id,
+        created_at=_now(),
+    )
+    db.add(alias)
+    db.flush()
+    before = snapshot(row)
+    row.status = C.MERGED
+    version = _decide(
+        db,
+        admin,
+        key,
+        "merged",
+        before=before,
+        after=snapshot(row),
+        aliases=[(alias.id, False, True)],
+        extra={"into": into},
+    )
+    alias.version_added = version
+    return version
+
+
+def edit(db, admin, key: str, fields: dict) -> int:
+    """A pending or approved component's fields (B.6 "Edit fields"): the
+    texts checked as a new name is (components.problem), the zone, kind,
+    sides and main part as on Add."""
+    _lock(db)
+    row = _component(db, key)
+    if row.status not in (C.PENDING, C.APPROVED):
+        raise Refused("Only a waiting or an approved component can be edited.", "bad_status", 409)
+    core = library.load_core()
+    before = snapshot(row)
+    changed = []
+    if fields.get("name") is not None:
+        texts, _, name, _, _ = C.name_texts(fields["name"])
+        why = C.first_problem(texts)
+        if why or not name:
+            raise Refused(why or "Type the component's name.", "bad_name", 400)
+        if name != row.name:
+            same = _duplicate(db, name, except_key=key)
+            if same:
+                raise Refused(f'The library already has "{same["name"]}".', "component_exists", 409)
+            row.name, row.wording_key = name, normalise_item(name)
+            changed.append("name")
+    for field in ("kind", "side_rule"):
+        value = fields.get(field)
+        if value is not None and value != getattr(row, field):
+            allowed = C.KINDS if field == "kind" else C.SIDE_RULES
+            if value not in allowed:
+                raise Refused(f"Not a {field.replace('_', ' ')} the library knows.", f"bad_{field}", 400)
+            setattr(row, field, value)
+            changed.append(field)
+    if fields.get("prints_as") is not None or fields.get("prints_as_hatch") is not None:
+        w_texts, wording, hatch, _ = C.wording_texts(
+            fields.get("prints_as") or row.firm_wording, fields.get("prints_as_hatch"), row.name, row.kind, None
+        )
+        why = C.first_problem(w_texts)
+        if why:
+            raise Refused("How it prints: " + why[0].lower() + why[1:], "bad_wording", 400)
+        hatch = hatch if hatch and hatch != wording else None
+        if (wording, hatch) != (row.firm_wording, row.firm_wording_hatch):
+            row.firm_wording, row.firm_wording_hatch = wording, hatch
+            changed.append("prints_as")
+    if "zone" in fields:
+        zone = fields.get("zone") or None
+        if zone and zone not in C.known_zones(core):
+            raise Refused("That isn't a panel on the 3D map.", "bad_zone", 400)
+        zones = C.zones_for(zone, row.side_rule)
+        if zones != (row.zones or {}):
+            row.zones = zones
+            changed.append("zone")
+    elif "side_rule" in changed:
+        first = next((z for z in (row.zones or {}).values() if z), None)
+        row.zones = C.zones_for(first, row.side_rule)
+    if "parent_key" in fields:
+        parent_key = fields.get("parent_key") or None
+        if parent_key and not (library.get(parent_key) and "names" in library.get(parent_key)):
+            raise Refused('Choose the main part from the list, or "none".', "bad_parent", 400)
+        if parent_key != row.parent_key:
+            row.parent_key = parent_key
+            changed.append("parent")
+    if not changed:
+        raise Refused("Nothing changed.", "no_change", 400)
+    zone = next((z for z in (row.zones or {}).values() if z), None)
+    row.area = C._zone_area(zone, core) or ((library.get(row.parent_key) or {}).get("area") if row.parent_key else None)
+    return _decide(db, admin, key, "edited", before=before, after=snapshot(row), extra={"fields": changed})
+
+
+def reject(db, admin, key: str) -> int:
+    _lock(db)
+    row = _component(db, key)
+    if row.status != C.PENDING:
+        raise Refused("Only a component waiting in the queue can be rejected.", "bad_status", 409)
+    before = snapshot(row)
+    row.status = C.REJECTED
+    return _decide(db, admin, key, "rejected", before=before, after=snapshot(row))
+
+
+def retire(db, admin, key: str) -> int:
+    _lock(db)
+    row = _component(db, key)
+    if row.status != C.APPROVED:
+        raise Refused("Only an approved component can be retired.", "bad_status", 409)
+    before = snapshot(row)
+    row.status = C.RETIRED
+    return _decide(db, admin, key, "retired", before=before, after=snapshot(row))
+
+
+def add_alias(db, admin, target_key: str, text: str, kind: str = "synonym") -> int:
+    """An other name for a core or an approved component (G11: the core
+    takes other names only)."""
+    from app.reports.models import ComponentAlias
+
+    _lock(db)
+    if target_info(db, target_key) is None:
+        raise Refused("Add other names to a library part (a built-in one or an approved one).", "bad_target", 400)
+    if kind not in ("synonym", "typo"):
+        raise Refused("An other name is a synonym or a typo.", "bad_kind", 400)
+    normalised, _ = C.normalise(text)
+    why = C.first_problem([text, normalised])
+    if why:
+        raise Refused(why, "bad_name", 400)
+    same = _duplicate(db, normalised)
+    if same:
+        raise Refused(f'The library already has "{same["name"]}" by that name.', "component_exists", 409)
+    alias = ComponentAlias(
+        text=normalised,
+        wording_key=normalise_item(normalised),
+        target_key=target_key,
+        kind=kind,
+        active=True,
+        created_by=admin.id,
+        created_at=_now(),
+    )
+    db.add(alias)
+    db.flush()
+    version = _decide(db, admin, target_key, "alias_added", aliases=[(alias.id, False, True)])
+    alias.version_added = version
+    return version
+
+
+def remove_alias(db, admin, alias_id: int) -> int:
+    from app.reports.models import ComponentAlias
+
+    _lock(db)
+    alias = db.get(ComponentAlias, alias_id)
+    if alias is None or not alias.active:
+        raise Refused("That other name isn't in the library.", "unknown_alias", 404)
+    alias.active = False
+    return _decide(db, admin, alias.target_key, "alias_removed", aliases=[(alias.id, True, False)])
+
+
+def current_version(db) -> int:
+    from app.reports.models import QueueDecision
+
+    return int(db.query(func.max(QueueDecision.version)).scalar() or 0)
+
+
+def rollback(db, admin, version: int) -> dict:
+    """Puts every component and other name an admin decision changed after
+    `version` back as it was then (D.3), each change a "rolled_back"
+    decision. {"version": the new latest, "changed": how many}."""
+    from app.reports.models import ComponentAlias, QueueDecision
+
+    _lock(db)
+    latest = current_version(db)
+    if not 0 <= version < latest:
+        raise Refused(f"Roll back to a version between 0 and {latest - 1}.", "bad_version", 400)
+    later = db.query(QueueDecision).filter(QueueDecision.version > version).order_by(QueueDecision.version.asc()).all()
+    comp_target: dict[str, dict] = {}
+    alias_target: dict[int, bool] = {}
+    for d in later:
+        detail = d.detail or {}
+        if d.action in ACTIONS and detail.get("before") and d.component_key not in comp_target:
+            comp_target[d.component_key] = detail["before"]
+        for alias_id, was, _ in detail.get("aliases") or []:
+            alias_target.setdefault(int(alias_id), bool(was))
+    changed = 0
+    for key, target in comp_target.items():
+        try:
+            row = _component(db, key)
+        except Refused:
+            continue  # a pending one that went with its case
+        current = snapshot(row)
+        if current != target:
+            _restore(row, target)
+            _decide(db, admin, key, "rolled_back", before=current, after=snapshot(row), extra={"to_version": version})
+            changed += 1
+    for alias_id, active in alias_target.items():
+        alias = db.get(ComponentAlias, alias_id)
+        if alias is not None and alias.active != active:
+            alias.active = active
+            _decide(
+                db,
+                admin,
+                alias.target_key,
+                "rolled_back",
+                aliases=[(alias.id, not active, active)],
+                extra={"to_version": version},
+            )
+            changed += 1
+    return {"version": current_version(db), "changed": changed}
+
+
+# ------------------------------------------------------------ the queue page
+
+
+def _uses(db, keys) -> dict[str, list[dict]]:
+    """{key: the cases carrying it} -- id, Our Ref, filed or a draft,
+    signed off, make, owner -- from one read of the cases that hold any."""
+    from app.reports.models import Report
+
+    keys = set(keys)
+    out: dict[str, list[dict]] = {k: [] for k in keys}
+    if not keys:
+        return out
+    rows = db.query(Report.id, Report.status, Report.owner_id, Report.data).filter(
+        cast(Report.data, String).like('%"component_key"%')
+    )
+    for case_id, status, owner_id, data in rows:
+        data = data if isinstance(data, dict) else {}
+        for key in set(C.keys_on(data)) & keys:
+            out[key].append(
+                {
+                    "id": case_id,
+                    "our_ref": data.get("report_id"),
+                    "draft": status == "intake",
+                    "signed_off": status == "Signed Off" or (data.get("sign_off") or {}).get("status") == "Signed Off",
+                    "make": (data.get("vehicle_info") or {}).get("make"),
+                    "owner_id": owner_id,
+                }
+            )
+    return out
+
+
+def overview(db) -> dict:
+    """GET /admin/components: the queue grouped by wording, with each
+    component's uses and what it is close to; the library's approved ones
+    and the rest; the other names; the versions (newest first); the core
+    parts to merge into."""
+    from app.reports.models import Component, ComponentAlias, QueueDecision, User
+
+    rows = db.query(Component).order_by(Component.created_at.asc(), Component.id.asc()).all()
+    uses = _uses(db, [r.key for r in rows])
+    users = {u.id: u for u in db.query(User)}
+
+    def staff(user) -> bool:
+        return bool(user and (user.role == "admin" or user.sees_all_cases or user.may_sign_off))
+
+    def entry(row) -> dict:
+        cases = uses.get(row.key, [])
+        maker = users.get(row.created_by)
+        return {
+            **C.info(row),
+            "maker": maker.name if maker else None,
+            "maker_staff": staff(maker),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "cases": [{k: v for k, v in c.items() if k != "owner_id"} for c in cases],
+            "uses": len(cases),
+            "people": len({c["owner_id"] for c in cases if c["owner_id"]}),
+            "makes": sorted({c["make"] for c in cases if c["make"]}),
+            "close": C.existing(row.name) or None,
+        }
+
+    pending = [entry(r) for r in rows if r.status == C.PENDING]
+    groups: dict[str, list[str]] = {}
+    for item in pending:
+        groups.setdefault(normalise_item(item["name"]), []).append(item["key"])
+    merged = merged_targets(db, [r.key for r in rows if r.status == C.MERGED])
+    aliases = db.query(ComponentAlias).order_by(ComponentAlias.id.desc()).all()
+    decisions = db.query(QueueDecision).order_by(QueueDecision.version.desc()).limit(200).all()
+    names = {r.key: r.name for r in rows}
+    core = library.load_core()
+    names.update({c["key"]: c["name"] for c in core["components"]})
+    return {
+        "version": current_version(db),
+        "pending": pending,
+        "groups": [keys for keys in groups.values()],
+        "approved": [entry(r) for r in rows if r.status == C.APPROVED],
+        "others": [
+            {**entry(r), "merged_into": merged.get(r.key)}
+            for r in rows
+            if r.status in (C.MERGED, C.REJECTED, C.RETIRED)
+        ],
+        "aliases": [
+            {
+                "id": a.id,
+                "text": a.text,
+                "target_key": a.target_key,
+                "target": names.get(a.target_key),
+                "kind": a.kind,
+                "active": a.active,
+                "version": a.version_added,
+            }
+            for a in aliases
+        ],
+        "decisions": [
+            {
+                "version": d.version,
+                "action": d.action,
+                "component_key": d.component_key,
+                "component": names.get(d.component_key),
+                "by": (users.get(d.decided_by).name if users.get(d.decided_by) else None),
+                "at": d.decided_at.isoformat() if d.decided_at else None,
+                "to_version": (d.detail or {}).get("to_version"),
+                "reversible": d.action in ACTIONS,
+            }
+            for d in decisions
+        ],
+        "core": [
+            {"key": c["key"], "name": c["name"], "kind": c.get("kind"), "area": c.get("area")}
+            for c in core["components"]
+        ],
+    }
+
+
+def search_set(db) -> dict:
+    """The library as everyone's search sees it (approved components and
+    active other names), for comparing versions."""
+    lib = C.library_learned(db)
+    return {
+        "learned": sorted((c["key"], c["name"], c["firm_wording"], c["status"]) for c in lib["learned"]),
+        "aliases": sorted((a["text"], a["target_key"]) for a in lib["aliases"]),
+    }

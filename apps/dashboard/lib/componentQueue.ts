@@ -1,0 +1,177 @@
+/** Step 3C (L-library-cycle.md B.6, D.3): the admin queue of new components
+ * and the library's versions -- what GET /admin/components answers, the
+ * actions each status allows, and on a case the note an admin's merge
+ * leaves ("An admin merged this into X. [Use X] [Keep mine]") with what
+ * each button changes. components/ComponentQueueTab.tsx draws the queue;
+ * the API (app/parts/component_queue.py) decides.
+ *
+ * Pure, with type-only imports, so Node loads it:
+ * scripts/check-admin-queue.mjs. */
+import type { LearnedComponent } from "./addComponent";
+
+export const OTHER_PART = "Other / Not Listed";
+
+export type ComponentStatus = "pending" | "approved" | "merged" | "rejected" | "retired";
+
+/** What a merged component became an other name of (a core part, or an
+ * approved learned one): the case read's `merged_into`. */
+export interface MergeTarget {
+  key: string;
+  name: string;
+  kind?: string | null;
+  status: string;
+  side_rule?: string | null;
+  /** A core part's canonical names ({left, right} or {plain}); null for a learned one. */
+  names?: Record<string, string> | null;
+  twin?: string | null;
+  firm_wording?: string | null;
+}
+
+export interface QueueCase {
+  id: string;
+  our_ref: string | null;
+  draft: boolean;
+  signed_off: boolean;
+  make: string | null;
+}
+
+export interface QueueComponent extends LearnedComponent {
+  maker: string | null;
+  maker_staff: boolean;
+  created_at: string | null;
+  cases: QueueCase[];
+  uses: number;
+  people: number;
+  makes: string[];
+  close: { key: string; name: string } | null;
+  merged_into?: MergeTarget | null;
+}
+
+export interface QueueAlias {
+  id: number;
+  text: string;
+  target_key: string;
+  target: string | null;
+  kind: string;
+  active: boolean;
+  version: number | null;
+}
+
+export interface QueueDecisionRow {
+  version: number;
+  action: string;
+  component_key: string;
+  component: string | null;
+  by: string | null;
+  at: string | null;
+  to_version: number | null;
+  reversible: boolean;
+}
+
+export interface ComponentQueue {
+  version: number;
+  pending: QueueComponent[];
+  groups: string[][];
+  approved: QueueComponent[];
+  others: QueueComponent[];
+  aliases: QueueAlias[];
+  decisions: QueueDecisionRow[];
+  core: { key: string; name: string; kind: string | null; area: string | null }[];
+  /** After a decision: the version it made (or a rollback's {version, changed}). */
+  decided?: number | { version: number; changed: number };
+}
+
+export type QueueAction = "approve" | "merge" | "edit" | "reject" | "retire";
+
+/** B.6's buttons for a component in this status. */
+export function actionsFor(status: string): QueueAction[] {
+  if (status === "pending") return ["approve", "merge", "edit", "reject"];
+  if (status === "approved") return ["edit", "retire"];
+  return [];
+}
+
+export const STATUS_LABELS: Record<string, string> = {
+  pending: "waiting",
+  approved: "in the library",
+  merged: "merged",
+  rejected: "rejected (its case only)",
+  retired: "retired",
+};
+
+export const ACTION_LABELS: Record<string, string> = {
+  added: "added (pending)",
+  moved: "moved with its case",
+  approved: "approved",
+  merged: "merged",
+  edited: "edited",
+  rejected: "rejected",
+  retired: "retired",
+  alias_added: "other name added",
+  alias_removed: "other name removed",
+  rolled_back: "rolled back",
+};
+
+/** The queue's waiting components grouped as the API grouped them (the
+ * same wording), each group in the queue's order. */
+export function groupedPending(q: Pick<ComponentQueue, "pending" | "groups">): QueueComponent[][] {
+  const byKey = new Map(q.pending.map((c) => [c.key, c]));
+  const seen = new Set<string>();
+  const out: QueueComponent[][] = [];
+  for (const keys of q.groups) {
+    const group = keys.map((k) => byKey.get(k)).filter((c): c is QueueComponent => Boolean(c));
+    group.forEach((c) => seen.add(c.key));
+    if (group.length) out.push(group);
+  }
+  for (const c of q.pending) if (!seen.has(c.key)) out.push([c]);
+  return out;
+}
+
+/** What a component may be merged into: the core parts and the approved
+ * learned ones, never itself. */
+export function mergeTargets(q: Pick<ComponentQueue, "core" | "approved">, key: string): { key: string; name: string }[] {
+  return [
+    ...q.approved.filter((c) => c.key !== key).map((c) => ({ key: c.key, name: `${c.name} (learned)` })),
+    ...q.core.map((c) => ({ key: c.key, name: c.name })),
+  ];
+}
+
+/** One line for a case where a component is used. */
+export function caseLine(c: QueueCase): string {
+  const state = c.draft ? "draft" : c.signed_off ? "signed off" : "open";
+  return `${c.our_ref || c.id} · ${state}${c.make ? ` · ${c.make}` : ""}`;
+}
+
+/** "Roll back to here" is offered on every version but the latest. */
+export const canRollBackTo = (row: QueueDecisionRow, latest: number) => row.version < latest;
+
+// ---- on a case: the merge note (B.6) ------------------------------------------------
+
+type Item = { part?: string | null; other_part_name?: string | null; component_key?: string | null; component_kept?: boolean };
+type Components = Record<string, LearnedComponent & { merged_into?: MergeTarget | null }>;
+
+/** The note on an open case's row whose component an admin merged into
+ * another, until the person chose: null when there is none (a signed-off
+ * case never shows one). */
+export function mergedNote(item: Item, components: Components | null | undefined, locked: boolean): MergeTarget | null {
+  if (locked || item.component_kept || !item.component_key) return null;
+  const c = components?.[item.component_key];
+  return c?.status === "merged" && c.merged_into ? c.merged_into : null;
+}
+
+const sideOf = (name: string | null | undefined): "left" | "right" | null => {
+  const m = / (LH|RH)$/.exec(String(name ?? "").trim());
+  return m ? (m[1] === "LH" ? "left" : "right") : null;
+};
+
+/** "Use X": the row's new part. A core X by its canonical name for the
+ * row's side (its "(side undetermined)" twin, or the plain name, without
+ * one); a learned X as a named Other carrying its key, the side last. */
+export function targetPatch(item: Item, target: MergeTarget): { part: string; other_part_name: string | null; component_key: string | null } {
+  const side = sideOf(item.other_part_name);
+  if (target.names) {
+    const name = (side && target.names[side]) || target.names.plain || (!side && target.twin) || target.names.left || target.name;
+    return { part: name, other_part_name: null, component_key: null };
+  }
+  const code = target.side_rule === "sided" && side ? (side === "left" ? " LH" : " RH") : "";
+  return { part: OTHER_PART, other_part_name: `${target.name}${code}`, component_key: target.key };
+}

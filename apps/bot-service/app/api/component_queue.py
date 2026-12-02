@@ -1,0 +1,123 @@
+"""The admin queue of new components, and the library's versions
+(plans/2026-11-23-report-and-parts/L-library-cycle.md B.6, D.3; step 3C).
+Admins only; the logic is app/parts/component_queue.py's.
+
+    GET  /admin/components                       the queue, the library's
+                                                 learned parts, other names,
+                                                 versions
+    POST /admin/components/{key}/approve
+    POST /admin/components/{key}/merge           {into}
+    POST /admin/components/{key}/edit            {name, prints_as,
+                                                 prints_as_hatch, kind,
+                                                 side_rule, zone, parent_key}
+    POST /admin/components/{key}/reject
+    POST /admin/components/{key}/retire
+    POST /admin/components/aliases               {target_key, text, kind}
+    DELETE /admin/components/aliases/{alias_id}
+    POST /admin/components/rollback              {version}
+
+Each decision answers the page as GET does (with "decided": the version
+it made). Refusals: 400 / 404 / 409 with a code and a sentence.
+"""
+
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+from app.auth.core import CurrentUser
+from app.auth.deps import ApiError, require_admin
+from app.parts import component_queue as Q
+from app.reports.db import SessionLocal
+
+router = APIRouter(tags=["component-queue"])
+
+
+class MergeBody(BaseModel):
+    into: str = Field(min_length=1, max_length=80)
+
+
+class EditBody(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=300)
+    prints_as: Optional[str] = Field(default=None, max_length=300)
+    prints_as_hatch: Optional[str] = Field(default=None, max_length=300)
+    kind: Optional[str] = Field(default=None, max_length=20)
+    side_rule: Optional[Literal["sided", "none"]] = None
+    zone: Optional[str] = Field(default=None, max_length=40)
+    parent_key: Optional[str] = Field(default=None, max_length=80)
+
+
+class AliasBody(BaseModel):
+    target_key: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=300)
+    kind: Literal["synonym", "typo"] = "synonym"
+
+
+class RollbackBody(BaseModel):
+    version: int = Field(ge=0)
+
+
+def _run(admin: CurrentUser, step) -> dict:
+    """One decision in its own transaction, then the page as it now is."""
+    db = SessionLocal()
+    try:
+        try:
+            result = step(db)
+        except Q.Refused as exc:
+            db.rollback()
+            raise ApiError(exc.status, exc.message, exc.code)
+        db.commit()
+        out = Q.overview(db)
+        out["decided"] = result
+        return out
+    finally:
+        db.close()
+
+
+@router.get("/admin/components")
+def get_queue(admin: CurrentUser = Depends(require_admin)) -> dict:
+    db = SessionLocal()
+    try:
+        return Q.overview(db)
+    finally:
+        db.close()
+
+
+@router.post("/admin/components/{key}/approve")
+def approve(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.approve(db, admin, key))
+
+
+@router.post("/admin/components/{key}/merge")
+def merge(key: str, body: MergeBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.merge(db, admin, key, body.into))
+
+
+@router.post("/admin/components/{key}/edit")
+def edit(key: str, body: EditBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.edit(db, admin, key, body.model_dump(exclude_unset=True)))
+
+
+@router.post("/admin/components/{key}/reject")
+def reject(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.reject(db, admin, key))
+
+
+@router.post("/admin/components/{key}/retire")
+def retire(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.retire(db, admin, key))
+
+
+@router.post("/admin/components/aliases")
+def add_alias(body: AliasBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.add_alias(db, admin, body.target_key, body.text, body.kind))
+
+
+@router.delete("/admin/components/aliases/{alias_id}")
+def remove_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.remove_alias(db, admin, alias_id))
+
+
+@router.post("/admin/components/rollback")
+def rollback(body: RollbackBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.rollback(db, admin, body.version))

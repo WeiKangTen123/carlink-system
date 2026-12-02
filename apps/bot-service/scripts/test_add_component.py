@@ -275,7 +275,7 @@ def ai_child(variant: str) -> int:
             "condition_tokens": ["Cracked"],
             "severity": None,
         }
-        if variant == "pending":
+        if variant in ("pending", "approved"):
             r = client.post(
                 f"/reports/{rid}/components",
                 json={
@@ -291,11 +291,16 @@ def ai_child(variant: str) -> int:
             pick = r.json()["pick"]
             assert pick["other_part_name"] == PENDING_OTHER, pick
             item["component_key"] = pick["component_key"]
+            if variant == "approved":
+                # Step 3C: approved by an admin -- in everyone's search, still
+                # never in the AI's lists.
+                r = client.post(f"/admin/components/{pick['component_key']}/approve")
+                assert r.status_code == 200, r.text
         data = client.get(f"/intake/{rid}").json()["data"]
         data["damage_summary"] = [*data["damage_summary"], item]
         assert client.put(f"/intake/{rid}/data", json={"data": data}).status_code == 200
         stored = client.get(f"/intake/{rid}").json()["data"]["damage_summary"]
-        if variant == "pending":
+        if variant in ("pending", "approved"):
             assert any(it.get("component_key") for it in stored), "the key was dropped on autosave"
         # A re-read: the person's ticked part stays, the follow-ups see it.
         assert client.post(f"/intake/{rid}/process", json={"mode": "read"}).status_code == 200
@@ -385,8 +390,15 @@ def section_ai() -> None:
         print(f'GOLDEN = "{other and other["digest"]}"')
         return
     pending = run_ai("pending")
-    if not check(other is not None and pending is not None, "both runs finished"):
+    approved = run_ai("approved")
+    if not check(other is not None and pending is not None and approved is not None, "the three runs finished"):
         return
+    check(
+        approved["digest"] == other["digest"] and approved["keys"] == 0,
+        "3C: with the component APPROVED by an admin, every request is still byte for byte a named Other's "
+        "(people see data, the AI sees code)",
+        f"{approved['digest']} != {other['digest']}",
+    )
     check(
         pending["n"] == other["n"] and pending["n"] >= 6,
         f"the same {other['n']} Gemini requests ({', '.join(sorted(set(other['kinds'])))})",

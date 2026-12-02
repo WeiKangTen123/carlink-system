@@ -38,6 +38,8 @@ import { PartPicker } from "@/components/PartPicker";
 import { presetFromPhoto, presetFromZone, type PartPick, type PickerPreset } from "@/lib/partPicker";
 import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
 import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
+import { mergedNote, targetPatch } from "@/lib/componentQueue";
+import { MergedNote } from "@/components/MergedNote";
 import { CoverPageFields } from "@/components/CoverPageFields";
 import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
@@ -357,7 +359,7 @@ export function ReviewStep({
           ...patch,
           // The name is an Other's alone, as the API keeps it.
           ...(partChanged && patch.part !== OTHER_PART ? { other_part_name: null } : {}),
-          ...(renamed && it.component_key ? { component_key: null } : {}),
+          ...(renamed && it.component_key && patch.component_key === undefined ? { component_key: null } : {}),
           human_verified: sidePending ? it.human_verified : true,
           side_inferred: sidePending ? it.side_inferred : false,
         });
@@ -847,6 +849,13 @@ export function ReviewStep({
                               }}
                             />
                           )}
+                          {(() => {
+                            // Step 3C: an admin merged its new component into a library part.
+                            const merged = mergedNote(item, learned, false);
+                            return merged ? (
+                              <MergedNote target={merged} onUse={() => setItem(i, targetPatch(item, merged))} onKeep={() => setItem(i, { component_kept: true })} />
+                            ) : null;
+                          })()}
                           {/* What its Annex A line will say (R-report gap 8). */}
                           {wording.note === "left_out" ? (
                             <span className="rc-prints-as warn">Left out of Annex A until a part is chosen</span>

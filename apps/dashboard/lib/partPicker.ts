@@ -62,14 +62,14 @@ export type PickSide = Side | "unknown";
 export const SIDE_LABELS: Record<PickSide, string> = { left: "LH", right: "RH", unknown: "?" };
 
 export type PickerTaxonomy = Partial<Pick<Taxonomy, "parts" | "car_map_parts" | "car_map_names" | "usage">> & FirmWording;
-type PickerLibrary = Partial<Pick<Library, "components" | "twins" | "fittings" | "pending">>;
+type PickerLibrary = Partial<Pick<Library, "components" | "twins" | "fittings" | "pending" | "learned" | "aliases">>;
 type Vehicle = { make?: string | null; model?: string | null; body_type?: string | null } | null | undefined;
 
 export interface PickerEntry extends SearchEntry {
   /** part: a list part; wording: one of the price book's past wordings of
    * a main part (staff), picked as a named Other; pending: the person's own
    * new component (step 3B), a named Other carrying its key. */
-  type: "part" | "wording" | "pending";
+  type: "part" | "wording" | "pending" | "learned";
   /** Its canonical names: {left, right} or {plain}. */
   names: { left?: string; right?: string; plain?: string };
   /** The "(side undetermined)" name, when the list has it. */
@@ -324,14 +324,19 @@ export function pickerEntries(lib: PickerLibrary | null | undefined, t: PickerTa
     });
   }
 
-  // The person's own pending components (step 3B, G3), found by typing,
-  // after the list's parts; small fittings wait for step 4A (D4).
-  for (const c of lib?.pending ?? []) {
-    if (c.kind === "fitting") continue;
+  // The person's own pending components (step 3B, G3) and the ones an
+  // admin approved (step 3C, everyone's), found by typing, after the list's
+  // parts; small fittings wait for step 4A (D4).
+  const learned = [
+    ...(lib?.pending ?? []).map((c) => ({ c, type: "pending" as const })),
+    ...(lib?.learned ?? []).map((c) => ({ c, type: "learned" as const })),
+  ];
+  for (const { c, type } of learned) {
+    if (c.kind === "fitting" || out.some((e) => e.key === c.key)) continue;
     const zones = c.zones ?? {};
     out.push({
       key: c.key,
-      type: "pending",
+      type,
       name: c.name,
       wordings: [c.firm_wording, c.firm_wording_hatch],
       aliases: [],
@@ -352,6 +357,14 @@ export function pickerEntries(lib: PickerLibrary | null | undefined, t: PickerTa
       firm_wording_hatch: c.firm_wording_hatch,
       order: out.length,
     });
+  }
+
+  // The library's other names (step 3C: a merged component's, an admin's):
+  // the part they name is found by them too.
+  const byEntryKey = new Map(out.map((e) => [e.key, e]));
+  for (const a of lib?.aliases ?? []) {
+    const e = byEntryKey.get(a.target_key);
+    if (e && !(e.aliases ?? []).includes(a.text)) e.aliases = [...(e.aliases ?? []), a.text];
   }
   return out;
 }
@@ -393,7 +406,8 @@ export function pickFor(entry: PickerEntry, side: PickSide | null): PartPick | n
     return name ? { part: name, other_part_name: null } : null;
   }
   const code = entry.sided && side === "left" ? " LH" : entry.sided && side === "right" ? " RH" : "";
-  if (entry.type === "pending") return { part: OTHER_PART, other_part_name: withSide(entry.name, code), component_key: entry.key };
+  if (entry.type === "pending" || entry.type === "learned")
+    return { part: OTHER_PART, other_part_name: withSide(entry.name, code), component_key: entry.key };
   return { part: OTHER_PART, other_part_name: withSide(entry.name, code) };
 }
 
@@ -511,7 +525,7 @@ export function printsAsFor(entry: PickerEntry, side: PickSide | null, t: Picker
   const pick = pickFor(entry, side);
   const wording = (p: PartPick): string | null => {
     // A pending component prints in its own wording (step 3B).
-    if (entry.type === "pending") {
+    if (entry.type === "pending" || entry.type === "learned") {
       const base = (bodyClass(t, vehicle) === "hatch" && entry.firm_wording_hatch) || entry.firm_wording;
       const code = / (LH|RH)$/.exec(p.other_part_name ?? "");
       return base ? `${base}${code ? ` ${code[1]}` : ""}` : null;

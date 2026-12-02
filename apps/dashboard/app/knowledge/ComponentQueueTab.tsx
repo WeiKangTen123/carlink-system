@@ -1,0 +1,397 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { RefreshCw } from "lucide-react";
+import { KIND_CHOICES, zoneChoices } from "@/lib/addComponent";
+import {
+  ACTION_LABELS,
+  STATUS_LABELS,
+  actionsFor,
+  canRollBackTo,
+  caseLine,
+  groupedPending,
+  mergeTargets,
+  type ComponentQueue,
+  type QueueAction,
+  type QueueComponent,
+} from "@/lib/componentQueue";
+import { zoneLabel } from "@/lib/vehicleZones";
+import {
+  addComponentAliasAction,
+  decideComponentAction,
+  getComponentQueueAction,
+  removeComponentAliasAction,
+  rollbackLibraryAction,
+} from "./componentQueueActions";
+
+/** Knowledge > New components (admins only; L-library-cycle.md B.6, D.3;
+ * step 3C): the components people added, waiting for a decision, with
+ * where each is used; the library's learned parts; other names; and the
+ * versions, each one a "roll back to here". Every button is one decision:
+ * a new library version and a history entry (app/parts/component_queue.py).
+ * Nothing here reaches the AI. */
+export function ComponentQueueTab() {
+  const [queue, setQueue] = useState<ComponentQueue | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = await getComponentQueueAction();
+    if ("error" in res) setError(res.error);
+    else {
+      setQueue(res);
+      setError(null);
+    }
+  }, []);
+  useEffect(() => {
+    void getComponentQueueAction().then((res) => {
+      if ("error" in res) setError(res.error);
+      else setQueue(res);
+    });
+  }, []);
+
+  /** One decision; the answer is the queue as it now is. */
+  const run = async (step: () => Promise<ComponentQueue | { error: string }>) => {
+    setBusy(true);
+    const res = await step();
+    setBusy(false);
+    if ("error" in res) setError(res.error);
+    else {
+      setQueue(res);
+      setError(null);
+    }
+  };
+
+  if (!queue) return <div className="card-glass">{error ? <p className="ac-problem">{error}</p> : <p className="intake-muted">Loading the queue…</p>}</div>;
+  const groups = groupedPending(queue);
+  const active = queue.aliases.filter((a) => a.active);
+
+  return (
+    <div className="cq">
+      <div className="card-glass cq-head">
+        <div>
+          <h3 className="cq-title">New components</h3>
+          <p className="intake-muted">
+            Library version {queue.version}. {queue.pending.length} waiting. Approved ones are in everyone&apos;s search; none of them ever reaches the AI.
+          </p>
+        </div>
+        <button type="button" className="btn-secondary-modern" onClick={() => void load()} disabled={busy}>
+          <RefreshCw style={{ width: 14, height: 14 }} /> Reload
+        </button>
+      </div>
+      {error && (
+        <p className="ac-problem" role="alert">
+          {error}
+        </p>
+      )}
+
+      <section className="card-glass">
+        <h4 className="cq-section">Waiting</h4>
+        {!groups.length && <p className="intake-muted">Nothing waiting.</p>}
+        {groups.map((group) => (
+          <div key={group[0].key} className={group.length > 1 ? "cq-group" : undefined}>
+            {group.length > 1 && <p className="intake-muted">{group.length} with the same wording</p>}
+            {group.map((c) => (
+              <ComponentCard key={c.key} c={c} queue={queue} busy={busy} onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))} />
+            ))}
+          </div>
+        ))}
+      </section>
+
+      <section className="card-glass">
+        <h4 className="cq-section">In the library (approved)</h4>
+        {!queue.approved.length && <p className="intake-muted">None yet.</p>}
+        {queue.approved.map((c) => (
+          <ComponentCard key={c.key} c={c} queue={queue} busy={busy} onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))} />
+        ))}
+      </section>
+
+      <section className="card-glass">
+        <h4 className="cq-section">Other names</h4>
+        <AliasForm queue={queue} busy={busy} onAdd={(target, text, kind) => run(() => addComponentAliasAction(target, text, kind))} />
+        {!active.length && <p className="intake-muted">None yet.</p>}
+        <ul className="cq-list">
+          {active.map((a) => (
+            <li key={a.id}>
+              &quot;{a.text}&quot; → {a.target ?? a.target_key} <span className="intake-muted">({a.kind})</span>{" "}
+              <button type="button" className="intake-link" disabled={busy} onClick={() => void run(() => removeComponentAliasAction(a.id))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {queue.others.length > 0 && (
+        <section className="card-glass">
+          <h4 className="cq-section">Merged, rejected and retired</h4>
+          <ul className="cq-list">
+            {queue.others.map((c) => (
+              <li key={c.key}>
+                {c.name} · {STATUS_LABELS[c.status] ?? c.status}
+                {c.merged_into ? ` into ${c.merged_into.name}` : ""} · on {c.uses} case{c.uses === 1 ? "" : "s"}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="card-glass">
+        <h4 className="cq-section">Versions</h4>
+        <p className="intake-muted">
+          Rolling back puts every component and other name as it was at that version, by new decisions: nothing is deleted, and cases keep what they printed.
+        </p>
+        <table className="cq-versions">
+          <thead>
+            <tr>
+              <th>Version</th>
+              <th>Decision</th>
+              <th>Component</th>
+              <th>By</th>
+              <th>When</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {queue.decisions.map((d) => (
+              <tr key={d.version}>
+                <td>{d.version}</td>
+                <td>
+                  {ACTION_LABELS[d.action] ?? d.action}
+                  {d.to_version != null ? ` to ${d.to_version}` : ""}
+                </td>
+                <td>{d.component ?? d.component_key}</td>
+                <td>{d.by ?? "—"}</td>
+                <td>{d.at ? new Date(d.at + "Z").toLocaleString() : ""}</td>
+                <td>
+                  {canRollBackTo(d, queue.version) && (
+                    <button
+                      type="button"
+                      className="intake-link"
+                      disabled={busy}
+                      onClick={() => {
+                        if (window.confirm(`Roll the library back to version ${d.version}? Every later decision is undone by a new one.`))
+                          void run(() => rollbackLibraryAction(d.version));
+                      }}
+                    >
+                      Roll back to here
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+function ComponentCard({
+  c,
+  queue,
+  busy,
+  onDecide,
+}: {
+  c: QueueComponent;
+  queue: ComponentQueue;
+  busy: boolean;
+  onDecide: (action: QueueAction, body?: Record<string, unknown>) => void;
+}) {
+  const [into, setInto] = useState("");
+  const [editing, setEditing] = useState(false);
+  const zones = [...new Set(Object.values(c.zones || {}).filter(Boolean) as string[])];
+  const actions = actionsFor(c.status);
+  return (
+    <div className="cq-card">
+      <div className="cq-card-main">
+        <strong>{c.name}</strong> <span className="intake-chip">{STATUS_LABELS[c.status] ?? c.status}</span>
+        <span className="intake-muted">
+          {" "}
+          {c.kind} · {c.side_rule === "sided" ? "LH / RH" : "no side"} · {c.area ?? "no area"} · {zones.length ? zones.map(zoneLabel).join(", ") : "no panel"}
+        </span>
+      </div>
+      <div className="intake-muted">
+        Prints &quot;{c.firm_wording}&quot;{c.firm_wording_hatch ? `, tail-gate cars "${c.firm_wording_hatch}"` : ""}
+        {c.parent_key ? ` · under ${queue.core.find((p) => p.key === c.parent_key)?.name ?? c.parent_key}` : ""}
+      </div>
+      <div className="intake-muted">
+        On {c.uses} case{c.uses === 1 ? "" : "s"} ({c.people} {c.people === 1 ? "person" : "people"}
+        {c.makes.length ? `, ${c.makes.join(", ")}` : ""}) · added by {c.maker ?? "someone"}
+        {c.maker && !c.maker_staff ? " (not staff: a self-signup)" : ""}
+        {c.close ? ` · close to "${c.close.name}"` : ""}
+      </div>
+      {c.cases.length > 0 && (
+        <ul className="cq-cases">
+          {c.cases.map((k) => (
+            <li key={k.id}>
+              <Link href={k.draft ? `/intake/${k.id}` : `/reports/${k.id}`}>{caseLine(k)}</Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="cq-actions">
+        {actions.includes("approve") && (
+          <button type="button" className="btn-primary-modern" disabled={busy} onClick={() => onDecide("approve")}>
+            Approve as new
+          </button>
+        )}
+        {actions.includes("merge") && (
+          <span className="cq-merge">
+            <select aria-label={`Merge ${c.name} into`} value={into} onChange={(e) => setInto(e.target.value)}>
+              <option value="">Merge into…</option>
+              {mergeTargets(queue, c.key).map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn-secondary-modern" disabled={busy || !into} onClick={() => onDecide("merge", { into })}>
+              Merge
+            </button>
+          </span>
+        )}
+        {actions.includes("edit") && (
+          <button type="button" className="btn-secondary-modern" disabled={busy} onClick={() => setEditing((e) => !e)}>
+            {editing ? "Close" : "Edit fields"}
+          </button>
+        )}
+        {actions.includes("reject") && (
+          <button type="button" className="btn-secondary-modern" disabled={busy} onClick={() => onDecide("reject")}>
+            Reject: one-off
+          </button>
+        )}
+        {actions.includes("retire") && (
+          <button type="button" className="btn-secondary-modern" disabled={busy} onClick={() => onDecide("retire")}>
+            Retire
+          </button>
+        )}
+      </div>
+      {editing && (
+        <EditForm
+          c={c}
+          queue={queue}
+          busy={busy}
+          onSave={(fields) => {
+            onDecide("edit", fields);
+            setEditing(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: ComponentQueue; busy: boolean; onSave: (fields: Record<string, unknown>) => void }) {
+  const firstZone = Object.values(c.zones || {}).find(Boolean) ?? "";
+  const [name, setName] = useState(c.name);
+  const [prints, setPrints] = useState(c.firm_wording);
+  const [hatch, setHatch] = useState(c.firm_wording_hatch ?? "");
+  const [kind, setKind] = useState(c.kind);
+  const [sides, setSides] = useState(c.side_rule);
+  const [zone, setZone] = useState(firstZone);
+  const [parent, setParent] = useState(c.parent_key ?? "");
+  const save = () => {
+    const fields: Record<string, unknown> = {};
+    if (name !== c.name) fields.name = name;
+    if (prints !== c.firm_wording || hatch !== (c.firm_wording_hatch ?? "")) {
+      fields.prints_as = prints;
+      fields.prints_as_hatch = hatch || null;
+    }
+    if (kind !== c.kind) fields.kind = kind;
+    if (sides !== c.side_rule) fields.side_rule = sides;
+    if (zone !== firstZone) fields.zone = zone || null;
+    if (parent !== (c.parent_key ?? "")) fields.parent_key = parent || null;
+    onSave(fields);
+  };
+  return (
+    <div className="cq-edit">
+      <label>
+        Name <input className="ac-input" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        Prints as <input className="ac-input" value={prints} onChange={(e) => setPrints(e.target.value)} />
+      </label>
+      <label>
+        Tail-gate cars <input className="ac-input" value={hatch} placeholder="(the same)" onChange={(e) => setHatch(e.target.value)} />
+      </label>
+      <label>
+        Kind{" "}
+        <select value={kind} onChange={(e) => setKind(e.target.value)}>
+          {KIND_CHOICES.map((k) => (
+            <option key={k.key} value={k.key}>
+              {k.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Sides{" "}
+        <select value={sides} onChange={(e) => setSides(e.target.value as "sided" | "none")}>
+          <option value="sided">LH and RH</option>
+          <option value="none">No side</option>
+        </select>
+      </label>
+      <label>
+        Where{" "}
+        <select value={zone} onChange={(e) => setZone(e.target.value)}>
+          <option value="">No panel on the map</option>
+          {zoneChoices().map((z) => (
+            <option key={z.key} value={z.key}>
+              {z.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Belongs to{" "}
+        <select value={parent} onChange={(e) => setParent(e.target.value)}>
+          <option value="">none / its own main part</option>
+          {queue.core.map((p) => (
+            <option key={p.key} value={p.key}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button type="button" className="btn-primary-modern" disabled={busy} onClick={save}>
+        Save the fields
+      </button>
+    </div>
+  );
+}
+
+function AliasForm({ queue, busy, onAdd }: { queue: ComponentQueue; busy: boolean; onAdd: (target: string, text: string, kind: "synonym" | "typo") => void }) {
+  const [target, setTarget] = useState("");
+  const [text, setText] = useState("");
+  const [kind, setKind] = useState<"synonym" | "typo">("synonym");
+  return (
+    <div className="cq-alias-form">
+      <select aria-label="The part it names" value={target} onChange={(e) => setTarget(e.target.value)}>
+        <option value="">A library part…</option>
+        {mergeTargets(queue, "").map((t) => (
+          <option key={t.key} value={t.key}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+      <input className="ac-input" aria-label="The other name" placeholder="Other name, e.g. Engine hood" value={text} onChange={(e) => setText(e.target.value)} />
+      <select aria-label="What kind of other name" value={kind} onChange={(e) => setKind(e.target.value as "synonym" | "typo")}>
+        <option value="synonym">same thing in other words</option>
+        <option value="typo">a misspelling</option>
+      </select>
+      <button
+        type="button"
+        className="btn-secondary-modern"
+        disabled={busy || !target || !text.trim()}
+        onClick={() => {
+          onAdd(target, text, kind);
+          setText("");
+        }}
+      >
+        Add other name
+      </button>
+    </div>
+  );
+}
