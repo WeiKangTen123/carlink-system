@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import String, cast, func
 
@@ -48,7 +49,17 @@ Refused = C.Refused
 # of its texts in text_history -- never a text itself.
 STATE_FIELDS = ("status", "kind", "side_rule", "zones", "parent_key", "area")
 TEXT_FIELDS = ("name", "firm_wording", "firm_wording_hatch", "wording_key")
-ACTIONS = ("approved", "merged", "edited", "rejected", "retired", "alias_added", "alias_removed", "rolled_back")
+ACTIONS = (
+    "approved",
+    "merged",
+    "edited",
+    "rejected",
+    "retired",
+    "alias_added",
+    "alias_removed",
+    "rolled_back",
+    "redacted",
+)
 ALIAS_KINDS = ("synonym", "typo", "merged")
 
 
@@ -97,9 +108,9 @@ def _restore(row, snap: dict) -> None:
         setattr(row, f, texts[f])
 
 
-def _decide(db, admin, key: str, action: str, *, before=None, after=None, aliases=(), extra=None) -> int:
+def _decide(db, admin, key: str, action: str, *, before=None, after=None, aliases=(), extra=None, note="") -> int:
     """One decision: the next library version, and its history entry (the
-    key and the version only)."""
+    key, the version and a fixed note only)."""
     from app.auth.core import audit
     from app.reports.models import QueueDecision
 
@@ -112,7 +123,7 @@ def _decide(db, admin, key: str, action: str, *, before=None, after=None, aliase
     )
     db.add(row)
     db.flush()
-    audit(db, admin, f"component_{action}", None, detail=f"{key}: library version {row.version}")
+    audit(db, admin, f"component_{action}", None, detail=f"{key}: library version {row.version}{note}")
     return row.version
 
 
@@ -179,23 +190,81 @@ def _duplicate(db, name: str, except_key: str | None = None) -> dict | None:
     key = normalise_item(name)
     row = (
         db.query(Component)
-        .filter(Component.status == C.APPROVED, Component.wording_key == key, Component.key != (except_key or ""))
+        .filter(
+            Component.status == C.APPROVED,
+            Component.wording_key == key,
+            Component.key != (except_key or ""),
+            Component.name != C.REDACTED,
+        )
         .first()
     )
     if row is not None:
         return {"key": row.key, "name": row.name}
     alias = (
-        db.query(ComponentAlias)
-        .filter(
-            ComponentAlias.active.is_(True),
-            ComponentAlias.wording_key == key,
-            ComponentAlias.target_key != (except_key or ""),
-        )
+        C.live_alias_query(db)
+        .filter(ComponentAlias.wording_key == key, ComponentAlias.target_key != (except_key or ""))
         .first()
     )
     if alias is not None:
         return {"key": alias.target_key, "name": (target_info(db, alias.target_key) or {}).get("name", alias.text)}
     return None
+
+
+def _guards(db, admin, *, keys=(), case_ids=()) -> list[dict]:
+    """The checks an admin's text gets (review-3c M3): EXACTLY 3B's for
+    every case the component was made on or is used on -- that case's
+    plate, numbers, people and make / model (components.guards_for) -- plus
+    the admin's own name. With no case (an other name for a core part): the
+    general rules and the admin's own name."""
+    from app.reports.models import Report
+
+    ids = {i for i in case_ids if i}
+    for cases in _uses(db, keys).values():
+        ids |= {c["id"] for c in cases}
+    sets = []
+    for rid in sorted(ids):
+        report = db.get(Report, rid)
+        if report is None:
+            continue
+        secrets_, names = C.guards_for(report, admin)
+        vehicle = (report.data or {}).get("vehicle_info") or {}
+        sets.append(dict(secrets_=secrets_, name_words=names, make=vehicle.get("make"), model=vehicle.get("model")))
+    if not sets:
+        secrets_, names = C.guards_for(SimpleNamespace(id="", data={}), admin)
+        sets.append(dict(secrets_=secrets_, name_words=names, make=None, model=None))
+    return sets
+
+
+def _check(texts, guard_sets) -> str | None:
+    for guard in guard_sets:
+        why = C.first_problem(texts, **guard)
+        if why:
+            return why
+    return None
+
+
+_REDACTED_TEXTS = {"name": C.REDACTED, "firm_wording": C.REDACTED, "firm_wording_hatch": None, "wording_key": ""}
+
+
+def _redact_old(db, row, *, everything: bool) -> list[tuple]:
+    """Review-3c M5: the texts a component had replaced by "[removed]" for
+    good -- every earlier one (or every one, `everything`) in its
+    text_history, and its own other names (a merge's) -- so no rollback can
+    put them back. The other-name switches made, for the decision."""
+    from app.reports.models import ComponentAlias
+
+    current = _texts(row)
+    row.text_history = [
+        dict(_REDACTED_TEXTS) if everything or texts != current else texts for texts in (row.text_history or [])
+    ]
+    if everything:
+        for f, value in _REDACTED_TEXTS.items():
+            setattr(row, f, value)
+    switched = []
+    for alias in db.query(ComponentAlias).filter(ComponentAlias.source_key == row.key):
+        switched.append((alias.id, alias.active, False))
+        alias.text, alias.wording_key, alias.active = C.REDACTED, "", False
+    return switched
 
 
 # ------------------------------------------------------------ decisions
@@ -224,6 +293,17 @@ def merge(db, admin, key: str, into: str) -> int:
     target = target_info(db, into) if into != key else None
     if target is None:
         raise Refused("Merge it into a library part (a built-in one or an approved one).", "bad_target", 400)
+    same = C.live_alias_query(db).filter(ComponentAlias.wording_key == row.wording_key).first()
+    if same is not None and same.target_key != into:
+        name = (target_info(db, same.target_key) or {}).get("name", same.target_key)
+        raise Refused(
+            f'"{row.name}" is already an other name of "{name}": merge it into that.', "component_exists", 409
+        )
+    if same is not None:
+        # Already an other name of this target: it is merged, no second one.
+        before = snapshot(row)
+        row.status = C.MERGED
+        return _decide(db, admin, key, "merged", before=before, after=snapshot(row), extra={"into": into})
     alias = ComponentAlias(
         text=row.name,
         wording_key=row.wording_key,
@@ -261,11 +341,12 @@ def edit(db, admin, key: str, fields: dict) -> int:
     if row.status not in (C.PENDING, C.APPROVED):
         raise Refused("Only a waiting or an approved component can be edited.", "bad_status", 409)
     core = library.load_core()
+    guard_sets = _guards(db, admin, keys=[key], case_ids=[row.created_case_id])
     before = snapshot(row)
     changed = []
     if fields.get("name") is not None:
         texts, _, name, _, _ = C.name_texts(fields["name"])
-        why = C.first_problem(texts)
+        why = _check(texts, guard_sets)
         if why or not name:
             raise Refused(why or "Type the component's name.", "bad_name", 400)
         if name != row.name:
@@ -286,7 +367,7 @@ def edit(db, admin, key: str, fields: dict) -> int:
         w_texts, wording, hatch, _ = C.wording_texts(
             fields.get("prints_as") or row.firm_wording, fields.get("prints_as_hatch"), row.name, row.kind, None
         )
-        why = C.first_problem(w_texts)
+        why = _check(w_texts, guard_sets)
         if why:
             raise Refused("How it prints: " + why[0].lower() + why[1:], "bad_wording", 400)
         hatch = hatch if hatch and hatch != wording else None
@@ -311,11 +392,53 @@ def edit(db, admin, key: str, fields: dict) -> int:
         if parent_key != row.parent_key:
             row.parent_key = parent_key
             changed.append("parent")
-    if not changed:
+    redact = bool(fields.get("redact_old"))
+    if not changed and not redact:
         raise Refused("Nothing changed.", "no_change", 400)
     zone = next((z for z in (row.zones or {}).values() if z), None)
     row.area = C._zone_area(zone, core) or ((library.get(row.parent_key) or {}).get("area") if row.parent_key else None)
-    return _decide(db, admin, key, "edited", before=before, after=snapshot(row), extra={"fields": changed})
+    after = snapshot(row)
+    switched = _redact_old(db, row, everything=False) if redact else []
+    return _decide(
+        db,
+        admin,
+        key,
+        "edited",
+        before=before,
+        after=after,
+        aliases=switched,
+        extra={"fields": changed, "redacted": redact},
+        note=" (old text removed for privacy)" if redact else "",
+    )
+
+
+def redact(db, admin, key: str) -> int:
+    """Review-3c M5, "remove for privacy" on any component: every text it
+    ever had becomes "[removed]" for good, it leaves search (pending ->
+    rejected, approved -> retired, its other names off), and a case using it
+    prints its own name. The history says only that it was done."""
+    from app.reports.models import ComponentAlias
+
+    _lock(db)
+    row = _component(db, key)
+    before = snapshot(row)
+    switched = []
+    if row.status == C.APPROVED:
+        for alias in db.query(ComponentAlias).filter(ComponentAlias.target_key == key, ComponentAlias.active.is_(True)):
+            switched.append((alias.id, True, False))
+            alias.active = False
+    row.status = {C.PENDING: C.REJECTED, C.APPROVED: C.RETIRED}.get(row.status, row.status)
+    switched += [s for s in _redact_old(db, row, everything=True) if s[0] not in {a[0] for a in switched}]
+    return _decide(
+        db,
+        admin,
+        key,
+        "redacted",
+        before=before,
+        after=snapshot(row),
+        aliases=switched,
+        note=" (removed for privacy)",
+    )
 
 
 def reject(db, admin, key: str) -> int:
@@ -333,9 +456,17 @@ def retire(db, admin, key: str) -> int:
     row = _component(db, key)
     if row.status != C.APPROVED:
         raise Refused("Only an approved component can be retired.", "bad_status", 409)
+    from app.reports.models import ComponentAlias
+
     before = snapshot(row)
     row.status = C.RETIRED
-    return _decide(db, admin, key, "retired", before=before, after=snapshot(row))
+    # Its other names lead nowhere now: off, in the same decision, so a
+    # rollback puts them back with it (review-3c M4).
+    switched = []
+    for alias in db.query(ComponentAlias).filter(ComponentAlias.target_key == key, ComponentAlias.active.is_(True)):
+        switched.append((alias.id, True, False))
+        alias.active = False
+    return _decide(db, admin, key, "retired", before=before, after=snapshot(row), aliases=switched)
 
 
 def add_alias(db, admin, target_key: str, text: str, kind: str = "synonym") -> int:
@@ -349,7 +480,13 @@ def add_alias(db, admin, target_key: str, text: str, kind: str = "synonym") -> i
     if kind not in ("synonym", "typo"):
         raise Refused("An other name is a synonym or a typo.", "bad_kind", 400)
     normalised, _ = C.normalise(text)
-    why = C.first_problem([text, normalised])
+    from app.reports.models import Component
+
+    learned = db.query(Component).filter(Component.key == target_key).first()
+    guard_sets = _guards(
+        db, admin, keys=[target_key] if learned else [], case_ids=[learned.created_case_id] if learned else []
+    )
+    why = _check([text, normalised], guard_sets)
     if why:
         raise Refused(why, "bad_name", 400)
     same = _duplicate(db, normalised)
@@ -388,14 +525,26 @@ def current_version(db) -> int:
     return int(db.query(func.max(QueueDecision.version)).scalar() or 0)
 
 
-def rollback(db, admin, version: int) -> dict:
+def rollback(db, admin, version: int, expected_latest: int | None = None) -> dict:
     """Puts every component and other name an admin decision changed after
     `version` back as it was then (D.3), each change a "rolled_back"
-    decision. {"version": the new latest, "changed": how many}."""
-    from app.reports.models import ComponentAlias, QueueDecision
+    decision. {"version": the new latest, "changed": how many}.
+
+    Refused when the library moved since the page was loaded
+    (`expected_latest`, review-3c L6). A text removed for privacy stays
+    removed (M5); a component or other name that went with a deleted case
+    stays gone (M1); one put back to waiting or rejected whose case is gone
+    moves to a case using it, or goes (L2)."""
+    from app.reports.models import ComponentAlias, QueueDecision, Report
 
     _lock(db)
     latest = current_version(db)
+    if expected_latest is not None and expected_latest != latest:
+        raise Refused(
+            f"The library changed since this page was loaded (now version {latest}). Reload, then roll back.",
+            "stale_page",
+            409,
+        )
     if not 0 <= version < latest:
         raise Refused(f"Roll back to a version between 0 and {latest - 1}.", "bad_version", 400)
     later = db.query(QueueDecision).filter(QueueDecision.version > version).order_by(QueueDecision.version.asc()).all()
@@ -418,8 +567,13 @@ def rollback(db, admin, version: int) -> dict:
             _restore(row, target)
             _decide(db, admin, key, "rolled_back", before=current, after=snapshot(row), extra={"to_version": version})
             changed += 1
+            gone = row.created_case_id and db.get(Report, row.created_case_id) is None
+            if row.status in (C.PENDING, C.REJECTED) and gone:
+                C.settle(db, row, row.created_case_id)
     for alias_id, active in alias_target.items():
         alias = db.get(ComponentAlias, alias_id)
+        if alias is not None and alias.text == C.REDACTED:
+            continue
         if alias is not None and alias.active != active:
             alias.active = active
             _decide(

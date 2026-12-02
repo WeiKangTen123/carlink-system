@@ -39,6 +39,11 @@ export interface LearnedComponent {
   version_added?: number | null;
   /** Step 3C: what an admin merged it into (the case read, status "merged"). */
   merged_into?: MergeTarget | null;
+  /** Step 3C, the case read: its texts per revision (an admin's edits) and
+   * the revision now; a row prints the revision it was picked with
+   * (component_rev) until its person takes the new one. */
+  rev?: number;
+  texts?: { name: string; firm_wording: string; firm_wording_hatch: string | null }[] | null;
 }
 
 export type ComponentsMap = Record<string, LearnedComponent>;

@@ -45,6 +45,13 @@ export async function removeComponentAliasAction(aliasId: number) {
   return decide(`/aliases/${seg(aliasId)}`, { method: "DELETE" });
 }
 
-export async function rollbackLibraryAction(version: number) {
-  return decide("/rollback", { body: { version } });
+/** expectedLatest: the latest version the page showed -- refused (409
+ * stale_page) when the library moved since (review-3c L6). */
+export async function rollbackLibraryAction(version: number, expectedLatest: number) {
+  return decide("/rollback", { body: { version, expected_latest: expectedLatest } });
+}
+
+/** Review-3c M5: remove for privacy -- every text it had, for good. */
+export async function redactComponentAction(key: string) {
+  return decide(`/${seg(key)}/redact`, { body: {} });
 }

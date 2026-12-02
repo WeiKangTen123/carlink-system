@@ -261,6 +261,7 @@ DECISIONS = {
     ("POST", "/admin/components/{key}/edit"): ("admin", "3C: a pending or approved component's fields; a version"),
     ("POST", "/admin/components/{key}/reject"): ("admin", "3C: pending -> rejected (its case only); a version"),
     ("POST", "/admin/components/{key}/retire"): ("admin", "3C: approved -> retired (offered no more); a version"),
+    ("POST", "/admin/components/{key}/redact"): ("admin", "3C (review M5): every text it had becomes [removed]; a version"),
     ("POST", "/admin/components/aliases"): ("admin", "3C: an other name for a library part; a version"),
     ("DELETE", "/admin/components/aliases/{alias_id}"): ("admin", "3C: an other name made inactive; a version"),
     ("POST", "/admin/components/rollback"): ("admin", "3C: the library back to a version, by new decisions"),
@@ -574,7 +575,8 @@ def new_draft(p, photos: int = 0) -> str:
 
 def fill(path: str, **values) -> str:
     """A concrete URL for an OpenAPI path, whatever its parameters are called."""
-    defaults = {"item_index": "0", "service": "llm", "case_ref": "CL 1", "price_id": "1"}
+    defaults = {"item_index": "0", "service": "llm", "case_ref": "CL 1", "price_id": "1", "alias_id": "1",
+                "key": "c-0000000000000000"}
 
     def repl(m):
         name = m.group(1)
@@ -695,6 +697,12 @@ ADMIN_BODIES = {
     ("PUT", "/settings"): lambda: {"json": {"company_name": "Not Carlink"}},
     ("POST", "/admin/user-prices/{}/promote"): lambda: {"json": {"unit_price": 100, "reason": "plain user"}},
     ("POST", "/setup/llm-keys"): lambda: {"json": {"apiKey": "AIza-not-a-key"}},
+    # 3C (review-3c L3): real bodies, so a plain user's refusal is the 403,
+    # never a 422 for a missing body.
+    ("POST", "/admin/components/{}/merge"): lambda: {"json": {"into": "rear-bumper"}},
+    ("POST", "/admin/components/{}/edit"): lambda: {"json": {"name": "Rear spoiler cap"}},
+    ("POST", "/admin/components/aliases"): lambda: {"json": {"target_key": "bonnet", "text": "Engine lid"}},
+    ("POST", "/admin/components/rollback"): lambda: {"json": {"version": 0}},
 }
 
 

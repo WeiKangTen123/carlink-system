@@ -12,6 +12,7 @@ Admins only; the logic is app/parts/component_queue.py's.
                                                  side_rule, zone, parent_key}
     POST /admin/components/{key}/reject
     POST /admin/components/{key}/retire
+    POST /admin/components/{key}/redact          remove for privacy
     POST /admin/components/aliases               {target_key, text, kind}
     DELETE /admin/components/aliases/{alias_id}
     POST /admin/components/rollback              {version}
@@ -45,6 +46,9 @@ class EditBody(BaseModel):
     side_rule: Optional[Literal["sided", "none"]] = None
     zone: Optional[str] = Field(default=None, max_length=40)
     parent_key: Optional[str] = Field(default=None, max_length=80)
+    # review-3c M5: "the old text held personal data": every earlier text
+    # becomes "[removed]" for good.
+    redact_old: bool = False
 
 
 class AliasBody(BaseModel):
@@ -55,6 +59,9 @@ class AliasBody(BaseModel):
 
 class RollbackBody(BaseModel):
     version: int = Field(ge=0)
+    # The latest version the page showed (review-3c L6): refused, 409
+    # stale_page, when the library moved since.
+    expected_latest: Optional[int] = Field(default=None, ge=0)
 
 
 def _run(admin: CurrentUser, step) -> dict:
@@ -108,6 +115,12 @@ def retire(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
     return _run(admin, lambda db: Q.retire(db, admin, key))
 
 
+@router.post("/admin/components/{key}/redact")
+def redact(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Review-3c M5: remove for privacy -- every text it had, for good."""
+    return _run(admin, lambda db: Q.redact(db, admin, key))
+
+
 @router.post("/admin/components/aliases")
 def add_alias(body: AliasBody, admin: CurrentUser = Depends(require_admin)) -> dict:
     return _run(admin, lambda db: Q.add_alias(db, admin, body.target_key, body.text, body.kind))
@@ -120,4 +133,4 @@ def remove_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> 
 
 @router.post("/admin/components/rollback")
 def rollback(body: RollbackBody, admin: CurrentUser = Depends(require_admin)) -> dict:
-    return _run(admin, lambda db: Q.rollback(db, admin, body.version))
+    return _run(admin, lambda db: Q.rollback(db, admin, body.version, body.expected_latest))

@@ -97,6 +97,8 @@ def _damaged(data: dict) -> list[dict]:
                 "unsided": side_unconfirmed(it),
                 # Step 3B: a learned component's key (a named Other only).
                 "component_key": (it.get("component_key") or None) if other else None,
+                # Step 3C: the revision of its texts the row prints.
+                "component_rev": it.get("component_rev") if other else None,
             })
     return out
 
@@ -526,7 +528,7 @@ def _other_rows(db: Session | None, part: dict, vehicle: dict, price_book: bool,
 
         side = side_of(part["other"])
         body = vehicle.get("body_type") or body_type_for(vehicle.get("make"), vehicle.get("model"))
-        wording = prints_as(entry, side.lower() if side else None, body)
+        wording = prints_as(entry, side.lower() if side else None, body, part.get("component_rev"))
         for row in rows:
             if wording:
                 row["part_name"] = wording

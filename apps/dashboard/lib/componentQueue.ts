@@ -146,7 +146,14 @@ export const canRollBackTo = (row: QueueDecisionRow, latest: number) => row.vers
 
 // ---- on a case: the merge note (B.6) ------------------------------------------------
 
-type Item = { part?: string | null; other_part_name?: string | null; component_key?: string | null; component_kept?: boolean };
+type Item = {
+  part?: string | null;
+  other_part_name?: string | null;
+  component_key?: string | null;
+  component_kept?: boolean;
+  component_rev?: number | null;
+  component_seen?: number | null;
+};
 type Components = Record<string, LearnedComponent & { merged_into?: MergeTarget | null }>;
 
 /** The note on an open case's row whose component an admin merged into
@@ -174,4 +181,46 @@ export function targetPatch(item: Item, target: MergeTarget): { part: string; ot
   }
   const code = target.side_rule === "sided" && side ? (side === "left" ? " LH" : " RH") : "";
   return { part: OTHER_PART, other_part_name: `${target.name}${code}`, component_key: target.key };
+}
+
+/** What a text removed for privacy reads as (components.REDACTED). */
+export const REDACTED = "[removed]";
+
+/** The note on an open case's row whose component an admin changed --
+ * merged it into another part, renamed it, or changed how it prints
+ * (review-3c H1, M2) -- with what its two buttons put on the row. The
+ * person chooses; nothing on the row changes by itself. Null: no note (or a
+ * signed-off case). */
+export interface ComponentNote {
+  message: string;
+  useLabel: string;
+  use: { part?: string; other_part_name?: string | null; component_key?: string | null; component_rev?: number | null };
+  keep: { component_kept?: boolean; component_seen?: number };
+}
+
+export function componentNote(item: Item, components: Components | null | undefined, locked: boolean): ComponentNote | null {
+  const merged = mergedNote(item, components, locked);
+  if (merged)
+    return {
+      message: `An admin merged this into ${merged.name}.`,
+      useLabel: `Use ${merged.name}`,
+      use: targetPatch(item, merged),
+      keep: { component_kept: true },
+    };
+  if (locked || !item.component_key) return null;
+  const c = components?.[item.component_key] as (LearnedComponent & { rev?: number; texts?: { name: string; firm_wording: string }[] | null }) | undefined;
+  const rev = item.component_rev;
+  if (!c || c.status === "merged" || typeof rev !== "number" || typeof c.rev !== "number") return null;
+  if (rev === c.rev || item.component_seen === c.rev || c.name === REDACTED) return null;
+  const old = c.texts?.[rev];
+  if (!old) return null;
+  const renamed = old.name.toLowerCase() !== c.name.toLowerCase();
+  const side = sideOf(item.other_part_name);
+  const code = c.side_rule === "sided" && side ? (side === "left" ? " LH" : " RH") : "";
+  return {
+    message: renamed ? `An admin renamed this part to "${c.name}".` : `An admin changed how this part prints: "${c.firm_wording}".`,
+    useLabel: renamed ? "Use the new name" : "Use the new wording",
+    use: { other_part_name: `${c.name}${code}`, component_key: c.key, component_rev: c.rev },
+    keep: { component_seen: c.rev },
+  };
 }

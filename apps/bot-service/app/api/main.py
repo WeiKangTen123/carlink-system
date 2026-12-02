@@ -1501,6 +1501,10 @@ class DamageItemReviewRequest(BaseModel):
     # name, "Keep mine" component_kept true. Null clears the key.
     component_key: Optional[str] = Field(default=None, max_length=80)
     component_kept: Optional[bool] = None
+    # review-3c H1: the note on an admin's rename / new wording -- "Use new"
+    # sends the new revision (with the new name), "Keep mine" the one seen.
+    component_rev: Optional[int] = Field(default=None, ge=0, le=10_000)
+    component_seen: Optional[int] = Field(default=None, ge=0, le=10_000)
 
 
 class DamageItemAddRequest(BaseModel):
@@ -1689,9 +1693,12 @@ def review_damage_item(
             item.pop("component_kept", None)
         if sent.get("component_kept") is not None:
             item["component_kept"] = bool(sent["component_kept"])
+        for field in ("component_rev", "component_seen"):
+            if field in sent:
+                item[field] = sent[field]
         if not item.get("component_key"):
-            item.pop("component_key", None)
-            item.pop("component_kept", None)
+            for field in ("component_key", "component_kept", "component_rev", "component_seen"):
+                item.pop(field, None)
         elif not item.get("component_kept"):
             item.pop("component_kept", None)
         # A learned component's key goes with its name, as on every save path

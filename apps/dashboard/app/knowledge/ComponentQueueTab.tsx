@@ -21,6 +21,7 @@ import {
   addComponentAliasAction,
   decideComponentAction,
   getComponentQueueAction,
+  redactComponentAction,
   removeComponentAliasAction,
   rollbackLibraryAction,
 } from "./componentQueueActions";
@@ -93,7 +94,14 @@ export function ComponentQueueTab() {
           <div key={group[0].key} className={group.length > 1 ? "cq-group" : undefined}>
             {group.length > 1 && <p className="intake-muted">{group.length} with the same wording</p>}
             {group.map((c) => (
-              <ComponentCard key={c.key} c={c} queue={queue} busy={busy} onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))} />
+              <ComponentCard
+                key={c.key}
+                c={c}
+                queue={queue}
+                busy={busy}
+                onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
+                onRedact={() => run(() => redactComponentAction(c.key))}
+              />
             ))}
           </div>
         ))}
@@ -103,7 +111,14 @@ export function ComponentQueueTab() {
         <h4 className="cq-section">In the library (approved)</h4>
         {!queue.approved.length && <p className="intake-muted">None yet.</p>}
         {queue.approved.map((c) => (
-          <ComponentCard key={c.key} c={c} queue={queue} busy={busy} onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))} />
+          <ComponentCard
+            key={c.key}
+            c={c}
+            queue={queue}
+            busy={busy}
+            onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
+            onRedact={() => run(() => redactComponentAction(c.key))}
+          />
         ))}
       </section>
 
@@ -130,7 +145,8 @@ export function ComponentQueueTab() {
             {queue.others.map((c) => (
               <li key={c.key}>
                 {c.name} · {STATUS_LABELS[c.status] ?? c.status}
-                {c.merged_into ? ` into ${c.merged_into.name}` : ""} · on {c.uses} case{c.uses === 1 ? "" : "s"}
+                {c.merged_into ? ` into ${c.merged_into.name}` : ""} · on {c.uses} case{c.uses === 1 ? "" : "s"}{" "}
+                {c.name !== "[removed]" && <RedactButton name={c.name} busy={busy} onRedact={() => void run(() => redactComponentAction(c.key))} />}
               </li>
             ))}
           </ul>
@@ -172,7 +188,7 @@ export function ComponentQueueTab() {
                       disabled={busy}
                       onClick={() => {
                         if (window.confirm(`Roll the library back to version ${d.version}? Every later decision is undone by a new one.`))
-                          void run(() => rollbackLibraryAction(d.version));
+                          void run(() => rollbackLibraryAction(d.version, queue.version));
                       }}
                     >
                       Roll back to here
@@ -188,16 +204,36 @@ export function ComponentQueueTab() {
   );
 }
 
+/** Review-3c M5: every text the component had becomes "[removed]" for
+ * good; asked first. */
+function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; onRedact: () => void }) {
+  return (
+    <button
+      type="button"
+      className="intake-link"
+      disabled={busy}
+      onClick={() => {
+        if (window.confirm(`Remove "${name}" for privacy? Every text it ever had becomes "[removed]" for good and it leaves search; cases print their own name.`))
+          onRedact();
+      }}
+    >
+      Remove for privacy
+    </button>
+  );
+}
+
 function ComponentCard({
   c,
   queue,
   busy,
   onDecide,
+  onRedact,
 }: {
   c: QueueComponent;
   queue: ComponentQueue;
   busy: boolean;
   onDecide: (action: QueueAction, body?: Record<string, unknown>) => void;
+  onRedact: () => void;
 }) {
   const [into, setInto] = useState("");
   const [editing, setEditing] = useState(false);
@@ -267,6 +303,7 @@ function ComponentCard({
             Retire
           </button>
         )}
+        <RedactButton name={c.name} busy={busy} onRedact={onRedact} />
       </div>
       {editing && (
         <EditForm
@@ -292,13 +329,18 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
   const [sides, setSides] = useState(c.side_rule);
   const [zone, setZone] = useState(firstZone);
   const [parent, setParent] = useState(c.parent_key ?? "");
+  const [redact, setRedact] = useState(false);
   const save = () => {
     const fields: Record<string, unknown> = {};
     if (name !== c.name) fields.name = name;
-    if (prints !== c.firm_wording || hatch !== (c.firm_wording_hatch ?? "")) {
+    // The tail-gate wording only when that box was edited: else the API
+    // works it out from the new wording (review-3c L7).
+    if (prints !== c.firm_wording) fields.prints_as = prints;
+    if (hatch !== (c.firm_wording_hatch ?? "")) {
       fields.prints_as = prints;
       fields.prints_as_hatch = hatch || null;
     }
+    if (redact) fields.redact_old = true;
     if (kind !== c.kind) fields.kind = kind;
     if (sides !== c.side_rule) fields.side_rule = sides;
     if (zone !== firstZone) fields.zone = zone || null;
@@ -354,6 +396,9 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
             </option>
           ))}
         </select>
+      </label>
+      <label className="ac-check">
+        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove it for good (no rollback can bring it back)
       </label>
       <button type="button" className="btn-primary-modern" disabled={busy} onClick={save}>
         Save the fields

@@ -22,8 +22,8 @@ import {
   type Taxonomy,
 } from "@/lib/api";
 import type { AddComponentResult, ComponentsMap } from "@/lib/addComponent";
-import { mergedNote, targetPatch } from "@/lib/componentQueue";
-import { MergedNote } from "./MergedNote";
+import { componentNote } from "@/lib/componentQueue";
+import { ComponentNote } from "./MergedNote";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
@@ -529,13 +529,14 @@ export function DetectedPartsTable({
                             />
                           )}
                           {(() => {
-                            const merged = mergedNote(item, components, readOnly);
-                            return merged ? (
-                              <MergedNote
-                                target={merged}
+                            // Step 3C: an admin merged, renamed or reworded its component.
+                            const note = componentNote(item, components, readOnly);
+                            return note ? (
+                              <ComponentNote
+                                note={note}
                                 disabled={savingIdx === idx}
-                                onUse={() => void edit(idx, item, targetPatch(item, merged), true)}
-                                onKeep={() => void edit(idx, item, { component_kept: true })}
+                                onUse={() => void edit(idx, item, note.use, Boolean(note.use.part))}
+                                onKeep={() => void edit(idx, item, note.keep)}
                               />
                             ) : null;
                           })()}
