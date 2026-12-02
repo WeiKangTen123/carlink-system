@@ -542,7 +542,8 @@ def _row(item: dict, *, outcome: str, how: str, source=None, link_rule=None, fou
     return {
         **part_fields(item, secrets, name_words),
         "kind": "part",
-        "component_key": None,
+        # Step 3B: the learned component a named Other is (its library key).
+        "component_key": (item.get("component_key") or None) if item.get("part") == OTHER_PART else None,
         "condition_words": condition_words(item),
         "hit": _hit(item),
         "action": _action(item),

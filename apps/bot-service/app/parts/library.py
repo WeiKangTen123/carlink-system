@@ -723,6 +723,20 @@ _PARENS = re.compile(r"\([^)]*\)")
 _QTY = re.compile(r"\bx\s*\d+(\.\d+)?\b", re.I)
 _QTY_UNITS = frozenset({"pc", "pcs", "nos", "pkt", "pkts", "set", "sets", "unit", "units"})
 _EDGE = re.compile(r"^[^0-9A-Za-z]+|[^0-9A-Za-z]+$")
+_ALNUM = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def edge_strip(word: str) -> str:
+    """_EDGE.sub("", word) in one linear pass (CodeQL py/polynomial-redos):
+    the characters that are not ASCII letters or digits dropped from both ends."""
+    i, j = 0, len(word)
+    while i < j and word[i] not in _ALNUM:
+        i += 1
+    while j > i and word[j - 1] not in _ALNUM:
+        j -= 1
+    return word[i:j]
+
+
 # A number plate typed into a wording, by its shape: 1-3 capitals, a number
 # and the check letter ("SBA 1234 A", Singapore's; Malaysia's when it has
 # one). The price book keeps no plate since Stage 1 (owner K0, prices.
@@ -783,7 +797,7 @@ def seed_name(item: str, banned: set[str], plate: str = "") -> str | None:
     dropped_number = False
     expect = None  # "hand" after "left" / "right", then "side"
     for raw in text.split():
-        word = _EDGE.sub("", raw)
+        word = edge_strip(raw)
         key = _key_of(word)
         if not word:
             continue
@@ -878,7 +892,7 @@ def seed_fittings(lines, core: dict | None = None) -> list[dict]:
         if cond:
             g["conditions"][cond.capitalize() if cond.lower() in ("necessary", "serviceable") else cond] += 1
         item = getattr(ln, "item", "") or ""
-        if side_of(item) or any(_SIDE_TOKEN.match(_EDGE.sub("", w)) for w in item.split()):
+        if side_of(item) or any(_SIDE_TOKEN.match(edge_strip(w)) for w in item.split()):
             g["sided"] = True
 
     order = {c["key"]: i for i, c in enumerate(core["components"])}

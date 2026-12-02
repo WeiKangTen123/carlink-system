@@ -1138,6 +1138,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           aiReadPhotos={state.ai_read_photos}
           review={state.review}
           savedData={state.data}
+          components={state.components}
           reveal={reveal}
           onRevealed={() => setReveal(null)}
           onBack={() => goTo(2)}

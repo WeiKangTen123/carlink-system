@@ -9,6 +9,7 @@
  *
  * Pure: type-only imports, so Node loads it directly
  * (scripts/check-library.mjs). */
+import type { LearnedComponent } from "./addComponent";
 import type { SearchEntry } from "./partSearch";
 
 export type LibraryKind = "panel" | "part" | "mechanical" | "electrical" | "interior" | "fitting";
@@ -144,6 +145,9 @@ export interface Library {
   twins: LibraryTwin[];
   fittings: LibraryFitting[];
   other: { name: string; firm_wording: string | null };
+  /** Step 3B: the pending components THIS person added, for their own
+   * search only (decision G3); absent from an older API. */
+  pending?: LearnedComponent[];
 }
 
 export interface LibraryFilters {

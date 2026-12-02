@@ -170,6 +170,19 @@ _ADDED_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_part_observations_part ON part_observations (part)",
     "CREATE INDEX IF NOT EXISTS ix_part_observations_report_id ON part_observations (report_id)",
     "CREATE INDEX IF NOT EXISTS ix_part_observations_signed_off_at ON part_observations (signed_off_at)",
+    # The parts library's learned components and its version log (step 3B,
+    # models.Component / QueueDecision): the same names as their
+    # __table_args__. New tables only: the key's UNIQUE rule is on the new
+    # components table.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_components_key ON components (key)",
+    "CREATE INDEX IF NOT EXISTS ix_components_created_case_id ON components (created_case_id)",
+    "CREATE INDEX IF NOT EXISTS ix_components_created_by_created_at ON components (created_by, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_components_status ON components (status)",
+    "CREATE INDEX IF NOT EXISTS ix_queue_decisions_component_key ON queue_decisions (component_key)",
+    # The day's limit on new components counts a person's "component_added"
+    # history entries over 24 hours (parts/components.create): a plain index
+    # on the history table, so it never reads all of it (review-3b-fixes L5).
+    "CREATE INDEX IF NOT EXISTS ix_audit_log_user_id_action_created_at ON audit_log (user_id, action, created_at)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

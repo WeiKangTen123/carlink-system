@@ -203,6 +203,10 @@ class LinkCheck(BaseModel):
 # Each linked-part field with its default, per model: what
 # _without_defaults leaves out of a dump.
 LINK_ITEM_DEFAULTS = {"linked_from": [], "link_type": None, "hidden": False, "needs_strip_down": False}
+# Step 3B (L-library-cycle A.6): the parts library's component a damage item
+# or an Annex A line is, the same way -- left out of a dump while None, so
+# a case that uses no learned component saves exactly what it did before.
+COMPONENT_DEFAULTS = {"component_key": None}
 LINK_SUGGESTION_DEFAULTS = {
     "linked_from": [], "link_type": None, "link_rule": None, "hit": None, "bucket": None, "hidden": False,
     "needs_strip_down": False, "side_from": None, "intact_in": [], "link_check": None, "oem": [],
@@ -349,6 +353,12 @@ class DamageSummaryItem(BaseModel):
     link_type: SkipJsonSchema[Optional[str]] = None
     hidden: SkipJsonSchema[bool] = False
     needs_strip_down: SkipJsonSchema[bool] = False
+    # Step 3B: a learned component of the parts library (models.Component),
+    # on a named "Other / Not Listed" item (app/parts/components.py): code-
+    # and person-set, never the model's, so out of the drafting schema like
+    # the fields above (the AI is sent exactly what any named Other sends).
+    # Not in a dump while None.
+    component_key: SkipJsonSchema[Optional[str]] = None
 
     @field_validator("other_part_name", mode="before")
     @classmethod
@@ -363,7 +373,7 @@ class DamageSummaryItem(BaseModel):
 
     @model_serializer(mode="wrap")
     def _without_unset_links(self, handler):
-        return _without_defaults(handler(self), LINK_ITEM_DEFAULTS)
+        return _without_defaults(_without_defaults(handler(self), LINK_ITEM_DEFAULTS), COMPONENT_DEFAULTS)
 
 
 class TyreItem(BaseModel):
@@ -568,6 +578,14 @@ class AnnexAPartItem(BaseModel):
     # line by it, never by its wording. A page sends it back unchanged; a
     # new line has none until it is saved. Never printed.
     line_id: SkipJsonSchema[Optional[str]] = None
+    # Step 3B: the learned component the line is (its main row, made from a
+    # damage item carrying one; or a small fitting a person added under its
+    # part, decision D4). Not in a dump while None (COMPONENT_DEFAULTS).
+    component_key: SkipJsonSchema[Optional[str]] = None
+
+    @model_serializer(mode="wrap")
+    def _without_unset_component(self, handler):
+        return _without_defaults(handler(self), COMPONENT_DEFAULTS)
 
 
 class AnnexAInfo(BaseModel):

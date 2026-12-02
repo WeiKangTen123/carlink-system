@@ -95,8 +95,22 @@ def _damaged(data: dict) -> list[dict]:
                 "remarks": (it.get("remarks") or "").strip(),
                 "oem_part_number": it.get("oem_part_number"),
                 "unsided": side_unconfirmed(it),
+                # Step 3B: a learned component's key (a named Other only).
+                "component_key": (it.get("component_key") or None) if other else None,
             })
     return out
+
+
+def _learned(db: Session | None, damaged: list[dict]) -> dict[str, dict]:
+    """{key: component} for the learned components among the damaged parts
+    (step 3B, app/parts/components.py): how each prints. Nothing without a
+    database, or when none is used -- every other case reads no table."""
+    keys = [p["component_key"] for p in damaged if p.get("component_key")]
+    if db is None or not keys:
+        return {}
+    from app.parts.components import case_components
+
+    return case_components(db, {"damage_summary": [{"component_key": k} for k in keys]})
 
 
 def side_unconfirmed(item: dict) -> bool:
@@ -495,13 +509,32 @@ def _sided_namer(db: Session | None, part: dict, vehicle: dict):
     return sided
 
 
-def _other_rows(db: Session | None, part: dict, vehicle: dict, price_book: bool) -> list[dict]:
+def _other_rows(db: Session | None, part: dict, vehicle: dict, price_book: bool,
+                learned: dict | None = None) -> list[dict]:
     """The row for a named "Other / Not Listed" part: when its name reads
     as a known family (history.family_of: "window regulator motor") and the
     same make's past cases wrote a line that is this part (_matching_line),
     that line, priced, with the item's condition; else one unpriced row by
     its own name. Never the family's whole kit: the part is one line of it,
-    and the rest is for the listed parts to bring."""
+    and the rest is for the listed parts to bring. A learned component
+    (step 3B: `learned`, by the item's component_key) prints in its own
+    wording, LH / RH last, and its row carries the key."""
+    rows = _other_rows_by_name(db, part, vehicle, price_book)
+    entry = (learned or {}).get(part.get("component_key") or "")
+    if entry:
+        from app.parts.components import prints_as
+
+        side = side_of(part["other"])
+        body = vehicle.get("body_type") or body_type_for(vehicle.get("make"), vehicle.get("model"))
+        wording = prints_as(entry, side.lower() if side else None, body)
+        for row in rows:
+            if wording:
+                row["part_name"] = wording
+            row["component_key"] = entry["key"]
+    return rows
+
+
+def _other_rows_by_name(db: Session | None, part: dict, vehicle: dict, price_book: bool) -> list[dict]:
     name = part["other"]
     family_part = canonical_part(name) if price_book and db is not None else None
     if family_part:
@@ -560,6 +593,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     vehicle = data.get("vehicle_info") or {}
     make, model = vehicle.get("make"), vehicle.get("model")
     damaged = _damaged(data)
+    learned = _learned(db, damaged)
     damaged_names = {p["part"] for p in damaged}
     damaged_keys = {p["key"] for p in damaged}
     dismissed = {_part_key(p) for p in (data.get("dismissed_parts") or []) if p}
@@ -642,7 +676,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         if part["other"]:
             if not has_own_row:
                 every_line = {line_key(r.get("part_name", "")) for r in kept + new_rows}
-                for row in _other_rows(db if price_book else None, part, vehicle, price_book):
+                for row in _other_rows(db if price_book else None, part, vehicle, price_book, learned):
                     if not _covered(row["part_name"], every_line):
                         new_rows.append(row)
             continue
