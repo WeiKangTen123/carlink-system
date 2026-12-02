@@ -106,6 +106,11 @@ class Report(Base):
     # whose value is still the AI's (GET /reports/{id} ai_read). Never
     # printed. (Added after the table shipped: see db._ADDED_COLUMNS.)
     ai_draft: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # An admin's "keep this case" (the case record's Data retention tick):
+    # the retention clean-up (app/reports/retention.py) never deletes nor
+    # anonymises a held case, whatever its age. None and False: not held.
+    # (Added after the table shipped: see db._ADDED_COLUMNS.)
+    retention_hold: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
 
 class IntakeSession(Base):
@@ -366,6 +371,18 @@ class User(Base):
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # When an admin last disabled the account (api/auth._disable); None
+    # while it is active, and on accounts disabled before this column, for
+    # which the retention clean-up counts from updated_at -- never earlier
+    # than the disable (app/reports/retention.py). (Added after the table
+    # shipped: see db._ADDED_COLUMNS.)
+    disabled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # When the retention clean-up anonymised the account ("Deleted user
+    # #id", reports/retention.anonymise_account): from then on it is never
+    # changed, enabled or given a password again (auth/core.is_anonymised).
+    # Nothing else writes it. (Added after the table shipped: see
+    # db._ADDED_COLUMNS.)
+    anonymised_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, onupdate=_utc_now)
 

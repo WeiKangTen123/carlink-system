@@ -180,6 +180,11 @@ x-bot-service: &bot-service
     # also seals the rows saved plain before, at start-up (idempotent; the
     # bot ignores it). Default off = config.py's: existing rows untouched.
     - SEAL_COMPANY_KEYS=${SEAL_COMPANY_KEYS:-off}
+    # Personal-data retention (owner, 29 Nov 2026; app/reports/retention.py):
+    # off / dry_run (counts only, Settings > Company > Data retention) / on.
+    # Only the api runs it (the cleanup sweep); default off = config.py's:
+    # nothing of it runs, as before.
+    - RETENTION_CLEANUP=${RETENTION_CLEANUP:-off}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 
@@ -187,7 +192,23 @@ services:
   telegram-bot:
     <<: *bot-service
     container_name: ${CARLINK_NAME:-carlink}_telegram_bot
+    # One tag per release (infra/deploy.sh sets CARLINK_RELEASE to the
+    # commit's first 12 characters and keeps the last 3): a rollback starts
+    # the kept image instead of rebuilding. A bare `docker compose` without
+    # it would use (or build) :latest -- use deploy.sh / compose.sh.
+    image: ${CARLINK_NAME:-carlink}-telegram-bot:${CARLINK_RELEASE:-latest}
     command: ["python", "-m", "app.main", "--bot-only"]
+    # The database answers and storage is writable, from this container
+    # (app/ops/health.py, no HTTP: the bot serves none). `docker ps` shows
+    # "unhealthy"; deploy.sh's smoke fails on it. Docker doesn't restart it.
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops.health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      # A start-up data step (init_db) may hold the database for minutes:
+      # failed probes until then don't count.
+      start_period: 300s
     # Caps, so one runaway container can't starve Solv, Xero or the rest of
     # Carlink on this shared VM (4 vCPU, 16 GB): at the cap the kernel stops
     # this container, not its neighbours. About 100 MB when idle; photos
@@ -210,7 +231,19 @@ services:
   api:
     <<: *bot-service
     container_name: ${CARLINK_NAME:-carlink}_api
+    image: ${CARLINK_NAME:-carlink}-api:${CARLINK_RELEASE:-latest}
     command: ["python", "-m", "uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # GET /health/deep from inside the container (it answers nothing through
+    # nginx): the server answers, the database opens and takes the write
+    # lock, storage is writable (app/ops/health.py).
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops.health", "--http", "http://127.0.0.1:8000/health/deep"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      # init_db (and any one-time data step) runs before the api answers:
+      # up to 5 minutes before a failed probe counts.
+      start_period: 300s
     # Caps (see telegram-bot above): about 100 MB when idle; two Chromium
     # PDF renders at once plus photo decodes (two thumbnail/preview slots
     # and two compress slots, up to ~400 MB each at 60 MP) need the headroom,
@@ -248,6 +281,15 @@ services:
         - NEXT_PUBLIC_API_BASE_URL=/api
         - NEXT_PUBLIC_FILES_BASE_URL=
     container_name: ${CARLINK_NAME:-carlink}_dashboard
+    image: ${CARLINK_NAME:-carlink}-dashboard:${CARLINK_RELEASE:-latest}
+    # The sign-in page renders (node is in the image; the container's own
+    # address, which nginx uses too).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://'+require('os').hostname()+':3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     restart: always
     logging: *default-logging
     # Caps (see telegram-bot above): about 60 MB when idle.
@@ -273,6 +315,21 @@ services:
     # PRs; by hand: infra/README.md "Pinned images".
     image: nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     container_name: ${CARLINK_NAME:-carlink}_nginx
+    # /api/health through nginx (busybox wget is in the alpine image): fails
+    # too when nginx can't reach the api, e.g. after the api was recreated
+    # and nginx still has its old address (the 502s of 2026-10-20).
+    # start_period 300s, the api's (third review P3): through the api, so it
+    # waits as long as the api's own start-up (a slow one-time step) -- it
+    # stays "starting" until /api/health answers, which deploy.sh's smoke
+    # waits out (START_WAIT), and never turns "unhealthy" just because the
+    # api is still starting. A broken nginx is still caught at once: every
+    # HTTP check of the smoke goes through it.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "10", "-O", "/dev/null", "http://127.0.0.1/api/health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 300s
     restart: always
     logging: *default-logging
     # Caps (see telegram-bot above): about 5 MB when idle.
@@ -309,6 +366,9 @@ services:
       context: ../tools/parts_mcp
       dockerfile: Dockerfile
     container_name: ${CARLINK_NAME:-carlink}_parts_worker
+    # No healthcheck: it serves nothing and idles without a token; a crash
+    # ends the container and the restart policy brings it back.
+    image: ${CARLINK_NAME:-carlink}-parts-worker:${CARLINK_RELEASE:-latest}
     restart: unless-stopped
     logging: *default-logging
     environment:

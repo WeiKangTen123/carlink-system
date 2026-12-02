@@ -24,6 +24,12 @@
    service is capped and killed first; the bot and the parts worker are off
    unless asked; the AI runs in the staging lane; and it refuses to render
    at all without CARLINK_NAME.
+4. OPS SAFETY (owner, 26 Nov 2026): each built service's image is named per
+   stack and tagged per release (CARLINK_RELEASE, which deploy.sh and
+   compose.sh set), so a rollback can start a kept image; api, telegram-bot,
+   dashboard and nginx have a container healthcheck that runs a program the
+   image has, with no shell and no compose variable in it. These are the
+   only other differences production's render may show (EXPECTED_OPS_CHANGES).
 
 Offline, no Docker, no real .env: only the repo's files and placeholders.
 """
@@ -49,6 +55,12 @@ EXPECTED_PROD_CHANGES = {
     "services.telegram-bot.environment.PUBLIC_BASE_URL": "default moved to the live address",
 }
 LIVE_URL = "https://carlink.34-16-92-98.sslip.io"
+
+# Ops safety (section 4): the release-tagged image names and the healthchecks.
+OPS_IMAGES = {"api": "api", "telegram-bot": "telegram-bot", "dashboard": "dashboard", "parts-worker": "parts-worker"}
+OPS_HEALTHCHECKED = ("api", "telegram-bot", "dashboard", "nginx")
+EXPECTED_OPS_CHANGES = ({f"services.{s}.image" for s in OPS_IMAGES}
+                        | {f"services.{s}.healthcheck" for s in OPS_HEALTHCHECKED})
 
 # Release 1 (int/release-1): the switches of PR #38 (detection fixes F1-F7,
 # batching B2-B5/B9) and Wave 2 (E7, E9a, E11, E12) are passed through the
@@ -97,6 +109,10 @@ EXPECTED_PROD_NEW_ENV = {
     # default "off" = those rows untouched (scripts/test_company_key_seal.py
     # checks the default against config.py).
     "SEAL_COMPANY_KEYS": "off",
+    # Personal-data retention (owner, 29 Nov 2026; app/reports/retention.py),
+    # off = nothing of it runs (scripts/test_retention.py checks the default
+    # against config.py).
+    "RETENTION_CLEANUP": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
@@ -183,9 +199,12 @@ def prod_unchanged() -> None:
     env = dict(cr.PROD_ENV_DEFAULTS)
     after = render([cr.PROD_FILE], env)
     found = cr.diff(snapshot, after)
-    unexpected = [d for d in found if d[0] not in EXPECTED_PROD_CHANGES and not _new_switch(d) and not _hardening(d)]
+    unexpected = [d for d in found
+                  if d[0] not in EXPECTED_PROD_CHANGES and d[0] not in EXPECTED_OPS_CHANGES
+                  and not _new_switch(d) and not _hardening(d)]
     check(not unexpected, "with the prod env defaults, nothing differs but the expected PUBLIC_BASE_URL default"
-          " (and the release's new switch lines, added at their defaults, and the hardening)",
+          " (and the release's new switch lines, added at their defaults, the hardening, and the images and"
+          " healthchecks: section 4)",
           "; ".join(f"{p}: {b!r} -> {a!r}" for p, b, a in unexpected))
     _check_new_switches(found, f"api and telegram-bot each get the {len(EXPECTED_PROD_NEW_ENV)} new switch lines,"
                                " at their defaults (off / keep / drop / 3 / 2 / blank)")
@@ -214,7 +233,7 @@ def prod_unchanged() -> None:
     before_full = cr.render([(cr.PROD_FILE, _snapshot_source())], full) if _snapshot_source() else None
     if before_full is not None:
         found = cr.diff(before_full, render([cr.PROD_FILE], full))
-        others = [d for d in found if not _new_switch(d) and not _hardening(d)]
+        others = [d for d in found if not _new_switch(d) and not _hardening(d) and d[0] not in EXPECTED_OPS_CHANGES]
         check(not others, "with a full infra/.env (PUBLIC_BASE_URL set), production renders exactly as before"
               " (but the release's new switch lines at their defaults, and the hardening)", repr(others[:3]))
         _check_new_switches(found, "with a full infra/.env: the same new switch lines, nothing else")
@@ -375,6 +394,59 @@ def _snapshot_source() -> str | None:
     return None
 
 
+def ops_safety() -> None:
+    print("\n4. ops safety: release-tagged images and container healthchecks")
+    env = dict(cr.PROD_ENV_DEFAULTS)
+    prod = render([cr.PROD_FILE], env)
+    tagged = render([cr.PROD_FILE], dict(env, CARLINK_RELEASE="0123456789ab"))
+    for svc, short in OPS_IMAGES.items():
+        check(prod["services"][svc].get("image") == f"carlink-{short}:latest"
+              and tagged["services"][svc].get("image") == f"carlink-{short}:0123456789ab",
+              f"{svc}: image carlink-{short}:<CARLINK_RELEASE> (:latest only without deploy.sh)",
+              repr((prod["services"][svc].get("image"), tagged["services"][svc].get("image"))))
+        check(tagged["services"][svc].get("build"), f"{svc}: still built from its own folder (build: kept)")
+    check(tagged["services"]["nginx"].get("image") == prod["services"]["nginx"].get("image")
+          and "0123456789ab" not in str(tagged["services"]["nginx"].get("image")),
+          "nginx's image is not release-tagged (it isn't built)")
+    staging = render([cr.PROD_FILE, STAGING_FILE, SHARED_FILE], dict(staging_env(), CARLINK_RELEASE="0123456789ab"))
+    st_images = {s: b.get("image") for s, b in staging["services"].items() if s in OPS_IMAGES}
+    check(st_images and all(str(i).startswith("carlink_staging-") and i.endswith(":0123456789ab")
+                            for i in st_images.values())
+          and not set(st_images.values()) & {b.get("image") for b in tagged["services"].values()},
+          "staging's images are its own (carlink_staging-*), never production's tags", repr(st_images))
+    wants = {
+        "api": ["CMD", "python", "-m", "app.ops.health", "--http", "http://127.0.0.1:8000/health/deep"],
+        "telegram-bot": ["CMD", "python", "-m", "app.ops.health"],
+    }
+    for svc in OPS_HEALTHCHECKED:
+        hc = prod["services"][svc].get("healthcheck") or {}
+        test = hc.get("test") or []
+        check(isinstance(test, list) and test[:1] == ["CMD"] and all(k in hc for k in ("interval", "timeout", "retries", "start_period")),
+              f"{svc}: a healthcheck run without a shell (CMD form), with interval/timeout/retries/start_period", repr(hc))
+        check("$" not in json.dumps(test), f"{svc}: no compose variable or shell expansion in it")
+        if svc in wants:
+            check(test == wants[svc], f"{svc}: {' '.join(wants[svc][1:])}", repr(test))
+        check(staging["services"].get(svc, {}).get("healthcheck", hc) == hc,
+              f"{svc}: staging runs the same healthcheck as production")
+    check("node" in prod["services"]["dashboard"]["healthcheck"]["test"]
+          and "/login" in json.dumps(prod["services"]["dashboard"]["healthcheck"]["test"]),
+          "dashboard: node loads /login (node is what the image surely has)")
+    check(prod["services"]["nginx"]["healthcheck"]["test"][1] == "wget"
+          and prod["services"]["nginx"]["healthcheck"]["test"][-1] == "http://127.0.0.1/api/health",
+          "nginx: busybox wget of /api/health through itself (fails when it can't reach the api)")
+    check("healthcheck" not in prod["services"]["parts-worker"], "parts-worker: no healthcheck (it serves nothing)")
+    check(all(prod["services"][s]["healthcheck"]["start_period"] == "300s" for s in ("api", "telegram-bot")),
+          "api and telegram-bot: 5 minutes of start-up before a failed probe counts (a slow data step, review L8)")
+    check(prod["services"]["nginx"]["healthcheck"]["start_period"] == "300s"
+          and staging["services"].get("nginx", {}).get("healthcheck", prod["services"]["nginx"]["healthcheck"])
+          ["start_period"] == "300s",
+          "nginx too (its probe goes through the api): it stays 'starting' while the api starts, never a false"
+          " 'unhealthy' after a slow start (third review P3)")
+    check(not any("depends_on" in d[0] for d in cr.diff(
+              json.loads((HERE / "prod-compose.render.json").read_text(encoding="utf-8")), prod)),
+          "depends_on unchanged (no service_healthy conditions: up behaves as before)")
+
+
 def main() -> int:
     if cr.yaml is None:
         print("FAIL: PyYAML is not installed (pip install pyyaml)")
@@ -392,7 +464,7 @@ def main() -> int:
     return 1 if FAILURES else 0
 
 
-SECTIONS = [prod_unchanged, shared_override, staging_stack]
+SECTIONS = [prod_unchanged, shared_override, staging_stack, ops_safety]
 
 if __name__ == "__main__":
     sys.exit(main())
