@@ -323,6 +323,29 @@ class Settings(BaseSettings):
     # Sweeps idle intake drafts and stale tmp uploads (intake/cleanup.py).
     # Off in tests and scripts that import the app; set in production.
     run_background_cleanup: bool = False
+    # Personal-data retention (Malaysia PDPA; the owner's periods, 29 Nov
+    # 2026; app/reports/retention.py), run by the cleanup sweep at most once
+    # a day. "off": nothing of it runs, as before. "dry_run": works out what
+    # it WOULD delete or anonymise and records the counts only (Settings >
+    # Company > Data retention, and one log line); writes nothing else.
+    # "on": acts, at most retention_max_cases_per_run of each kind a run.
+    retention_cleanup: str = "off"
+    # Signed-off cases (report data, photos, PDFs, Excel, part observations,
+    # AI runs, their history) are deleted this many years after sign-off.
+    retention_case_years: int = 7
+    # A public reporter's name, phone and location pin are blanked this many
+    # years after their case closed (signed off); the rest of the case stays.
+    retention_public_reporter_years: int = 1
+    # A disabled account is anonymised this many years after it was disabled.
+    retention_disabled_account_years: int = 1
+    # History entries not tied to a case still kept: deleted this many years
+    # after they were written (a case's own go with the case).
+    retention_history_years: int = 7
+    # The most cases deleted, public reporters blanked and accounts
+    # anonymised in one run (each), and history entries deleted: a mistake
+    # can't wipe everything at once.
+    retention_max_cases_per_run: int = 50
+    retention_max_history_per_run: int = 2000
     database_url: str = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
     storage_dir: str = str(DEFAULT_STORAGE_DIR)
     # Owner, 23 Nov 2026: each JPEG photo's original is re-saved once, as it
@@ -1027,8 +1050,25 @@ class Settings(BaseSettings):
     def _links_stripdown_cap(cls, value):
         return normal_stripdown_cap(value)
 
+    # A typo stops the app at start-up rather than leaving the clean-up in
+    # a mode nobody chose; blank is "off".
+    @field_validator("retention_cleanup")
+    @classmethod
+    def _retention_cleanup(cls, value):
+        return _one_of(str(value or "").replace("-", "_"), RETENTION_MODES, "retention_cleanup")
+
+    @field_validator("retention_case_years", "retention_public_reporter_years", "retention_disabled_account_years",
+                     "retention_history_years", "retention_max_cases_per_run", "retention_max_history_per_run")
+    @classmethod
+    def _retention_number(cls, value, info):
+        if value < 1:
+            raise ValueError(f"{info.field_name}: 1 or more")
+        return value
+
 
 READ_MODES = ("single", "zones")
+# app/reports/retention.py: the first is the default.
+RETENTION_MODES = ("off", "dry_run", "on")
 # plans/2026-11-22-enhance-staging's fixes: the first of each is the
 # default, today's behaviour.
 OFF_ON = ("off", "on")

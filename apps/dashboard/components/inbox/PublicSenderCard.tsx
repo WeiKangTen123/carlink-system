@@ -65,8 +65,8 @@ export function PublicSenderCard({
 
       <div className="public-sender-who">
         <span>
-          <strong className="inbox-as-given">{sender?.name || "No name given"}</strong>{" "}
-          <span className="inbox-muted">(as given)</span>
+          <strong className="inbox-as-given">{sender?.name || (info.personal_removed ? "Removed" : "No name given")}</strong>{" "}
+          <span className="inbox-muted">{info.personal_removed ? "(name and phone removed a year after the case closed)" : "(as given)"}</span>
           {role && <> · {role}</>}
         </span>
         {phone && (

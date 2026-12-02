@@ -71,7 +71,17 @@ USERNAME_RULE = "Use 3-30 letters, numbers, dots, dashes or underscores, startin
 _RESERVED_USERNAMES = {
     "admin", "administrator", "root", "system", "support", "help", "staff", "owner",
     "carlink", "carlinkstudio", "security", "noreply", "no-reply", "info", "null", "undefined",
+    # The deploy's smoke account (app/ops/smoke.py): nobody else may hold it.
+    "deploy-smoke",
 }
+# The smoke account's email domain, and every ".invalid" address (RFC 2606:
+# never a real mailbox): no signup, invite or admin edit may use one.
+RESERVED_EMAIL = "That email address is reserved. Use another."
+
+
+def reserved_email(email: str) -> bool:
+    """An address no account but the deploy's smoke account may have."""
+    return email.strip().lower().endswith(".invalid")
 # Anywhere inside a name someone chooses for themselves ("sysadmin",
 # "carlink.support"): only an admin can give out names like these.
 _RESERVED_STEMS = ("admin", "carlink", "support", "staff", "owner", "system", "root", "security")
@@ -180,6 +190,25 @@ def display_name(user) -> str:
     if username and name and _name_key(name) != username:
         return f"{name} (@{username})"
     return name or username
+
+
+def anonymised_email(user_id: str) -> str:
+    """What the retention clean-up leaves of an account's email
+    (reports/retention.anonymise_account): no address at all."""
+    return f"deleted user #{user_id}"
+
+
+def anonymised_name(user_id: str) -> str:
+    return f"Deleted user #{user_id}"
+
+
+def is_anonymised(user) -> bool:
+    """An account the retention clean-up anonymised (users.anonymised_at,
+    which nothing else writes): never changed, enabled or given a password
+    again (api/auth.refuse_anonymised)."""
+    if user is None:
+        return False
+    return getattr(user, "anonymised_at", None) is not None or (getattr(user, "email", "") or "") == anonymised_email(user.id)
 
 
 def username_taken(db: Session, username: str, exclude_id: str | None = None) -> bool:
