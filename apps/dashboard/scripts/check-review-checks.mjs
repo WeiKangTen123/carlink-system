@@ -304,6 +304,16 @@ check("IntakeWizard: File case runs the check first; [Go to it] goes back to the
   assert.match(tsx, /reveal=\{reveal\}/);
 });
 
+check("ReviewStep: the read notice (F1, and A5's 'Areas not checked' line) is one banner that keeps its lines; the wizard passes it", () => {
+  const tsx = source("../components/intake/ReviewStep.tsx");
+  const at = tsx.indexOf("{readNotice && (");
+  assert.ok(at > 0, "ReviewStep renders readNotice");
+  const banner = tsx.slice(at, tsx.indexOf(")}", at));
+  assert.match(banner, /className="intake-alert danger" role="alert"/);
+  assert.match(banner, /whiteSpace: "pre-line"[^>]*>\{readNotice\}<\/span>/);
+  assert.match(source("../components/intake/IntakeWizard.tsx"), /readNotice=\{state\.read_notice \?\? null\}/);
+});
+
 check("ConditionPicker: the quick values in the select, and 'Keep the order I picked them in'", () => {
   const tsx = source("../components/ConditionPicker.tsx");
   assert.match(tsx, /quickConditions\(words\.common\)/);

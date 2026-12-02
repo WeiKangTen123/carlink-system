@@ -40,6 +40,111 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 const EMPTY = <div style={{ fontSize: 12, color: "var(--text-muted)" }}>None in this period</div>;
 
+/** A 0-1 share as "12%"; "—" when the API had none to give. */
+function percent(share: number | null | undefined): string {
+  return typeof share === "number" && Number.isFinite(share) ? `${Math.round(share * 100)}%` : "—";
+}
+
+/** Seconds, one decimal under 10; "—" when the API had none. */
+function secs(n: number | null | undefined): string {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "—";
+  return `${n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString("en-SG")} s`;
+}
+
+const NUM = { textAlign: "right", fontFamily: "var(--font-mono)" } as const;
+
+/** A6: where the free tier's requests and the time go -- requests per
+ * case, Google's "busy" (503) share, and each stage's requests and seconds,
+ * then the cases that sent the most (by id: no plate here). Every figure
+ * is the API's (GET /ai-usage). */
+function RequestsAndTime({ usage }: { usage: AiUsage }) {
+  const perCase = usage.per_case;
+  const stages = usage.by_stage || [];
+  const top = perCase?.top || [];
+  return (
+    <Section title="Requests and time">
+      <div className="ai-usage-kpis">
+        <KpiTile label="Requests" value={count(usage.requests)} sub="model calls sent" />
+        <KpiTile label="Busy (503)" value={percent(usage.busy_share)} sub={`${count(usage.busy)} of the requests`} />
+        <KpiTile
+          label="Requests per case"
+          value={count(perCase?.requests_avg)}
+          sub={typeof perCase?.requests_max === "number" ? `most ${count(perCase.requests_max)}, ${count(perCase.cases)} cases` : null}
+        />
+        <KpiTile label="AI time per case" value={secs(perCase?.seconds_avg)} sub="all stages, start to end" />
+      </div>
+
+      <div className="record-section-title" style={{ marginTop: 16 }}>By stage</div>
+      {stages.length === 0 ? (
+        EMPTY
+      ) : (
+        <div className="ai-usage-table-wrap">
+          <table className="users-table">
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th style={{ textAlign: "right" }}>Runs</th>
+                <th style={{ textAlign: "right" }}>Requests</th>
+                <th style={{ textAlign: "right" }}>Busy</th>
+                <th style={{ textAlign: "right" }}>Avg time</th>
+                <th style={{ textAlign: "right" }}>Longest</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stages.map((s) => (
+                <tr key={s.kind}>
+                  <td>{aiRunKindLabel(s.kind)}</td>
+                  <td style={NUM}>{count(s.runs)}</td>
+                  <td style={NUM}>{count(s.requests)}</td>
+                  <td style={NUM} title={`${count(s.busy)} busy`}>{percent(s.busy_share)}</td>
+                  <td style={NUM}>{secs(s.seconds_avg)}</td>
+                  <td style={NUM}>{secs(s.seconds_max)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="record-section-title" style={{ marginTop: 16 }}>Cases with the most requests</div>
+      {top.length === 0 ? (
+        EMPTY
+      ) : (
+        <div className="ai-usage-table-wrap">
+          <table className="users-table">
+            <thead>
+              <tr>
+                <th>Case</th>
+                <th style={{ textAlign: "right" }}>Requests</th>
+                <th style={{ textAlign: "right" }}>Busy</th>
+                <th style={{ textAlign: "right" }}>AI time</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {top.map((c) => (
+                <tr key={c.report_id}>
+                  <td style={{ fontFamily: "var(--font-mono)", fontSize: 11 }} title={c.report_id}>
+                    {c.report_id.slice(0, 8)}
+                  </td>
+                  <td style={NUM}>{count(c.requests)}</td>
+                  <td style={NUM} title={`${count(c.busy)} busy`}>{percent(c.busy_share)}</td>
+                  <td style={NUM}>{secs(c.seconds)}</td>
+                  <td style={{ textAlign: "right" }}>
+                    <Link href={`/reports/${c.report_id}`} prefetch={false} className="btn-secondary-modern" style={{ fontSize: 11, padding: "4px 10px", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      open case <ExternalLink style={{ width: 11, height: 11 }} />
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 /** Settings -> AI usage (admins; round 3 B3): the AI run log summed over
  * the last 7, 30 or 90 days, as agentC's section 4 lays it out -- counts
  * (runs, failures by code, 429 waits, tokens), then by key, by kind and by
@@ -253,6 +358,8 @@ export function AiUsageClient({
               )}
             </Section>
           </div>
+
+          {usage.per_case && <RequestsAndTime usage={usage} />}
 
           <Section title={`Newest failures (${failures.length})`}>
             {failures.length === 0 ? (

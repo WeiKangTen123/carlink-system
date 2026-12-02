@@ -1038,9 +1038,12 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
     early_intact: dict[str, list[str]] = {}
     early_walk: dict | None = None
     zone_started: float | None = None
+    # A5: the zones that gave no answer and why (zones.zone_reads' missed),
+    # ai_draft["zones_unread"] -- read_notice's "Areas not checked" line.
+    zone_missed: list[dict] = []
     # B2 only with F1 "zones" (the review's M4): a failed main read then
     # uses the zone answers already paid for, instead of throwing them away.
-    parallel = ParallelZones.start(report_id, actor, zone_jobs, early_intact, **with_extras) if (
+    parallel = ParallelZones.start(report_id, actor, zone_jobs, early_intact, missed=zone_missed, **with_extras) if (
         zone_mode and zone_jobs and parallel_reads_on() and main_read_fallback_on()) else None
     if parallel is not None:
         early_walk, zone_started = parallel.walk, parallel.started
@@ -1078,7 +1081,7 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
             early_reads = zones.zone_reads(
                 report_id, actor, zone_jobs,
                 progress=lambda done: _set_stage(report_id, "reading", done, 1 + len(zone_jobs)),
-                intact=early_intact, walk=early_walk, **with_extras,
+                intact=early_intact, walk=early_walk, missed=zone_missed, **with_extras,
             )
         found_some = any(found for _, found in early_reads or [])
         # The lead's rule (22 Nov): the second try only while the run is
@@ -1159,7 +1162,8 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
             data["damage_summary"], disputed, zone_reads = zones.read_and_merge(
                 report_id, actor, data.get("damage_summary") or [], zone_jobs,
                 progress=lambda done: _set_stage(report_id, "reading", 1 + done, total),
-                intact=intact, **({"walk": walked} if walked is not None else {}), **with_extras,
+                intact=intact, **({"walk": walked} if walked is not None else {}), missed=zone_missed,
+                **with_extras,
             )
         # Contract 9: kept beside the AI draft, never in Report.data
         # (second_look._store reads them).
@@ -1171,6 +1175,10 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
             # K3b: the zone reads' yes/no signs about their damaged anchor
             # panels, for the linked parts (assembly_walk.from_settings).
             zone_draft["assembly_walk"] = walked
+        if zone_missed:
+            # A5: the areas no zone read checked, and why -- only when there
+            # is one (read_notice's "Areas not checked" line).
+            zone_draft["zones_unread"] = zone_missed
         if draft is None:
             # F1: no overall reading, so no option B: the zone reads' finds
             # go on the list (below, with the last reading's own list), each
@@ -1423,22 +1431,26 @@ class ParallelZones:
     and `walk` filled. cancel() stops new zone calls and waits for those in
     flight."""
 
-    def __init__(self, report_id: str, actor: AiActor, jobs: list, intact: dict, extras=None):
+    def __init__(self, report_id: str, actor: AiActor, jobs: list, intact: dict, extras=None,
+                 missed: list | None = None):
         self.report_id = report_id
         self.walk: dict | None = {} if zones.walk_index() is not None else None
         self.progress = ReadProgress(report_id, len(jobs))
         self._stop = threading.Event()
         self.started = time.monotonic()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"zones-{report_id}")
-        # Wave 2's zone options (zones.ZoneExtras), passed only when given.
+        # Wave 2's zone options (zones.ZoneExtras), passed only when given;
+        # missed (A5) filled as zones.zone_reads says.
         self._future = self._pool.submit(zones.zone_reads, report_id, actor, jobs, self.progress.zone_done, intact,
-                                         self.walk, cancel=self._stop, **({"extras": extras} if extras else {}))
+                                         self.walk, cancel=self._stop, **({"extras": extras} if extras else {}),
+                                         missed=missed)
         self._pool.shutdown(wait=False)
 
     @classmethod
-    def start(cls, report_id: str, actor: AiActor, jobs: list, intact: dict, extras=None) -> "ParallelZones":
+    def start(cls, report_id: str, actor: AiActor, jobs: list, intact: dict, extras=None,
+              missed: list | None = None) -> "ParallelZones":
         logger.info("Reading %s: %d zone read(s) started beside the overall reading", report_id, len(jobs))
-        return cls(report_id, actor, jobs, intact, extras)
+        return cls(report_id, actor, jobs, intact, extras, missed)
 
     def result(self) -> list[tuple[str, list[dict]]]:
         try:
@@ -1475,12 +1487,63 @@ def fallback_draft(previous: dict | None) -> dict:
     return base
 
 
-def read_notice(ai_draft) -> str | None:
-    """GET /intake/{id}'s read_notice: the note of an F1 list, else None."""
-    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
-    if not isinstance(look, dict) or look.get("status") != "failed":
+# A5: the areas of zones.ZONE_NAMES and the reasons of zones' UNREAD_* /
+# runs' error codes in the review step's words. A reason not listed reads
+# as "something went wrong", never as a guess.
+UNREAD_AREA_WORDS = {"front": "front", "rear": "rear", "left": "left side", "right": "right side",
+                     "close": "close-ups"}
+UNREAD_REASON_WORDS = {
+    zones.UNREAD_BUSY: "Google was busy",
+    zones.UNREAD_OUT_OF_TIME: "time ran out",
+    "timeout": "time ran out",
+    zones.UNREAD_NO_ALLOWANCE: "no AI allowance left",
+    runs.DAY_ALLOWANCE_USED: "today's AI allowance was used up",
+    "rate_limited": "Google's request limit was reached",
+    "ai_quota_used": "the AI key's allowance was used up",
+    "ai_key_missing": "no AI key to use",
+    "ai_key_invalid": "the AI key was refused",
+    "ai_key_unreadable": "the AI key couldn't be read",
+    "ai_account_off": "AI is off for this account",
+    "bad_answer": "the AI's answer couldn't be read",
+    "photo_missing": "a photo was removed",
+    zones.UNREAD_CANCELLED: "the reading was stopped",
+}
+UNREAD_OTHER_WORDS = "something went wrong"
+UNREAD_HINT = "Check those areas yourself, or press Re-read to read the whole case again."
+
+
+def unread_line(ai_draft) -> str | None:
+    """A5: "Areas not checked: rear (Google was busy), close-ups (time ran
+    out). ..." from ai_draft["zones_unread"] (zones.zone_reads' missed),
+    the areas in the car's order (front, rear, left, right, close); None
+    when every area answered or the draft has none (an older one)."""
+    unread = ai_draft.get("zones_unread") if isinstance(ai_draft, dict) else None
+    if not isinstance(unread, list):
         return None
-    return str(look.get("note") or MAIN_READ_FAILED_NOTE)
+    order = {zone: n for n, zone in enumerate(UNREAD_AREA_WORDS)}
+    seen: dict[str, str] = {}
+    for entry in unread:
+        if isinstance(entry, dict) and entry.get("zone"):
+            seen.setdefault(str(entry["zone"]), str(entry.get("why") or ""))
+    if not seen:
+        return None
+    parts = [f"{UNREAD_AREA_WORDS.get(zone, zone)} ({UNREAD_REASON_WORDS.get(why, UNREAD_OTHER_WORDS)})"
+             for zone, why in sorted(seen.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))]
+    return f"Areas not checked: {', '.join(parts)}. {UNREAD_HINT}"
+
+
+def read_notice(ai_draft) -> str | None:
+    """GET /intake/{id}'s read_notice: the note of an F1 list and (A5) the
+    areas no zone read checked (unread_line), a line each; None when
+    neither."""
+    lines = []
+    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
+    if isinstance(look, dict) and look.get("status") == "failed":
+        lines.append(str(look.get("note") or MAIN_READ_FAILED_NOTE))
+    areas = unread_line(ai_draft)
+    if areas:
+        lines.append(areas)
+    return "\n".join(lines) or None
 
 
 def keep_other_side_on() -> bool:

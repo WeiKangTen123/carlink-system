@@ -93,7 +93,9 @@ from auth_helpers import sign_in  # noqa: E402
 RUN_KEYS = {"id", "kind", "channel", "started_at", "finished_at", "status", "error_code", "error_text", "model_used",
             "photos_sent", "photos_count", "parts_found", "actor_name", "key_source", "key_last4"}
 USAGE_KEYS = {"days", "runs", "failed", "failed_by_code", "waits_429", "waited_s", "tokens_in", "tokens_out",
-              "by_key", "by_kind", "by_user", "failures"}
+              "by_key", "by_kind", "by_user", "failures",
+              # A6 (scripts/test_zone_notice.py checks their figures).
+              "requests", "busy", "busy_share", "per_case", "by_stage"}
 
 
 def ok(msg: str) -> None:
