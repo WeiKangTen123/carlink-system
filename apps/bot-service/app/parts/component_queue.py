@@ -260,76 +260,72 @@ _REDACTED_TEXTS = {"name": C.REDACTED, "firm_wording": C.REDACTED, "firm_wording
 
 _FIELDS = ("name", "firm_wording", "firm_wording_hatch")
 
-
-def _plain_words(revisions) -> set[str]:
-    """The words of a firm wording an admin set apart from the part's name
-    (prints_as): the trade wording, no one's name -- "Wind deflector" for
-    "Siti Wind Deflector" (review-3c-collateral H1)."""
-    out: set[str] = set()
-    for texts in revisions:
-        name = normalise_item(texts.get("name") or "")
-        for f in ("firm_wording", "firm_wording_hatch"):
-            wording = normalise_item(texts.get(f) or "") if texts.get(f) != C.REDACTED else ""
-            if wording and wording != name:
-                out |= set(wording.split())
-    return out
+# Review-3c-collateral-2 (the coordinator's design, 3 Dec 2026): a removal
+# for privacy clears by itself only the EXACT removed wordings, and only in
+# the part's own cases; an exact copy anywhere else is listed for the admin
+# to clear or keep (component_copies). No guess at which words are a name.
+COPY_KINDS = ("line", "price", "shared_price", "observation", "history")
 
 
-def _trade_words(db, exclude: set[str]) -> set[str]:
-    """Words that are nobody's name (review-3c-collateral H1): the live
-    library's -- the core's names, wordings and other names, the approved
-    components' texts and the active other names, all but `exclude`'s --
-    and the imported price book's wordings."""
-    from app.parts.learn import LEARNED_PREFIX
-    from app.reports.models import Component, ComponentAlias, PastAnnexLine
-
-    words: set[str] = set()
-
-    def add(text) -> None:
-        if isinstance(text, str) and text and text != C.REDACTED:
-            words.update(normalise_item(text).split())
-
-    core = library.load_core()
-    for entry in core["components"] + core["twins"]:
-        for f in ("name", "firm_wording", "firm_wording_hatch"):
-            add(entry.get(f))
-        for name in (entry.get("names") or {}).values():
-            add(name)
-        for alias in entry.get("aliases") or []:
-            add(alias.get("text"))
-    exclude = list(exclude)
-    for row in db.query(Component).filter(Component.status == C.APPROVED, ~Component.key.in_(exclude)):
-        for f in _FIELDS:
-            add(getattr(row, f))
-    for alias in db.query(ComponentAlias).filter(ComponentAlias.active, ~ComponentAlias.target_key.in_(exclude)):
-        add(alias.text)
-    lines = db.query(PastAnnexLine.item_key).filter(~PastAnnexLine.case_ref.startswith(LEARNED_PREFIX)).distinct()
-    for (item_key,) in lines:
-        words.update((item_key or "").split())
-    return words
+def _flat(text) -> str:
+    """A wording compared as the admin reads it: any case, any spacing."""
+    return " ".join(str(text or "").casefold().split())
 
 
-def _private_words(forms, trade: set[str]) -> set[str]:
-    """The words of these wordings that may be someone's name: not a part
-    word (observations._part_word) and none of `trade`."""
-    from app.reports.observations import _part_word
+def _fingerprint(value) -> str:
+    """A short hash of a copy's field, to clear it only if unchanged."""
+    import hashlib
 
-    return {w for f in forms for w in f.split() if w not in trade and not _part_word(w)}
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()[:16]
 
 
-def _purge(db, row, *, everything: bool, seen: set | None = None) -> tuple[list[tuple], list[str], set[str], set[str]]:
-    """Review-3c M5, review-3c-privacy M1, review-3c-collateral L1: the texts
-    a component had replaced by "[removed]" for good -- every earlier one
-    (or every one, `everything`) in its text_history -- with its other
+class _Matcher:
+    """The removed texts as whole phrases, any case, any spacing
+    (components.phrase_pattern) -- never one inside a kept text ("Spoiler
+    lip" removed, "Rear spoiler lip" kept: the kept one stays whole)."""
+
+    def __init__(self, removed, kept=()):
+        kept = [t for t in kept if t and t != C.REDACTED]
+        kept_flat = {_flat(t) for t in kept}
+        self.removed = sorted({t for t in removed if t and t != C.REDACTED and _flat(t) not in kept_flat}, key=len)
+        self.removed_flat = {_flat(t) for t in self.removed}
+        self.pattern = C.phrase_pattern(self.removed + kept) if self.removed else None
+
+    def spans(self, value) -> list[list[int]]:
+        if self.pattern is None or not value:
+            return []
+        return [[m.start(), m.end()] for m in self.pattern.finditer(value) if _flat(m.group(0)) in self.removed_flat]
+
+    @staticmethod
+    def cut(value: str, spans) -> str:
+        for start, end in sorted(spans, reverse=True):
+            value = value[:start] + C.REDACTED + value[end:]
+        return value
+
+    def sub(self, value):
+        """A string, or a JSON value's strings, with the removed phrases cut."""
+        if isinstance(value, str):
+            spans = self.spans(value)
+            return self.cut(value, spans) if spans else value
+        if isinstance(value, list):
+            return [self.sub(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.sub(v) for k, v in value.items()}
+        return value
+
+
+def _purge(db, row, *, everything: bool, seen: set | None = None, also=()) -> tuple[list[tuple], list[str], set[str]]:
+    """Review-3c M5, review-3c-privacy M1, review-3c-collateral(-2) L1: the
+    texts a component had replaced by "[removed]" for good -- every earlier
+    one (or every one, `everything`) in its text_history -- with its other
     names, so no rollback can put any back:
       - everything (remove for privacy): every other name of it (pointing
         at it, admin-added or a merge's, and its own merge name), and the
         components merged into it, whole (their names are its names);
-      - an edit: only the other names (and merged components) worded as a
-        removed text or holding one of its private words; a synonym stays.
-    (other-name switches for the decision, the texts removed, the
-    component keys whose cases may print them, the trade words of wordings
-    set apart from a name)."""
+      - an edit: the other names worded as a removed text, and the ones the
+        admin ticked (`also`); any other stays (no guessing).
+    (other-name switches for the decision, the texts removed, the component
+    keys whose cases may print them)."""
     from sqlalchemy import or_
 
     from app.reports.models import Component, ComponentAlias
@@ -339,31 +335,21 @@ def _purge(db, row, *, everything: bool, seen: set | None = None) -> tuple[list[
     current = _texts(row)
     history = list(row.text_history or [])
     revisions = [t for t in history + ([current] if everything else []) if everything or t != current]
-    plain = _plain_words(history + [current])
     removed = [t.get(f) for t in revisions for f in _FIELDS]
     row.text_history = [dict(_REDACTED_TEXTS) if everything or texts != current else texts for texts in history]
     if everything:
         for f, value in _REDACTED_TEXTS.items():
             setattr(row, f, value)
-
-        def goes(_alias) -> bool:
-            return True
-    else:
-        kept_forms = {normalise_item(v) for v in (current.get(f) for f in _FIELDS) if v and v != C.REDACTED}
-        forms = {normalise_item(t) for t in removed if t and t != C.REDACTED} - kept_forms - {""}
-        kept_words = {w for f in kept_forms for w in f.split()}
-        private = _private_words(forms, _trade_words(db, {row.key}) | plain | kept_words)
-
-        def goes(alias) -> bool:
-            words = set((alias.wording_key or "").split())
-            return (alias.wording_key or "") in forms or bool(words & private)
-
+    kept = {normalise_item(v) for v in (current.get(f) for f in _FIELDS) if v and v != C.REDACTED}
+    forms = {normalise_item(t) for t in removed if t and t != C.REDACTED} - kept - {""}
     switched, keys = [], {row.key}
     aliases = db.query(ComponentAlias).filter(
         or_(ComponentAlias.source_key == row.key, ComponentAlias.target_key == row.key)
     )
     for alias in aliases.all():
-        if alias.text == C.REDACTED or not goes(alias):
+        if alias.text == C.REDACTED:
+            continue
+        if not (everything or alias.id in also or normalise_item(alias.text) in forms):
             continue
         removed.append(alias.text)
         switched.append((alias.id, alias.active, False))
@@ -371,144 +357,304 @@ def _purge(db, row, *, everything: bool, seen: set | None = None) -> tuple[list[
         if alias.target_key == row.key and alias.source_key and alias.source_key not in seen:
             source = db.query(Component).filter(Component.key == alias.source_key).first()
             if source is not None:
-                more, texts, more_keys, more_plain = _purge(db, source, everything=True, seen=seen)
+                more, texts, more_keys = _purge(db, source, everything=True, seen=seen)
                 switched += [m for m in more if m[0] not in {x[0] for x in switched}]
                 removed += texts
                 keys |= more_keys
-                plain |= more_plain
-    return switched, [t for t in removed if t and t != C.REDACTED], keys, plain
+    return switched, [t for t in removed if t and t != C.REDACTED], keys
 
 
-def _scrub_derived(db, keys: set[str], texts: list[str], plain: set[str], everything: bool) -> None:
-    """Review-3c-privacy M2 with review-3c-collateral H1, M1, L2: a removed
-    text out of what was worked out from the cases, never anything else.
-
-    Within the cases carrying these components (their own data): every
-    removed wording goes -- their learned price-book lines worded so,
-    remembered prices they last set worded so, their part observations
-    (the component's own rows; others worded so), the text in their AI
-    accuracy rows and history entries (whole words or phrases only).
-
-    Across the firm only a wording holding a private word -- one that is
-    no part word, not in the live library, not in the imported price book
-    and no admin's trade wording (_trade_words, _plain_words) -- and only
-    that exact wording: learned lines, everyone's remembered prices,
-    admin-promoted shared prices ("[removed]" and switched off),
-    observations; in history entries and accuracy rows that phrase, as
-    whole words. A plain trade wording ("Bumper cap", "Wind deflector")
-    is never touched outside the component's own cases.
-
-    The cases' own stored reports are not changed (one signed off keeps
-    printing what it saved; the queue lists them)."""
-    from sqlalchemy import String as SqlString
-    from sqlalchemy import cast as sql_cast
+def _family(db, row, seen: set | None = None) -> tuple[set[str], set[str]]:
+    """Every text a component and its other names have, and the components
+    merged into it (read only): what a removal may take, searched for
+    before the write lock is taken."""
     from sqlalchemy import or_
 
-    from app.parts.learn import LEARNED_PREFIX, case_ref
+    from app.reports.models import Component, ComponentAlias
+
+    seen = seen if seen is not None else set()
+    seen.add(row.key)
+    texts = {t.get(f) for t in list(row.text_history or []) + [_texts(row)] for f in _FIELDS}
+    keys = {row.key}
+    for alias in db.query(ComponentAlias).filter(
+        or_(ComponentAlias.source_key == row.key, ComponentAlias.target_key == row.key)
+    ):
+        texts.add(alias.text)
+        if alias.target_key == row.key and alias.source_key and alias.source_key not in seen:
+            source = db.query(Component).filter(Component.key == alias.source_key).first()
+            if source is not None:
+                more, more_keys = _family(db, source, seen)
+                texts |= more
+                keys |= more_keys
+    return {t for t in texts if t and t != C.REDACTED}, keys
+
+
+def _like(column, text: str):
+    """SQL: the column holds the text's words in order, anything between
+    (a whole-phrase LIKE: never single words -- review-3c-collateral-2 L1);
+    the exact match is made after, in Python."""
+    tokens = [t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for t in str(text).split()]
+    return column.ilike("%" + "%".join(tokens) + "%", escape="\\")
+
+
+def _candidates(db, texts, keys) -> dict:
+    """The rows that may hold one of these texts, read before the write
+    lock: {"own": the component's own cases (carrying a key now, or
+    observed with one), kind: row ids}."""
+    from sqlalchemy import or_
+
+    from app.parts.learn import LEARNED_PREFIX
+    from app.reports.models import AuditEntry, BookPrice, PartObservation, PastAnnexLine, UserPrice
+
+    texts = sorted({t for t in texts if t and t != C.REDACTED})
+    forms = sorted({normalise_item(t) for t in texts} - {""})
+    keys = list(keys)
+    own = {c["id"] for cases in _uses(db, keys).values() for c in cases}
+    own |= {r for (r,) in db.query(PartObservation.report_id).filter(PartObservation.component_key.in_(keys))}
+    out = {"own": own, **{kind: set() for kind in COPY_KINDS}}
+    if not texts:
+        return out
+
+    raw, norm = _Matcher(texts), _Matcher(forms)
+
+    def ids(model, column, values, matcher, *more):
+        """The rows whose field holds one of them as a whole phrase: the
+        LIKE narrows, the exact match is made here -- before the lock."""
+        query = db.query(model.id, column).filter(or_(*(_like(column, v) for v in values)), *more)
+        return {i for i, value in query.yield_per(1000) if matcher.spans(value)}
+
+    out["line"] = ids(PastAnnexLine, PastAnnexLine.item, texts, raw, PastAnnexLine.case_ref.startswith(LEARNED_PREFIX))
+    out["price"] = ids(UserPrice, UserPrice.wording, texts, raw)
+    out["shared_price"] = ids(BookPrice, BookPrice.wording, texts, raw)
+    out["observation"] = ids(PartObservation, PartObservation.other_name, forms, norm) if forms else set()
+    out["observation"] |= {
+        i for (i,) in db.query(PartObservation.id).filter(PartObservation.component_key.in_(keys))
+    }
+    out["history"] = ids(AuditEntry, AuditEntry.detail, texts, raw)
+    return out
+
+
+def _search_first(db, texts, keys) -> tuple[dict, set[str], set[str]]:
+    """The search, outside the write lock (review-3c-collateral-2 L1): its
+    read transaction ends here, so the decision takes the lock afresh."""
+    cands = _candidates(db, texts, keys)
+    db.rollback()
+    return cands, set(texts), set(keys)
+
+
+def _clear_own_and_list(db, searched, version: int, key: str, removed, kept, keys, everything: bool) -> None:
+    """After a removal, under the write lock, row by row of what the search
+    found (review-3c-collateral-2):
+      - in the part's own cases (the cases carrying it, or observed with
+        it): the EXACT removed wordings (whole phrases, any case or
+        spacing) out of their learned price-book lines, part observations
+        (the part's own rows: all on a removal), AI accuracy rows and
+        history entries; a remembered price last set on one of them and
+        worded exactly as a removed text is deleted;
+      - anywhere else: nothing is changed -- each exact copy (a learned
+        line, a person's remembered price, a shared price, an observation,
+        a history entry) is listed for the admin (component_copies), to
+        clear or keep.
+    Nothing that only shares a word with a removed text is touched."""
+    from app.parts.learn import case_ref
     from app.reports.models import (
         AiAccuracy,
         AuditEntry,
         BookPrice,
-        Component,
-        ComponentAlias,
+        ComponentCopy,
         PartObservation,
         PastAnnexLine,
         UserPrice,
     )
     from app.reports.observations import scrub_words
 
-    keys = list(keys)
-    # What an edit leaves -- the current texts, the other names still on --
-    # is no secret: neither those texts nor their words are cleared.
-    kept_forms: set[str] = set()
-    if not everything:
-        for row in db.query(Component).filter(Component.key.in_(keys)):
-            kept_forms |= {
-                normalise_item(getattr(row, f)) for f in _FIELDS if getattr(row, f) not in (None, C.REDACTED)
-            }
-        for alias in db.query(ComponentAlias).filter(ComponentAlias.target_key.in_(keys), ComponentAlias.active):
-            kept_forms.add(alias.wording_key or "")
-    texts = sorted(
-        {t for t in texts if t and t != C.REDACTED and normalise_item(t) not in kept_forms}, key=len, reverse=True
-    )
-    if not texts:
+    cands, texts0, keys0 = searched
+    removed = [t for t in removed if t and t != C.REDACTED]
+    if set(removed) - texts0 or set(keys) - keys0:
+        # Something changed between the search and the lock: search again
+        # (rare; under the lock).
+        more = _candidates(db, set(removed) | texts0, set(keys) | keys0)
+        cands = {k: set(cands.get(k, set())) | set(v) for k, v in more.items()}
+    raw = _Matcher(removed, kept)
+    if not raw.removed:
         return
-    forms = {normalise_item(t) for t in texts} - kept_forms - {""}
-    kept_words = {w for f in kept_forms for w in f.split()}
-    private = _private_words(forms, _trade_words(db, set(keys)) | plain | kept_words)
+    norm = _Matcher({normalise_item(t) for t in raw.removed}, {normalise_item(t) for t in kept})
+    own = cands["own"]
+    own_refs = {case_ref(i) for i in own}
+    # The part's own observations keep its typed name normalised and
+    # scrubbed (observations.scrub_words): those forms, on its own rows only.
+    kept_forms = {normalise_item(t) for t in kept if t}
+    own_names = {f for t in raw.removed for f in (normalise_item(t), scrub_words(t)) if f} - kept_forms
+    copies: list[tuple[str, int, str, list | None]] = []
 
-    def holds(value: str | None) -> bool:
-        return bool(value) and value != C.REDACTED and bool(set(value.split()) & private)
+    def rows(model, kind):
+        ids = sorted(cands.get(kind) or [])
+        for start in range(0, len(ids), 500):
+            yield from db.query(model).filter(model.id.in_(ids[start:start + 500]))
 
-    firm_forms = [f for f in forms if holds(f)]
-    # An observation keeps a typed name scrubbed (observations.scrub_words):
-    # its scrubbed form too, only where it still holds a private word.
-    firm_names = firm_forms + [s for s in (scrub_words(t) for t in texts) if s and holds(s)]
-    case_ids = sorted({c["id"] for cases in _uses(db, keys).values() for c in cases})
-    refs = [case_ref(i) for i in case_ids]
-    own_pattern = C.phrase_pattern(texts)
-    firm_texts = [t for t in texts if holds(normalise_item(t))]
-    firm_pattern = C.phrase_pattern(firm_texts)
-
-    # The component's own cases.
-    if case_ids:
-        db.query(PastAnnexLine).filter(
-            PastAnnexLine.case_ref.in_(refs),
-            or_(PastAnnexLine.item_key.in_(forms), *_holding(PastAnnexLine.item_key, private)),
-        ).delete(synchronize_session=False)
-        for price in db.query(UserPrice).filter(UserPrice.last_case_id.in_(case_ids)):
-            if price.item_key in forms or holds(price.item_key):
+    for line in rows(PastAnnexLine, "line"):
+        if raw.spans(line.item):
+            if line.case_ref in own_refs:
+                db.delete(line)
+            else:
+                copies.append(("line", line.id, line.item, None))
+    for price in rows(UserPrice, "price"):
+        if raw.spans(price.wording):
+            if price.last_case_id in own and _flat(price.wording) in raw.removed_flat:
                 db.delete(price)
-        for obs in db.query(PartObservation).filter(PartObservation.report_id.in_(case_ids)):
-            own = obs.component_key in keys and (everything or obs.other_name in forms or holds(obs.other_name))
-            if own or obs.other_name in forms or holds(obs.other_name):
+            else:
+                copies.append(("price", price.id, price.wording, None))
+    for book in rows(BookPrice, "shared_price"):
+        if book.wording != C.REDACTED and raw.spans(book.wording):
+            copies.append(("shared_price", book.id, book.wording, None))
+    for obs in rows(PartObservation, "observation"):
+        mine = obs.report_id in own
+        if mine and obs.component_key in keys and obs.other_name not in (None, C.REDACTED):
+            if everything or obs.other_name in own_names:
                 obs.other_name = C.REDACTED
-        for row in db.query(AiAccuracy).filter(AiAccuracy.report_id.in_(case_ids)):
-            cleaned = C.redact_in(row.metrics, own_pattern)
-            if cleaned != row.metrics:
-                row.metrics = cleaned
-        for entry in db.query(AuditEntry).filter(AuditEntry.report_id.in_(case_ids)):
-            cleaned = own_pattern.sub(C.REDACTED, entry.detail or "")
-            if cleaned != (entry.detail or ""):
-                entry.detail = cleaned
-    if not firm_forms:
-        return
-    # Across the firm: only the exact wordings holding a private word.
-    db.query(PastAnnexLine).filter(
-        PastAnnexLine.case_ref.startswith(LEARNED_PREFIX), PastAnnexLine.item_key.in_(firm_forms)
-    ).delete(synchronize_session=False)
-    db.query(UserPrice).filter(UserPrice.item_key.in_(firm_forms)).delete(synchronize_session=False)
-    db.query(BookPrice).filter(BookPrice.item_key.in_(firm_forms)).update(
-        {BookPrice.item_key: C.REDACTED, BookPrice.wording: C.REDACTED, BookPrice.active: False},
-        synchronize_session=False,
-    )
-    db.query(PartObservation).filter(PartObservation.other_name.in_(firm_names)).update(
-        {PartObservation.other_name: C.REDACTED}, synchronize_session=False
-    )
-    if firm_pattern is None:
-        return
-    words = sorted(private)
-    entries = db.query(AuditEntry).filter(or_(*(AuditEntry.detail.ilike(f"%{w}%") for w in words)))
-    for entry in entries:
-        cleaned = firm_pattern.sub(C.REDACTED, entry.detail or "")
-        if cleaned != (entry.detail or ""):
-            entry.detail = cleaned
-    rows = db.query(AiAccuracy).filter(or_(*(sql_cast(AiAccuracy.metrics, SqlString).ilike(f"%{w}%") for w in words)))
-    for row in rows:
-        cleaned = C.redact_in(row.metrics, firm_pattern)
+                continue
+        if not norm.spans(obs.other_name):
+            continue
+        if mine:
+            obs.other_name = C.REDACTED
+        else:
+            copies.append(("observation", obs.id, obs.other_name, None))
+    for entry in rows(AuditEntry, "history"):
+        spans = raw.spans(entry.detail)
+        if not spans:
+            continue
+        if entry.report_id in own:
+            entry.detail = raw.cut(entry.detail, spans)
+        else:
+            copies.append(("history", entry.id, entry.detail, spans))
+    for row in db.query(AiAccuracy).filter(AiAccuracy.report_id.in_(sorted(own))) if own else []:
+        cleaned = raw.sub(row.metrics)
         if cleaned != row.metrics:
             row.metrics = cleaned
+    for kind, ref, value, spans in copies:
+        db.add(ComponentCopy(
+            version=version, component_key=key, kind=kind, ref=str(ref), fingerprint=_fingerprint(value),
+            spans=spans, status="open",
+        ))
 
 
-def _holding(column, words: set[str]) -> list:
-    """SQL: the wording key holds one of these words (keys are words
-    joined by single spaces)."""
-    from sqlalchemy import or_
+def _copy_record(db, found):
+    """(the row a listed copy is in, its text field's name), or (None, None)."""
+    from app.reports.models import AuditEntry, BookPrice, PartObservation, PastAnnexLine, UserPrice
 
-    out = []
-    for w in sorted(words):
-        out.append(or_(column == w, column.like(f"{w} %"), column.like(f"% {w}"), column.like(f"% {w} %")))
-    return out
+    model, field = {
+        "line": (PastAnnexLine, "item"),
+        "price": (UserPrice, "wording"),
+        "shared_price": (BookPrice, "wording"),
+        "observation": (PartObservation, "other_name"),
+        "history": (AuditEntry, "detail"),
+    }.get(found.kind, (None, None))
+    if model is None or not str(found.ref).isdigit():
+        return None, None
+    record = db.get(model, int(found.ref))
+    if record is None or _fingerprint(getattr(record, field)) != found.fingerprint:
+        return None, None
+    return record, field
+
+
+def _open_copies(db, users: dict) -> list[dict]:
+    """The "Copies found elsewhere" lists, one per removal: each exact copy
+    still as it was found, with where it is."""
+    from app.parts.learn import LEARNED_PREFIX
+    from app.reports.models import ComponentCopy, Report
+
+    groups: dict[int, dict] = {}
+    copies = db.query(ComponentCopy).filter(ComponentCopy.status == "open").order_by(
+        ComponentCopy.version.asc(), ComponentCopy.id.asc()
+    )
+    for found in copies:
+        record, field = _copy_record(db, found)
+        group = groups.setdefault(found.version, {"version": found.version, "component_key": found.component_key,
+                                                 "items": [], "gone": 0})
+        if record is None:
+            group["gone"] += 1  # changed or deleted since: it will not be touched
+            continue
+        case_id = None
+        if found.kind == "line":
+            case_id = record.case_ref[len(LEARNED_PREFIX):] if record.case_ref.startswith(LEARNED_PREFIX) else None
+            where = f"learned line · {record.make} {record.model}"
+        elif found.kind == "price":
+            who = users.get(record.user_id)
+            case_id = record.last_case_id
+            where = f"{who.name if who else 'someone'}'s remembered price · {record.make} {record.model_key}"
+        elif found.kind == "shared_price":
+            where = f"shared price · {record.make} {record.model_key}" + ("" if record.active else " (off)")
+        elif found.kind == "observation":
+            case_id = record.report_id
+            where = "part observation"
+        else:
+            case_id = record.report_id
+            where = "history entry" if case_id else "history entry (not tied to a case)"
+        report = db.get(Report, case_id) if case_id else None
+        group["items"].append({
+            "id": found.id,
+            "kind": found.kind,
+            "text": getattr(record, field),
+            "where": where,
+            "case_id": case_id if report is not None else None,
+            "our_ref": ((report.data or {}).get("report_id") if report is not None else None),
+            "draft": bool(report is not None and report.status == "intake"),
+        })
+    return list(groups.values())
+
+
+def clear_copies(db, admin, version: int, ids) -> int:
+    """Review-3c-collateral-2: "Clear selected" on a removal's "Copies found
+    elsewhere" list. The ticked copies are cleared for good (a line or a
+    remembered price deleted; a shared price "[removed]" and switched off;
+    an observation's name or the phrase in a history entry "[removed]"),
+    each only if unchanged since it was found; the rest are kept as they
+    are, and the list closes. A version-log entry and a history entry with
+    counts only."""
+    from app.reports.models import ComponentCopy
+
+    _lock(db)
+    copies = (
+        db.query(ComponentCopy)
+        .filter(ComponentCopy.version == version, ComponentCopy.status == "open")
+        .order_by(ComponentCopy.id.asc())
+        .all()
+    )
+    if not copies:
+        raise Refused("No copies from that removal are waiting.", "no_copies", 404)
+    wanted = {int(i) for i in ids}
+    if wanted - {c.id for c in copies}:
+        raise Refused("Choose copies from the list.", "unknown_copy", 400)
+    cleared = kept = skipped = 0
+    for found in copies:
+        if found.id in wanted:
+            record, field = _copy_record(db, found)
+            if record is None:
+                found.status = "changed"
+                skipped += 1
+            else:
+                if found.kind in ("line", "price"):
+                    db.delete(record)
+                elif found.kind == "shared_price":
+                    record.item_key, record.wording, record.active = C.REDACTED, C.REDACTED, False
+                elif found.kind == "observation":
+                    record.other_name = C.REDACTED
+                else:
+                    record.detail = _Matcher.cut(record.detail or "", found.spans or [])
+                found.status = "cleared"
+                cleared += 1
+        else:
+            found.status = "kept"
+            kept += 1
+        found.fingerprint, found.spans, found.decided_at = None, None, _now()
+    return _decide(
+        db,
+        admin,
+        copies[0].component_key,
+        "copies_cleared",
+        extra={"of_version": version, "cleared": cleared, "kept": kept, "skipped": skipped},
+        note=f" ({cleared} copies cleared, {kept} kept, {skipped} changed since)",
+    )
 
 
 # ------------------------------------------------------------ decisions
@@ -586,7 +732,16 @@ def merge(db, admin, key: str, into: str) -> int:
 def edit(db, admin, key: str, fields: dict) -> int:
     """A pending or approved component's fields (B.6 "Edit fields"): the
     texts checked as a new name is (components.problem), the zone, kind,
-    sides and main part as on Add."""
+    sides and main part as on Add.
+
+    With the privacy tick (redact_old) the earlier texts go for good, with
+    the other names worded as one of them and those ticked
+    (redact_aliases); their exact wording is cleared in the part's own
+    cases and its copies elsewhere listed (_clear_own_and_list)."""
+    searched = None
+    if fields.get("redact_old"):
+        texts, keys = _family(db, _component(db, key))
+        searched = _search_first(db, texts, keys)
     _lock(db)
     row = _component(db, key)
     if row.status not in (C.PENDING, C.APPROVED):
@@ -651,11 +806,16 @@ def edit(db, admin, key: str, fields: dict) -> int:
     zone = next((z for z in (row.zones or {}).values() if z), None)
     row.area = C._zone_area(zone, core) or ((library.get(row.parent_key) or {}).get("area") if row.parent_key else None)
     after = snapshot(row)
-    switched = []
+    switched, texts, keys = [], [], set()
     if redact:
-        switched, texts, keys, plain = _purge(db, row, everything=False)
-        _scrub_derived(db, keys, texts, plain, everything=False)
-    return _decide(
+        from app.reports.models import ComponentAlias
+
+        also = {int(i) for i in fields.get("redact_aliases") or []}
+        mine = {a.id for a in db.query(ComponentAlias).filter(ComponentAlias.target_key == key)}
+        if also - mine:
+            raise Refused("Tick other names of this part only.", "unknown_alias", 400)
+        switched, texts, keys = _purge(db, row, everything=False, also=also)
+    version = _decide(
         db,
         admin,
         key,
@@ -666,6 +826,9 @@ def edit(db, admin, key: str, fields: dict) -> int:
         extra={"fields": changed, "redacted": redact},
         note=" (old text removed for privacy)" if redact else "",
     )
+    if redact:
+        _clear_own_and_list(db, searched, version, key, texts, _kept_texts(db, [key]), keys, everything=False)
+    return version
 
 
 def redact(db, admin, key: str) -> int:
@@ -673,15 +836,17 @@ def redact(db, admin, key: str) -> int:
     ever had becomes "[removed]" for good, it leaves search (pending ->
     rejected, approved -> retired, its other names off), and a case using it
     prints its own name. The history says only that it was done."""
+    texts, keys = _family(db, _component(db, key))
+    searched = _search_first(db, texts, keys)
     _lock(db)
     row = _component(db, key)
     before = snapshot(row)
     row.status = {C.PENDING: C.REJECTED, C.APPROVED: C.RETIRED}.get(row.status, row.status)
-    # Every text and other name of it, for good (review-3c-fixes M2), and
-    # what was worked out from the cases that saved it (review-3c-privacy M2).
-    switched, texts, keys, plain = _purge(db, row, everything=True)
-    _scrub_derived(db, keys, texts, plain, everything=True)
-    return _decide(
+    # Every text and other name of it, for good (review-3c-fixes M2); their
+    # exact wording out of its own cases, copies elsewhere listed
+    # (review-3c-collateral-2).
+    switched, texts, keys = _purge(db, row, everything=True)
+    version = _decide(
         db,
         admin,
         key,
@@ -691,6 +856,8 @@ def redact(db, admin, key: str) -> int:
         aliases=switched,
         note=" (removed for privacy)",
     )
+    _clear_own_and_list(db, searched, version, key, texts, [], keys, everything=True)
+    return version
 
 
 def reject(db, admin, key: str) -> int:
@@ -771,23 +938,46 @@ def redact_alias(db, admin, alias_id: int) -> int:
     was worked out from the cases that printed it."""
     from app.reports.models import Component, ComponentAlias
 
+    alias = db.get(ComponentAlias, alias_id)
+    if alias is None or alias.text == C.REDACTED:
+        raise Refused("That other name isn't in the library (or was removed already).", "unknown_alias", 404)
+    texts, keys = {alias.text}, {alias.target_key}
+    source = db.query(Component).filter(Component.key == alias.source_key).first() if alias.source_key else None
+    if source is not None:
+        more, more_keys = _family(db, source)
+        texts, keys = texts | more, keys | more_keys
+    searched = _search_first(db, texts, keys)
     _lock(db)
     alias = db.get(ComponentAlias, alias_id)
     if alias is None or alias.text == C.REDACTED:
         raise Refused("That other name isn't in the library (or was removed already).", "unknown_alias", 404)
-    texts, keys, plain = [alias.text], {alias.target_key}, set()
+    texts, keys = [alias.text], {alias.target_key}
     switched = [(alias.id, alias.active, False)]
     alias.text, alias.wording_key, alias.active = C.REDACTED, "", False
     source = db.query(Component).filter(Component.key == alias.source_key).first() if alias.source_key else None
     if source is not None:
-        more, source_texts, more_keys, plain = _purge(db, source, everything=True)
+        more, source_texts, more_keys = _purge(db, source, everything=True)
         switched += [m for m in more if m[0] not in {x[0] for x in switched}]
         texts += source_texts
         keys |= more_keys
-    _scrub_derived(db, keys, texts, plain, everything=False)
-    return _decide(
+    version = _decide(
         db, admin, alias.target_key, "alias_redacted", aliases=switched, note=" (an other name removed for privacy)"
     )
+    _clear_own_and_list(
+        db, searched, version, alias.target_key, texts, _kept_texts(db, [alias.target_key]), keys, everything=False
+    )
+    return version
+
+
+def _kept_texts(db, keys) -> list[str]:
+    """What stays of these components after an edit or an other name's
+    removal: their current texts and active other names."""
+    from app.reports.models import Component, ComponentAlias
+
+    out = [getattr(r, f) for r in db.query(Component).filter(Component.key.in_(list(keys))) for f in _FIELDS]
+    aliases = db.query(ComponentAlias).filter(ComponentAlias.target_key.in_(list(keys)), ComponentAlias.active)
+    out += [a.text for a in aliases]
+    return [t for t in out if t and t != C.REDACTED]
 
 
 def remove_alias(db, admin, alias_id: int) -> int:
@@ -970,6 +1160,9 @@ def overview(db) -> dict:
         # Review-3c-fixes M3: removed for privacy (wholly, or an old text of
         # it) but still printed on cases that saved it -- each to fix by hand.
         "removed": [item for item in (_removed_entry(r, entry(r), uses.get(r.key, [])) for r in rows) if item],
+        # Review-3c-collateral-2: each removal's exact copies outside the
+        # part's own cases, for the admin to clear or keep.
+        "copies": _open_copies(db, users),
         "others": [
             {**entry(r), "merged_into": merged.get(r.key)}
             for r in rows

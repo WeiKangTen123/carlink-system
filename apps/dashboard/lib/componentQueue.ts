@@ -68,6 +68,28 @@ export interface QueueDecisionRow {
   reversible: boolean;
 }
 
+/** One exact copy of a text removed for privacy, outside the part's own
+ * cases (review-3c-collateral-2): nothing clears it unless the admin ticks
+ * it. */
+export interface CopyItem {
+  id: number;
+  kind: "line" | "price" | "shared_price" | "observation" | "history";
+  text: string;
+  where: string;
+  case_id: string | null;
+  our_ref: string | null;
+  draft: boolean;
+}
+
+/** A removal's "Copies found elsewhere" list. gone: copies changed or
+ * deleted since they were found (never touched). */
+export interface CopyGroup {
+  version: number;
+  component_key: string;
+  items: CopyItem[];
+  gone: number;
+}
+
 export interface ComponentQueue {
   version: number;
   /** The latest ADMIN decision's version: what a rollback sends as the
@@ -76,6 +98,8 @@ export interface ComponentQueue {
   /** Removed for privacy but still printed on cases that saved it, each to
    * fix by hand (review-3c-fixes M3). */
   removed?: QueueComponent[];
+  /** Exact copies of removed texts elsewhere, per removal, to clear or keep. */
+  copies?: CopyGroup[];
   pending: QueueComponent[];
   groups: string[][];
   approved: QueueComponent[];
@@ -115,6 +139,9 @@ export const ACTION_LABELS: Record<string, string> = {
   alias_added: "other name added",
   alias_removed: "other name removed",
   rolled_back: "rolled back",
+  redacted: "removed for privacy",
+  alias_redacted: "other name removed for privacy",
+  copies_cleared: "copies elsewhere cleared (privacy)",
 };
 
 /** The queue's waiting components grouped as the API grouped them (the

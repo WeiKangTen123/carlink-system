@@ -216,13 +216,21 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
 check("remove for privacy: one other name too, and the dialogs say what is cleared and what isn't (review-3c-privacy)", () => {
   assert.ok(tab.includes("void run(() => redactAliasAction(a.id))"), "the other name's button");
   assert.match(actions, /decide\(`\/aliases\/\$\{seg\(aliasId\)\}\/redact`, \{ body: \{\} \}\)/);
-  assert.match(tab, /In the cases that saved it, its wordings are also cleared from their learned price-book lines, the prices last set on them, their part observations, AI accuracy notes and history entries/);
-  assert.match(tab, /Elsewhere only a wording holding a word that is no part name \(such as a person's name\) is cleared, and only worded exactly so/);
-  assert.match(tab, /plain trade wordings such as \\"Bumper cap\\" are never touched/);
-  assert.match(tab, /Search the price book, All users' prices and the history for the name to fix the rest by hand/);
+  assert.match(tab, /Removed automatically: the exact wording in the cases that used this part/);
+  assert.match(tab, /Elsewhere: we list exact copies for you to choose; nothing else is touched\./);
+  assert.doesNotMatch(tab, /never touched|holding a word that is no part name/, "no promise the code doesn't keep");
   assert.match(tab, /Not changed: the reports of cases that saved it/);
-  assert.match(tab, /with the other names worded the same or holding the same personal word -- other names stay\. \{PRIVACY_CLEARED\}/);
+  assert.match(tab, /with the other names worded the same\s+and any you tick below -- the others stay\. \{PRIVACY_CLEARED\}/);
   assert.equal((tab.match(/PRIVACY_CLEARED/g) ?? []).length, 4, "one wording, in all three privacy dialogs");
+});
+check("copies found elsewhere: listed, nothing ticked for the admin, cleared only when ticked (review-3c-collateral-2)", () => {
+  assert.match(tab, /<CopiesList key=\{g\.version\} group=\{g\}/);
+  assert.match(tab, /const \[ticked, setTicked\] = useState<number\[\]>\(\[\]\)/, "nothing pre-ticked");
+  assert.match(tab, /Clear the \$\{n\} ticked cop\$\{n === 1 \? "y" : "ies"\} for good\? This can't be undone\./);
+  assert.match(tab, /clearCopiesAction\(g\.version, ids\)/);
+  assert.match(actions, /decide\("\/copies\/clear", \{ body: \{ version, ids \} \}\)/);
+  assert.match(tab, /const \[alsoNames, setAlsoNames\] = useState<number\[\]>\(\[\]\)/, "no other name ticked for the admin");
+  assert.match(tab, /fields\.redact_aliases = alsoNames/);
   assert.match(tab, /no case prints it/, "a part removed whole is listed with no case");
 });
 check("the notes on the case page and the Review step, never on a locked case", () => {

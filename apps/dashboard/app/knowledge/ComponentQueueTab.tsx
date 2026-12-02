@@ -5,6 +5,7 @@ import Link from "next/link";
 import { RefreshCw } from "lucide-react";
 import { KIND_CHOICES, zoneChoices } from "@/lib/addComponent";
 import {
+  type CopyGroup,
   ACTION_LABELS,
   STATUS_LABELS,
   actionsFor,
@@ -19,6 +20,7 @@ import {
 import { zoneLabel } from "@/lib/vehicleZones";
 import {
   addComponentAliasAction,
+  clearCopiesAction,
   decideComponentAction,
   getComponentQueueAction,
   redactAliasAction,
@@ -118,6 +120,10 @@ export function ComponentQueueTab() {
           </ul>
         </section>
       )}
+
+      {(queue.copies ?? []).map((g) => (
+        <CopiesList key={g.version} group={g} busy={busy} onClear={(ids) => void run(() => clearCopiesAction(g.version, ids))} />
+      ))}
 
       <section className="card-glass">
         <h4 className="cq-section">Waiting</h4>
@@ -253,9 +259,57 @@ export function ComponentQueueTab() {
 /** What a removal for privacy clears besides the library's own texts, said
  * exactly (review-3c-collateral L3). */
 const PRIVACY_CLEARED =
-  "In the cases that saved it, its wordings are also cleared from their learned price-book lines, the prices last set on them, their part observations, AI accuracy notes and history entries. " +
-  "Elsewhere only a wording holding a word that is no part name (such as a person's name) is cleared, and only worded exactly so: the same name typed another way (with \"'s\", in another order) stays, and plain trade wordings such as \"Bumper cap\" are never touched. " +
-  "Search the price book, All users' prices and the history for the name to fix the rest by hand.";
+  "Removed automatically: the exact wording in the cases that used this part (their learned price-book lines, part observations, AI accuracy notes, history entries, and a price last set there worded exactly so). " +
+  "Elsewhere: we list exact copies for you to choose; nothing else is touched.";
+
+/** Review-3c-collateral-2: a removal's exact copies elsewhere, each to
+ * tick; nothing is ticked for the admin. */
+function CopiesList({ group, busy, onClear }: { group: CopyGroup; busy: boolean; onClear: (ids: number[]) => void }) {
+  const [ticked, setTicked] = useState<number[]>([]);
+  const toggle = (id: number, on: boolean) => setTicked((t) => (on ? [...t, id] : t.filter((x) => x !== id)));
+  const rest = group.items.length - ticked.length;
+  return (
+    <section className="card-glass">
+      <h4 className="cq-section">Copies found elsewhere (version {group.version})</h4>
+      <p className="intake-muted">
+        The removed text, worded exactly so, in other cases, prices and history. Nothing here was changed. Tick the ones that are the same
+        personal data; the others stay as they are.
+        {group.gone ? ` ${group.gone} changed or went since: they are not touched.` : ""}
+      </p>
+      {!group.items.length && <p className="intake-muted">None left to choose.</p>}
+      <ul className="cq-list">
+        {group.items.map((i) => (
+          <li key={i.id}>
+            <label className="ac-check">
+              <input type="checkbox" checked={ticked.includes(i.id)} disabled={busy} onChange={(e) => toggle(i.id, e.target.checked)} />{" "}
+              &quot;{i.text}&quot; <span className="intake-muted">· {i.where}</span>
+            </label>{" "}
+            {i.case_id && (
+              <Link href={i.draft ? `/intake/${i.case_id}` : `/reports/${i.case_id}`}>{i.our_ref || "open the case"}</Link>
+            )}
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="btn-secondary-modern"
+        disabled={busy}
+        onClick={() => {
+          const n = ticked.length;
+          if (
+            window.confirm(
+              `Clear the ${n} ticked cop${n === 1 ? "y" : "ies"} for good? This can't be undone. ` +
+                `The ${rest} not ticked stay as they are, and this list closes.`
+            )
+          )
+            onClear(ticked);
+        }}
+      >
+        Clear selected
+      </button>
+    </section>
+  );
+}
 
 function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; onRedact: () => void }) {
   return (
@@ -387,6 +441,8 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
   const [zone, setZone] = useState(firstZone);
   const [parent, setParent] = useState(c.parent_key ?? "");
   const [redact, setRedact] = useState(false);
+  const [alsoNames, setAlsoNames] = useState<number[]>([]);
+  const ownNames = queue.aliases.filter((a) => a.target_key === c.key && a.text !== "[removed]");
   const save = () => {
     const fields: Record<string, unknown> = {};
     if (name !== c.name) fields.name = name;
@@ -397,7 +453,10 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
       fields.prints_as = prints;
       fields.prints_as_hatch = hatch || null;
     }
-    if (redact) fields.redact_old = true;
+    if (redact) {
+      fields.redact_old = true;
+      fields.redact_aliases = alsoNames;
+    }
     if (kind !== c.kind) fields.kind = kind;
     if (sides !== c.side_rule) fields.side_rule = sides;
     if (zone !== firstZone) fields.zone = zone || null;
@@ -455,8 +514,24 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
         </select>
       </label>
       <label className="ac-check">
-        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded the same or holding the same personal word -- other names stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
+        <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded the same
+        and any you tick below -- the others stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
       </label>
+      {redact && ownNames.length > 0 && (
+        <fieldset className="cq-edit">
+          <legend className="intake-muted">Also remove these other names for privacy (none is ticked for you):</legend>
+          {ownNames.map((a) => (
+            <label key={a.id} className="ac-check">
+              <input
+                type="checkbox"
+                checked={alsoNames.includes(a.id)}
+                onChange={(e) => setAlsoNames((t) => (e.target.checked ? [...t, a.id] : t.filter((x) => x !== a.id)))}
+              />{" "}
+              &quot;{a.text}&quot; <span className="intake-muted">({a.kind})</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <button type="button" className="btn-primary-modern" disabled={busy} onClick={save}>
         Save the fields
       </button>

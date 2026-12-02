@@ -51,6 +51,12 @@ export async function rollbackLibraryAction(version: number, expectedLatest: num
   return decide("/rollback", { body: { version, expected_latest: expectedLatest } });
 }
 
+/** Review-3c-collateral-2: "Clear selected" on a removal's copies list --
+ * the ticked ones cleared for good, the rest kept, the list closed. */
+export async function clearCopiesAction(version: number, ids: number[]) {
+  return decide("/copies/clear", { body: { version, ids } });
+}
+
 /** Review-3c-privacy M1: one other name removed for privacy, for good. */
 export async function redactAliasAction(aliasId: number) {
   return decide(`/aliases/${seg(aliasId)}/redact`, { body: {} });
