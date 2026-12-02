@@ -36,6 +36,7 @@ registerHooks({
 
 const Q = await import("../lib/componentQueue.ts");
 const P = await import("../lib/partPicker.ts");
+const R = await import("../lib/reviewChecks.ts");
 
 let failed = 0;
 function check(name, fn) {
@@ -125,6 +126,43 @@ check("Use X: a core part by its canonical name for the row's side; a learned on
   assert.deepEqual(Q.targetPatch(item("c-m", "Spoiler Cap RH"), learned), { part: OTHER, other_part_name: "Spoiler Fin RH", component_key: "c-x" });
 });
 
+console.log("-- an admin's rename or new wording on a case (review-3c H1, M2)");
+const learnedC = {
+  ...comp("c-r", "Spoiler End Cover"),
+  status: "approved",
+  firm_wording: "Spoiler end cover",
+  rev: 1,
+  texts: [
+    { name: "Spoiler End Cap", firm_wording: "Spoiler end cap", firm_wording_hatch: null },
+    { name: "Spoiler End Cover", firm_wording: "Spoiler end cover", firm_wording_hatch: null },
+  ],
+};
+const reworded = { ...learnedC, key: "c-w", name: "Spoiler End Cap", firm_wording: "Spoiler end cap moulding", texts: [{ name: "Spoiler End Cap", firm_wording: "Spoiler end cap", firm_wording_hatch: null }, { name: "Spoiler End Cap", firm_wording: "Spoiler end cap moulding", firm_wording_hatch: null }] };
+const comps2 = { "c-r": learnedC, "c-w": reworded };
+const row = (key, rev, extra = {}) => ({ part: OTHER, other_part_name: "Spoiler End Cap LH", component_key: key, component_rev: rev, ...extra });
+check("renamed: the note says so; Use the new name puts the name and revision on the row (the key kept)", () => {
+  const note = Q.componentNote(row("c-r", 0), comps2, false);
+  assert.match(note.message, /renamed this part to "Spoiler End Cover"/);
+  assert.deepEqual(note.use, { other_part_name: "Spoiler End Cover LH", component_key: "c-r", component_rev: 1 });
+  assert.deepEqual(note.keep, { component_seen: 1 });
+});
+check("a new wording only: \"changed how this part prints\"; no note once kept, or on the newest, or locked", () => {
+  assert.match(Q.componentNote(row("c-w", 0), comps2, false).message, /changed how this part prints: "Spoiler end cap moulding"/);
+  assert.equal(Q.componentNote(row("c-w", 0, { component_seen: 1 }), comps2, false), null);
+  assert.equal(Q.componentNote(row("c-r", 1), comps2, false), null);
+  assert.equal(Q.componentNote(row("c-r", 0), comps2, true), null);
+  assert.equal(Q.componentNote(row("c-r", null), comps2, false), null, "an unsaved row: no note");
+});
+check("prints as: the revision the row keeps; a text removed for privacy prints the row's own name", () => {
+  assert.equal(R.printsAs(row("c-r", 0), null, null, comps2).text, "Spoiler end cap LH");
+  assert.equal(R.printsAs(row("c-r", 1), null, null, comps2).text, "Spoiler end cover LH");
+  const removed = { "c-r": { ...learnedC, texts: [{ name: "[removed]", firm_wording: "[removed]", firm_wording_hatch: null }, learnedC.texts[1]] } };
+  assert.equal(R.printsAs(row("c-r", 0), null, null, removed).text, "Spoiler End Cap LH");
+});
+check("a merge note comes through the same function", () => {
+  assert.match(Q.componentNote(item("c-m", "Rear Diffuser Fin"), components, false).message, /merged this into Rear Bumper/);
+});
+
 console.log("-- the search (approved components, other names)");
 const tax = { parts: [...new Set(core.components.filter((c) => c.ai_use === "reader").flatMap((c) => Object.values(c.names)).concat(core.twins.filter((t) => t.ai_use === "reader").map((t) => t.name)))].concat(OTHER) };
 const approved = { ...comp("c-x", "Spoiler Fin"), status: "approved", firm_wording: "Spoiler fin" };
@@ -164,10 +202,10 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
   assert.match(actions, /decide\(`\/\$\{seg\(key\)\}\/\$\{action\}`/);
   assert.match(tab, /window\.confirm\(`Roll the library back/);
 });
-check("the merge note on the case page and the Review step, never on a locked case", () => {
-  assert.match(table, /mergedNote\(item, components, readOnly\)/);
-  assert.match(table, /edit\(idx, item, \{ component_kept: true \}\)/);
-  assert.match(review, /mergedNote\(item, learned, false\)/);
+check("the notes on the case page and the Review step, never on a locked case", () => {
+  assert.match(table, /componentNote\(item, components, readOnly\)/);
+  assert.match(table, /edit\(idx, item, note\.keep\)/);
+  assert.match(review, /componentNote\(item, learned, false\)/);
   assert.match(review, /patch\.component_key === undefined/, "Use X keeps the new key on the Review step");
 });
 check("nothing of the queue reaches the AI", () => {

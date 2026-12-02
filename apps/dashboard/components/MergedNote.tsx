@@ -1,18 +1,19 @@
 "use client";
 
-import type { MergeTarget } from "@/lib/componentQueue";
+import type { ComponentNote as Note } from "@/lib/componentQueue";
 
-/** Step 3C (L-library-cycle.md B.6): on an open case's row whose new
- * component an admin merged into a library part -- "An admin merged this
- * into X. [Use X] [Keep mine]". Use X puts X on the row; Keep mine keeps
- * the row as it is and the note goes. A signed-off case never shows it
- * (lib/componentQueue mergedNote). */
-export function MergedNote({ target, disabled, onUse, onKeep }: { target: MergeTarget; disabled?: boolean; onUse: () => void; onKeep: () => void }) {
+/** Step 3C (L-library-cycle.md B.6; review-3c H1, M2): on an open case's
+ * row whose new component an admin merged into a library part, renamed,
+ * or gave a new wording -- "An admin merged this into X. [Use X] [Keep
+ * mine]". Use puts the change on the row; Keep mine keeps the row as it is
+ * and the note goes. Nothing changes by itself; a signed-off case never
+ * shows one (lib/componentQueue componentNote). */
+export function ComponentNote({ note, disabled, onUse, onKeep }: { note: Note; disabled?: boolean; onUse: () => void; onKeep: () => void }) {
   return (
     <span className="cq-note" role="note">
-      An admin merged this into {target.name}.
+      {note.message}
       <button type="button" className="intake-link" disabled={disabled} onClick={onUse}>
-        Use {target.name}
+        {note.useLabel}
       </button>
       <button type="button" className="intake-link" disabled={disabled} onClick={onKeep}>
         Keep mine

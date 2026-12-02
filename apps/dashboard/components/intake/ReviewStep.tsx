@@ -38,8 +38,8 @@ import { PartPicker } from "@/components/PartPicker";
 import { presetFromPhoto, presetFromZone, type PartPick, type PickerPreset } from "@/lib/partPicker";
 import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
 import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
-import { mergedNote, targetPatch } from "@/lib/componentQueue";
-import { MergedNote } from "@/components/MergedNote";
+import { componentNote } from "@/lib/componentQueue";
+import { ComponentNote } from "@/components/MergedNote";
 import { CoverPageFields } from "@/components/CoverPageFields";
 import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
@@ -850,11 +850,9 @@ export function ReviewStep({
                             />
                           )}
                           {(() => {
-                            // Step 3C: an admin merged its new component into a library part.
-                            const merged = mergedNote(item, learned, false);
-                            return merged ? (
-                              <MergedNote target={merged} onUse={() => setItem(i, targetPatch(item, merged))} onKeep={() => setItem(i, { component_kept: true })} />
-                            ) : null;
+                            // Step 3C: an admin merged, renamed or reworded its new component.
+                            const note = componentNote(item, learned, false);
+                            return note ? <ComponentNote note={note} onUse={() => setItem(i, note.use)} onKeep={() => setItem(i, note.keep)} /> : null;
                           })()}
                           {/* What its Annex A line will say (R-report gap 8). */}
                           {wording.note === "left_out" ? (

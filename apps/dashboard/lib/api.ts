@@ -961,6 +961,10 @@ export type DamageSummaryItem = {
   component_key?: string | null;
   /** Step 3C: "Keep mine" on an admin's merge of its component. */
   component_kept?: boolean;
+  /** Step 3C (review-3c H1): the revision of its component's texts the row
+   * prints, and the newest one its person saw and kept. */
+  component_rev?: number | null;
+  component_seen?: number | null;
 };
 
 // ---- Contract 9: the evidence for every finding ------------------------------
@@ -2331,6 +2335,8 @@ export type DamageItemPatch = {
    * name), "Keep mine". */
   component_key?: string | null;
   component_kept?: boolean;
+  component_rev?: number | null;
+  component_seen?: number | null;
 };
 
 /** POST /reports/{id}/damage-items: what the add row sends. */

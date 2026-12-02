@@ -308,7 +308,7 @@ export type PrintsAs = {
  * inferred (prefill.side_unconfirmed). Past cases of the same make, for
  * staff with the price book, may bring their own wording and lines. */
 export function printsAs(
-  item: Pick<Row, "part" | "other_part_name" | "side_inferred" | "human_verified"> & { component_key?: string | null },
+  item: Pick<Row, "part" | "other_part_name" | "side_inferred" | "human_verified"> & { component_key?: string | null; component_rev?: number | null },
   t: FirmWording | null | undefined,
   vehicle: Vehicle,
   /** Step 3B: the case's learned components (GET case `components`): one
@@ -317,8 +317,12 @@ export function printsAs(
 ): PrintsAs {
   const part = partOf(item);
   if (!part) return { text: null, note: "left_out" };
-  const learned = part === OTHER_PART && item.component_key && components ? components[item.component_key] : null;
-  if (learned) {
+  const found = part === OTHER_PART && item.component_key && components ? components[item.component_key] : null;
+  // The revision of its texts the row prints (step 3C: until its person
+  // takes an admin's edit); a text removed for privacy prints the row's name.
+  const pinned = found && typeof item.component_rev === "number" ? found.texts?.[item.component_rev] : null;
+  const learned = found ? { ...found, ...(pinned ?? {}) } : null;
+  if (learned && learned.firm_wording !== "[removed]" && learned.name !== "[removed]") {
     const wording = (HATCH_BODIES.has(bodyTypeFor(vehicle, t) || "") && learned.firm_wording_hatch) || learned.firm_wording;
     const side = learned.side_rule === "sided" ? sideOfName(item.other_part_name) : null;
     return { text: side ? `${wording} ${side === "left" ? "LH" : "RH"}` : wording, note: null };

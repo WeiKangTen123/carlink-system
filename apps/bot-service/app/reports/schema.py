@@ -206,7 +206,7 @@ LINK_ITEM_DEFAULTS = {"linked_from": [], "link_type": None, "hidden": False, "ne
 # Step 3B (L-library-cycle A.6): the parts library's component a damage item
 # or an Annex A line is, the same way -- left out of a dump while None, so
 # a case that uses no learned component saves exactly what it did before.
-COMPONENT_DEFAULTS = {"component_key": None, "component_kept": False}
+COMPONENT_DEFAULTS = {"component_key": None, "component_kept": False, "component_rev": None, "component_seen": None}
 LINK_SUGGESTION_DEFAULTS = {
     "linked_from": [], "link_type": None, "link_rule": None, "hit": None, "bucket": None, "hidden": False,
     "needs_strip_down": False, "side_from": None, "intact_in": [], "link_check": None, "oem": [],
@@ -362,6 +362,12 @@ class DamageSummaryItem(BaseModel):
     # Step 3C: the person chose "Keep mine" on an admin's merge of the
     # component into another (the note goes). Not in a dump while False.
     component_kept: SkipJsonSchema[bool] = False
+    # Step 3C (review-3c H1, M2): the revision of the component's texts this
+    # row prints (components.texts_of; stamped by components.check_keys), and
+    # the newest one the person saw and kept ("Keep mine" on an admin's
+    # edit). Not in a dump while None.
+    component_rev: SkipJsonSchema[Optional[int]] = None
+    component_seen: SkipJsonSchema[Optional[int]] = None
 
     @field_validator("other_part_name", mode="before")
     @classmethod

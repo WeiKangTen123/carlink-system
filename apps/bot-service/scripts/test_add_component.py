@@ -296,6 +296,17 @@ def ai_child(variant: str) -> int:
                 # never in the AI's lists.
                 r = client.post(f"/admin/components/{pick['component_key']}/approve")
                 assert r.status_code == 200, r.text
+                # Review-3c L4: active other names (a core part's, the approved
+                # one's) and a component merged into it, in the library too.
+                for target, text in ((pick["component_key"], "Spoiler end tip"), ("rear-bumper", "Rear bumper skin")):
+                    r = client.post("/admin/components/aliases", json={"target_key": target, "text": text})
+                    assert r.status_code == 200, r.text
+                r = client.post(f"/reports/{rid}/components", json={"name": "Spoiler end lip", "kind": "part"})
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/admin/components/{r.json()['component']['key']}/merge", json={"into": pick["component_key"]}
+                )
+                assert r.status_code == 200, r.text
         data = client.get(f"/intake/{rid}").json()["data"]
         data["damage_summary"] = [*data["damage_summary"], item]
         assert client.put(f"/intake/{rid}/data", json={"data": data}).status_code == 200
@@ -395,8 +406,8 @@ def section_ai() -> None:
         return
     check(
         approved["digest"] == other["digest"] and approved["keys"] == 0,
-        "3C: with the component APPROVED by an admin, every request is still byte for byte a named Other's "
-        "(people see data, the AI sees code)",
+        "3C: with the component APPROVED by an admin, other names active and another one merged into it, every "
+        "request is still byte for byte a named Other's (people see data, the AI sees code)",
         f"{approved['digest']} != {other['digest']}",
     )
     check(
@@ -1241,10 +1252,15 @@ def section_routes() -> None:
         left = {c.key for c in rows(Component) if c.key in made_here}
         check(left == {key}, "its pending components went, but the one its maker also used on a draft", sorted(left))
         check(rows(Component, key=key)[0].created_case_id == did, "... which moved to that draft")
-        check(not any(rows(QueueDecision, component_key=k) for k in made_here - {key}), "their decisions went too")
+        # Step 3C (review-3c M1): the decisions stay -- they hold no text, and
+        # a rollback needs every version -- but name no deleted case.
+        check(
+            not any(d.report_id == rid for k in made_here for d in rows(QueueDecision, component_key=k)),
+            "their decisions stay (no text in them) and no longer name the deleted case",
+        )
         moved = rows(QueueDecision, component_key=key)
         check(
-            any(d.action == "moved" and d.report_id == did for d in moved) and all(d.report_id == did for d in moved),
+            any(d.action == "moved" and d.report_id == did for d in moved) and all(d.report_id != rid for d in moved),
             "M2: the move is in the log, and the log names the case it moved to",
             [(d.action, d.report_id) for d in moved],
         )
@@ -1253,8 +1269,8 @@ def section_routes() -> None:
             r.status_code == 200
             and not rows(Component, key=key)
             and not rows(Component, key=dkey)
-            and not rows(QueueDecision, component_key=key),
-            "deleting the draft too: nothing left of them",
+            and not any(d.report_id == did for d in rows(QueueDecision, component_key=key)),
+            "deleting the draft too: nothing left of them (their decisions name no case)",
         )
         db = SessionLocal()
         try:
@@ -1296,7 +1312,7 @@ def section_routes() -> None:
             db.close()
         admin.delete(f"/reports/{a2}")
         check(
-            not rows(Component, key=k2) and not rows(QueueDecision, component_key=k2),
+            not rows(Component, key=k2) and not rows(Component, key=k2),
             "M2: not moved to the maker's case that only mentions the key, nor another person's case: deleted",
         )
 
@@ -1368,10 +1384,7 @@ def section_routes() -> None:
         finally:
             db.close()
         check(
-            r.status_code == 200
-            and gone
-            and not rows(Component, key=pkey)
-            and not rows(QueueDecision, component_key=pkey),
+            r.status_code == 200 and gone and not rows(Component, key=pkey) and not rows(Component, key=pkey),
             "a public draft's delete",
             r.text[:200],
         )
@@ -1390,7 +1403,7 @@ def section_routes() -> None:
             db.close()
         counts = retention.delete_case(old, datetime(2040, 1, 1))
         check(
-            counts is not None and not rows(Component, key=okey) and not rows(QueueDecision, component_key=okey),
+            counts is not None and not rows(Component, key=okey) and not rows(Component, key=okey),
             "the retention clean-up",
             counts,
         )
@@ -1404,7 +1417,7 @@ def section_routes() -> None:
             r.status_code == 200
             and not rows(Report, id=sid)
             and not rows(Component, key=skey)
-            and not rows(QueueDecision, component_key=skey),
+            and not rows(Component, key=skey),
             "the idle-draft sweep",
             r.text[:200],
         )

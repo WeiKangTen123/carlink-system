@@ -93,14 +93,14 @@ def statuses():
     return {c.key: (c.status, c.name, c.firm_wording) for c in rows(Component)}
 
 
-def new_case(client, plate: str) -> str:
+def new_case(client, plate: str, driver: str | None = None) -> str:
     r = client.post(
         "/reports",
         json={
             "draft": {
                 "category": ["Vehicle Collision or Damage"],
                 "description": "Rear-ended at a junction",
-                "vehicle_info": {"plate_number": plate, "make": "Honda", "model": "Vezel"},
+                "vehicle_info": {"plate_number": plate, "make": "Honda", "model": "Vezel", "driver_name": driver},
                 "damage_summary": [{"part": "Rear Bumper", "damage_type": "Deformation", "condition": "Deformed"}],
             }
         },
@@ -139,6 +139,9 @@ def data_of(rid: str) -> dict:
 
 
 def main_section() -> None:
+    from app.parts import components as C
+
+    C.DAILY_LIMIT = 1000  # this test adds many components in one day
     owner, other, admin, plain = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
     with owner, other, admin, plain:
         sign_in(owner, role="user", name="Olive Owner")
@@ -410,12 +413,287 @@ def main_section() -> None:
         admin.post(f"/admin/components/{k9}/reject")
         r = admin.delete(f"/reports/{c}")
         check(
-            r.status_code == 200 and not rows(Component, key=k9) and not rows(QueueDecision, component_key=k9),
-            "deleted with it, its decisions too",
+            r.status_code == 200
+            and not rows(Component, key=k9)
+            and not any(d.report_id == c for d in rows(QueueDecision, component_key=k9)),
+            "deleted with it; its decisions stay (no text), naming no deleted case",
             r.text[:200],
         )
         r = admin.post(f"/admin/components/{k9}/approve")
         check(r.status_code == 404, "and gone from the queue")
+
+        def version() -> int:
+            return admin.get("/admin/components").json()["version"]
+
+        def roll(to: int):
+            return admin.post("/admin/components/rollback", json={"version": to, "expected_latest": version()})
+
+        def line_of(rid: str, key: str):
+            return next((ln for ln in data_of(rid)["annex_a"]["items"] if ln.get("component_key") == key), None)
+
+        def item_of(rid: str, key: str):
+            items = data_of(rid)["damage_summary"]
+            return next(((i, it) for i, it in enumerate(items) if it.get("component_key") == key), (None, None))
+
+        print("\n10. an admin's rename or new wording never unlinks an open case (review-3c H1, M2)")
+        e = new_case(owner, "SZZ2001Z")
+        ke = add(owner, e, "Spoiler end cap")["component"]["key"]
+        admin.post(f"/admin/components/{ke}/approve")
+        x10 = new_case(other, "SZZ2002Z")
+        s10 = new_case(other, "SZZ2003Z")
+        pick = {"part": OTHER, "other_part_name": "Spoiler End Cap LH", "component_key": ke}
+        put_on(other, x10, pick)
+        put_on(other, s10, pick)
+        test_annexes.set_signed_off(s10, True)
+        signed10 = data_of(s10)
+        idx, it = item_of(x10, ke)
+        check(it and it.get("component_rev") == 0, "the row keeps the revision it was picked with (0)", it)
+        v_before_rename = version()
+        admin.post(f"/admin/components/{ke}/edit", json={"name": "Spoiler end cover", "prints_as": "Spoiler end cover"})
+        r = other.patch(f"/reports/{x10}/damage-items/{idx}", json={"human_verified": True})
+        it = r.json()["damage_summary"][idx]
+        check(
+            r.status_code == 200
+            and it.get("component_key") == ke
+            and it.get("component_rev") == 0
+            and line_of(x10, ke)["part_name"] == "Spoiler end cap LH",
+            "renamed: a later save keeps the link AND the line's wording (nothing changes by itself)",
+            it,
+        )
+        comp = other.get(f"/reports/{x10}").json()["components"][ke]
+        check(
+            comp["rev"] == 1 and comp["texts"][0]["name"] == "Spoiler End Cap" and comp["name"] == "Spoiler End Cover",
+            "the case read gives the revisions, for the note (renamed to ...)",
+            comp,
+        )
+        r = other.patch(
+            f"/reports/{x10}/damage-items/{idx}",
+            json={"other_part_name": "Spoiler End Cover LH", "component_key": ke, "component_rev": 1},
+        )
+        check(
+            r.status_code == 200
+            and r.json()["damage_summary"][idx].get("component_rev") == 1
+            and line_of(x10, ke)["part_name"] == "Spoiler end cover LH",
+            "Use the new name: the row and its line take it",
+            line_of(x10, ke),
+        )
+        admin.post(f"/admin/components/{ke}/edit", json={"prints_as": "Spoiler end cover moulding"})
+        other.patch(f"/reports/{x10}/damage-items/0", json={"condition": "Cracked"})
+        check(
+            line_of(x10, ke)["part_name"] == "Spoiler end cover LH" and item_of(x10, ke)[1]["component_rev"] == 1,
+            "a wording-only edit: another save doesn't change the line either (M2)",
+            line_of(x10, ke),
+        )
+        r = other.patch(f"/reports/{x10}/damage-items/{idx}", json={"component_seen": 2})
+        check(
+            r.status_code == 200
+            and r.json()["damage_summary"][idx].get("component_seen") == 2
+            and r.json()["damage_summary"][idx].get("component_rev") == 1,
+            "Keep mine: seen, the row unchanged",
+        )
+        d10 = owner.post("/intake").json()["id"]
+        pd = add(owner, d10, "Rear wing stay")
+        kd = pd["component"]["key"]
+        draft = owner.get(f"/intake/{d10}").json()["data"]
+        draft["damage_summary"] = [{**pd["pick"], "human_verified": True}]
+        owner.put(f"/intake/{d10}/data", json={"data": draft})
+        admin.post(f"/admin/components/{kd}/edit", json={"name": "Rear wing strut"})
+        owner.put(f"/intake/{d10}/data", json={"data": draft})
+        kept = owner.get(f"/intake/{d10}").json()["data"]["damage_summary"][0]
+        admin.post(f"/admin/components/{kd}/approve")
+        uses = next(c for c in admin.get("/admin/components").json()["approved"] if c["key"] == kd)["uses"]
+        check(
+            kept.get("component_key") == kd and uses == 1,
+            "a pending part edited before approval: the maker's next autosave keeps it; it is approved with its use",
+            [kept, uses],
+        )
+        r = roll(v_before_rename)
+        check(
+            r.status_code == 200 and rows(Component, key=ke)[0].name == "Spoiler End Cap", "rolled back to the old name"
+        )
+        r = other.patch(f"/reports/{x10}/damage-items/{idx}", json={"human_verified": False})
+        check(
+            r.json()["damage_summary"][idx].get("component_key") == ke,
+            "a rollback to an old name keeps the link too (any name it ever had)",
+        )
+        check(data_of(s10) == signed10, "the signed-off case is byte for byte unchanged through all of it")
+
+        print("\n11. a rollback never brings back a deleted case's names (review-3c M1)")
+        f = new_case(owner, "SZZ2004Z")
+        pf = add(owner, f, "Door edge guard strip", side_rule="none", side=None)
+        kf = pf["component"]["key"]
+        put_on(owner, f, pf["pick"])
+        v_n, snap_n = version(), search_set()
+        admin.post(f"/admin/components/{kf}/merge", json={"into": "rear-bumper"})
+        v_merged = version()
+        roll(v_n)
+        admin.delete(f"/reports/{f}")
+        admin.post("/admin/components/aliases", json={"target_key": "bonnet", "text": "Bonnet skin"})
+        r = roll(v_n)
+        check(
+            r.status_code == 200 and search_set() == snap_n, "back to N: exactly N's search set", [search_set(), snap_n]
+        )
+        roll(v_merged)
+        check(
+            not any("door edge guard" in a[0].lower() for a in search_set()["aliases"])
+            and not rows(Component, key=kf)
+            and not rows(ComponentAlias, source_key=kf),
+            "even to the merge's own version: the deleted case's name stays gone",
+        )
+
+        print("\n12. edits and other names get exactly 3B's checks (review-3c M3)")
+        g = new_case(owner, "WA12B", driver="Zainal Abidin")
+        kg = add(owner, g, "Rear mud flap", side_rule="none", side=None)["component"]["key"]
+        r = admin.post(f"/admin/components/{kg}/edit", json={"name": "Zainal mudguard flap"})
+        check(r.status_code == 400 and r.json().get("code") == "bad_name", "a name on its case: refused", r.text[:200])
+        r = admin.post(f"/admin/components/{kg}/edit", json={"prints_as": "Mudguard WA12B flap"})
+        check(r.status_code == 400 and r.json().get("code") == "bad_wording", "its case's plate: refused", r.text[:200])
+        r = admin.post("/admin/components/aliases", json={"target_key": "bonnet", "text": "Ada bonnet"})
+        check(
+            r.status_code == 400 and r.json().get("code") == "bad_name",
+            "an other name with the admin's own name: refused",
+        )
+
+        print("\n13. retiring a part switches off its other names (review-3c M4)")
+        h = new_case(owner, "SZZ2005Z")
+        kh = add(owner, h, "Hinge cover trim", side_rule="none", side=None)["component"]["key"]
+        kc = add(owner, h, "Hinge cap trim", side_rule="none", side=None)["component"]["key"]
+        admin.post(f"/admin/components/{kh}/approve")
+        admin.post(f"/admin/components/{kc}/merge", json={"into": kh})
+        v_r = version()
+        r = admin.post(f"/admin/components/{kh}/retire")
+        lib = other.get("/library").json()
+        check(
+            r.status_code == 200
+            and not any(a["text"] == "Hinge Cap Trim" for a in lib["aliases"])
+            and not rows(ComponentAlias, source_key=kc)[0].active,
+            "retired: its other names off, out of search",
+        )
+        r = owner.post(f"/reports/{b}/components", json={"name": "Hinge cap trim", "kind": "part"})
+        check(r.status_code == 200, "and no dead end: the name can be added again", r.text[:200])
+        roll(v_r)
+        check(
+            rows(ComponentAlias, source_key=kc)[0].active and rows(Component, key=kh)[0].status == "approved",
+            "a rollback puts the part and its other names back together",
+        )
+
+        print("\n14. remove for privacy (review-3c M5)")
+        m = new_case(owner, "SZZ2006Z")
+        km = add(owner, m, "Spoiler end bar", side_rule="none", side=None)["component"]["key"]
+        admin.post(f"/admin/components/{km}/approve")
+        v_m = version()
+        r = admin.post(
+            f"/admin/components/{km}/edit",
+            json={"name": "Spoiler end rod", "prints_as": "Spoiler end rod", "redact_old": True},
+        )
+        row = rows(Component, key=km)[0]
+        check(
+            r.status_code == 200
+            and row.name == "Spoiler End Rod"
+            and "spoiler end bar" not in json.dumps(row.text_history).lower(),
+            'Edit with the privacy tick: the old text is "[removed]" for good',
+            row.text_history,
+        )
+        roll(v_m)
+        row = rows(Component, key=km)[0]
+        check(
+            row.name == "[removed]" and not any(c["key"] == km for c in other.get("/library").json()["learned"]),
+            'a rollback to before it restores "[removed]", kept out of search',
+            row.name,
+        )
+        kq = add(owner, m, "Spoiler end plate", side_rule="none", side=None)["component"]["key"]
+        admin.post(f"/admin/components/{kq}/approve")
+        v_q = version()
+        r = admin.post(f"/admin/components/{kq}/redact")
+        row = rows(Component, key=kq)[0]
+        check(
+            r.status_code == 200
+            and row.name == "[removed]"
+            and row.status == "retired"
+            and "spoiler end plate" not in json.dumps(row.text_history).lower(),
+            "Remove for privacy: every text it had, out of search",
+            [row.name, row.status],
+        )
+        roll(v_q)
+        check(
+            rows(Component, key=kq)[0].name == "[removed]"
+            and not any(c["key"] == kq for c in other.get("/library").json()["learned"]),
+            "no rollback brings it back",
+        )
+        notes = [e.detail for e in rows(AuditEntry) if e.action in ("component_redacted", "component_edited")]
+        check(
+            any("removed for privacy" in n for n in notes) and not any("spoiler end" in n.lower() for n in notes),
+            "the history says only that it was done",
+            notes,
+        )
+
+        print("\n15. the smaller fixes (review-3c lows)")
+        # L1: one that was ever approved moves to anyone's case using it.
+        l1 = new_case(owner, "SZZ2007Z")
+        kl = add(owner, l1, "Bumper end skirt", side_rule="none", side=None)["component"]["key"]
+        v_l = version()
+        admin.post(f"/admin/components/{kl}/approve")
+        xl = new_case(other, "SZZ2008Z")
+        put_on(other, xl, {"part": OTHER, "other_part_name": "Bumper End Skirt", "component_key": kl})
+        roll(v_l)
+        admin.delete(f"/reports/{l1}")
+        check(
+            rows(Component, key=kl) and rows(Component, key=kl)[0].created_case_id == xl,
+            "L1: a once-approved one whose case went moves to the case still using it",
+        )
+        # L2: put back to waiting with its case gone and nobody using it: it goes.
+        l2 = new_case(owner, "SZZ2009Z")
+        k2b = add(owner, l2, "Bumper end lip", side_rule="none", side=None)["component"]["key"]
+        v_2 = version()
+        admin.post(f"/admin/components/{k2b}/approve")
+        admin.delete(f"/reports/{l2}")
+        roll(v_2)
+        check(not rows(Component, key=k2b), "L2: no waiting component is left with a deleted case")
+        # L5: one wording, one other name.
+        l5a, l5b = new_case(owner, "SZZ2010Z"), new_case(other, "SZZ2011Z")
+        ka = add(owner, l5a, "Bumper side moulding", side_rule="none", side=None)["component"]["key"]
+        kb = add(other, l5b, "Bumper side moulding", side_rule="none", side=None)["component"]["key"]
+        admin.post(f"/admin/components/{ka}/merge", json={"into": "rear-bumper"})
+        r = admin.post(f"/admin/components/{kb}/merge", json={"into": "bonnet"})
+        check(
+            r.status_code == 409 and r.json().get("code") == "component_exists", "L5: not a second target", r.text[:200]
+        )
+        r = admin.post(f"/admin/components/{kb}/merge", json={"into": "rear-bumper"})
+        check(
+            r.status_code == 200
+            and len([a for a in rows(ComponentAlias) if a.wording_key == "bumper side moulding" and a.active]) == 1,
+            "L5: the same target, no second other name",
+        )
+        # L6: a rollback from a stale page.
+        r = admin.post("/admin/components/rollback", json={"version": 1, "expected_latest": version() - 1})
+        check(r.status_code == 409 and r.json().get("code") == "stale_page", "L6: a stale page's rollback: 409", r.text)
+        # "Use X" with a learned target; a rejected one stays on its case.
+        u = new_case(owner, "SZZ2012Z")
+        kx = add(owner, u, "Tail spoiler wing", side_rule="none", side=None)["component"]["key"]
+        admin.post(f"/admin/components/{kx}/approve")
+        pu = add(owner, u, "Tail spoiler blade")
+        put_on(owner, u, pu["pick"])
+        admin.post(f"/admin/components/{pu['component']['key']}/merge", json={"into": kx})
+        read = owner.get(f"/reports/{u}").json()
+        target = read["components"][pu["component"]["key"]]["merged_into"]
+        iu, _ = item_of(u, pu["component"]["key"])
+        r = owner.patch(
+            f"/reports/{u}/damage-items/{iu}", json={"other_part_name": "Tail Spoiler Wing", "component_key": kx}
+        )
+        check(
+            target["key"] == kx
+            and target["names"] is None
+            and r.json()["damage_summary"][iu].get("component_key") == kx,
+            "Use X with a learned target: the row carries it",
+        )
+        pr = add(owner, u, "Tail spoiler foot")
+        put_on(owner, u, pr["pick"])
+        admin.post(f"/admin/components/{pr['component']['key']}/reject")
+        check(
+            item_of(u, pr["component"]["key"])[1] is not None
+            and owner.get(f"/reports/{u}").json()["components"][pr["component"]["key"]]["status"] == "rejected",
+            "a rejected one stays on its case",
+        )
 
 
 def main() -> int:
