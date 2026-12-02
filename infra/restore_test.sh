@@ -41,7 +41,15 @@ if [ $# -ge 1 ]; then
 else
     # `|| true`: under pipefail a missing folder made find fail and the
     # script exit silently, before the message below (review L1).
-    FILE=$(find "$LOCAL_DIR" -maxdepth 1 -name 'carlink-*.db' -printf '%p\n' 2>/dev/null | sort | tail -n 1 || true)
+    # The newest copy of any kind (backup.sh's pools v2/<kind>/carlink-<kind>-<UTC>.db,
+    # or the older local/carlink-<UTC>.db), by the time in its NAME: a plain
+    # sort of the names would put every "weekly" after every "predeploy".
+    # restore.sh's v2/prerestore/ safety copies are not backups: left out.
+    FILE=$(find "$LOCAL_DIR" -maxdepth 3 -type f -name 'carlink-*.db' -printf '%P
+' 2>/dev/null |
+        sed -nE 's#^(v2/(nightly|weekly|predeploy)/carlink-(nightly|weekly|predeploy)-|carlink-)([0-9]{8}-[0-9]{6})\.db$#\4 &#p' |
+        sort | tail -n 1 | cut -d' ' -f2 || true)
+    [ -z "$FILE" ] || FILE="$LOCAL_DIR/$FILE"
     [ -n "$FILE" ] || die "no local copy in $LOCAL_DIR (run: sudo bash infra/backup.sh)"
 fi
 [ -f "$FILE" ] || die "no such file: $FILE"

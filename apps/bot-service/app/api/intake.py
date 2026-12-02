@@ -52,6 +52,9 @@ from app.intake.photos import (
 )
 from app.parts import catalogue
 from app.reports import owners, suggestions
+# Moved to reports/case_delete.py (the retention clean-up deletes cases the
+# same way); still importable from here.
+from app.reports.case_delete import delete_intake_files  # noqa: F401
 from app.reports.db import SessionLocal
 from app.reports.filing import PHOTO_INDEX_KEYS, ai_read_for, file_case_data, relabel_ai_draft
 from app.reports import review, user_fields
@@ -988,18 +991,3 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     reference = public.on_finalize(db, report_id)
     audit(db, user, "finalized", report_id, detail=reference or "")
     db.commit()
-
-
-def delete_intake_files(db, report_id: str) -> str | None:
-    """Called by DELETE /reports/{id} for a draft, whose photos live under
-    storage/intake/ rather than the incident folder that route removes.
-    Also deletes a public report's submission row (the sender's details);
-    returns its reference for the history entry, else None. (A taken public
-    draft goes through public.delete_submission instead.)"""
-    db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).delete()
-    session = db.get(IntakeSession, report_id)
-    if session:
-        db.delete(session)
-    reference = public.delete_row(db, report_id)
-    remove_intake_dir(report_id)
-    return reference

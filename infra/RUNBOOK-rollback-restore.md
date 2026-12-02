@@ -1,0 +1,378 @@
+# Runbook: roll back a deploy, restore a backup
+
+Plain steps for the two ways back. Run everything on the server as user
+`weika`, from the staging clone (`/opt/carlink-staging`), unless it says
+otherwise, and **inside tmux** (`tmux new -s deploy`; after a dropped
+connection, `tmux attach -t deploy`): a deploy, its rollback or a restore
+must never stop half-way. Practise both on staging first (the drill at the
+end).
+
+```
+ Something is wrong after a deploy
+        |
+        |-- the CODE is wrong (errors, a broken page, a broken bot)
+        |       -> 1. Roll back the code      (about 1 minute, no data lost)
+        |
+        |-- the release CHANGED THE DATA and is broken (deploy.sh exit 5)
+        |       -> 1b. Decide: fix forward, or roll back AND restore
+        |
+        '-- the DATA is wrong (damaged, or a one-time data step must be undone)
+                -> 2. Restore a backup         (everything written since that
+                                                copy is lost: the owner decides)
+```
+
+------
+
+## 1. Roll back the code
+
+### It may already have happened
+
+A production deploy whose smoke check fails rolls back **by itself**
+(`deploy.sh`, since 26 Nov 2026). Its last lines say which:
+
+| Exit | What the screen says | What it means | What you do |
+|---|---|---|---|
+| 0 | `smoke: PASS` | the new release runs and passed | nothing |
+| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines. Going back? Read the `data:` line first: `same` or `additive ...` -> by hand (below); anything else -> 1b (the screen then prints 1b's two commands, not a rollback command) |
+| 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, a redeploy of the same commit, or no release recorded as passing to go back to | look at the FAIL lines. Going back? The `data:` line first, as above |
+| 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the last good one runs again and passes. If it says `ADDED TO THE SCHEMA`, the failed release's new tables/columns/indexes/views stay in the database (harmless to the old code) | tell the owner; fix the release; test again from the start |
+| 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now. `AUTO-ROLLBACK FAILED`: read its `data:` line first (`same` / `additive ...` -> "By hand" below; anything else -> 1b, as the banner says), and if it says `STOPPED NOW`, run the start commands it prints |
+| 5 | `... BUT THIS RELEASE CHANGED THE DATA` or `... BUT WHETHER IT CHANGED THE DATA CAN'T BE TOLD` | the new release failed, and it changed the data (or a container couldn't be stopped, or the marks couldn't be read): NOT rolled back; what was running runs again (the banner says if something didn't start: start it as it says) | section 1b |
+| 129 / 130 / 143 | `THE RUN ENDED BETWEEN THE STOP OF THE FAILED RELEASE AND THE ROLLBACK` | the run was killed after it stopped the new api and bot, before the old release started: it started them again (or says `STOPPED NOW` and how) | as the banner says; then a rollback by hand, or 1b |
+
+What rolls back by itself: containers down or restarted, a container
+healthcheck "unhealthy", the in-container smoke (database, storage, signed-in
+pages, a PDF), the HTTP checks. Log lines alone never do: live users cause
+ERROR lines too.
+
+Before it rolls back, it readies the old release's images, **stops the new
+api and bot** whatever their state (one between a crash and its restart
+too) and checks they really are stopped (a one-time step still running is
+cut off, and SQLite undoes it), then compares the database with just before
+the new release started. From that stop until the old release has started,
+a dropped connection (a terminal's hang-up, or the closed output of a plain
+`ssh host 'bash ...'` or a pipe) or a Ctrl-C doesn't end the run, and any
+other end of it (a kill, a failed checkout) starts the stopped api and bot
+again -- only on exactly their own code (a checkout cut off half-way: it
+says how instead). Still run it inside tmux: a hung `docker stop` can only
+be ended from another window (kill that `docker stop`).
+
+| What it finds | What it does |
+|---|---|
+| nothing changed (an index that is there and only asserted again counts as nothing) | rolls back |
+| only additions: new tables, new columns, plain (not UNIQUE) indexes, views | rolls back, and lists them loudly (older code ignores them; they stay) |
+| a new one-time step (`upgrade:*` mark); anything dropped or changed (a table, a column's type, default or key, an index); a new UNIQUE index or a new trigger on a table that was there (the old code's writes may fail or be changed); a table rebuilt with another definition (a CHECK, a UNIQUE, a default); a container that couldn't be stopped; or it can't read the marks | NOT rolled back: what was running starts again, exit 5 (1b) |
+
+Not seen: a data fix that rewrites rows without a `_once` mark (a new
+`_DATA_FIXES` line, a new shape of the report JSON). Data changes must go
+through `_once` steps (`reports/db.py`), so this check sees them.
+
+The database is **not** restored by a rollback.
+
+### By hand
+
+1. Find the commit to go back to, in `/opt/carlink-system/.deployed`:
+   - `previous=` is where a rollback goes: the last release that passed
+     before the one running now;
+   - `last_good=` is the last release that passed its smoke (the running
+     one, when it did) -- after an exit 5 or 2, go there, not to the one
+     still running;
+   - after an automatic rollback, `rolled_back_from=` is the release that
+     **failed**: never deploy that one again by mistake.
+
+   Or the deploy log: `tail -n 5 ~/carlink-deploy.log`.
+2. Deploy it:
+
+   ```bash
+   bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous commit> --fast-lane "rollback"
+   ```
+
+   - It backs up first, readies the old release's **kept images**
+     (`carlink-api:<first 12 of the commit>`; the last 3 releases are kept,
+     and the images a release ran with are kept when the next one is
+     deployed), then checks out the old commit and starts it straight away
+     (the api and bot code is bind-mounted, so the code changes with it):
+     no build, about a minute.
+   - If the images are gone, it says `building` and builds them in a copy
+     of the commit first (about 5 minutes; the running release is not
+     touched meanwhile).
+   - **The data check.** Every production start keeps the data's
+     fingerprint from just before it, beside the record
+     (`/opt/carlink-system/.data-before-<first 12 of the commit>.json`: the
+     running release's and the last good one's always, plus the 2 newest
+     others). A deploy of any release other than the running one compares
+     the data now with that release's own fingerprint when it ran here
+     before (everything that changed since it last ran), else the running
+     release's. Going back (a release that doesn't contain the running one)
+     it also checks, with no kept file needed, that every one-time step,
+     UNIQUE index and trigger in the data that the running release's code
+     names is named by the release coming in too -- so a rollback three or
+     more releases back is checked as well:
+     - `the same as before` or `only additions to the schema` (new tables,
+       columns, plain indexes): it goes on;
+     - changed, and **the release coming in knows the change**: its code
+       names the one-time step, the UNIQUE index or the trigger (a release
+       that carries the same step, merged, squashed or cherry-picked), or it
+       contains the release that made any other change: it goes on
+       (`knows those changes`);
+     - changed, and it **doesn't know** (a release from before the change,
+       or a **revert** of the release that made it): **REFUSED** -- go to
+       1b. Only for 1b's "go back": add `--data-changed-ok`;
+     - not kept (a release started before this check existed, or after a
+       restore) or can't be read: a WARNING, and it goes on -- then look
+       yourself: the running release's `data=` in `~/carlink-deploy.log`,
+       and its notes. Going back with no fingerprint of its own, a loud
+       WARNING says what was checked (the names) and what wasn't.
+     - Its limits (it errs on the side of refusing):
+       - a **forward** release that drops or renames a step (or UNIQUE
+         index) the running release just ran is refused like a revert.
+         Keep retired step names in `reports/db.py` (a comment naming them
+         is enough). Otherwise `--data-changed-ok`, and then **no** restore
+         (the restore is only for going back);
+       - the names are matched anywhere in `apps/bot-service/app`, comments
+         included: a partial revert that leaves a comment naming the step
+         passes. Revert whole PRs;
+       - other changes (a table rebuilt, a column dropped) need the release
+         coming in to contain the one that made them: a squash of a
+         fast-lane commit that rebuilt a table is refused. Check, then
+         `--data-changed-ok`.
+   - **The automatic rollback** checks the same when it goes back past a
+     failed release that stayed (to the last good one): a step or UNIQUE
+     index that release doesn't know, or its fingerprint not kept -> exit 5,
+     a person decides.
+   - **The stop before the checkout.** Going back (a release that doesn't
+     contain the running one), or away from a release that didn't pass its
+     smoke, it stops the running api and bot right before the checkout (a
+     one-time step still running is cut off: nothing can commit after the
+     check), checks the data again, and only then checks out and starts. If
+     the second check refuses, it starts them again and nothing changed.
+     The dashboard and nginx keep running; the api is down for that minute.
+3. Check: `smoke: PASS` at the end, then again 5 minutes later:
+
+   ```bash
+   bash /opt/carlink-staging/infra/deploy.sh --env prod --smoke-only
+   ```
+
+Staging is the same with `--env staging` and no `--fast-lane`.
+
+### 1b. When the release changed the data (exit 5)
+
+The release ran a **one-time data step** (an `upgrade:` mark is new in the
+database), or **dropped or changed** something in the schema (a new UNIQUE
+index or trigger on an old table counts), or the marks couldn't be read
+(the deploy warned about that before the start), or its api or bot couldn't
+be stopped for the check. Old code on new data can write wrong data that
+stays wrong (a later fixed release won't run the step again). So
+`deploy.sh` stopped without rolling back: what was running was started
+again and keeps running (the banner says so, or says what didn't start and
+how to start it), and the banner names what changed, the last good release
+(`--ref` in its first command) and the pre-deploy copy. The same advice is
+printed after an exit 2 or 4 whose `data:` line isn't `same` / `additive`.
+Tell the owner, then choose:
+
+- **Fix forward** (usually best): a fixed release that **keeps** the data
+  step (or the index), through staging as always. Production keeps running
+  the failed release meanwhile. A plain `git revert` of the release is not
+  fixing forward but going back: its code lacks the step, and `deploy.sh`
+  refuses it like any other going back.
+- **Go back** (the owner's call: everything written since the pre-deploy
+  copy is lost):
+  1. roll the code back, with no automatic rollback of its own (the old
+     code may fail its smoke on the new data until step 2), saying you know
+     the data changed (without `--data-changed-ok` the data check refuses):
+     `bash /opt/carlink-staging/infra/deploy.sh --env prod --ref <previous> --fast-lane "rollback" --no-auto-rollback --data-changed-ok`;
+  2. straight after, restore the pre-deploy copy the banner named
+     (section 2): `bash /opt/carlink-staging/infra/restore.sh --env prod --from <that copy> --yes-really`.
+
+  In this order: the restored copy then runs under the old code it was made
+  with, and the new release's start (which would re-run its data step on
+  the restored copy) isn't involved.
+
+### If the smoke says the smoke account can't be used
+
+`in-container smoke: the smoke account can't be used`: an account made
+before 26 Nov 2026 (not by the smoke check) holds the username
+`deploy-smoke` or the email `deploy-smoke@carlink.invalid`; the lines above
+say which. This is not the release's fault, and it never rolls back -- but
+**until it is fixed the signed-in checks don't run**, so a release that
+breaks signing in would not be rolled back. In Settings > Users, change that
+account's username (or email, as the message says), then
+`deploy.sh --env prod --smoke-only`.
+
+### What to check after a rollback
+
+- [ ] `smoke: PASS`, and `second look: PASS` (restarts, health, logs 2 minutes on)
+- [ ] `bash infra/compose.sh prod ps`: every container `Up ... (healthy)`
+- [ ] sign in on https://carlink.34-16-92-98.sslip.io, open the case list and one case, download one PDF
+- [ ] the Telegram bot answers `/start`
+- [ ] `tail -n 3 ~/carlink-deploy.log`: the rollback is recorded
+- [ ] tell the owner, in simple words: what went wrong, what runs now
+
+------
+
+## 2. Restore a backup
+
+Only when the **data** is wrong. Everything written after the copy was made
+(new cases, edits, sign-offs) is lost. For production that is **the owner's
+call**: get a written "yes, restore" first.
+
+### Which copy
+
+```bash
+sudo ls -lR /root/.carlink-backup/local/
+```
+
+| Where | Made by | Kept |
+|---|---|---|
+| `local/v2/predeploy/carlink-predeploy-<UTC time>.db` | every production deploy, just before it | the last 20 |
+| `local/v2/nightly/carlink-nightly-<UTC time>.db` | the 03:30 (Malaysia) cron | the last 30 |
+| `local/v2/weekly/carlink-weekly-<UTC time>.db` | the first nightly of each week | 12 weeks |
+| `local/v2/prerestore/carlink-prerestore-<UTC time>.db` | `restore.sh`, before each restore | never deleted |
+| `local/carlink-<UTC time>.db` | before 26 Nov 2026 (and an older backup.sh) | the old rule: its newest 14 |
+
+The time is UTC (Malaysia is UTC+8). To undo a release's data step, take the
+`predeploy` copy made just before that release (the deploy log's `backup=`
+and `.deployed`'s `backup=` say which).
+
+Not sure a copy is good? Test it first, changing nothing:
+
+```bash
+sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/predeploy/<name>
+```
+
+### Restore production
+
+Run it **inside tmux**, so a dropped SSH connection can't stop it half-way:
+
+```bash
+tmux new -s restore
+bash /opt/carlink-staging/infra/restore.sh --env prod \
+    --from /root/.carlink-backup/local/v2/predeploy/<name> --yes-really
+```
+
+It does, in order:
+
+1. checks the copy (integrity, it is Carlink's, and **whose** it is: the
+   stack is marked inside every database since 26 Nov 2026) on a private
+   work copy -- nothing changes if it fails. It refuses a staging copy, and
+   any file inside a Docker volume;
+2. takes the deploy lock (no deploy, nightly backup or by-hand `compose.sh
+   up` meanwhile), stops `carlink_api` and `carlink_telegram_bot`;
+3. keeps a **safety copy** of the database as it is now
+   (`local/v2/prerestore/carlink-prerestore-<time>.db`, printed);
+4. writes the copy in (SQLite's own backup, all or nothing), checks it. A
+   busy database ("locked") is not replaced: it stops, nothing restored;
+5. starts the two containers again, restarts nginx, runs the smoke checks;
+6. writes a line in `~/carlink-deploy.log` and `/opt/carlink-system/.restored`.
+
+It ends with `DONE ... smoke PASS` (exit 0), or `RESTORED, BUT THE SMOKE
+FAILED` (exit 2: look now). Both print the **undo** command: a restore from
+the safety copy.
+
+**If it was killed hard** (the VM rebooted, `kill -9`) after step 2, the
+two containers stay stopped (Docker doesn't restart a container stopped by
+hand). Start them again:
+
+```bash
+docker start carlink_api carlink_telegram_bot; docker restart carlink_nginx
+bash /opt/carlink-staging/infra/deploy.sh --env prod --smoke-only
+```
+
+The database is then either the old one or the restored one, never half of
+each (the restore is one transaction); the case count in the smoke and
+Settings shows which.
+
+### What to check after a restore
+
+- [ ] `DONE ... smoke PASS`
+- [ ] the case count it printed is what you expected from that copy
+- [ ] sign in, open the case list: the cases of that day are there, later ones are not
+- [ ] the Telegram bot answers
+- [ ] Settings > Company still shows the last backup
+- [ ] tell the owner: which copy, from when, what was lost
+- [ ] keep the safety copy until the owner is happy
+
+People's own AI keys are sealed with `ai-keys.secret` in its own volume, which
+a restore on the same server doesn't touch: nothing to do. Moving to another
+server: see the header of `infra/backup.sh`.
+
+A restore removes `deploy.sh`'s kept data fingerprints of that stack
+(`.data-before-*.json` beside `.deployed`): they described the database
+before the restore. The next deploy of another release then warns that it
+can't compare the data instead of refusing wrongly; the deploy after it has
+a fingerprint again.
+
+------
+
+## 3. The drill (staging, once, then now and then)
+
+Staging holds only test data, so it is the place to practise. Never put a
+production copy into staging: `restore.sh` refuses it (by the stack mark
+inside the copy, its name and its folder).
+
+```bash
+tmux new -s drill
+cd /opt/carlink-staging
+# a) a copy of staging's database now
+bash infra/restore.sh --env staging --snapshot
+#    -> /root/.carlink-backup/staging/carlink-staging-<time>.db
+# b) change something on staging (e.g. make a test case on the website)
+# c) restore the copy
+bash infra/restore.sh --env staging --from /root/.carlink-backup/staging/carlink-staging-<time>.db
+#    -> DONE ... smoke PASS; the test case from b) is gone
+# d) a code rollback and forward again
+bash infra/deploy.sh --env staging --ref <the commit before>   # kept images: no build
+bash infra/deploy.sh --env staging --ref <the current commit>
+```
+
+Write the result in the deploy log (both scripts already add their own
+lines) and tell the owner: "restore drill on staging: PASS, <date>".
+
+### The rollback rehearsal (`--rehearse-rollback`)
+
+Staging normally never rolls back by itself and never compares its data.
+With `--rehearse-rollback` (staging only; refused on production) a staging
+deploy does what production does -- on staging's own volume
+(`carlink-staging_bot_data`) and containers (`carlink_staging_*`) only:
+the data fingerprint around each start, the stop / compare / roll back
+after a failed smoke (exit 3 / 4 / 5), and the check of a deploy of
+another release (refused, or `--data-changed-ok`). Production's checkout,
+volume and containers are never touched.
+
+Two throwaway releases, each made to fail its smoke on purpose, on
+branches that are never merged and are deleted after (from a clone on
+your PC, not the server's):
+
+```bash
+git switch -c rehearsal/add-column <the commit staging runs>
+#   apps/bot-service/app/reports/db.py, _ADDED_COLUMNS: add
+#       ("ai_runs", "rehearsal_note", "VARCHAR"),
+#   apps/bot-service/app/ops/smoke.py, first line of main():
+#       print("smoke: FAIL  rehearsal: this release fails on purpose"); return 1
+git commit -am "rehearsal: adds a column, fails its smoke (never merge)"
+git switch -c rehearsal/once-step <the commit staging runs>
+#   apps/bot-service/app/reports/db.py, the end of init_db():
+#       _once("rehearsal_step_v1", lambda db: "rehearsal")
+#   apps/bot-service/app/ops/smoke.py: the same failing first line
+git commit -am "rehearsal: a one-time step, fails its smoke (never merge)"
+git push origin rehearsal/add-column rehearsal/once-step
+```
+
+Then on the server, inside tmux, from `/opt/carlink-staging`:
+
+```bash
+bash infra/restore.sh --env staging --snapshot                      # a copy to put back after
+bash infra/deploy.sh --env staging --ref <the commit staging runs> --rehearse-rollback
+#   -> smoke PASS (the last good release, its data kept)
+bash infra/deploy.sh --env staging --ref rehearsal/add-column --rehearse-rollback
+#   -> data: additive column ai_runs.rehearsal_note; ROLLED BACK: staging runs <it> again; exit 3
+bash infra/deploy.sh --env staging --ref rehearsal/once-step --rehearse-rollback
+#   -> new one-time steps: rehearsal_step_v1; NOT rolled back; exit 5 (1b's advice, staging's commands)
+bash infra/deploy.sh --env staging --ref <the commit staging runs> --rehearse-rollback
+#   -> REFUSED: ... doesn't know: rehearsal_step_v1; exit 1 (nothing changed)
+bash infra/deploy.sh --env staging --ref <the commit staging runs> --rehearse-rollback --no-auto-rollback --data-changed-ok
+bash infra/restore.sh --env staging --from <the snapshot above>     # 1b's "go back", the order production uses
+git push origin --delete rehearsal/add-column rehearsal/once-step  # from the PC
+```
+
+The column and the mark the rehearsal left are gone with the restore.
