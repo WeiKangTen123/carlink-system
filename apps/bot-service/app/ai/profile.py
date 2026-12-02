@@ -226,6 +226,8 @@ EXCLUDED = {
     "catalogue_enabled": "the parts-catalogue look-up after the reading (its cache in the linked parts: "
                          "intake_links_catalogue)",
     "catalogue_makes": "the parts-catalogue look-up after the reading",
+    "seal_company_keys": "how company AI keys are stored (sealed at rest, PR #70): the same key reaches Gemini "
+                         "either way",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the

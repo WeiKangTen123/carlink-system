@@ -85,6 +85,7 @@ from app.intake import public
 from app.intake.photos import remove_intake_dir
 from app.reports.db import SessionLocal
 from app.storage.files import disk_space_low
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -1002,6 +1003,11 @@ async def _take_photo(update: Update, chat_id: str, ext: str, session) -> str | 
         async with _download_slots():
             file = await size.get_file()
             await file.download_to_drive(str(dest))
+        # Its location and other metadata removed, the date kept (owner
+        # decision D7, review M4; a Telegram photo rarely has any). Never
+        # re-encoded here: nothing decodes a stranger's file before its
+        # format is checked (public._store_photos cleans the copy it keeps).
+        await _in_thread(_clean_download, dest)
         got = dest.stat().st_size
     except Exception as exc:
         sender_photos.refund(ext)
@@ -1016,6 +1022,14 @@ async def _take_photo(update: Update, chat_id: str, ext: str, session) -> str | 
     form.photo_ids.append(size.file_unique_id)
     form.photo_bytes += got
     return None
+
+
+def _clean_download(dest: Path) -> None:
+    """Only a JPEG, PNG or WebP by its header (public._image_ext: nothing
+    decoded, the formats this bot takes) has its metadata removed here;
+    anything else is left for public._store_photos, which skips it."""
+    if public._image_ext(dest) is not None:
+        strip_metadata(dest, reencode=False)
 
 
 async def _ack_later(chat_id: str, session, form: PublicForm, target) -> None:

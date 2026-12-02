@@ -77,7 +77,9 @@
 # Restore: infra/restore.sh (infra/RUNBOOK-rollback-restore.md). The test
 # restore that changes nothing: infra/restore_test.sh.
 #
-# People's own AI keys (Settings > My AI key) are in the database, sealed
+# People's own AI keys (Settings > My AI key), and the company AI keys added
+# in Settings > Company since they are sealed too (app/ai/company_seal.py),
+# are in the database sealed
 # with ai-keys.secret, which lives in its own volume (infra_ai_secrets,
 # mounted at /app/secrets) and is NOT in these backups -- on purpose: a copy
 # that leaves the server would otherwise carry the keys and the means to
@@ -90,7 +92,9 @@
 #         "$(docker volume inspect infra_ai_secrets --format '{{.Mountpoint}}')/ai-keys.secret"
 #         (chmod 600). The api and the bot pick it up at their next use.
 # Without the old file, start over instead (every saved own key is deleted;
-# people add theirs again; company keys aren't touched):
+# people add theirs again; sealed company keys are kept but show "needs
+# re-entering" in Settings > Company until an admin adds them again, and
+# GEMINI_API_KEY works throughout):
 #   docker exec carlink_api python -m app.ai.secretbox reset --confirm
 # ==============================================================================
 set -euo pipefail

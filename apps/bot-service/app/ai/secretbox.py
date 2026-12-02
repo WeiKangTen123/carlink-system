@@ -1,5 +1,7 @@
 """Seals people's own AI keys (models.UserAiKey.key_enc) and fingerprints
-them, both under one secret: the file ${SECRETS_DIR}/ai-keys.secret.
+them, both under one secret: the file ${SECRETS_DIR}/ai-keys.secret. The
+company keys (models.ApiKey.key) are sealed with it too, by
+ai/company_seal.py, which also reads the rows saved plain before that.
 
     seal(text) -> token            Fernet (AES + HMAC), so a changed token fails too
     unseal(token) -> text          raises Unreadable
@@ -36,7 +38,10 @@ The secret:
 The canary: app_settings "ai_keys_canary" holds a known text sealed with
 the secret. Each process unseals it at start-up; if that fails, the secret
 here isn't the one the keys were sealed with (a database restored from
-another server, a swapped file). Company keys don't depend on any of this.
+another server, a swapped file). Company keys sealed with it are skipped
+while it isn't "ok", never an error (ai/company_seal.py): plain ones and
+GEMINI_API_KEY keep working, and a company key can always be added (plain
+while the secret can't be used).
 
 "Unreadable" is never written into the key rows: it is worked out from
 state() when they are read, so putting the right secret back mends every
@@ -210,9 +215,25 @@ def _no_table(exc) -> bool:
     return "no such table" in str(exc).lower()
 
 
+def _sealed_company_key(db) -> str | None:
+    """The Fernet token of one sealed company key (ai/company_seal.py), or
+    None if none is sealed."""
+    from app.ai import company_seal
+    from app.reports.models import ApiKey
+
+    # GLOB, not LIKE (startswith): case-sensitive, as company_seal.is_sealed.
+    row = db.query(ApiKey.key).filter(ApiKey.key.op("GLOB")(company_seal.PREFIX + "*")).first()
+    if row is None:
+        return None
+    try:
+        return company_seal._token(row[0])
+    except Unreadable:
+        return ""
+
+
 def _keys_were_sealed() -> bool | None:
-    """Whether this database has had a secret: a canary, or saved own keys.
-    None if the database couldn't be asked."""
+    """Whether this database has had a secret: a canary, saved own keys, or
+    sealed company keys. None if the database couldn't be asked."""
     from sqlalchemy.exc import OperationalError
 
     from app.reports.db import SessionLocal
@@ -222,7 +243,9 @@ def _keys_were_sealed() -> bool | None:
     try:
         if db.query(AppSetting.key).filter(AppSetting.key == CANARY_KEY).first() is not None:
             return True
-        return db.query(UserAiKey.id).first() is not None
+        if db.query(UserAiKey.id).first() is not None:
+            return True
+        return _sealed_company_key(db) is not None
     except OperationalError as exc:
         return False if _no_table(exc) else None
     finally:
@@ -252,6 +275,9 @@ def _check_canary(box: _Box, *, create: bool) -> tuple[str, str, str | None]:
             # into a new canary (one lost its row, say).
             sample = db.query(UserAiKey.key_enc).first()
             if sample is not None and not _opens(box, sample[0]):
+                return CANARY_FAILED, wrong, None
+            company = _sealed_company_key(db)
+            if company is not None and not _opens(box, company):
                 return CANARY_FAILED, wrong, None
             value = box.fernet.encrypt(_CANARY_TEXT.encode()).decode("ascii")
             try:
@@ -440,6 +466,35 @@ def sealed_with_current(db) -> bool:
     return ok
 
 
+class Snapshot:
+    """The secret as it is now, held for one save: what it seals and the
+    canary it is checked against afterwards are the same secret's, even if
+    another thread loads a new one in between (company_seal.py)."""
+
+    def __init__(self, loaded: _Loaded):
+        self._loaded = loaded
+
+    def seal(self, text: str) -> str:
+        return self._loaded.box.fernet.encrypt(text.encode("utf-8")).decode("ascii")
+
+    def still_current(self, db) -> bool:
+        """sealed_with_current for this snapshot: the canary in the database
+        (read under the caller's write lock) is still this secret's."""
+        ok = _canary_now(db) == self._loaded.canary
+        if not ok:
+            _expire()
+        return ok
+
+
+def snapshot() -> Snapshot:
+    """Raises Unreadable when the secret can't be used here."""
+    current = _ensure()
+    loaded = _loaded
+    if current != OK or loaded is None:
+        raise Unreadable(current)
+    return Snapshot(loaded)
+
+
 # ------------------------------------------------------------- starting over
 
 
@@ -468,17 +523,26 @@ def reset() -> int:
 
     The database changes and the new file go in together: the rows and the
     canary are written first, the file is moved into place (os.replace)
-    while the write lock is held, then the commit."""
+    while the write lock is held, then the commit.
+
+    Company keys sealed with the old secret (ai/company_seal.py) are sealed
+    again with the new one when the old one still opens them; the rest are
+    left, and Settings > Company shows them as needing re-entering."""
     from app.auth.core import audit
     from app.reports.db import SessionLocal
     from app.reports.models import AppSetting, UserAiKey
 
     path = secret_path()
     raw = Fernet.generate_key()
+    try:
+        old = snapshot()
+    except Unreadable:
+        old = None
     tmp = _write_temp(path, raw)
     db = SessionLocal()
     try:
         deleted = db.query(UserAiKey).delete(synchronize_session=False)
+        moved, stranded = _reseal_company_keys(db, old, _make_box(raw))
         value = _make_box(raw).fernet.encrypt(_CANARY_TEXT.encode()).decode("ascii")
         row = db.get(AppSetting, CANARY_KEY)
         if row is None:
@@ -486,7 +550,8 @@ def reset() -> int:
         else:
             row.value = value
         audit(db, None, "ai_keys_reset",
-              detail=f"New AI key secret made on the server; {deleted} saved own key(s) deleted")
+              detail=f"New AI key secret made on the server; {deleted} saved own key(s) deleted; "
+                     f"{moved} company key(s) sealed again with it, {stranded} left to re-enter")
         db.flush()
         os.replace(tmp, path)
         db.commit()
@@ -500,8 +565,36 @@ def reset() -> int:
         except OSError:
             pass
     _expire()
-    logger.warning("AI key secret reset at %s: %d saved own key(s) deleted", path, deleted)
+    logger.warning("AI key secret reset: %d saved own key(s) deleted; %d company key(s) sealed again, "
+                   "%d left to re-enter", deleted, moved, stranded)
     return deleted
+
+
+def _reseal_company_keys(db, old: "Snapshot | None", new: _Box) -> tuple[int, int]:
+    """Inside reset(): every sealed company key the old secret opens, sealed
+    with the new one. (moved, stranded)."""
+    from sqlalchemy import update
+
+    from app.ai import company_seal
+    from app.reports.models import ApiKey
+
+    moved = stranded = 0
+    for row_id, stored in db.query(ApiKey.id, ApiKey.key).all():
+        if not company_seal.is_sealed(stored):
+            continue
+        try:
+            if old is None:
+                raise Unreadable("no old secret")
+            plain = old._loaded.box.fernet.decrypt(company_seal._token(stored).encode("ascii")).decode("utf-8")
+        except (Unreadable, InvalidToken, ValueError, UnicodeError):
+            stranded += 1
+            continue
+        token = new.fernet.encrypt(plain.encode("utf-8")).decode("ascii")
+        db.execute(update(ApiKey).where(ApiKey.id == row_id)
+                   .values(key=f"{company_seal.PREFIX}{company_seal.last4(stored)}:{token}")
+                   .execution_options(synchronize_session=False))
+        moved += 1
+    return moved, stranded
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -531,12 +624,25 @@ def _main(argv: list[str] | None = None) -> int:
         return 0 if current["state"] == OK else 1
 
     count = saved_key_count()
+    from app.ai import company_seal
+
+    found = company_seal.counts()
+    # Sealed company keys the current secret opens are sealed again with the
+    # new one (reset); the others can't be, and need re-entering.
+    stranded = found["unreadable"] if current["state"] == OK else found["sealed"]
+    company_note = (
+        f"{found['sealed'] - stranded} sealed company key(s) are sealed again with the new secret. "
+        + (f"{stranded} can't be opened with any secret here: an admin removes and adds them again on "
+           "Settings > Company (plain ones and GEMINI_API_KEY keep working)." if stranded else "")
+    ).strip()
+    company_sealed = found["sealed"]
     if not args.confirm:
         print("\n`reset --confirm` would:")
         print(f"  - make a new secret at {secret_path()}, replacing whatever is there;")
         print(f"  - delete the {count} saved own AI key(s): without the old secret they can't be opened;")
         print("  - seal a new canary, so the api and the bot accept the new secret.")
-        print("People then add their keys again on Settings > My AI key. Company keys aren't touched.")
+        print("People then add their keys again on Settings > My AI key."
+              + (f" {company_note}" if company_sealed else " Company keys aren't touched."))
         if current["state"] == OK:
             print(f"\nThe current secret WORKS: resetting would throw away {count} working key(s).")
         else:
@@ -551,6 +657,8 @@ def _main(argv: list[str] | None = None) -> int:
         return 1
     print(f"\nDone: a new secret at {secret_path()}, and {deleted} saved own key(s) deleted.")
     print("The api and the bot pick it up at their next use; people can add their keys again now.")
+    if company_sealed:
+        print(company_note)
     return 0
 
 
