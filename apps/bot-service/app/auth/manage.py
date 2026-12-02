@@ -18,6 +18,7 @@ from app.auth.core import (
     ROLES,
     audit,
     end_user_sessions,
+    is_anonymised,
     normalize_email,
     normalize_username,
     username_from_email,
@@ -79,11 +80,14 @@ def reset_password(args) -> None:
         user = db.query(User).filter(User.email == email).first()
         if user is None:
             sys.exit(f"No account for {email}.")
+        if is_anonymised(user):
+            sys.exit(f"{email} was anonymised under the data retention rule; it can't be given a password again.")
         user.password_hash = hash_password(_read_password(args.password_stdin, (user.name, user.email)))
         user.must_change_password = False
         user.failed_logins = 0
         user.locked_until = None
         user.active = True
+        user.disabled_at = None
         end_user_sessions(db, user.id)
         audit(db, None, "password_reset", detail=f"{email} from the server command line")
         end_chat_links(db, user.id, None, reason="password reset from the server command line")

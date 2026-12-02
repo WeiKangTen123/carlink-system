@@ -1,4 +1,4 @@
-import { BACKUP_STALE_HOURS, getAppSettings, getSystemInfo, type LastBackup, type SystemInfo } from "@/lib/api";
+import { BACKUP_STALE_HOURS, getAppSettings, getRetentionStatus, getSystemInfo, type LastBackup, type SystemInfo } from "@/lib/api";
 import type { AiKeyStorageView } from "../AiKeyStorageStatus";
 import { AdminOnly } from "../AdminOnly";
 import { CompanyClient } from "../CompanyClient";
@@ -31,7 +31,8 @@ export default async function CompanySettingsPage() {
 
   // Real, live reads: the company name from the app_settings table, system
   // info read from the running config.
-  const [settings, system] = await Promise.all([getAppSettings(), getSystemInfo()]);
+  // And the data retention periods with the last run's counts (null: not readable).
+  const [settings, system, retention] = await Promise.all([getAppSettings(), getSystemInfo(), getRetentionStatus()]);
 
   // Narrowed deliberately: passing the whole system object would serialize
   // the model chain, rate-limit interval and storage paths into the page
@@ -57,5 +58,5 @@ export default async function CompanySettingsPage() {
     backupTooOld: backupTooOld(system.last_backup),
   };
 
-  return <CompanyClient settings={settings} setup={setup} />;
+  return <CompanyClient settings={settings} setup={setup} retention={retention} />;
 }

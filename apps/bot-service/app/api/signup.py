@@ -44,12 +44,14 @@ from app.api.auth import (
     checked_username,
     clean_full_name,
     client_ip,
+    refuse_anonymised,
     username_input,
     username_issue,
     visible_name,
 )
 from app.auth.chat_links import end_chat_links
 from app.auth.core import (
+    RESERVED_EMAIL,
     SESSION_COOKIE,
     CurrentUser,
     audit,
@@ -59,6 +61,7 @@ from app.auth.core import (
     me_dict,
     normalize_email,
     record_login,
+    reserved_email,
     token_hash,
     utc_now,
 )
@@ -192,6 +195,8 @@ def signup(body: SignupIn, request: Request, response: Response):
             return _field_error(issue[0], "username", issue[1])
         if not _EMAIL.fullmatch(email):
             return _field_error(400, "email", "That doesn't look like an email address.")
+        if reserved_email(email):
+            return _field_error(400, "email", RESERVED_EMAIL)
         if db.query(User).filter(User.email == email).first():
             return _field_error(409, "email", "There's already an account with that email. Sign in instead.")
         # An admin is expecting this person to come in through their link
@@ -458,6 +463,8 @@ def create_reset_link(user_id: str, body: ResetLinkIn | None = None, admin: Curr
             raise HTTPException(status_code=404, detail="User not found.")
         if user.id == admin.id:
             raise HTTPException(status_code=409, detail="Use Change password for your own account.")
+        # Disabled anyway; said as it is (the data retention clean-up).
+        refuse_anonymised(user)
         if not user.active:
             raise HTTPException(status_code=409, detail="Enable the account first.")
         link, token = new_link(

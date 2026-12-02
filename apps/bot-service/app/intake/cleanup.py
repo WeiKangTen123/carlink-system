@@ -18,6 +18,11 @@
 - Part observations (step 2B) signed off over 7 years ago, and any left
   behind by a case gone or no longer signed off (reports/observations.py
   sweep_old; the owner's retention rule, 24 Nov 2026).
+- Personal-data retention (reports/retention.py; the owner's periods, 29
+  Nov 2026), only while RETENTION_CLEANUP is dry_run or on, at most once a
+  day, in its own try: signed-off cases after 7 years, a public reporter's
+  details a year after the case closed, disabled accounts after a year, old
+  history entries.
 
 Runs in the api process (started from main.py's lifespan), every
 SWEEP_EVERY. The telegram-bot process doesn't run it.
@@ -39,7 +44,7 @@ from app.config import settings
 from app.intake import pipeline, public
 from app.intake.photos import remove_intake_dir
 from app.parts import catalogue
-from app.reports import observations
+from app.reports import observations, retention
 from app.reports.db import SessionLocal
 from app.reports.models import IntakePhoto, IntakeSession, Report
 from app.storage.files import tmp_dir
@@ -269,7 +274,21 @@ def sweep(now: datetime | None = None) -> dict:
             "%d expired spam block(s) and %d orphan intake folder(s)",
             len(expired_public), public.UNTAKEN_MAX_AGE.days, expired_public, orphan_public, expired_blocks, orphan_folders,
         )
-    return {
+
+    # Personal-data retention: nothing at all while RETENTION_CLEANUP is off
+    # (the default). Else at most once a day (retention.RUN_EVERY), and its
+    # own try: a failure there never undoes nor stops the sweeps above. It
+    # logs its own counts.
+    retention_report = None
+    if settings.retention_cleanup != "off":
+        try:
+            retention_report = retention.run(now)
+        except Exception as exc:
+            # Its kind and where only (retention.log_failure): never the
+            # values a database error would quote.
+            retention.log_failure("the clean-up", exc)
+
+    result = {
         "drafts": removed_drafts,
         "tmp_files": removed_tmp,
         "sessions": removed_sessions,
@@ -286,6 +305,10 @@ def sweep(now: datetime | None = None) -> dict:
         # Step 2B: part observations past 7 years or without a signed-off case.
         "part_observations": removed_observations,
     }
+    if settings.retention_cleanup != "off":
+        # The run's counts, or None: not due yet, or it failed.
+        result["retention"] = retention_report
+    return result
 
 
 def _loop() -> None:
