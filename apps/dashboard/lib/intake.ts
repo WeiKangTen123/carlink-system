@@ -24,6 +24,7 @@ import {
   type SecondLook,
   type SecondLookItem,
 } from "./api";
+import type { ComponentsMap } from "./addComponent";
 import type { AiRead } from "./coverForm";
 import type { Review } from "./review";
 
@@ -119,6 +120,9 @@ export type IntakeState = {
   id: string;
   status: string;
   created_at: string;
+  /** Step 3B: the learned components the draft uses (lib/addComponent.ts);
+   * absent when it uses none. */
+  components?: ComponentsMap;
   /** What the AI filled, what to check, what only a person knows (lib/review.ts); absent from an older API. */
   review?: Review | null;
   stage: IntakeStage;

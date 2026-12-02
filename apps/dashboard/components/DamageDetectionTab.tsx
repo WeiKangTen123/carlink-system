@@ -11,7 +11,8 @@ import {
   type ReportData,
   type ReportDetail,
 } from "@/lib/api";
-import { buildFindings, withSavedLook, type Finding, type PhotoInfo, type PhotoLookup } from "@/lib/findings";
+import { buildFindings, componentZones, withSavedLook, type Finding, type PhotoInfo, type PhotoLookup } from "@/lib/findings";
+import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
 import { indexLabel, labelIndex } from "@/lib/damageLinks";
 import { useDamageSelection } from "@/lib/useDamageSelection";
 import { suggestionKey, useSuggestionDecisions } from "@/lib/useSuggestionDecisions";
@@ -115,14 +116,23 @@ export function DamageDetectionTab({
     [onDamageItemsApplied],
   );
 
+  // Step 3B: the learned components the case uses -- the server's, and
+  // the ones added here since -- for the 3D marker (B.5).
+  const [added, setAdded] = useState<ComponentsMap>({});
+  const learned = useMemo<ComponentsMap>(() => ({ ...added, ...(report.components ?? {}) }), [added, report.components]);
+  const onComponentAdded = useCallback((res: AddComponentResult) => setAdded((m) => withComponent(m, res.component)), []);
+
   // Same badge numbers as the 3D map's markers and the table's rows.
-  const zoneResolutions = useMemo(() => resolveZones(damageEntries), [damageEntries]);
+  const zoneResolutions = useMemo(
+    () => resolveZones(damageEntries, (item) => componentZones(item, learned)),
+    [damageEntries, learned],
+  );
 
   // Every finding, dismissed suggestions too: the map's "Show dismissed"
   // and the suggestion panel's decided list need them.
   const findings = useMemo(
-    () => buildFindings({ ...data, damage_summary: damageEntries, second_look: secondLook }, { showDismissed: true }),
-    [data, damageEntries, secondLook],
+    () => buildFindings({ ...data, damage_summary: damageEntries, second_look: secondLook }, { showDismissed: true, components: learned }),
+    [data, damageEntries, secondLook, learned],
   );
   const suggestions = useMemo(() => findings.filter((f) => f.kind === "suggestion"), [findings]);
 
@@ -295,6 +305,7 @@ export function DamageDetectionTab({
         }}
         annexAItems={annexAItems}
         onApplied={applyDamageItems}
+        onComponentAdded={onComponentAdded}
         // Indices shift when a row goes, so a selected row is dropped
         // rather than left on the wrong part.
         onRemoved={() => {

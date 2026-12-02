@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getLibraryAction } from "@/app/knowledge/libraryActions";
+import type { LearnedComponent } from "./addComponent";
 import type { Library } from "./library";
 
 /** The parts library (GET /library) for the part picker: loaded once and
@@ -29,6 +30,17 @@ function load(): Promise<Library | { error: string }> {
     });
   }
   return kept.promise;
+}
+
+/** Step 3B: a new component the person just added joins their own search
+ * at once ("pending", decision G3), without loading the library again. */
+export function addPendingToLibrary(component: LearnedComponent): void {
+  const value = kept?.value;
+  if (!kept || !value) return;
+  const pending = (value.pending ?? []).filter((c) => c.key !== component.key);
+  const next: Library = { ...value, pending: [component, ...pending] };
+  kept.value = next;
+  kept.promise = Promise.resolve(next);
 }
 
 /** Starts loading the library (or refreshes a stale copy) without waiting. */

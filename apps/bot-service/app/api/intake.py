@@ -51,6 +51,7 @@ from app.intake.photos import (
     serialize_photo,
 )
 from app.parts import catalogue
+from app.parts import components as learned_components
 from app.reports import owners, suggestions
 # Moved to reports/case_delete.py (the retention clean-up deletes cases the
 # same way); still importable from here.
@@ -268,7 +269,19 @@ def _state(db, report: Report, session: IntakeSession, user: CurrentUser) -> dic
         # Who sent it, on a report from the public (P6); else None. The
         # wizard sends an untaken one (no owner) to /inbox/{id}.
         "public_submission": public.submission_info(db, report),
+        # Step 3B: the learned components the draft uses (key -> wording, 3D
+        # zone, status) for "prints as" and the map; absent when none.
+        **_learned(db, report.data),
     }
+
+
+def _learned(db, data) -> dict:
+    try:
+        found = learned_components.case_components(db, data)
+    except Exception:
+        logger.exception("Could not read the learned components of a draft")
+        return {}
+    return {"components": found} if found else {}
 
 
 def _shared_open_drafts(db) -> int:
@@ -592,6 +605,10 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         # can't fail the save either.
         data = SecurityIncidentDraft.model_validate({k: v for k, v in body.data.items() if k != "second_look"}).model_dump()
         data["sign_off"] = SignOffInfo().model_dump()
+        # Step 3B: only a learned component this save may carry stays on a
+        # damage item (parts/components.check_keys).
+        if learned_components.keys_on(data):
+            learned_components.check_keys(db, report_id, user.id, data, report.data)
         data["report_id"] = limits.checked_our_ref(user, data.get("report_id"), (report.data or {}).get("report_id"))
         keep_review_marks(data, report.data, user)
         # Contract 9: the suggestions and the decisions on them are the
@@ -933,6 +950,10 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
         v = draft.vehicle_info
         v.body_type = body_type_for(v.make, v.model, v.body_type)
     data = draft.model_dump()
+    # Step 3B: as on autosave, only the learned components this filing may
+    # carry stay on its damage items.
+    if learned_components.keys_on(data):
+        learned_components.check_keys(db, report_id, user.id, data, report.data)
     # Contract 10: "Confirm at strip-down" as stored (the server's), against
     # the browser's copy, as on autosave.
     suggestions.kept_strip_down(data["damage_summary"], (report.data or {}).get("damage_summary"))

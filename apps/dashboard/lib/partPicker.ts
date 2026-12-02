@@ -36,6 +36,12 @@
  * Listed" (after one confirmation, with "Did you mean" first), is an Other
  * named after it, the side last as LH / RH.
  *
+ * Step 3B: the person's own pending components (GET /library `pending`,
+ * decision G3) are searched too, marked "pending": a pick is a named Other
+ * carrying the component's key (lib/addComponent.ts). Small fittings wait
+ * for step 4A, as the price book's do. When nothing fits, the picker offers
+ * "+ Add new component" (components/AddComponentForm.tsx).
+ *
  * Pure, with type-only imports from ./api and ./library's types, so Node
  * loads it: scripts/check-picker.mjs. */
 import type { Taxonomy } from "./api";
@@ -56,13 +62,14 @@ export type PickSide = Side | "unknown";
 export const SIDE_LABELS: Record<PickSide, string> = { left: "LH", right: "RH", unknown: "?" };
 
 export type PickerTaxonomy = Partial<Pick<Taxonomy, "parts" | "car_map_parts" | "car_map_names" | "usage">> & FirmWording;
-type PickerLibrary = Partial<Pick<Library, "components" | "twins" | "fittings">>;
+type PickerLibrary = Partial<Pick<Library, "components" | "twins" | "fittings" | "pending">>;
 type Vehicle = { make?: string | null; model?: string | null; body_type?: string | null } | null | undefined;
 
 export interface PickerEntry extends SearchEntry {
   /** part: a list part; wording: one of the price book's past wordings of
-   * a main part (staff), picked as a named Other. */
-  type: "part" | "wording";
+   * a main part (staff), picked as a named Other; pending: the person's own
+   * new component (step 3B), a named Other carrying its key. */
+  type: "part" | "wording" | "pending";
   /** Its canonical names: {left, right} or {plain}. */
   names: { left?: string; right?: string; plain?: string };
   /** The "(side undetermined)" name, when the list has it. */
@@ -93,6 +100,8 @@ export interface PickerEntry extends SearchEntry {
 export interface PartPick {
   part: string;
   other_part_name: string | null;
+  /** Step 3B: a learned component's key (a pending one, or a new one). */
+  component_key?: string | null;
 }
 
 /** taxonomy.clean_part_name: spaces collapsed, at most 80 characters,
@@ -314,6 +323,36 @@ export function pickerEntries(lib: PickerLibrary | null | undefined, t: PickerTa
       order: out.length,
     });
   }
+
+  // The person's own pending components (step 3B, G3), found by typing,
+  // after the list's parts; small fittings wait for step 4A (D4).
+  for (const c of lib?.pending ?? []) {
+    if (c.kind === "fitting") continue;
+    const zones = c.zones ?? {};
+    out.push({
+      key: c.key,
+      type: "pending",
+      name: c.name,
+      wordings: [c.firm_wording, c.firm_wording_hatch],
+      aliases: [],
+      uses: 0,
+      shownUses: null,
+      area: c.area,
+      sided: c.side_rule === "sided",
+      names: {},
+      twin: null,
+      twinDropsEnd: false,
+      onList: false,
+      filedUnder: [],
+      kind: c.kind as LibraryKind,
+      parent: (c.parent_key && comps.get(c.parent_key)?.name) || null,
+      zones,
+      panels: uniq(Object.values(zones).filter(Boolean) as string[]),
+      firm_wording: c.firm_wording,
+      firm_wording_hatch: c.firm_wording_hatch,
+      order: out.length,
+    });
+  }
   return out;
 }
 
@@ -354,6 +393,7 @@ export function pickFor(entry: PickerEntry, side: PickSide | null): PartPick | n
     return name ? { part: name, other_part_name: null } : null;
   }
   const code = entry.sided && side === "left" ? " LH" : entry.sided && side === "right" ? " RH" : "";
+  if (entry.type === "pending") return { part: OTHER_PART, other_part_name: withSide(entry.name, code), component_key: entry.key };
   return { part: OTHER_PART, other_part_name: withSide(entry.name, code) };
 }
 
@@ -460,6 +500,9 @@ function bodyClass(t: PickerTaxonomy | null | undefined, vehicle: Vehicle): Body
   return HATCH_BODIES.has(bodyTypeFor(vehicle, t) || "") ? "hatch" : "sedan";
 }
 
+/** THIS car prints a boot lid as a tail gate (the firm's hatch wording). */
+export const isHatchBody = (t: PickerTaxonomy | null | undefined, vehicle: Vehicle) => bodyClass(t, vehicle) === "hatch";
+
 /** What the pick prints as on Annex A for THIS car's body type: the
  * Review step's rule (reviewChecks.printsAs, a person's row) from GET
  * /taxonomy's wording; the library's wording on an older API. A side
@@ -467,6 +510,12 @@ function bodyClass(t: PickerTaxonomy | null | undefined, vehicle: Vehicle): Body
 export function printsAsFor(entry: PickerEntry, side: PickSide | null, t: PickerTaxonomy | null | undefined, vehicle: Vehicle): string | null {
   const pick = pickFor(entry, side);
   const wording = (p: PartPick): string | null => {
+    // A pending component prints in its own wording (step 3B).
+    if (entry.type === "pending") {
+      const base = (bodyClass(t, vehicle) === "hatch" && entry.firm_wording_hatch) || entry.firm_wording;
+      const code = / (LH|RH)$/.exec(p.other_part_name ?? "");
+      return base ? `${base}${code ? ` ${code[1]}` : ""}` : null;
+    }
     if (p.part === OTHER_PART) return p.other_part_name ? otherWording(p.other_part_name) : null;
     const text = rowPrintsAs({ part: p.part, other_part_name: null, human_verified: true, side_inferred: false }, t, vehicle).text;
     if (text) return text;
@@ -772,7 +821,15 @@ export function isTabbable(el: { tabIndex: number; disabled?: boolean; offsetPar
 // ---- the case page's add row (review M5) -------------------------------------------------
 
 /** Tab 1's add row before [Add]. */
-export type AddRowDraft = { part: string; other_part_name: string; condition: string; remarks: string; photo_reference: string };
+export type AddRowDraft = {
+  part: string;
+  other_part_name: string;
+  condition: string;
+  remarks: string;
+  photo_reference: string;
+  /** Step 3B: the learned component picked (it goes with the pick). */
+  component_key?: string | null;
+};
 
 /** The add row after a pick. A new add (from "+ Add a part", the map or the
  * photo viewer) starts afresh, with only what its preset sets (the
@@ -782,6 +839,7 @@ export function nextAddRow(cur: AddRowDraft | null, pick: PartPick, opts: { fres
   return {
     part: pick.part,
     other_part_name: pick.other_part_name ?? "",
+    ...(pick.component_key ? { component_key: pick.component_key } : {}),
     condition: keep?.condition ?? "",
     remarks: keep?.remarks ?? "",
     photo_reference: opts.photoLabel ?? keep?.photo_reference ?? "",

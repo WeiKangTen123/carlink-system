@@ -20,6 +20,10 @@ Anyone else gets the same shapes without them (no "uses", fittings []),
 and "staff": false says why. The staff extras are cached for a few minutes
 (CACHE_SECONDS; a new or removed case or past line refreshes them at once).
 Nothing here writes: no table, no AI call.
+
+Step 3B adds "pending": the pending new components this person added
+("+ Add new component", app/parts/components.py), for their own search
+only, marked "pending" (decision G3) -- never anyone else's.
 """
 import threading
 import time
@@ -32,7 +36,7 @@ from app.auth.deps import current_user
 from app.auth.permissions import can_view_all_cases, is_staff
 from app.config import settings
 from app.intake import public
-from app.parts import history, library
+from app.parts import components, history, library
 from app.reports.db import SessionLocal
 from app.reports.models import PastAnnexLine, Report
 
@@ -124,9 +128,18 @@ def library_for(user) -> dict:
     }
 
 
+def own_pending(user) -> list[dict]:
+    """The pending components this person made (step 3B; G3): theirs alone."""
+    db = SessionLocal()
+    try:
+        return components.own_pending(db, user.id)
+    finally:
+        db.close()
+
+
 @router.get("/library")
 def get_library(user: CurrentUser = Depends(current_user)) -> dict:
-    return library_for(user)
+    return {**library_for(user), "pending": own_pending(user)}
 
 
 @router.get("/library/tree")

@@ -17,7 +17,7 @@ import logging
 
 from app.intake import public
 from app.intake.photos import remove_intake_dir
-from app.parts import catalogue, learn
+from app.parts import catalogue, components, learn
 from app.reports import accuracy, observations
 from app.reports.models import IntakePhoto, IntakeSession
 from app.storage.files import remove_incident_dirs
@@ -73,5 +73,8 @@ def delete_case_parts(db, report_id: str, *, remove_files: bool = True) -> str |
         remove_incident_dirs(report_id)
     # Its parts-catalogue look-ups and suggestions go with it.
     catalogue.forget_case(db, report_id)
+    # Its pending new components (step 3B, L-library B.5: PDPA), unless
+    # another case uses one (components.forget_case).
+    components.forget_case(db, report_id)
     forget_sign_off(db, report_id)
     return reference

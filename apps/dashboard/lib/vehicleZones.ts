@@ -470,10 +470,16 @@ export function dominantSide(parts: string[]): "l" | "r" | undefined {
  * unambiguous among the OTHER items that did state one explicitly. A
  * report with a genuine mix (some left, some right) leaves such items on
  * both sides ("?") rather than guessing. */
-export function resolveZones(damageEntries: DamageSummaryItem[]): (ZoneResolution | null)[] {
+export function resolveZones(
+  damageEntries: DamageSummaryItem[],
+  /** Step 3B: a learned component's own zones, by item (lib/findings
+   * componentZones); an item with none reads its part's name as before. */
+  ownZones?: (item: DamageSummaryItem) => string[]
+): (ZoneResolution | null)[] {
   const hint = dominantSide(damageEntries.map((item) => item.part));
   return damageEntries.map((item, idx) => {
-    const match = zoneKeysFor(item.part, hint);
+    const own = ownZones?.(item) ?? [];
+    const match = own.length ? { keys: own, sideUnknown: false } : zoneKeysFor(item.part, hint);
     if (!match) return null;
     return { key: match.keys.join(" / "), keys: match.keys, sideUnknown: match.sideUnknown, badgeNumber: idx + 1 };
   });

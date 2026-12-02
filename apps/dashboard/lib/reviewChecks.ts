@@ -19,7 +19,8 @@
  * scripts/check-review-checks.mjs. */
 import type { DamageSummaryItem } from "./api";
 import type { ReviewState } from "./review";
-import { itemKey } from "./findings";
+import type { ComponentsMap } from "./addComponent";
+import { itemKey, sideOfName } from "./findings";
 import { damageState } from "./reviewRows";
 import { partForZone, zoneKeyFor } from "./vehicleZones";
 
@@ -307,12 +308,21 @@ export type PrintsAs = {
  * inferred (prefill.side_unconfirmed). Past cases of the same make, for
  * staff with the price book, may bring their own wording and lines. */
 export function printsAs(
-  item: Pick<Row, "part" | "other_part_name" | "side_inferred" | "human_verified">,
+  item: Pick<Row, "part" | "other_part_name" | "side_inferred" | "human_verified"> & { component_key?: string | null },
   t: FirmWording | null | undefined,
-  vehicle: Vehicle
+  vehicle: Vehicle,
+  /** Step 3B: the case's learned components (GET case `components`): one
+   * prints in its own wording (prefill._other_rows), LH / RH last. */
+  components?: ComponentsMap | null
 ): PrintsAs {
   const part = partOf(item);
   if (!part) return { text: null, note: "left_out" };
+  const learned = part === OTHER_PART && item.component_key && components ? components[item.component_key] : null;
+  if (learned) {
+    const wording = (HATCH_BODIES.has(bodyTypeFor(vehicle, t) || "") && learned.firm_wording_hatch) || learned.firm_wording;
+    const side = learned.side_rule === "sided" ? sideOfName(item.other_part_name) : null;
+    return { text: side ? `${wording} ${side === "left" ? "LH" : "RH"}` : wording, note: null };
+  }
   if (part === OTHER_PART) {
     const name = cleanName(item.other_part_name);
     return name ? { text: otherWording(name), note: null } : { text: t?.firm_part_names?.[OTHER_PART] || UNNAMED_OTHER, note: "unnamed" };
