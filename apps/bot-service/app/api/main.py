@@ -65,6 +65,7 @@ from app.api.ai_keys import router as ai_keys_router
 from app.api.ai_runs import router as ai_usage_router
 from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
+from app.api.component_queue import router as component_queue_router
 from app.api.components import router as components_router
 from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
@@ -251,6 +252,7 @@ app.include_router(parts_router)
 app.include_router(annexes_router)
 app.include_router(library_router)
 app.include_router(components_router)
+app.include_router(component_queue_router)
 app.include_router(intake_router)
 app.include_router(ai_keys_router)
 app.include_router(telegram_link_router)
@@ -1494,6 +1496,11 @@ class DamageItemReviewRequest(BaseModel):
     photo_reference: Optional[str] = None
     human_verified: Optional[bool] = None
     oem_part_number: Optional[str] = None
+    # Step 3C, the note on an admin's merge (B.6): "Use X" sends X's key (a
+    # learned X; checked as every save is, components.check_keys) with its
+    # name, "Keep mine" component_kept true. Null clears the key.
+    component_key: Optional[str] = Field(default=None, max_length=80)
+    component_kept: Optional[bool] = None
 
 
 class DamageItemAddRequest(BaseModel):
@@ -1661,7 +1668,8 @@ def review_damage_item(
                 detail=f"Damage item {item_index} not found (report has {len(damage_summary)})",
             )
         item = dict(damage_summary[item_index])
-        changes = _damage_item_fields(body.model_dump(exclude_unset=True), r)
+        sent = body.model_dump(exclude_unset=True)
+        changes = _damage_item_fields(sent, r)
         if "photo_reference" in changes and changes["photo_reference"] != item.get("photo_reference"):
             item["bbox_2d"] = None
         before = item_key(item)
@@ -1675,6 +1683,17 @@ def review_damage_item(
         renamed = part_changed or item_key(item) != before
         if renamed:
             _undismiss(data, item)  # renamed to a part dismissed earlier: as POST
+        # Step 3C: "Use X" (a learned X's key) and "Keep mine" on a merge note.
+        if "component_key" in sent:
+            item["component_key"] = sent["component_key"] or None
+            item.pop("component_kept", None)
+        if sent.get("component_kept") is not None:
+            item["component_kept"] = bool(sent["component_kept"])
+        if not item.get("component_key"):
+            item.pop("component_key", None)
+            item.pop("component_kept", None)
+        elif not item.get("component_kept"):
+            item.pop("component_kept", None)
         # A learned component's key goes with its name, as on every save path
         # (components.check_keys; review L4): retyped the same it stays,
         # renamed or no longer an Other it goes.

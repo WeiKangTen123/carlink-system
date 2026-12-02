@@ -306,6 +306,7 @@ export function DamageDetectionTab({
         annexAItems={annexAItems}
         onApplied={applyDamageItems}
         onComponentAdded={onComponentAdded}
+        components={learned}
         // Indices shift when a row goes, so a selected row is dropped
         // rather than left on the wrong part.
         onRemoved={() => {

@@ -13,6 +13,7 @@
  *
  * Pure, with type-only imports from ./api, so Node loads it:
  * scripts/check-add-component.mjs. */
+import type { MergeTarget } from "./componentQueue";
 import { PLACED_BY_HAND, componentZones, sideOfName } from "./findings";
 import { ZONE_LABELS, zoneKeysFor } from "./vehicleZones";
 
@@ -36,6 +37,8 @@ export interface LearnedComponent {
   ai_use?: string;
   created_case_id?: string | null;
   version_added?: number | null;
+  /** Step 3C: what an admin merged it into (the case read, status "merged"). */
+  merged_into?: MergeTarget | null;
 }
 
 export type ComponentsMap = Record<string, LearnedComponent>;

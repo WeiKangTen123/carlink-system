@@ -148,6 +148,11 @@ export interface Library {
   /** Step 3B: the pending components THIS person added, for their own
    * search only (decision G3); absent from an older API. */
   pending?: LearnedComponent[];
+  /** Step 3C, for everyone: the components an admin approved, and the
+   * library's active other names (merged components' and admins'). Absent
+   * from an older API. */
+  learned?: LearnedComponent[];
+  aliases?: { text: string; target_key: string; kind: string }[];
 }
 
 export interface LibraryFilters {

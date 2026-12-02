@@ -56,6 +56,13 @@ DAILY_LIMIT = 20
 SIDE_RULES = ("sided", "none")
 KINDS = library.KINDS
 PENDING = "pending"
+# Step 3C, an admin's decisions (app/parts/component_queue.py): approved is
+# in everyone's search; merged is another name of a library entry now;
+# rejected stays on its case only; retired (was approved) is offered no more.
+APPROVED = "approved"
+MERGED = "merged"
+REJECTED = "rejected"
+RETIRED = "retired"
 ADDED = "added"
 MOVED = "moved"
 # The history action of an add (api/components.py): the day's limit counts
@@ -772,7 +779,7 @@ def create(
         raise Refused(why, "bad_name")
     if not name:
         raise Refused("Type the component's name.", "bad_name")
-    same = existing(name, core)
+    same = existing(name, core) or existing_learned(db, name)
     if same:
         raise Refused(
             f'The library already has "{same["name"]}": use it from the search instead.',
@@ -895,21 +902,73 @@ def case_components(db, data: dict | None) -> dict[str, dict]:
     """{key: info} for the learned components a case uses: what the case
     read adds (B.5: its 3D zone and wording for the map and "prints as"),
     without the case each was made on (review L3). A key whose component
-    has gone (its case deleted) is left out."""
+    has gone (its case deleted) is left out. One an admin merged into
+    another (step 3C) carries "merged_into": that entry, for the open
+    case's note "An admin merged this into X. [Use X] [Keep mine]" (B.6)."""
     from app.reports.models import Component
 
     keys = keys_on(data)
     if not keys:
         return {}
-    return {row.key: info(row, on_case=True) for row in db.query(Component).filter(Component.key.in_(keys))}
+    out = {row.key: info(row, on_case=True) for row in db.query(Component).filter(Component.key.in_(keys))}
+    merged = [k for k, c in out.items() if c["status"] == MERGED]
+    if merged:
+        from app.parts.component_queue import merged_targets
+
+        for key, target in merged_targets(db, merged).items():
+            out[key]["merged_into"] = target
+    return out
+
+
+def existing_learned(db, name: str) -> dict | None:
+    """The approved learned component, or the active other name, that
+    already is this name (the same wording key; step 3C), as existing()
+    gives a core entry; None."""
+    from app.reports.models import Component, ComponentAlias
+
+    key = normalise_item(name)
+    if not key or db is None:
+        return None
+    row = db.query(Component).filter(Component.status == APPROVED, Component.wording_key == key).first()
+    if row is not None:
+        return {"key": row.key, "name": row.name, "kind": row.kind, "status": APPROVED}
+    alias = db.query(ComponentAlias).filter(ComponentAlias.active.is_(True), ComponentAlias.wording_key == key).first()
+    if alias is None:
+        return None
+    from app.parts.component_queue import target_info
+
+    target = target_info(db, alias.target_key) or {}
+    return {
+        "key": alias.target_key,
+        "name": target.get("name") or alias.text,
+        "kind": target.get("kind"),
+        "status": "alias",
+    }
+
+
+def library_learned(db) -> dict:
+    """What GET /library adds for everyone (step 3C): the approved learned
+    components (without the case each was made on) and the active other
+    names [{text, target_key, kind}]. Never the AI's: no prompt or list
+    reads this."""
+    from app.reports.models import Component, ComponentAlias
+
+    rows = db.query(Component).filter(Component.status == APPROVED).order_by(Component.name).all()
+    aliases = db.query(ComponentAlias).filter(ComponentAlias.active.is_(True)).order_by(ComponentAlias.id).all()
+    return {
+        "learned": [info(row, on_case=True) for row in rows],
+        "aliases": [{"text": a.text, "target_key": a.target_key, "kind": a.kind} for a in aliases],
+    }
 
 
 def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | None = None) -> dict[str, str]:
     """Which of `keys` a save of this case may carry, with each one's name:
-    a component that is not pending (3C's approved ones), one made on this
-    case, one its saver made (their own search offers it), or one the case
-    carries already (someone else keeps editing the case). A key with no
-    component (made up, or its case deleted) is never one."""
+    an approved one (in everyone's search, 3C), one made on this case, a
+    pending one its saver made (their own search offers it), or one the
+    case carries already (someone else keeps editing the case). A merged,
+    rejected or retired one only where it is already (or was made): it is
+    offered to nobody any more. A key with no component (made up, or its
+    case deleted) is never one."""
     from app.reports.models import Component
 
     keys = {k for k in keys if isinstance(k, str) and k}
@@ -918,7 +977,12 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
     already = set(keys_on(stored))
     out = {}
     for row in db.query(Component).filter(Component.key.in_(keys)):
-        if row.status != PENDING or row.created_case_id == report_id or row.created_by == user_id or row.key in already:
+        if (
+            row.status == APPROVED
+            or row.created_case_id == report_id
+            or row.key in already
+            or (row.status == PENDING and row.created_by == user_id)
+        ):
             out[row.key] = row.name
     return out
 
@@ -991,7 +1055,12 @@ def forget_case(db, report_id: str) -> int:
 
     _write_lock(db, report_id)
     removed = 0
-    for row in db.query(Component).filter(Component.created_case_id == report_id, Component.status == PENDING).all():
+    # Pending, and rejected ones (step 3C: "stays on its case only"): never
+    # library data. Approved, retired and merged ones are the library's.
+    stays = db.query(Component).filter(
+        Component.created_case_id == report_id, Component.status.in_((PENDING, REJECTED))
+    )
+    for row in stays.all():
         target = _case_using(db, row, report_id)
         if target is not None:
             row.created_case_id = target
@@ -1005,7 +1074,7 @@ def forget_case(db, report_id: str) -> int:
                     decided_by=None,
                     report_id=target,
                     decided_at=_utc_now(),
-                    detail={"status": PENDING, "why": "its case was deleted"},
+                    detail={"status": row.status, "why": "its case was deleted"},
                 )
             )
             continue

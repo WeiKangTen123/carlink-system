@@ -269,7 +269,7 @@ check("the Review step: surface 'review', the key on the new row, prints as and 
   assert.match(review, /\.\.\.\(component_key && other_part_name \? \{ component_key \} : \{\}\)/);
   assert.match(review, /printsAs\(item, taxonomy, v, learned\)/);
   assert.match(review, /buildFindings\(listOnly, \{ showDismissed: true, components: learned \}\)/);
-  assert.match(review, /\.\.\.\(renamed && it\.component_key \? \{ component_key: null \} : \{\}\)/, "a renamed row drops its key");
+  assert.match(review, /\.\.\.\(renamed && it\.component_key (?:&& patch\.component_key === undefined )?\? \{ component_key: null \} : \{\}\)/, "a renamed row drops its key");
 });
 check("the case page: surface 'case', the key sent with the add (dropped when the name is retyped), a fitting's Annex A applied", () => {
   assert.match(table, /surface: "case"/);

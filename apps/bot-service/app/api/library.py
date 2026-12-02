@@ -23,7 +23,10 @@ Nothing here writes: no table, no AI call.
 
 Step 3B adds "pending": the pending new components this person added
 ("+ Add new component", app/parts/components.py), for their own search
-only, marked "pending" (decision G3) -- never anyone else's.
+only, marked "pending" (decision G3) -- never anyone else's. Step 3C adds,
+for everyone, "learned" (the components an admin approved) and "aliases"
+(the active other names, [{text, target_key, kind}]) -- data people see,
+never the AI's lists.
 """
 import threading
 import time
@@ -137,9 +140,19 @@ def own_pending(user) -> list[dict]:
         db.close()
 
 
+def learned_for_all() -> dict:
+    """Step 3C: the approved learned components and the active other names,
+    for everyone's search (components.library_learned)."""
+    db = SessionLocal()
+    try:
+        return components.library_learned(db)
+    finally:
+        db.close()
+
+
 @router.get("/library")
 def get_library(user: CurrentUser = Depends(current_user)) -> dict:
-    return {**library_for(user), "pending": own_pending(user)}
+    return {**library_for(user), "pending": own_pending(user), **learned_for_all()}
 
 
 @router.get("/library/tree")

@@ -12539,6 +12539,89 @@ html:has(.save-all-bar) {
   }
 }
 
+/* Step 3C: Knowledge > New components (app/knowledge/ComponentQueueTab.tsx). */
+.cq {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.cq-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cq-title,
+.cq-section {
+  margin: 0 0 6px;
+}
+.cq-group {
+  border-left: 3px solid var(--border-color);
+  padding-left: 10px;
+  margin-bottom: 10px;
+}
+.cq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 13px;
+}
+.cq-card:last-child {
+  border-bottom: 0;
+}
+.cq-cases,
+.cq-list {
+  margin: 2px 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+.cq-actions,
+.cq-merge,
+.cq-alias-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.cq-alias-form {
+  margin-bottom: 8px;
+}
+.cq-edit {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  align-items: end;
+  padding: 8px 0;
+}
+.cq-edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.cq-versions {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.cq-versions th,
+.cq-versions td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+.cq-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--badge-amber-text);
+}
 /* ---- Stage 1: prices ---- */
 /* "My prices" and price safety (plans S1-contract.md): the source tag under
    an Annex A price and its "old" / "check" marks (components/PriceSource.tsx),

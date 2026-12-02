@@ -254,6 +254,16 @@ DECISIONS = {
     ("POST", "/reports/analyze-photos"): ("special", "signed-in; AI allowed (409 ai_key_missing) before any file is saved (B2)"),
 
     ("GET", "/users"): ("admin", "with the three ticks and case counts"),
+    # 3C admin queue of new components (app/api/component_queue.py; tested in scripts/test_admin_queue.py).
+    ("GET", "/admin/components"): ("admin", "3C: the queue, learned parts, other names, versions"),
+    ("POST", "/admin/components/{key}/approve"): ("admin", "3C: pending -> approved (everyone's search); a version"),
+    ("POST", "/admin/components/{key}/merge"): ("admin", "3C: pending -> an other name of a library part; a version"),
+    ("POST", "/admin/components/{key}/edit"): ("admin", "3C: a pending or approved component's fields; a version"),
+    ("POST", "/admin/components/{key}/reject"): ("admin", "3C: pending -> rejected (its case only); a version"),
+    ("POST", "/admin/components/{key}/retire"): ("admin", "3C: approved -> retired (offered no more); a version"),
+    ("POST", "/admin/components/aliases"): ("admin", "3C: an other name for a library part; a version"),
+    ("DELETE", "/admin/components/aliases/{alias_id}"): ("admin", "3C: an other name made inactive; a version"),
+    ("POST", "/admin/components/rollback"): ("admin", "3C: the library back to a version, by new decisions"),
     ("POST", "/users"): ("admin", ""),
     ("PATCH", "/users/{user_id}"): ("admin", "sets the three ticks; each change in the audit log; own role 403 not_allowed, "
                                              "disabling takes open_cases keep|unassign|move (P2, test_disable_reassign.py)"),
