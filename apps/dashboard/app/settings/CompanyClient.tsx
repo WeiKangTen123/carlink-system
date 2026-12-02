@@ -2,12 +2,19 @@
 
 import { useState } from "react";
 import { Building2, Check, HardDrive, MessageCircle, Save, Send } from "lucide-react";
-import { BACKUP_STALE_HOURS, type AppSettings, type LastBackup, type RetentionStatus } from "@/lib/api";
+import {
+  BACKUP_STALE_HOURS,
+  type AppSettings,
+  type DetectionProfile,
+  type LastBackup,
+  type RetentionStatus,
+} from "@/lib/api";
 import { formatSgtDateTime } from "@/lib/caseFields";
 import { updateSettingsAction } from "./actions";
 import { AiKeyStorageStatus, type AiKeyStorageView } from "./AiKeyStorageStatus";
 import { CompanyAiKeysCard } from "./CompanyAiKeysCard";
 import { DataRetentionCard } from "./DataRetentionCard";
+import { DetectionProfileCard } from "./DetectionProfileCard";
 import { PublicReportsCard } from "./PublicReportsCard";
 import { SetupCard } from "./SetupCard";
 import { botHandle, botUrl } from "./telegramWords";
@@ -32,6 +39,10 @@ export interface SetupStatus {
   lastBackup: LastBackup | null;
   /** Older than BACKUP_STALE_HOURS -- worked out on the server (company/page.tsx). */
   backupTooOld: boolean;
+  /** C1: the AI switches this server runs with and their id (GET
+   * /system/info's detection_profile; names and values only); null when
+   * the API didn't send one. */
+  detectionProfile: DetectionProfile | null;
 }
 
 /** Whether the last backup ran and reached the bucket (round 3, B1b). Red
@@ -167,6 +178,8 @@ export function CompanyClient({
       <BackupsCard backup={setup.lastBackup} tooOld={setup.backupTooOld} />
 
       <CompanyAiKeysCard envKeyConfigured={setup.geminiEnvKeyConfigured} />
+
+      <DetectionProfileCard profile={setup.detectionProfile} />
 
       {/* The bot's name and how many accounts are connected (release P5,
           GET /system/info). */}

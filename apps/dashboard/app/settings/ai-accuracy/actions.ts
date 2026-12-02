@@ -1,16 +1,22 @@
 "use server";
 
 import { unstable_rethrow } from "next/navigation";
-import { API_BASE_URL, apiError, apiFetch, getAiAccuracy, type AiAccuracy } from "@/lib/api";
+import { API_BASE_URL, apiError, apiFetch, getAiAccuracy, NO_PROFILE, type AiAccuracy } from "@/lib/api";
 import { normalizeObservationSummary, rangeQuery, type ObservationSummary } from "@/lib/observations";
 
-/** GET /admin/ai-accuracy for the tab's Try again (admins only; contract 8
- * L). A server action so the browser never fetches the API directly
- * (CORS), the error as a value so the tab can show it -- as
- * getAiUsageAction does. */
-export async function getAiAccuracyAction(): Promise<AiAccuracy | { error: string }> {
+/** GET /admin/ai-accuracy for the tab's Try again and its profile picker
+ * (admins only; contract 8 L, C1). A server action so the browser never
+ * fetches the API directly (CORS), the error as a value so the tab can show
+ * it -- as getAiUsageAction does. profile: a detection profile id (hex) or
+ * NO_PROFILE, checked here and sent as a query value only; blank: every
+ * case. */
+export async function getAiAccuracyAction(profile?: string): Promise<AiAccuracy | { error: string }> {
+  const picked = typeof profile === "string" ? profile.trim().toLowerCase() : "";
+  if (picked && picked !== NO_PROFILE && !/^[0-9a-f]{6,40}$/.test(picked)) {
+    return { error: "That isn't a detection profile." };
+  }
   try {
-    return await getAiAccuracy();
+    return await getAiAccuracy(undefined, picked || undefined);
   } catch (err) {
     // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
     unstable_rethrow(err);

@@ -32,6 +32,8 @@ carry report ids, never the sender's details.
 Imports the database lazily, as keys.py does: this module is imported by
 every AI path (structured.py), and app.reports.db makes the engine.
 """
+import hashlib
+import json
 import logging
 import re
 import threading
@@ -191,6 +193,47 @@ def prompt_tag(tag: str | None) -> Iterator[None]:
 
 def current_prompt_tag() -> str | None:
     return getattr(_local, "prompt", None)
+
+
+# C1 (plans/2026-11-26-system-check A1): every try sent carries, in the run
+# log, the first SENT_SHA hex of the sha256 of the exact system instruction
+# it sent ("prompt_sha") and of its response schema as sent ("schema_sha":
+# its JSON with the keys in the order sent -- Gemini fills the fields in
+# that order), whether or not a prompt pack is named. Metadata only: the
+# request is not changed. The JSON is a canonical form (no spaces), not the
+# SDK's bytes on the wire. The prompt's hash is the one to compare across
+# cases, but not every schema's: these name the case's own photo labels,
+# candidates or parts, so theirs differ from case to case --
+#   - a zone read's, the linked check's and the re-check's (photo labels and
+#     candidate refs);
+#   - the second look's (second_look.response_schema: an enum of the case's
+#     candidate parts);
+#   - the rescue sort's (triage.rescue_schema: the photos' labels).
+# And not every prompt's: the linked check's system prompt is its area's
+# skill file, so expect one prompt hash per area of the car. The Decisions
+# API (ai/decisions.py) has no system prompt or schema: its prompt_sha is its
+# questions', which name the case's photos and parts, so it differs per case
+# too. Prompt text sent as input (the v2 reading's tail, framing lines) is
+# not hashed at all (ai/profile.py, known limits).
+SENT_SHA = 8
+
+
+def text_sha(text: str | None) -> str | None:
+    """sha256 of the text (UTF-8), its first SENT_SHA hex; None, never an
+    error, when it can't be made."""
+    try:
+        return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:SENT_SHA]
+    except Exception:
+        return None
+
+
+def json_sha(value) -> str | None:
+    """text_sha of a schema (or the Decisions API's questions) as JSON, the
+    keys in their own order -- the order they are sent in."""
+    try:
+        return text_sha(json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str))
+    except Exception:
+        return None
 
 
 # ------------------------------------------------------------ what's kept
@@ -366,14 +409,19 @@ def finish_run(
     row.input_bytes = input_bytes
     row.photos_sent = photos_sent
     row.parts_found = parts_found
-    # The stamp written at the start, with the models that answered (a new
-    # dict: SQLAlchemy only sees a JSON column change on assignment).
+    # The stamp written at the start, with the models that answered and (C1)
+    # the prompt and schema hashes its calls sent, under the run's kind (a
+    # new dict: SQLAlchemy only sees a JSON column change on assignment).
     try:
-        from app.reports.knowledge import answered_models
+        from app.reports.knowledge import answered_models, sent_prompts
 
         base = row.knowledge if isinstance(row.knowledge, dict) else _stamp(row.kind)
         if base is not None:
-            row.knowledge = {**base, "models": answered_models(attempts)}
+            stamp = {**base, "models": answered_models(attempts)}
+            sent = sent_prompts(attempts)
+            if sent:
+                stamp["prompts"] = {row.kind: sent}
+            row.knowledge = stamp
     except Exception as exc:
         logger.warning("AI run log: no knowledge stamp (%s)", type(exc).__name__)
     if status != "ok":

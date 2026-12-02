@@ -69,7 +69,14 @@
 #      closed, the public address serves the sign-in page, production mounts
 #      the shared AI folder. Then a second look after 2 minutes (restarts,
 #      health, logs; CARLINK_SMOKE_RECHECK). Then <clone>/.deployed and a
-#      line in ~/carlink-deploy.log, both with the image ids.
+#      line in ~/carlink-deploy.log, both with the image ids. Both also say
+#      the stack's detection profile (profile=<12 hex>, C1): the id of the
+#      switches that change what the AI finds, worked out in the running api
+#      (python -m app.ai.profile, at most 20 s; the settings themselves:
+#      --json) -- only after a start that went up and whose api runs (an
+#      automatic rollback records the release running again, never the one
+#      that failed). The switches only: the release is beside it. "unknown"
+#      from a commit older than it, or no running api; never a failure.
 #   6. a failed smoke (or a failed up / nginx -t): staging stops with exit 2.
 #      PRODUCTION ROLLS BACK AT ONCE (the owner's rule), to the last release
 #      that passed its smoke (.deployed's commit, else its last_good=; none
@@ -221,6 +228,9 @@ DATA_CHANGED_OK=0
 REHEARSE=0
 SINCE=
 RELEASE_TAG=
+# C1: the detection profile in the record; read by record_deploy, "unknown"
+# until then (set -u: a record written on any path must find it set).
+PROFILE=unknown
 COMPOSE_ARGS=()
 [ "$#" -gt 0 ] || usage
 while [ "$#" -gt 0 ]; do
@@ -390,6 +400,24 @@ container_env() {
 }
 
 record_value() { env_value "$1/.deployed" "$2"; }
+
+# The running api's detection profile id (C1, app/ai/profile.py): 12 hex, or
+# "unknown" -- a commit from before it, or the api not answering. Never
+# fails the deploy; only the id is printed, never a setting's value. At most
+# CARLINK_PROFILE_TIMEOUT seconds (20): a wedged api must not hold up the
+# deploy record written after it (review L5).
+stack_profile() {
+    local id wait=${CARLINK_PROFILE_TIMEOUT:-20}
+    [[ "$wait" =~ ^[0-9]+$ ]] || wait=20
+    id=$(timeout -k 5 "$wait" docker exec "${NAME}_api" python -m app.ai.profile 2>/dev/null | tail -n 1 |
+        tr -d '[:space:]' || true)
+    if [[ "$id" =~ ^[0-9a-f]{12}$ ]]; then
+        printf '%s' "$id"
+    else
+        warn "couldn't read the detection profile from ${NAME}_api (a commit from before it?): recorded as unknown"
+        printf 'unknown'
+    fi
+}
 
 # Production's two secrets, for the rendered config: production's
 # infra/.env (compose reads it there itself), else the running carlink_api,
@@ -968,6 +996,8 @@ write_record() {
         echo "images=$IMAGES"
         echo "rolled_back_from=$ROLLED_BACK_FROM"
         echo "data=$DATA_NOTE"
+        # C1: the detection profile record_deploy read (unknown: no running api).
+        echo "profile=$PROFILE"
         # The last release that passed its smoke (where the next rollback
         # goes when this one didn't pass: second review N7).
         if [ "$SMOKE" = pass ] || [ "$SMOKE" = logs ]; then
@@ -990,10 +1020,14 @@ if [ "$SMOKE_ONLY" = 1 ]; then
     # The record says what passed: a later run may clear a first one that
     # failed on something passing (the production tree check reads it).
     if [ -f "$DIR/.deployed" ] && [ "$(record_value "$DIR" commit)" = "$(git -C "$DIR" rev-parse HEAD)" ]; then
+        # profile= (C1): the id the running containers have now. docker exec
+        # reads the container's environment, fixed when it was created: it
+        # differs from the record's only when the stack was recreated with
+        # other switches since (an edited infra/.env alone shows nothing).
         { sed -i.bak -e "s/^smoke=.*/smoke=$SMOKE/" -e "s/^smoke_at=.*/smoke_at=$(now_utc)/" "$DIR/.deployed" &&
             rm -f "$DIR/.deployed.bak" &&
-            printf '%s env=%s smoke-only=%s commit=%s by=%s\n' "$(now_utc)" "$ENV_NAME" "$SMOKE" \
-                "$(record_value "$DIR" commit)" "${USER:-$(id -un)}" >>"$DEPLOY_LOG"; } ||
+            printf '%s env=%s smoke-only=%s commit=%s by=%s profile=%s\n' "$(now_utc)" "$ENV_NAME" "$SMOKE" \
+                "$(record_value "$DIR" commit)" "${USER:-$(id -un)}" "$(stack_profile)" >>"$DEPLOY_LOG"; } ||
             warn "couldn't update the record (disk full?)"
     fi
     # 0 PASS, 1 FAIL, 2 (production) PASS with warnings for a person to look at.
@@ -1893,10 +1927,22 @@ smoke_release() {
 # Its failure (a full disk) is reported, never stops what comes after
 # (review M4: the decision is taken first).
 record_deploy() {
+    # C1: the detection profile, read here in the running api (stack_profile)
+    # each time a record is written -- only when the up went through and
+    # this run hasn't stopped the api (RB_PENDING: decide_rollback stopped
+    # the failed release's api and bot). So an automatic rollback's record
+    # names the release running again (auto_rollback calls this after its
+    # start), never the one that failed; a failed start, or a stopped api:
+    # unknown.
+    if [ "${UP_STATE:-}" = ok ] && [ "$RB_PENDING" = 0 ]; then
+        PROFILE=$(stack_profile)
+    else
+        PROFILE=unknown
+    fi
     write_record || return 1
-    printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s release=%s build=%s up=%s nginx=%s images="%s"%s%s%s\n' \
+    printf '%s env=%s commit=%s tree=%s ref=%s by=%s previous=%s smoke=%s backup=%s release=%s build=%s up=%s nginx=%s images="%s" profile=%s%s%s%s\n' \
         "$DEPLOYED_AT" "$ENV_NAME" "$SHA" "$TREE" "$REF" "${USER:-$(id -un)}" "$ROLLBACK" "$SMOKE" \
-        "${BACKUP_NOTE%% *}" "$RELEASE_TAG" "$BUILD" "$UP_STATE" "$NGINX_STATE" "$IMAGES" \
+        "${BACKUP_NOTE%% *}" "$RELEASE_TAG" "$BUILD" "$UP_STATE" "$NGINX_STATE" "$IMAGES" "$PROFILE" \
         "${FAST_LANE:+ fast_lane=\"$FAST_LANE\"}" "${ROLLED_BACK_FROM:+ rolled_back_from=$ROLLED_BACK_FROM}" \
         "${DATA_NOTE:+ data=\"$DATA_NOTE\"}" >>"$DEPLOY_LOG"
 }
@@ -2337,7 +2383,7 @@ record_deploy || warn "couldn't write the deploy record (disk full?)"
 if [ "$ACTION" = rollback ]; then
     say "${SHA:0:12} failed its smoke and its api and bot are stopped: $WHO is being rolled back to ${ROLLBACK:0:12} now. Record: $DIR/.deployed; log: $DEPLOY_LOG"
 else
-    say "$ENV_NAME now runs $SHA ($URL). Record: $DIR/.deployed; log: $DEPLOY_LOG"
+    say "$ENV_NAME now runs $SHA ($URL), detection profile $PROFILE. Record: $DIR/.deployed; log: $DEPLOY_LOG"
 fi
 case "$ACTION" in
     rollback) auto_rollback ;;

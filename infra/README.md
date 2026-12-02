@@ -180,6 +180,11 @@ releases of each stack are kept; a deploy of a kept commit (a rollback, a
 redeploy) starts its images with no build (`--rebuild` builds anyway). A
 commit from before 26 Nov 2026 has no tags and always builds. `.deployed` and
 the deploy log record `release=`, `build=built|reused` and the image ids.
+The api and the bot also get `CARLINK_RELEASE` in their environment, so
+every AI run's stamp names its release beside its detection profile (C1,
+`app/ai/profile.py`). The record's `profile=` is read in the running api
+after a start that went up: `unknown` otherwise, and never the id of a
+release that was rolled back.
 
 ### Roll back
 
