@@ -105,6 +105,9 @@ check("the quick checks answer at once: blank, too long, an e-mail, 3+ digits (h
   assert.match(A.quickProblem("clip a@b.com"), /e-mail/);
   assert.match(A.quickProblem("Bracket 12-3"), /3 or more digits/);
   assert.match(A.quickProblem("Bracket 1 2 3"), /3 or more digits/);
+  assert.match(A.quickProblem("Bracket 1_2_3"), /3 or more digits/, "any separator (review M4)");
+  assert.match(A.quickProblem("Cap 12 left 3"), /3 or more digits/, "split by a side word (review H1)");
+  assert.match(A.quickProblem("Cap ¹²³"), /3 or more digits/, "superscript digits");
   assert.equal(A.quickProblem("A pillar trim clip"), null);
   assert.equal(A.quickProblem("Bracket x2"), null, "a short number is the API's to judge");
 });

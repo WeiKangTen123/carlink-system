@@ -1191,6 +1191,11 @@ def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current
         # A new case has no catalogue look-up, so no line can carry one of
         # its rows: any catalogue_ref sent is taken off (never refused).
         data = catalogue.without_bad_refs(db, report_id, data)
+        # Step 3B (review M1): only a learned component this new case may
+        # carry -- its maker's own pending one, or one not pending -- stays
+        # on a damage item or an Annex A line, as on every other save path.
+        if learned_components.keys_on(data):
+            learned_components.check_keys(db, report_id, user.id, data, None)
         # Annex A lines sent with the case: new lines, their price fields
         # the server's (a typed price is "typed"; nothing arrives confirmed
         # as some other source), each with its own id (Stage 1 review Low 1).
@@ -1670,9 +1675,11 @@ def review_damage_item(
         renamed = part_changed or item_key(item) != before
         if renamed:
             _undismiss(data, item)  # renamed to a part dismissed earlier: as POST
-            # A learned component's key goes with the name it was added by
-            # (step 3B): a renamed item is another part.
-            item.pop("component_key", None)
+        # A learned component's key goes with its name, as on every save path
+        # (components.check_keys; review L4): retyped the same it stays,
+        # renamed or no longer an Other it goes.
+        if item.get("component_key"):
+            learned_components.check_keys(db, r.id, user.id, {"damage_summary": [item]}, r.data)
         # A side the pipeline inferred (resolve_sides) is confirmed only by
         # a person saying so: ticking Verified, or naming the part (and so
         # its side) themselves. A new photo, OEM number, condition or remark
