@@ -1844,6 +1844,33 @@ export type AiUsage = {
     error_code: string | null;
     actor_name: string | null;
   }>;
+  /** A6: model requests sent (tries skipped for a used-up day left out),
+   * how many Google answered "busy" (503), and their share (0-1; null when
+   * none was sent). Absent from an older API. */
+  requests?: number;
+  busy?: number;
+  busy_share?: number | null;
+  /** A6: per case -- the cases with a run, their requests (average, most),
+   * their AI seconds on average (each run's start to end, summed), and the
+   * cases that sent the most (by id only). */
+  per_case?: {
+    cases: number;
+    requests_avg: number | null;
+    requests_max: number | null;
+    seconds_avg: number | null;
+    top: Array<{ report_id: string; runs: number; requests: number; busy: number; busy_share: number | null; seconds: number | null }>;
+  };
+  /** A6: per stage (kind of run), in a reading's order. Seconds: start to
+   * end; null when no run of it ended. */
+  by_stage?: Array<{
+    kind: AiRunKind | (string & {});
+    runs: number;
+    requests: number;
+    busy: number;
+    busy_share: number | null;
+    seconds_avg: number | null;
+    seconds_max: number | null;
+  }>;
 };
 
 /** A failed run's error code in a few words, for the run log (the Case
