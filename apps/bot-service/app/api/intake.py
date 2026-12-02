@@ -63,6 +63,7 @@ from app.reports.schema import SecurityIncidentDraft, SignOffInfo
 from app.reports.taxonomy import body_type_for
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    NOT_A_PHOTO,
     PHOTO_RESIZED,
     PHOTO_TOO_LARGE,
     PhotoNotStored,
@@ -74,6 +75,7 @@ from app.storage.files import (
     report_pdf_path,
     shrink_oversized,
 )
+from app.storage.photo_metadata import REQUEST_WAIT_SECONDS, strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -394,7 +396,12 @@ def upload_intake_photo(
         # tiny file claiming a huge one), by its header, before anything
         # decodes it (review H1). 413: the browser doesn't send it again. A
         # merely big photo is made smaller below instead (owner, 29 Nov).
-        if photo_bomb(dest):
+        try:
+            bomb = photo_bomb(dest)
+        except PhotoNotStored as exc:  # no open slot in time: busy, the browser sends it again
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        if bomb:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=413, detail=f"'{file.filename}': {PHOTO_TOO_LARGE}")
 
@@ -414,9 +421,14 @@ def upload_intake_photo(
         # Extension checks alone let anything through under a .jpg name. Only
         # files Pillow can actually decode as an image are kept (HEIC via
         # pillow-heif, registered in storage/files.py).
-        if not _is_readable_image(dest):
+        try:
+            readable = _is_readable_image(dest)
+        except PhotoNotStored as exc:
             dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail=f"'{file.filename}' isn't a readable photo.")
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        if not readable:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"'{file.filename}' {NOT_A_PHOTO}")
 
         # When it was taken (owner decision D7: the date, no location), read
         # from the file as sent, whatever settings.photo_store_compress says.
@@ -432,7 +444,15 @@ def upload_intake_photo(
             raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
         if shrunk is not None:
             dest = shrunk
-            size = dest.stat().st_size
+        # Its location and other metadata removed, the date kept, whatever
+        # settings.photo_store_compress says (owner decision D7, review M4).
+        # The pixels are untouched, so the preview below is the same.
+        try:
+            dest = strip_metadata(dest, wait=REQUEST_WAIT_SECONDS)
+        except PhotoNotStored as exc:  # no slot in time: busy, the browser sends it again
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        size = dest.stat().st_size
         # The thumbnail and the preview (what the AI reads: intake/photos.
         # ai_input_path) are made from the file AS SENT (or its resized
         # copy), before it is compressed, so the AI sees byte-for-byte the

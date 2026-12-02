@@ -111,7 +111,7 @@ from app.channels.whatsapp import router as whatsapp_router
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.cleanup import draft_deletes_at, last_photo_at
-from app.intake.photos import first_photo_paths, remove_intake_dir
+from app.intake.photos import first_photo_paths, is_readable_image, remove_intake_dir
 from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
 from app.parts import catalogue
 from app.parts import learn
@@ -157,6 +157,7 @@ from app.reports.taxonomy import (
 from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, SignOffInfo
 from app.rendering.renderer import RenderBusy, render_pdf
 from app.storage.files import (
+    NOT_A_PHOTO,
     PHOTO_TOO_LARGE,
     PhotoNotStored,
     generate_preview,
@@ -171,6 +172,7 @@ from app.storage.files import (
     to_public_url,
     to_thumbnail_url,
 )
+from app.storage.photo_metadata import REQUEST_WAIT_SECONDS, strip_metadata
 
 
 @asynccontextmanager
@@ -998,7 +1000,9 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
     25MB each at most (413), no bomb (storage/files.photo_bomb, by the
     header: 413), and one over MAX_PHOTO_PIXELS replaced by its smaller copy
     (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
-    -- all or none."""
+    -- all or none. Each one's location and other metadata removed, the
+    date kept (storage/photo_metadata.strip_metadata, owner decision D7):
+    analyze-photos sends these very files to Gemini."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -1012,14 +1016,19 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
                     status_code=413,
                     detail=f"File '{photo.filename}' exceeds maximum allowed size of 25MB.",
                 )
-            if photo_bomb(dest):
-                raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
             try:
+                if photo_bomb(dest):
+                    raise HTTPException(status_code=413, detail=f"'{photo.filename}': {PHOTO_TOO_LARGE}")
+                # A picture Pillow can open (Pillow's own limits first) before
+                # anything else reads it: not a picture, not kept (review D2).
+                if not is_readable_image(dest):
+                    raise HTTPException(status_code=400, detail=f"'{photo.filename}' {NOT_A_PHOTO}")
                 shrunk = shrink_oversized(dest)
+                if shrunk is not None:
+                    saved_paths[-1] = str(shrunk)
+                saved_paths[-1] = str(strip_metadata(saved_paths[-1], wait=REQUEST_WAIT_SECONDS))
             except PhotoNotStored as exc:
                 raise HTTPException(status_code=exc.status, detail=f"'{photo.filename}': {exc.message}")
-            if shrunk is not None:
-                saved_paths[-1] = str(shrunk)
     except BaseException:
         for p in saved_paths:
             Path(p).unlink(missing_ok=True)

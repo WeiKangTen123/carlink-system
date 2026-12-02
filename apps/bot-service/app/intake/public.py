@@ -81,6 +81,7 @@ from app.reports.owners import _vetted, assigned_detail, owner_dict, owners_by_i
 from app.reports.review import apply_template_defaults
 from app.reports.schema import SecurityIncidentDraft, VehicleInfo
 from app.storage.files import (
+    PhotoNotStored,
     compress_original,
     disk_space_low,
     generate_preview,
@@ -88,6 +89,7 @@ from app.storage.files import (
     preview_path_for,
     thumbnail_path_for,
 )
+from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -656,6 +658,16 @@ def _copy_hashing(src: Path, dest: Path) -> str:
     return digest.hexdigest()
 
 
+def _readable(path) -> bool:
+    """is_readable_image; busy (no open slot in time) counts as not: the
+    photo is skipped rather than the report lost."""
+    try:
+        return is_readable_image(path)
+    except PhotoNotStored:
+        logger.warning("Public photo skipped: no free open slot")
+        return False
+
+
 def _store_photos(report_id: str, photo_paths) -> list[dict]:
     """Copies the photos into intake/{report_id}/ (the temp files stay the
     bot's to delete), keeping at most MAX_PHOTOS, each at most
@@ -685,9 +697,14 @@ def _store_photos(report_id: str, photo_paths) -> list[dict]:
         dest = folder / f"{photo_id}{ext}"
         sha = _copy_hashing(src, dest)
         # Checked again on the copy: what is kept is what was checked.
-        if sha in seen or _image_ext(dest) != ext or not is_readable_image(dest):
+        if sha in seen or _image_ext(dest) != ext or not _readable(dest):
             dest.unlink(missing_ok=True)
             continue
+        # Its location and other metadata removed, the date kept, whatever
+        # settings.photo_store_compress says (owner decision D7, review M4);
+        # the pixels untouched.
+        dest = strip_metadata(dest)
+        ext = dest.suffix.lower()
         # verify() passes a cut-off JPEG; making these decodes all of it.
         # Made from the file AS SENT, before it is compressed, so the AI's
         # preview is the same whatever settings.photo_store_compress says.
@@ -696,12 +713,13 @@ def _store_photos(report_id: str, photo_paths) -> list[dict]:
                 path.unlink(missing_ok=True)
             continue
         # settings.photo_store_compress: then re-saved smaller. sha256 stays
-        # the sent bytes' hash; the caps above count the sent sizes, as before.
+        # the sent bytes' hash; the caps above count the sent sizes, as
+        # before; "size" is what is stored.
         stored_size = compress_original(str(dest))
         seen.add(sha)
         total += size
         kept.append({"id": photo_id, "path": str(dest), "sha256": sha,
-                     "size": size if stored_size is None else stored_size, "ext": ext})
+                     "size": dest.stat().st_size if stored_size is None else stored_size, "ext": ext})
     return kept
 
 

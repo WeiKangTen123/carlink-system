@@ -212,6 +212,20 @@ TWILIO_MEDIA = f"https://api.twilio.com/2010-04-01/Accounts/{AC}/Messages/{MM}/M
 CDN_IP = "93.184.216.34"  # a public address, as a literal: no DNS needed
 
 
+def _tiny_jpeg() -> bytes:
+    """A real (tiny) JPEG: a download that isn't a picture is refused (review D2)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12), (40, 90, 160)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+_PHOTO = _tiny_jpeg()
+
+
 def whatsapp_media() -> None:
     for host, public in (("127.0.0.1", False), ("10.1.2.3", False), ("172.18.0.4", False), ("192.168.1.9", False),
                          ("169.254.169.254", False), ("::1", False), ("fd00::1", False), ("0.0.0.0", False),
@@ -233,7 +247,7 @@ def whatsapp_media() -> None:
             return httpx.Response(307, headers={"location": redirect["to"]})
         if request.url.path == "/loop":
             return httpx.Response(302, headers={"location": f"https://{CDN_IP}/loop"})
-        return httpx.Response(200, content=b"\xff\xd8" + b"0" * 64)
+        return httpx.Response(200, content=_PHOTO)
 
     real_async = httpx.AsyncClient
 
@@ -251,7 +265,8 @@ def whatsapp_media() -> None:
     whatsapp.httpx.AsyncClient = MockAsync
     try:
         path, err = fetch(TWILIO_MEDIA)
-        check(path is not None and Path(path).stat().st_size == 66, "Twilio -> a public CDN address: fetched", repr(err))
+        check(path is not None and Path(path).read_bytes() == _PHOTO, "Twilio -> a public CDN address: fetched",
+              repr(err))
         check(seen[0][0] == TWILIO_MEDIA and (seen[0][1] or "").startswith("Basic "), "...the credentials go to api.twilio.com")
         check(seen[1][0].startswith(f"https://{CDN_IP}/") and seen[1][1] is None, "...and not to the CDN", repr(seen))
         check(Path(path).parent == Path(tmp_dir()), "...kept directly in storage/tmp")
