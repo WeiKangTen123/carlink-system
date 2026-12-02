@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from waiting import ai_idle  # scripts/waiting.py: waits on background work, not a fixed sleep
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -478,7 +479,7 @@ def test_failures(client: TestClient, files: list[Path]) -> None:
         assert state["stage"] == "ready" and took < 2.4, (state["stage"], took)
         look = state["data"]["second_look"]
         assert look["status"] == "failed" and look["note"] == sl.NOTE_TIMEOUT and look["items"] == []
-        time.sleep(2.0)  # the call given up on finishes, and must not try the next model
+        assert ai_idle(10)  # the call given up on has finished, and must not have tried the next model
         assert calls["look"] - before == 1, calls
         ok(f"no answer within the time box: ready after {took:.1f}s, 'failed', and the chain stops there (1 call)")
     finally:

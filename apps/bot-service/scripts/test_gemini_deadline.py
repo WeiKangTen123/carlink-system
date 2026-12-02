@@ -9,11 +9,19 @@ answer.
     python scripts/test_gemini_deadline.py
 """
 import json
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Its own scratch storage (the day allowance's file) and database, never the
+# checkout's: it can run beside the other scripts (run_ci_tests.py --jobs).
+_tmp = tempfile.mkdtemp(prefix="gemini-deadline-")
+os.environ.setdefault("STORAGE_DIR", _tmp)
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posix()}")
+os.environ.setdefault("SECRETS_DIR", str(Path(_tmp, "secrets")))
 
 import app.ai.structured as structured  # noqa: E402
 from app.ai.keys import AiActor, AiKey  # noqa: E402

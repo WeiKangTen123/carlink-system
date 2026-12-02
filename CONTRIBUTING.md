@@ -63,9 +63,20 @@ Backend (`apps/bot-service`, Python 3.11):
 ```bash
 python -m pip install --require-hashes -r requirements.txt   # the lock: CI's and the image's versions (Linux)
 python -m playwright install chromium     # the PDF tests render real PDFs
-python scripts/run_ci_tests.py            # all tests, the way CI runs them
+python scripts/run_ci_tests.py            # all tests, one after another
+python scripts/run_ci_tests.py --jobs 4   # 4 at a time, the way CI runs them
 python scripts/run_ci_tests.py test_auth  # just one
 ```
+
+A test that waits on background work polls for it (`scripts/waiting.py`:
+`wait_until`, `ai_idle`) instead of sleeping a fixed time; a new thread the
+app starts needs a name in one of `waiting.py`'s lists (`check_ai_threads`
+fails it otherwise). A "byte for byte as master" check compares with hashes
+stored from its pinned commit (`scripts/goldens.py`); a mismatch names the
+first field that differs from that commit. The test's `--golden` runs the
+scenarios here and on the pinned commit and prints new hashes only when the
+two agree. When the app is meant to change at the defaults, pin the test to
+a merged commit that has the change (its `MASTER` / `BASE_REF`) first.
 
 The runner removes key variables and blocks outside traffic, so tests never
 reach Gemini or Telegram. On Windows the Linux lock doesn't install (it has

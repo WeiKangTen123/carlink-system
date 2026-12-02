@@ -59,6 +59,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(errors="backslashreplace")
@@ -912,7 +913,8 @@ def race_release_ai() -> None:
         FAKE.delay = 0.0
     state = wait_idle(sr, rid)
     check(state.get("stage") == "ready", "the run finishes: ready", f"stage {state.get('stage')!r}, {state.get('error')!r}")
-    _real_sleep(0.5)  # the run hands back the person's one AI turn as it ends
+    check(ai_idle(), "(the run's thread has ended: the person's one AI turn is handed back)",
+          "still running: " + ", ".join(ai_threads()))
     r = sr.c.post(f"/inbox/{rid}/release")
     check(r.status_code == 200 and jd(r).get("owner") is None, "after it finishes, release -> 200, no owner", brief(r))
     check(report_row(rid).get("owner_id") is None, "  reports.owner_id is NULL again")
@@ -921,7 +923,8 @@ def race_release_ai() -> None:
     mark = len(CALLS)
     r = sr.c.post(f"/intake/{rid}/process", json={"mode": "read"})
     check(r.status_code == 403, "Start after the release -> 403 (it's in the inbox again)", brief(r))
-    _real_sleep(0.3)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(len(CALLS) == mark, "  no Gemini call")
 
     print("  two threads: Start and release released together")
@@ -938,7 +941,8 @@ def race_release_ai() -> None:
             wait_idle(W.ada, rid)
         finally:
             FAKE.delay = 0.0
-        _real_sleep(0.5)  # the run hands back the person's one AI turn as it ends
+        check(ai_idle(), "(the run's thread has ended: the person's one AI turn is handed back)",
+              "still running: " + ", ".join(ai_threads()))
         owner = report_row(rid).get("owner_id")
         if srel == 200:
             ok = turned_away(r_proc, (403, 404, 409)) and owner is None

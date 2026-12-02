@@ -34,6 +34,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 _tmp = tempfile.mkdtemp(prefix="annexes-test-")
 os.environ.setdefault("STORAGE_DIR", _tmp)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posix()}")
+# The AI key secret too (test_detection_wording and test_prints_as start the
+# app through this file): never the checkout's secrets/ folder.
+os.environ.setdefault("SECRETS_DIR", str(Path(_tmp, "secrets")))
 os.environ.setdefault("GEMINI_API_KEY", "fake")
 
 import openpyxl  # noqa: E402

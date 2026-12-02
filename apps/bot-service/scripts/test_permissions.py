@@ -38,6 +38,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 # Response bodies can hold any character; never let printing one crash the run
 # (a redirected stdout on Windows is cp1252).
 for _stream in (sys.stdout, sys.stderr):
@@ -862,7 +863,8 @@ def b2_ai_allowed() -> None:
     r = A.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
     check(r.status_code == 409 and code_of(r) == "ai_key_missing", "A POST /reports/analyze-photos -> 409 ai_key_missing", brief(r))
     check(len(list(tmp.iterdir())) == before_tmp, "...refused before any file is saved", f"{before_tmp} -> {len(list(tmp.iterdir()))} temp files")
-    time.sleep(0.5)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(len(GEMINI_CALLS) == before_calls, "no Gemini call was made for A", f"{len(GEMINI_CALLS) - before_calls} calls")
 
     print("  the order: can see (404), can work on it (403), then AI (409)")
@@ -1104,7 +1106,8 @@ def _drafts_left() -> int:
 
 
 def _delete_all_drafts() -> None:
-    time.sleep(1.0)  # let any background AI run on a draft finish
+    check(ai_idle(), "(every background AI run on a draft has finished)",
+          "still running: " + ", ".join(ai_threads()))
     rows = js(W.admin.c.get("/reports?scope=all")) or js(W.admin.c.get("/reports")) or []
     for row in rows if isinstance(rows, list) else []:
         if isinstance(row, dict) and row.get("status") == "intake":

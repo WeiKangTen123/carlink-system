@@ -42,6 +42,7 @@ import time
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from waiting import ai_idle  # scripts/waiting.py: waits on background work, not a fixed sleep
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -593,7 +594,7 @@ def failures() -> None:
     check(took < 1.4 and look["items"] == before["items"] and look["link_run"]["status"] == "failed"
           and look["link_run"]["note"] == lc.NOTE_FAILED,
           "a call past the time box: given up on the wall clock, unchanged, a note", round(took, 2))
-    time.sleep(1.5)  # the hung call ends before the next section counts requests
+    check(ai_idle(10), "the hung call has ended before the next section counts requests")
 
     # The rear answered, the left busy: the rear's answer kept.
     rid = "lk-part"

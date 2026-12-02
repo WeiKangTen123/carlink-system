@@ -84,6 +84,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+from waiting import ai_idle, ai_threads  # noqa: E402  (scripts/waiting.py: waits on background work, not a fixed sleep)
 for _stream in (sys.stdout, sys.stderr):
     try:
         _stream.reconfigure(errors="backslashreplace")
@@ -1637,7 +1638,8 @@ def before_take() -> None:
     check(r.status_code == 403, "an admin's DELETE /reports/{id} on an untaken report -> 403 (use Discard)", brief(r))
     r = W.sam.c.post(f"/intake/{t1.rid}/process", json={"mode": "all"})
     check(r.status_code == 403, "see-all staff's POST /process before taking it -> 403", brief(r))
-    _real_sleep(0.3)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "no Gemini call was made", describe(calls_since(mark)))
     check(report_row(t1.rid) is not None and (report_row(t1.rid) or {}).get("owner_id") is None,
           "the report is still there, untaken")
@@ -1672,7 +1674,8 @@ def take_and_start() -> None:
     check(r.status_code == 409 and code_of(r) == "ai_key_missing",
           "S with only the company tick presses Start -> 409 ai_key_missing", brief(r))
     check(jd(r).get("detail") == AI_KEY_MISSING_DETAIL, "  with the decision's wording", repr(jd(r).get("detail")))
-    _real_sleep(0.3)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "  and Gemini was not called", describe(calls_since(mark)))
 
     W.sam.save_key()
@@ -1704,7 +1707,8 @@ def take_and_start() -> None:
     r = W.sam.c.post(f"/intake/{t1.rid}/process", json={"mode": "read"})
     check(r.status_code == 409 and code_of(r) == "ai_key_missing",
           "S without the own key again (company tick only): Retry -> 409 ai_key_missing", brief(r))
-    _real_sleep(0.3)
+    check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
+          "still running: " + ", ".join(ai_threads()))
     check(not calls_since(mark), "  no Gemini call", describe(calls_since(mark)))
 
     print("  company_key_billed = true")
