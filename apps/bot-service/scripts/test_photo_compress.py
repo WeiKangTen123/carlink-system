@@ -6,7 +6,8 @@ offline, no AI call, only synthetic photos made here with Pillow.
      through docker-compose.prod.yml once, in the shared block, at "off";
   1. off: compress_original does nothing (None, the file byte for byte);
      a website upload, a filed case's photo, a public Telegram report and a
-     staff Telegram draft each store exactly the bytes sent;
+     staff Telegram draft each store the bytes sent, only their metadata
+     stripped on arrival (review M4: as_sent, storage/photo_metadata);
   2. on, a large noisy camera-like JPEG at quality 98 with EXIF rotation
      (Orientation 6) and a GPS position: smaller, opens, no EXIF or GPS
      left, the rotation baked into the pixels (width and height swapped,
@@ -81,7 +82,7 @@ import app.api.intake as intake_api  # noqa: E402
 from app.intake import public, telegram_bridge  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import IntakePhoto, User, gen_id  # noqa: E402
-from app.storage import files  # noqa: E402
+from app.storage import files, photo_metadata  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
 
 ORIENTATION = 0x0112
@@ -252,6 +253,14 @@ def sha(path_or_bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def as_sent(data: bytes) -> bytes:
+    """What "stored as sent" means since review M4: the bytes sent with
+    their metadata stripped on arrival -- the location and the rest of the
+    EXIF gone, the date and the turn kept, nothing re-compressed
+    (storage/photo_metadata, checked in scripts/test_gps_strip.py)."""
+    return photo_metadata.clean_bytes(data)
+
+
 def stored_row(photo_id: str) -> IntakePhoto:
     db = SessionLocal()
     try:
@@ -310,22 +319,25 @@ def off_section() -> None:
             r = client.post(f"/intake/{rid}/photos", files={"file": ("off.jpg", before, "image/jpeg")})
             need(r.status_code == 200, "website upload accepted", r.text)
             row = stored_row(r.json()["photo"]["id"])
-            check(Path(row.path).read_bytes() == before and row.size_bytes == len(before) and row.sha256 == sha(before),
-                  "website upload: exactly the bytes sent are stored (size and sha256 the upload's)")
-            check(gps_of(row.path) != {}, "the GPS position is still in it (as before)")
+            stored = Path(row.path).read_bytes()
+            check(stored == as_sent(before) and row.size_bytes == len(stored) and row.sha256 == sha(before),
+                  "website upload: the bytes sent are stored, only their metadata stripped (size the stored "
+                  "size, sha256 the upload's)")
+            check(gps_of(row.path) == {} and len(stored) < len(before),
+                  "the GPS position is gone even with the switch off (review M4)")
 
         stored = files.save_photo(gen_id(), str(src), 1)
-        check(Path(stored).read_bytes() == before, "save_photo: the bytes sent, as before")
+        check(Path(stored).read_bytes() == as_sent(before), "save_photo: the bytes sent, only the metadata stripped")
 
         kept = public._store_photos(gen_id(), [str(src)])
         need(len(kept) == 1, "public report: the photo is kept")
-        check(Path(kept[0]["path"]).read_bytes() == before and kept[0]["size"] == len(before),
-              "public report: the bytes sent, as before")
+        check(Path(kept[0]["path"]).read_bytes() == as_sent(before) and kept[0]["size"] == len(as_sent(before)),
+              "public report: the bytes sent, only the metadata stripped")
 
         kept, skipped = telegram_bridge.store_photos(gen_id(), [str(src)])
         need(len(kept) == 1 and skipped == 0, "staff Telegram draft: the photo is kept")
-        check(Path(kept[0]["path"]).read_bytes() == before and kept[0]["size"] == len(before),
-              "staff Telegram draft: the bytes sent, as before")
+        check(Path(kept[0]["path"]).read_bytes() == as_sent(before) and kept[0]["size"] == len(as_sent(before)),
+              "staff Telegram draft: the bytes sent, only the metadata stripped")
 
 
 # ------------------------------------------------------------- 2. on: a camera photo
@@ -657,7 +669,8 @@ def taken_section() -> None:
                                                                       OFFSET_ORIGINAL: "+08:00"}))
             check(row.taken_at_local == LOCAL and row.taken_at == LOCAL - timedelta(hours=8),
                   "switch off: recorded all the same", (row.taken_at_local, row.taken_at))
-            check(gps_of(row.path) != {}, "... and the file is stored as sent (EXIF kept, as before)")
+            check(gps_of(row.path) == {} and files.photo_taken_at(row.path) == (row.taken_at_local, row.taken_at),
+                  "... and the file is stored as sent but for its metadata: no GPS, the date kept (review M4)")
         state = client.get(f"/intake/{rid}")
         check(state.status_code == 200 and len(state.json().get("photos") or []) == 5,
               "the draft still loads with its 5 photos", state.status_code)
@@ -800,18 +813,19 @@ def review_section() -> None:
     check(peak[0] == 2 and len(results) == 6 and all(r is not None for r in results) and all_slots_free(),
           "6 photos at once: at most 2 re-encoded at a time, all 6 compressed", (peak[0], results))
 
-    # M1: the turn in place, no extra full-size copy.
+    # M1: the turn in place, no extra full-size copy (files.upright: exif_transpose
+    # with its EXIF read capped, review D2-fixes H1).
     calls = []
-    real_transpose = ImageOps.exif_transpose
+    real_upright = files.upright
 
     def spy(image, **kw):
         calls.append(kw)
-        return real_transpose(image, **kw)
+        return real_upright(image, **kw)
 
     turned = fresh("in-place.jpg")
-    with compress("on"), mock.patch.object(ImageOps, "exif_transpose", spy):
+    with compress("on"), mock.patch.object(files, "upright", spy):
         files.compress_original(str(turned))
-    check(calls == [{"in_place": True}], "exif_transpose(in_place=True)", calls)
+    check(calls == [{"in_place": True}], "upright(in_place=True)", calls)
     with Image.open(turned) as im:
         check(im.size == (1000, 1500), "... and the picture is still turned upright", im.size)
 
@@ -852,13 +866,14 @@ def review_section() -> None:
     sent = src.read_bytes()
     with compress("on"), mock.patch.object(files, "generate_preview", return_value=None):
         stored = Path(files.save_photo(gen_id(), str(src), 1))
-    check(stored.read_bytes() == sent, "save_photo: the preview failed, so the original is stored as sent")
+    check(stored.read_bytes() == as_sent(sent), "save_photo: the preview failed, so the original is stored as sent")
     with compress("on"), mock.patch.object(files, "generate_thumbnail", return_value=None):
         stored = Path(files.save_photo(gen_id(), str(src), 1))
-    check(stored.read_bytes() == sent, "save_photo: the thumbnail failed, so as sent")
+    check(stored.read_bytes() == as_sent(sent), "save_photo: the thumbnail failed, so as sent")
     with compress("on"), mock.patch.object(telegram_bridge, "generate_preview", return_value=None):
         kept, _ = telegram_bridge.store_photos(gen_id(), [str(src)])
-    check(len(kept) == 1 and Path(kept[0]["path"]).read_bytes() == sent and kept[0]["size"] == len(sent),
+    check(len(kept) == 1 and Path(kept[0]["path"]).read_bytes() == as_sent(sent)
+          and kept[0]["size"] == len(as_sent(sent)),
           "staff Telegram draft: the preview failed, so as sent (and its size)")
     with compress("on"), mock.patch.object(public, "generate_preview", return_value=None):
         kept = public._store_photos(gen_id(), [str(src)])
@@ -870,7 +885,7 @@ def review_section() -> None:
         r = client.post(f"/intake/{rid}/photos", files={"file": ("l1.jpg", sent, "image/jpeg")})
         need(r.status_code == 200 and "photo" in r.json(), "website upload accepted", r.text)
         row = stored_row(r.json()["photo"]["id"])
-    check(Path(row.path).read_bytes() == sent and row.size_bytes == len(sent),
+    check(Path(row.path).read_bytes() == as_sent(sent) and row.size_bytes == len(as_sent(sent)),
           "website upload: the preview failed, so as sent (and its size)")
 
 

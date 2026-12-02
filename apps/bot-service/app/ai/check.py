@@ -143,7 +143,9 @@ except ImportError:  # replaced by app/ai/evidence.py once merged
         try:
             from PIL import Image
 
-            with Image.open(path) as image:
+            from app.storage.files import PHOTO_FORMATS
+
+            with Image.open(path, formats=PHOTO_FORMATS) as image:
                 return image.size
         except Exception:
             return None

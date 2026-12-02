@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import mmap
 import os
 import re
 import shutil
@@ -85,6 +86,120 @@ try:
     register_heif_opener()
 except ImportError:  # pragma: no cover -- requirements.txt installs it
     logger.warning("pillow-heif not installed: HEIC photos can't be processed")
+
+# What a photo is opened as, and nothing else (review D2-third H2): the ways
+# in take JPEG (MPO: a phone's JPEG with a second picture), PNG, WebP and
+# HEIC, and Pillow picks the format by the content, not the name -- a TIFF
+# under a .jpg name had its tags decoded at open (~29 s, ~1 GB for 20 MB).
+Image.init()
+PHOTO_FORMATS = tuple(f for f in ("JPEG", "MPO", "PNG", "WEBP", "HEIF") if f in Image.OPEN)
+NOT_A_PHOTO = "isn't a readable photo (JPG, PNG, WebP or HEIC)."
+# At most this many photos as sent are opened at once in a process for
+# their header checks (photo_bomb, is_readable_image, photo_taken_at): the
+# 3-4 opens each upload makes never run without bound side by side.
+PHOTO_OPEN_CONCURRENCY = 4
+_OPEN_SLOTS = threading.BoundedSemaphore(PHOTO_OPEN_CONCURRENCY)
+# ...each waiting at most this long for one (review D2-fourth M1); then
+# PhotoNotStored(PHOTO_OPEN_BUSY, 503): the website answers busy, the
+# browser sends it again.
+PHOTO_OPEN_WAIT_SECONDS = 30.0
+PHOTO_OPEN_BUSY = "The server is busy with other photos. Please send it again in a minute."
+
+# Before Pillow opens a photo as sent (review D2-fourth H1): Pillow walks a
+# JPEG's segments (skipping junk and fill a byte at a time) and a PNG's
+# chunks one at a time in Python, keeping an object for each -- a 19 MB file
+# of 5M empty segments cost 13 s and +670 MB per open. structure_ok walks
+# the same, bounded and at C speed, and refuses (not a photo) past these.
+# A phone writes a few dozen segments, a few bytes of fill, and fewer than
+# 20 PNG chunks before the pixels.
+MAX_HEADER_SEGMENTS = 10_000
+MAX_SKIPPED_BYTES = 64 * 1024
+MAX_CHUNKS_BEFORE_IDAT = 1_000
+MAX_PNG_CHUNKS = 100_000
+_FILL_RUN = re.compile(rb"\xff+")
+
+
+def structure_ok(path) -> bool:
+    """Whether what Pillow walks at open is within bounds: a JPEG's markers
+    up to its first scan (at most MAX_HEADER_SEGMENTS, at most
+    MAX_SKIPPED_BYTES of fill and stray bytes together), a PNG's chunk
+    headers (at most MAX_CHUNKS_BEFORE_IDAT before its first IDAT,
+    MAX_PNG_CHUNKS in all). Read through a memory map: only the pages it
+    walks. True for anything else (WebP and HEIF: their libraries' own
+    limits) and for a file it can't read (Pillow then says so). Never raises."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            if head[:2] != b"\xff\xd8" and head != b"\x89PNG\r\n\x1a\n":
+                return True
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return _jpeg_header_ok(data) if head[:2] == b"\xff\xd8" else _png_chunks_ok(data)
+    except (OSError, ValueError):
+        return True
+
+
+def _jpeg_header_ok(data) -> bool:
+    n, pos, segments, skipped = len(data), 2, 0, 0
+    while pos < n:
+        segments += 1
+        if segments > MAX_HEADER_SEGMENTS:
+            return False
+        if data[pos] != 0xFF:  # stray bytes: Pillow skips them one at a time
+            nxt = data.find(b"\xff", pos)
+            skipped += (n if nxt < 0 else nxt) - pos
+            if nxt < 0 or skipped > MAX_SKIPPED_BYTES:
+                return skipped <= MAX_SKIPPED_BYTES
+            pos = nxt
+        run = _FILL_RUN.match(data, pos).end() - pos  # the marker's 0xFF and any fill before it
+        skipped += run - 1
+        if skipped > MAX_SKIPPED_BYTES:
+            return False
+        pos += run - 1
+        if pos + 1 >= n:
+            return True
+        marker = data[pos + 1]
+        if marker in (0xDA, 0xD9):  # the first scan (Pillow reads no further at open), or the end
+            return True
+        if marker in (0x00, 0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+            pos += 2  # no length (Pillow steps over these too): counted, bounded
+            continue
+        if pos + 4 > n:
+            return True
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if length < 2:
+            return False
+        pos += 2 + length
+    return True
+
+
+def _png_chunks_ok(data) -> bool:
+    n, pos, chunks, pixels_seen = len(data), 8, 0, False
+    while pos + 8 <= n:
+        chunks += 1
+        if chunks > MAX_PNG_CHUNKS:
+            return False
+        ctype = data[pos + 4:pos + 8]
+        if ctype == b"IDAT":
+            pixels_seen = True
+        elif not pixels_seen and chunks > MAX_CHUNKS_BEFORE_IDAT:
+            return False
+        if ctype == b"IEND":
+            return True
+        pos += 12 + int.from_bytes(data[pos:pos + 4], "big")
+    return True
+
+
+@contextlib.contextmanager
+def _open_slot():
+    """One of the PHOTO_OPEN_CONCURRENCY slots, while a photo as sent is
+    opened; PhotoNotStored(PHOTO_OPEN_BUSY, 503) when none frees up within
+    PHOTO_OPEN_WAIT_SECONDS (review D2-fourth M1)."""
+    if not _OPEN_SLOTS.acquire(timeout=PHOTO_OPEN_WAIT_SECONDS):
+        raise PhotoNotStored(PHOTO_OPEN_BUSY, 503)
+    try:
+        yield
+    finally:
+        _OPEN_SLOTS.release()
 
 # Wide enough to stay sharp on a retina display at the ~54px the cases
 # table and the ~110px the photo strip actually render, without carrying a
@@ -237,14 +352,18 @@ def _header_size(path) -> tuple[int, int] | None:
     Pillow's own limit refused it (over twice Image.MAX_IMAGE_PIXELS), or
     its warning (over MAX_IMAGE_PIXELS) was raised as an error because
     warnings were turned into errors (-W error; review L2): a bomb either
-    way, never "unreadable"."""
-    try:
-        with Image.open(path) as im:
-            return im.size
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise _Bomb(str(exc)) from exc
-    except Exception:
+    way, never "unreadable". None too, unopened, for a file structure_ok
+    refuses. PhotoNotStored (busy, 503): no open slot in time."""
+    if not structure_ok(path):
         return None
+    with _open_slot():
+        try:
+            with Image.open(path, formats=PHOTO_FORMATS) as im:
+                return im.size
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+            raise _Bomb(str(exc)) from exc
+        except Exception:
+            return None
 
 
 def too_large_to_process(path, max_pixels: int | None = None) -> bool:
@@ -262,6 +381,9 @@ def too_large_to_process(path, max_pixels: int | None = None) -> bool:
     except _Bomb:
         logger.info("%s is too large to process (over Pillow's limit)", Path(str(path)).name)
         return True
+    except PhotoNotStored:  # no open slot in time: not decoded now (a thumbnail is made later)
+        logger.warning("%s not checked: no free open slot", Path(str(path)).name)
+        return True
     if size is None:
         return False
     if size[0] * size[1] > limit:
@@ -277,8 +399,8 @@ def photo_bomb(path) -> bool:
     Pillow's own limit, or over MAX_PHOTO_PIXELS from a file with fewer
     than one byte per MAX_PIXELS_PER_BYTE pixels -- a real photo's file is
     many times bigger (a 200 MP phone JPEG is ~30 MB, ~7 pixels a byte).
-    False for a file Pillow can't open (other checks refuse it). Never
-    raises."""
+    False for a file Pillow can't open (other checks refuse it). Raises
+    only PhotoNotStored (busy, 503): no open slot in time."""
     name = Path(str(path)).name
     try:
         size = _header_size(path)
@@ -334,6 +456,85 @@ _TURNS = {
     5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
     8: Image.Transpose.ROTATE_90,
 }
+# The most EXIF read here (review D2-fixes H1): Pillow decodes a tag's
+# values when asked, with no limit -- one 20 MB RATIONAL tag is ~400 MB and
+# 10-18 s of CPU. A camera's EXIF is a few KB (one JPEG APP1 holds 64 KB).
+MAX_EXIF = 256 * 1024
+_XMP_TURN = re.compile(rb'tiff:Orientation(="|>)([0-9])')
+
+# Pillow reads a JPEG's dpi from its EXIF at every open (JpegImageFile.
+# _read_dpi_from_exif), decoding the XResolution tag from ALL of it: a
+# 20 MB one cost ~25 s and ~1 GB per open (review D2-third H1). Nothing
+# here reads the dpi, so over MAX_EXIF it isn't read. Installed once, when
+# this module is imported -- before any way in opens a photo.
+from PIL import JpegImagePlugin as _JpegPlugin  # noqa: E402
+
+_pillow_read_dpi = getattr(_JpegPlugin.JpegImageFile, "_read_dpi_from_exif", None)
+if _pillow_read_dpi is None:  # review D2-fourth L1: say so, rather than run uncapped quietly
+    logger.warning("Pillow has no JpegImageFile._read_dpi_from_exif: the dpi read at a JPEG's open is NOT "
+                   "capped (review D2-third H1); check this Pillow version")
+elif not getattr(_pillow_read_dpi, "_capped", False):
+    def _read_dpi_capped(self) -> None:
+        exif = self.info.get("exif")
+        if exif is not None and len(exif) > MAX_EXIF:
+            return
+        _pillow_read_dpi(self)
+
+    _read_dpi_capped._capped = True
+    _JpegPlugin.JpegImageFile._read_dpi_from_exif = _read_dpi_capped
+
+
+def capped_exif(im) -> "Image.Exif":
+    """im's EXIF as Pillow's getexif reads it -- its EXIF block, else its
+    XMP's tiff:Orientation -- but from at most MAX_EXIF bytes of the block.
+    No EXIF block of its own (a PNG's raw profile, a TIFF's tags): Pillow's
+    own getexif, whose sources its own limits bound. Never raises."""
+    raw = im.info.get("exif")
+    if raw is None and im.format == "PNG":
+        # An eXIf after the pixels is only found by loading them; Pillow's
+        # own getexif would then read it uncapped (review D2-third H3).
+        try:
+            im.load()
+        except Exception:
+            return Image.Exif()
+        raw = im.info.get("exif")
+    if raw is None:
+        try:
+            return im.getexif()
+        except Exception:
+            return Image.Exif()
+    exif = Image.Exif()
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            exif.load(bytes(raw[:MAX_EXIF]))
+        except Exception:
+            exif = Image.Exif()
+    if 0x0112 not in exif:
+        xmp = im.info.get("XML:com.adobe.xmp") or im.info.get("xmp")
+        if isinstance(xmp, str):
+            xmp = xmp.encode("utf-8", "ignore")
+        match = _XMP_TURN.search(xmp) if isinstance(xmp, (bytes, bytearray)) else None
+        if match:
+            exif[0x0112] = int(match[2])
+    return exif
+
+
+def upright(im, *, in_place: bool = False):
+    """ImageOps.exif_transpose, its turn read with capped_exif: the same
+    pixels. A new image (a copy when nothing turns), or im turned in place
+    (None). Its info is left as it was: nothing here writes it."""
+    im.load()
+    try:
+        orientation = capped_exif(im).get(0x0112, 1)
+    except Exception:
+        orientation = 1
+    method = _TURNS.get(orientation) if isinstance(orientation, int) else None
+    if in_place:
+        if method is not None:
+            im.im = im.im.transpose(method)
+            im._size = im.im.size
+        return None
+    return im.transpose(method) if method is not None else im.copy()
 
 
 def shrink_oversized(path) -> Path | None:
@@ -365,9 +566,9 @@ def shrink_oversized(path) -> Path | None:
         logger.warning("Couldn't resize %s: no free slot within %ss", path.name, BIG_DECODE_WAIT_SECONDS)
         raise PhotoNotStored(PHOTO_BUSY, 503)
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=PHOTO_FORMATS) as im:
             width, height = im.size
-            exif = im.getexif()
+            exif = capped_exif(im)
             kept_exif = _date_only_exif(exif) if exif else None
             orientation = exif.get(0x0112) if exif else None
             icc_profile = im.info.get("icc_profile")
@@ -447,7 +648,7 @@ def generate_pdf_image(photo_path: str) -> str | None:
     MAX_PHOTO_PIXELS, and when no decode slot frees up in time
     (PHOTO_DECODE_CONCURRENCY)."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = pdf_image_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
@@ -456,12 +657,14 @@ def generate_pdf_image(photo_path: str) -> str | None:
             return None
         # The slot is held until the decoded original is closed (the with
         # statement closes Image.open's first).
-        with _decode_slot(), Image.open(photo_path) as im:
-            im = ImageOps.exif_transpose(im)
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
+            im = upright(im)
             if im.mode != "RGB":
                 im = im.convert("RGB")
             im.thumbnail((PDF_IMAGE_MAX_EDGE, PDF_IMAGE_MAX_EDGE), Image.LANCZOS)
-            im.save(dest, "JPEG", quality=PDF_IMAGE_QUALITY, optimize=True, progressive=True)
+            # comment: Pillow would copy the original's JPEG comment
+            # otherwise (EXIF and XMP it writes only when passed).
+            im.save(dest, "JPEG", quality=PDF_IMAGE_QUALITY, optimize=True, progressive=True, comment=b"")
         return str(dest)
     except Exception as exc:
         logger.warning("Could not generate PDF image for %s: %s", photo_path, exc)
@@ -480,19 +683,20 @@ def generate_thumbnail(photo_path: str) -> str | None:
     when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = thumbnail_path_for(photo_path)
         if _too_large_to_decode(photo_path, "thumbnail"):
             return None
-        with _decode_slot(), Image.open(photo_path) as im:
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             # Phone photos carry EXIF rotation; without this the thumbnail
             # can come out sideways relative to the original.
-            im = ImageOps.exif_transpose(im)
+            im = upright(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE), Image.LANCZOS)
-            im.save(dest, "JPEG", quality=THUMBNAIL_QUALITY, optimize=True, progressive=True)
+            # comment: no copy of the original's JPEG comment (as for the PDF image).
+            im.save(dest, "JPEG", quality=THUMBNAIL_QUALITY, optimize=True, progressive=True, comment=b"")
         return str(dest)
     except Exception as exc:
         logger.warning("Could not generate thumbnail for %s: %s", photo_path, exc)
@@ -510,7 +714,7 @@ def generate_preview(photo_path: str) -> str | None:
     when no decode slot frees up in time (PHOTO_DECODE_CONCURRENCY).
     """
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         dest = preview_path_for(photo_path)
         if dest.exists() and dest.stat().st_size > 0:
@@ -518,8 +722,8 @@ def generate_preview(photo_path: str) -> str | None:
         if _too_large_to_decode(photo_path, "preview"):
             return None
 
-        with _decode_slot(), Image.open(photo_path) as im:
-            im = ImageOps.exif_transpose(im)
+        with _decode_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
+            im = upright(im)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             im.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)
@@ -606,29 +810,42 @@ def _offset_stamp(offset: timedelta) -> str:
     return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
-def _date_only_exif(exif) -> bytes | None:
-    """The EXIF a compressed original keeps (owner decision D7: the date
-    taken, no location): only DateTimeOriginal -- the date photo_taken_at
-    reads, wherever it found it -- its OffsetTimeOriginal when the camera
-    wrote one, and DateTimeDigitized when it makes sense. No GPS, no
-    make/model/serial, no thumbnail, no orientation (the pixels are turned
-    already), nothing else. None: no sensible date, so no EXIF at all.
-    photo_taken_at reads the same date and offset back from it."""
-    found = _taken_from(exif)
-    if found is None:
-        return None
-    taken, offset = found
-    from PIL import Image
-
-    tags = {_DATE_ORIGINAL: _exif_stamp(taken.local)}
-    if offset is not None:
-        tags[_OFFSET_ORIGINAL] = _offset_stamp(offset)
-    digitized = _exif_datetime(exif.get_ifd(_EXIF_IFD).get(_DATE_DIGITIZED))
-    if digitized is not None and _sensible(digitized):
-        tags[_DATE_DIGITIZED] = _exif_stamp(digitized)
+def kept_exif(exif, orientation: int | None = None) -> bytes | None:
+    """The EXIF a stored photo keeps (owner decision D7: the date taken, no
+    location), as Image.Exif.tobytes writes it (b"Exif\\0\\0" first): only
+    DateTimeOriginal -- the date photo_taken_at reads, wherever it found it
+    -- its OffsetTimeOriginal when the camera wrote one, DateTimeDigitized
+    when it makes sense, and `orientation` when it is a turn (2-8: how to
+    show the pixels upright; passed only where the pixels are NOT turned,
+    storage/photo_metadata). No GPS, no make/model/serial, no thumbnail,
+    nothing else. None: neither a sensible date nor a turn, so no EXIF at
+    all. photo_taken_at reads the same date and offset back from it. Never
+    raises: EXIF it can't read gives no date."""
+    tags = {}
+    try:
+        found = _taken_from(exif)
+        if found is not None:
+            taken, offset = found
+            tags[_DATE_ORIGINAL] = _exif_stamp(taken.local)
+            if offset is not None:
+                tags[_OFFSET_ORIGINAL] = _offset_stamp(offset)
+            digitized = _exif_datetime(exif.get_ifd(_EXIF_IFD).get(_DATE_DIGITIZED))
+            if digitized is not None and _sensible(digitized):
+                tags[_DATE_DIGITIZED] = _exif_stamp(digitized)
+    except Exception:
+        tags = {}
     kept = Image.Exif()
-    kept[_EXIF_IFD] = tags
-    return kept.tobytes()
+    if isinstance(orientation, int) and orientation in _TURNS:
+        kept[0x0112] = orientation
+    if tags:
+        kept[_EXIF_IFD] = tags
+    return kept.tobytes() if len(kept) else None
+
+
+def _date_only_exif(exif) -> bytes | None:
+    """The EXIF a compressed or resized original keeps: kept_exif with no
+    orientation (its pixels are turned already)."""
+    return kept_exif(exif)
 
 
 def photo_taken_at(photo_path) -> TakenAt | None:
@@ -649,10 +866,10 @@ def photo_taken_at(photo_path) -> TakenAt | None:
     try:
         from PIL import Image
 
-        with Image.open(photo_path) as im:
+        with _open_slot(), Image.open(photo_path, formats=PHOTO_FORMATS) as im:
             if im.format == "PNG" and "exif" not in im.info:
                 return None
-            found = _taken_from(im.getexif())
+            found = _taken_from(capped_exif(im))
         return found[0] if found else None
     except Exception as exc:
         logger.warning("Could not read when %s was taken: %s", Path(str(photo_path)).name, exc)
@@ -676,8 +893,10 @@ def compress_original(photo_path: str) -> int | None:
     accuracy run for it must have this switch on), the PDF's images, and a
     preview made later because one went missing.
 
-    JPEG only: a HEIC, PNG or WebP original is stored as sent, its EXIF --
-    a HEIC's GPS position included -- kept.
+    JPEG only: a HEIC, PNG or WebP original is stored at its own quality.
+    Its location is gone all the same, switch on or off: every way in
+    strips a photo's metadata when it arrives, all but the date taken
+    (storage/photo_metadata.strip_metadata, review M4).
 
     None, and the file left byte for byte as it was: the setting is off; not
     a .jpg/.jpeg name; not a JPEG inside (Pillow's format); over
@@ -694,10 +913,10 @@ def compress_original(photo_path: str) -> int | None:
         return None
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         before = path.stat().st_size
-        with Image.open(path) as im:
+        with Image.open(path, formats=PHOTO_FORMATS) as im:
             # Both from the header: nothing is decoded yet.
             if im.format not in _COMPRESS_FORMATS:
                 return None
@@ -716,13 +935,13 @@ def compress_original(photo_path: str) -> int | None:
                 return None
             try:
                 raw_exif = im.info.get("exif") or b""
-                kept_exif = _date_only_exif(im.getexif()) if raw_exif else None
+                kept_exif = _date_only_exif(capped_exif(im)) if raw_exif else None
                 # Anything of the original's EXIF beyond the date we keep.
                 meta_to_drop = bool(raw_exif) and raw_exif != kept_exif
                 icc_profile = im.info.get("icc_profile")
                 # In place: no second full-size copy when there is nothing
                 # to turn (a turn still needs the turned image once).
-                ImageOps.exif_transpose(im, in_place=True)
+                upright(im, in_place=True)
                 out = im
                 if out.mode not in ("RGB", "L"):
                     out = out.convert("RGB")
@@ -769,13 +988,25 @@ def save_photo(incident_id: str, source_path: str, index: int) -> str:
     # case stores one. One that can't be (a bomb, busy, undecodable) stays as
     # sent: nothing below decodes it.
     shrunk = None
-    if not photo_bomb(dest):
+    try:
+        bomb = photo_bomb(dest)
+    except PhotoNotStored as exc:  # busy: not checked, so nothing below decodes it
+        logger.warning("Kept %s as sent: %s", dest.name, exc.message)
+        bomb = True
+    if not bomb:
         try:
             shrunk = shrink_oversized(dest)
         except PhotoNotStored as exc:
             logger.warning("Kept %s as sent: %s", dest.name, exc.message)
     if shrunk is not None:
         dest = shrunk
+    # Its location and other metadata gone, the date kept, whatever the
+    # switch below says (owner decision D7, review M4). Every way in has
+    # done it already; this is for one that came some other way. The pixels
+    # are untouched, so the thumbnail and preview are the same.
+    from app.storage.photo_metadata import strip_metadata
+
+    dest = strip_metadata(dest)
     # The thumbnail and preview from the file as sent, then the original
     # compressed (settings.photo_store_compress): the preview -- what the AI
     # reads -- is the same either way. Not compressed when either failed:
