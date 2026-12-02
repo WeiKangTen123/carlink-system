@@ -64,6 +64,12 @@ export interface ComponentPreview {
   area: string | null;
   prints_as: string;
   prints_as_hatch: string | null;
+  /** The owner's "flexible" rule: what the API made plain in the name
+   * ("We changed '–' to '-'."), saved that way; null: nothing. */
+  note?: string | null;
+  /** An edited "prints as": why it can't be saved, and what was made plain. */
+  prints_as_problem?: string | null;
+  prints_as_note?: string | null;
 }
 
 export interface FittingLineRequest {
@@ -96,6 +102,8 @@ export interface AddComponentResult {
   component: LearnedComponent;
   reused: boolean;
   pick: ComponentPick;
+  /** What was made plain before saving ("We changed ..."); null: nothing. */
+  note?: string | null;
   /** A fitting put on Annex A (a filed case): the tables as they now are. */
   annex_a?: unknown;
   annex_c?: unknown;
@@ -267,6 +275,7 @@ export function formBlocker(form: ComponentForm, preview: ComponentPreview | nul
   const quick = quickProblem(form.name);
   if (quick) return quick;
   if (preview?.problem) return preview.problem;
+  if (preview?.prints_as_problem) return `How it prints: ${preview.prints_as_problem}`;
   if (preview?.existing) return `The library already has "${preview.existing.name}": use it instead.`;
   if (form.sided && !form.side) return "Choose this car's side: LH or RH.";
   if (!form.noPanel && !form.zone) return "Pick where it is on the car, or tick \"no panel on the map\".";

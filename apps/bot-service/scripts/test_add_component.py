@@ -497,8 +497,14 @@ def section_rules() -> None:
         "Bracket wa 12": "number plate",
         "Bracket W 1l": "number plate",
         "clip a＠b.com": "e-mail",
-        "Weatherstrip – rear": "plain letters A-Z",
         "Clip©": "plain letters A-Z",
+        # Normalising never lets a refused text through, and what can't be
+        # printed or is risky is still refused (owner: flexible, 2 Dec).
+        "Clip \U0001f642 cover": "plain letters A-Z",
+        "Clip\x07cover": "U+0007",
+        "Door trim АБ": "plain letters A-Z",
+        "Clip – 1 2 3": digits,
+        "Clip — １２３": digits,
         "Rear clip SBA 12 A": "number plate",
         "Spoiler WXY 12": "number plate",
         "Rear bumper SZZ-1234-Z": digits,
@@ -514,6 +520,25 @@ def section_rules() -> None:
     for text, why in refused.items():
         msg = C.problem(text, secrets_, names, make="Gammamotors", model="Vezel")
         check(msg and why in msg, f"refused with a reason: {text[:30]!r} ({why})", msg)
+
+    def changed(a, b):
+        return f"'{a}' to '{b}'"
+
+    check(
+        C.normalise(" Weatherstrip –  rear ‘inner’ café ＡBS ")
+        == (
+            "Weatherstrip - rear 'inner' cafe ABS",
+            [changed("–", "-"), changed("‘", "'"), changed("’", "'"), changed("é", "e"), changed("Ａ", "A")],
+        ),
+        "flexible: dashes, curly quotes, accents, full-width and spaces made plain, each change listed",
+        C.normalise(" Weatherstrip –  rear ‘inner’ café ＡBS "),
+    )
+    check(
+        C.change_note([changed("–", "-"), changed("é", "e")])
+        == "We changed " + changed("–", "-") + " and " + changed("é", "e") + "."
+        and C.change_note([]) is None,
+        "flexible: the note says briefly what was changed",
+    )
     check(
         C.problem("Spoiler cap 12 left 34") and C.tidy("Spoiler cap 12 left 34")[0] == "Spoiler Cap 12 34",
         "H1: the text that would be saved (side words out) is what the check reads too",
@@ -537,6 +562,10 @@ def section_rules() -> None:
         "Clip x 2",
         "Bolt M8 bracket",
         "Door visor (front) & clip",
+        "Weatherstrip – rear",
+        "Seal “inner” ‘top’",
+        "Café door trim",
+        "ＡBS sensor clip",
     ):
         check(
             C.problem(text, secrets_, names, make="Gammamotors", model="Vezel") is None,
@@ -811,6 +840,44 @@ def section_routes() -> None:
             r.status_code == 400 and r.json().get("code") == "bad_wording", "H1: ... and the wording as saved", r.text
         )
         check(not any("12" in c.name for c in rows(Component)), "H1: no such name was saved")
+        # The owner's "flexible" rule: harmless punctuation and accents are
+        # accepted, saved plain, and the form says so.
+        pasted = "Weatherstrip – rear café “inner”"
+        dash, accent, quote = "'–' to '-'", "'é' to 'e'", "'‘' to"
+        r = owner.post(f"/reports/{rid}/components/preview", json={"name": pasted, "prints_as": "Weatherstrip – rear"})
+        pv = r.json()
+        check(
+            r.status_code == 200
+            and pv["problem"] is None
+            and pv["name"] == 'Weatherstrip - Rear Cafe "inner"'
+            and dash in (pv["note"] or "")
+            and accent in (pv["note"] or "")
+            and pv["prints_as_problem"] is None
+            and pv["prints_as_note"] == f"We changed {dash}.",
+            "flexible: the preview accepts an en-dash, curly quotes and an accent, and says what it changed",
+            pv,
+        )
+        r = owner.post(
+            f"/reports/{rid}/components",
+            json={**new, "name": pasted, "prints_as": "Weatherstrip – rear ‘top’"},
+        )
+        made_row = rows(Component, key=r.json().get("component", {}).get("key"))
+        check(
+            r.status_code == 200
+            and made_row
+            and made_row[0].name == 'Weatherstrip - Rear Cafe "inner"'
+            and made_row[0].firm_wording == "Weatherstrip - rear 'top'"
+            and quote in (r.json().get("note") or ""),
+            "flexible: ... and saves them normalised, with the note",
+            r.text[:300],
+        )
+        r = owner.post(f"/reports/{rid}/components", json={**new, "name": "Clip \U0001f642 cover"})
+        check(r.status_code == 400 and r.json().get("code") == "bad_name", "an emoji is still refused, with the reason")
+        r = owner.post(f"/reports/{rid}/components", json={**new, "name": "Clip – 1 2 3"})
+        check(
+            r.status_code == 400 and "digits" in r.json().get("detail", ""),
+            "'Clip - 1 2 3' (an en-dash): still refused for its digits",
+        )
 
         # Put on the case as the case page does.
         r = owner.post(f"/reports/{rid}/damage-items", json={**body["pick"], "condition": "Cracked"})
@@ -842,7 +909,7 @@ def section_routes() -> None:
         check("components" not in other.get(f"/reports/{case_x}").json(), 'a case using none: no "components" key')
         lib_owner = owner.get("/library").json()
         lib_other = other.get("/library").json()
-        check([c["key"] for c in lib_owner.get("pending", [])] == [key], "the maker's own search lists it, pending")
+        check(key in [c["key"] for c in lib_owner.get("pending", [])], "the maker's own search lists it, pending")
         check(lib_other.get("pending") == [], "nobody else's does")
         # Phase 1: it has a name (no "Other without a name"), condition set.
         review = case.get("review") or {}

@@ -2375,7 +2375,7 @@ export async function patchDamageItem(reportId: string, itemIndex: number, patch
  * person types. Writes nothing; no AI. */
 export async function previewComponent(
   reportId: string,
-  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null }
+  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null; prints_as?: string | null }
 ): Promise<ComponentPreview> {
   const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/components/preview`, {
     method: "POST",

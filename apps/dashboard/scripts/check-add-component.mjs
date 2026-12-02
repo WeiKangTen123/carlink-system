@@ -142,6 +142,9 @@ check("what blocks Add, in a sentence: the API's refusal, already in the library
   assert.match(A.formBlocker({ ...f, side: null }, preview, "case"), /LH or RH/);
   assert.match(A.formBlocker({ ...f, zone: null }, preview, "case"), /no panel on the map/);
   assert.equal(A.formBlocker({ ...f, zone: null, noPanel: true }, preview, "case"), null, "no panel ticked: fine");
+  assert.match(A.formBlocker(f, { ...preview, prints_as_problem: "This looks like a number plate." }, "case"), /How it prints: This looks like a number plate/);
+  assert.equal(A.formBlocker(f, { ...preview, note: "We changed '\u2013' to '-'." }, "case"), null, "a note never blocks (flexible)");
+  assert.equal(A.quickProblem("Weatherstrip \u2013 rear caf\u00e9"), null, "pasted punctuation and accents: not refused here");
 });
 check("a small fitting on the Review step: explained, with what to do (D4: Annex A comes at filing)", () => {
   const f = A.startForm({ typed: "rear bumper side retainer LH", zone: "rear_bumper" });
@@ -256,6 +259,8 @@ check("the picker offers '+ Add new component' only where a page asks (addNew), 
 check("the form asks the API (no AI) and saves through it; Use it picks the existing part", () => {
   assert.match(form, /previewComponentAction\(reportId,/);
   assert.match(form, /addComponentAction\(reportId, formRequest\(\{ \.\.\.form, parentRow \}, preview, surface\)\)/);
+  assert.match(form, /preview\?\.note && <p className="intake-muted ac-note">\{preview\.note\}<\/p>/, "the note shows (flexible)");
+  assert.match(form, /prints_as: askWording/, "an edited wording is checked and made plain too");
   assert.match(picker, /onUse=\{\(entry\) => \{\s*setAdding\(false\);\s*choose\(entry, side\);/);
   assert.doesNotMatch(form, /gemini|askAi|annex-suggestions\/ai/i);
 });

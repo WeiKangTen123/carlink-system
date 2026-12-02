@@ -256,7 +256,7 @@ export async function addDamageItemAction(reportId: string, body: NewDamageItem)
 /** "+ Add new component" (step 3B): the form's live check and suggestions. */
 export async function previewComponentAction(
   reportId: string,
-  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null }
+  body: { name: string; zone?: string | null; from_key?: string | null; kind?: string | null; prints_as?: string | null }
 ): Promise<ComponentPreview | { error: string }> {
   try {
     return await previewComponent(reportId, body);

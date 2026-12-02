@@ -173,10 +173,62 @@ def _banned(make: str | None = None, model: str | None = None) -> set[str]:
 
 
 # Characters a component name may hold (review M4): plain letters, digits,
-# spaces and the punctuation part names use. Anything else -- another
-# alphabet's look-alike letter, a symbol, a superscript digit -- is refused
-# with a reason, never quietly changed.
-_ALLOWED = re.compile(r"[A-Za-z0-9 &()'/.,+\-]*")
+# spaces and the punctuation part names use, once normalise() has made the
+# harmless ones plain. Anything else -- a control character, an emoji,
+# another alphabet's letter, a symbol -- is refused with a reason.
+_ALLOWED = re.compile(r"[A-Za-z0-9 &()'\"/.,+\-]*")
+# Harmless punctuation as pasted from a document or a phone (the owner's
+# "flexible" rule: accept and normalise, say what was done).
+_DASHES = frozenset("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63")
+_SINGLE_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u2032")
+_DOUBLE_QUOTES = frozenset("\u201c\u201d\u201e\u201f\u2033")
+
+
+def _plain_letter(ch: str) -> str | None:
+    """An accented Latin letter as its plain one ("e" for an e with an
+    acute, "fi" for the ligature); None for anything else."""
+    base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+    return base if base and base != ch and all(c.isascii() and c.isalpha() for c in base) else None
+
+
+def normalise(text: str | None) -> tuple[str, list[str]]:
+    """(the text with its harmless punctuation made plain, what was changed):
+    dashes and minus signs as "-", curly quotes as straight ones, full-width
+    ASCII as ASCII, accented Latin letters as plain ones, any run of spaces
+    (a non-breaking one too) as one space, the ends trimmed. What was
+    changed is said ("'\u2013' to '-'"); spaces are tidied silently. Anything
+    else stays as it is, for problem() to refuse with its reason; the
+    privacy checks read the text before and after (problem)."""
+    changes: dict[str, str] = {}
+    out = []
+    for ch in str(text or ""):
+        if ch.isspace():
+            out.append(" ")
+            continue
+        if ch in _DASHES:
+            new = "-"
+        elif ch in _SINGLE_QUOTES:
+            new = "'"
+        elif ch in _DOUBLE_QUOTES:
+            new = '"'
+        elif "\uff01" <= ch <= "\uff5e":
+            new = chr(ord(ch) - 0xFEE0)
+        else:
+            new = _plain_letter(ch) or ch
+        if new != ch:
+            changes.setdefault(ch, new)
+        out.append(new)
+    return " ".join("".join(out).split()), [f"'{a}' to '{b}'" for a, b in changes.items()]
+
+
+def change_note(changes: list[str]) -> str | None:
+    """ "We changed '\u2013' to '-' and 'e' ... ." for the form; None for none."""
+    if not changes:
+        return None
+    listed = changes[0] if len(changes) == 1 else ", ".join(changes[:-1]) + " and " + changes[-1]
+    return f"We changed {listed}."
+
+
 # Look-alike letters of the Cyrillic and Greek alphabets, read as the Latin
 # letter they look like, so the checks below see "Ahmad" in a Cyrillic "Ahmad".
 _CONFUSABLES = str.maketrans(
@@ -240,22 +292,42 @@ def problem(
     model: str | None = None,
 ) -> str | None:
     """Why a component name (or its wording) may not be kept, in a sentence
-    that says what to do instead; None when it may. Checked on the text as
-    checked_form reads it, numbers also with as_digits; the text itself is
-    never changed (the owner's rule: explain, don't alter). `secrets_`,
-    `name_words`: the case's identifiers and its people's name words, and
-    the person's own (guards_for)."""
+    that says what to do instead; None when it may. The privacy checks read
+    the text as typed AND as normalise() saves it, each as checked_form
+    reads it, numbers also with as_digits -- so normalising never lets a
+    refused text through. The characters allowed are checked on the
+    normalised text: harmless punctuation is accepted (and said), anything
+    else refused. `secrets_`, `name_words`: the case's identifiers and its
+    people's name words, and the person's own (guards_for)."""
+    typed = " ".join(str(text or "").split())
+    norm = normalise(text)[0]
+    if not checked_form(typed) and not norm:
+        return 'Type the component\'s name, for example "Rear bumper side retainer".'
+    if len(norm) > MAX_NAME:
+        return f"Keep the name to {MAX_NAME} characters or fewer: it is a part's name, not a note."
+    for raw in dict.fromkeys((checked_form(typed), checked_form(norm))):
+        why = _privacy_problem(raw, secrets_, name_words, make, model)
+        if why:
+            return why
+    if not _ALLOWED.fullmatch(norm):
+        odd = next(ch for ch in norm if not _ALLOWED.fullmatch(ch))
+        shown = odd if odd.isprintable() else f"U+{ord(odd):04X}"
+        return (
+            f'"{shown}" can\'t go in a component name: type it with plain letters A-Z, digits, spaces and '
+            "- / ( ) & . , ' \" + only, so the name can be checked, printed and searched."
+        )
+    return None
+
+
+def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
+    """problem()'s privacy checks on one form of the text (checked_form)."""
     from app.parts.catalogue import _scrubbed
     from app.parts.history import _COMMON_WORDS
     from app.reports.observations import _TITLES, _letters
 
-    typed = " ".join(str(text or "").split())
-    raw = checked_form(typed)
     digits = as_digits(raw)
     if not raw:
-        return 'Type the component\'s name, for example "Rear bumper side retainer".'
-    if len(typed) > MAX_NAME:
-        return f"Keep the name to {MAX_NAME} characters or fewer: it is a part's name, not a note."
+        return None
     if "@" in raw:
         return "An e-mail address can't go in a component name. Type the part's name only."
     if sum(ch.isdigit() for ch in digits) >= 3:
@@ -296,12 +368,6 @@ def problem(
                 f'"{word}" is a make or model name. Name the part only (for example "Boot lid emblem"): '
                 "a badge's lettering stays on the case's own line."
             )
-    if not _ALLOWED.fullmatch(typed):
-        odd = next(ch for ch in typed if not _ALLOWED.fullmatch(ch))
-        return (
-            f'"{odd}" can\'t go in a component name: type it with plain letters A-Z, digits, spaces and '
-            "- / ( ) & . , ' + only, so the name can be checked and searched."
-        )
     return None
 
 
@@ -482,6 +548,7 @@ def preview(
     make=None,
     model=None,
     core: dict | None = None,
+    prints_as: str | None = None,
 ) -> dict:
     """What the form shows as the person types (B.4): the name tidied and
     its side, why it can't be saved (problem) or the library entry it
@@ -489,12 +556,19 @@ def preview(
     the kind its words suggest, and how it prints (sedan and tail gate).
     Pure but for the core file: no database, no AI."""
     core = core or library.load_core()
+    typed_name = name
+    name, changed = normalise(name)
     tidied, side = tidy(name)
     # Every text it would be saved as (review H1): as typed, as tidied, with
     # its side.
     refusal = first_problem(
-        [name, tidied, with_side(tidied, side)] if tidied else [name], secrets_, name_words, make, model
+        [typed_name, name, tidied, with_side(tidied, side)] if tidied else [typed_name, name],
+        secrets_,
+        name_words,
+        make,
+        model,
     )
+    edited, edited_changed = normalise(prints_as) if prints_as else (None, [])
     same = existing(tidied, core) if tidied else None
     suggested_kind = kind_of(tidied) if tidied else "part"
     use_kind = kind if kind in KINDS else suggested_kind
@@ -513,6 +587,13 @@ def preview(
         "area": _zone_area(zone, core) if zone else None,
         "prints_as": wording,
         "prints_as_hatch": hatch_wording(wording),
+        # The owner's "flexible" rule: what normalise() changed, said once.
+        "note": change_note(changed),
+        # An edited "prints as": its own check and note.
+        "prints_as_problem": first_problem([prints_as, edited], secrets_, name_words, make, model)
+        if prints_as
+        else None,
+        "prints_as_note": change_note(edited_changed),
     }
 
 
@@ -586,11 +667,14 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=frozenset()) -> tuple[object, bool]:
+def create(
+    db, report, user_id: str, fields: dict, *, secrets_=(), name_words=frozenset()
+) -> tuple[object, bool, list[str]]:
     """Saves a pending component made on `report` by `user_id` (B.5), with
     its "added" decision (the next library version), in the caller's
-    transaction. (row, reused): the same name already pending on this case
-    is that component (B.7: one pending per name per case). Refused (with
+    transaction. (row, reused, what normalise() changed): the same name
+    already pending on this case is that component (B.7: one pending per
+    name per case). Every text is saved normalised. Refused (with
     its message) for a name problem() refuses, a name the library has, an
     unknown kind / zone / main part, or the day's limit."""
     from app.reports.models import AuditEntry, Component, QueueDecision
@@ -600,11 +684,12 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     vehicle = data.get("vehicle_info") or {}
     guard = dict(secrets_=secrets_, name_words=name_words, make=vehicle.get("make"), model=vehicle.get("model"))
     typed = fields.get("name")
-    name, typed_side = tidy(typed)
+    normalised, changed = normalise(typed)
+    name, typed_side = tidy(normalised)
     case_side = fields.get("side") if fields.get("side") in ("left", "right") else None
     # Exactly what is saved, and what goes on the case (review H1): the name
     # as typed, as saved, and with this case's side.
-    why = first_problem([typed, name, with_side(name, case_side)] if name else [typed], **guard)
+    why = first_problem([typed, normalised, name, with_side(name, case_side)] if name else [typed], **guard)
     if why:
         raise Refused(why, "bad_name")
     if not name:
@@ -630,8 +715,14 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     comps = {c["key"]: c for c in core["components"]}
     if parent_key and parent_key not in comps:
         raise Refused('Choose the main part it belongs to from the list, or "none".', "bad_parent")
-    typed_wording = " ".join(str(fields.get("prints_as") or "").split()) or wording_of(name, kind)
-    typed_hatch = " ".join(str(fields.get("prints_as_hatch") or "").split()) or hatch_wording(typed_wording)
+    raw_wording, raw_hatch = fields.get("prints_as"), fields.get("prints_as_hatch")
+    wording_typed, wording_changed = normalise(raw_wording)
+    hatch_typed, hatch_changed = normalise(raw_hatch)
+    for change in wording_changed + hatch_changed:
+        if change not in changed:
+            changed.append(change)
+    typed_wording = wording_typed or wording_of(name, kind)
+    typed_hatch = hatch_typed or hatch_wording(typed_wording)
     wording = lift_side(typed_wording)[0] or wording_of(name, kind)
     wording_hatch = lift_side(typed_hatch)[0] if typed_hatch else None
     # As typed, as saved and as printed on this case (review H1).
@@ -661,7 +752,7 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
         .first()
     )
     if again is not None:
-        return again, True
+        return again, True, changed
     # By its maker over 24 hours, counted from the history (review L2): a
     # deleted draft takes its components with it, not its history entries.
     since = _utc_now() - timedelta(days=1)
@@ -709,7 +800,7 @@ def create(db, report, user_id: str, fields: dict, *, secrets_=(), name_words=fr
     db.add(decision)
     db.flush()
     row.version_added = decision.version
-    return row, False
+    return row, False, changed
 
 
 def pick_for(row, side: str | None) -> dict:
