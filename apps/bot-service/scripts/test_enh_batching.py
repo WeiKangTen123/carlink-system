@@ -8,7 +8,8 @@ scripts/test_enh_fixes.py's helpers), no server, made-up cases only.
   1. everything at the defaults, byte for byte as master c91a2c8: the full
      routes with a person regrouping photos (filing, sign-off, the
      AI-accuracy row), a 60-photo case (5 sort batches), and a case whose
-     linked check asks two areas -- on a git archive of master and here;
+     linked check asks two areas -- here, against the hashes stored from a
+     git archive of master (GOLDEN, scripts/goldens.py);
   2. B2 (intake_parallel_reads on): the zone reads start beside the main
      read; the list, suggestions and AI draft as one after the other; the
      progress only counts up; a failed main read cancels and waits for
@@ -30,16 +31,14 @@ scripts/test_enh_fixes.py's helpers), no server, made-up cases only.
     python scripts/test_enh_batching.py
     python scripts/test_enh_batching.py --probe OUT.json   (section 1's
         scenarios alone, on the tree C10_TEST_ROOT names)
+    python scripts/test_enh_batching.py --golden   (their hashes, for GOLDEN)
 """
 import contextlib
 import copy
 import json
 import os
 import re
-import subprocess
 import sys
-import tarfile
-import tempfile
 import threading
 import time
 import traceback
@@ -60,6 +59,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.reports.models import AiAccuracy, IntakePhoto, IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+import goldens  # noqa: E402
+from waiting import ai_idle, ai_threads, wait_until  # noqa: E402
 
 ZONES, LINKS = fx.ZONES, fx.LINKS
 
@@ -294,32 +295,36 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as master
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return fx.clean_env(C10_TEST_ROOT=str(root))
+
+
+# Section 1's scenarios on master c91a2c8's tree, hashed (goldens.digest).
+# Taken on 2 Dec 2026 from a git archive of c91a2c8 -- the same as this tree
+# gave at 75b9bb6, where section 1 still ran both trees and found them
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
+GOLDEN = {
+    "regroup": "21ea71d3c7f208483e9de5d222b59b0a578335a3eee1561bc34d66416bdcd317",
+    "sixty_photos": "482426a2a9e440bdf5d774e4d87b82d322a817b58fe6ca7d4e3baa063849a5e8",
+    "two_link_areas": "4ba9221dbcd347245068378611c9dc94af15cdeafc6d071bb026c0326fd4d59a",
+}
+
+
 def master_equal() -> None:
-    work = Path(tempfile.mkdtemp(prefix="enh-batching-master-"))
-    tar = work / "master.tar"
-    made = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), MASTER,
-                           "apps/bot-service"], capture_output=True, text=True)
-    if not check(made.returncode == 0, f"master {MASTER}'s bot-service from git (archive)", made.stderr[-300:]):
+    """Section 1's scenarios on this tree, against master's stored hashes
+    (GOLDEN; until 2 Dec 2026 they ran a second time on a git archive of
+    master, which took half this test's time and the full git history)."""
+    here, where = goldens.probe(HERE / "test_enh_batching.py", ROOT, fx.clean_env(C10_TEST_ROOT=str(ROOT)))
+    if not check(here is not None, "the scenarios ran on this tree", where):
         return
-    with tarfile.open(tar) as archive:
-        archive.extractall(work / "tree", filter="data")
-    master_root = work / "tree" / "apps" / "bot-service"
-    outs = {}
-    for name, root in (("master", master_root), ("here", ROOT)):
-        out = work / f"{name}.json"
-        proc = subprocess.run([PY, str(HERE / "test_enh_batching.py"), "--probe", str(out)], capture_output=True,
-                              text=True, encoding="utf-8", cwd=str(root), env=fx.clean_env(C10_TEST_ROOT=str(root)),
-                              timeout=1800)
-        if not check(proc.returncode == 0 and out.exists(), f"the scenarios ran on {name}'s tree",
-                     (proc.stdout + proc.stderr)[-1500:]):
-            return
-        outs[name] = json.loads(out.read_text(encoding="utf-8"))
-        check(Path(outs[name]["_tree"]["app"]).parent == root.resolve(), f"... with {name}'s own app")
+    check(Path(here["_tree"]["app"]).parent == ROOT.resolve(), "... with this tree's own app")
     for name in PROBES:
-        check(outs["here"][name] == outs["master"][name],
-              f"{name}: every request and everything stored as master's", _first_diff(outs["here"][name],
-                                                                                        outs["master"][name]))
-    here = outs["here"]
+        check(goldens.digest(here[name]) == GOLDEN[name],
+              f"{name}: every request and everything stored as master {MASTER}'s (its stored hash)",
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_enh_batching.py", MASTER, golden_env))
     reg = here["regroup"]
     check(reg["sign_off"] == 200 and all(code == 200 for code, _ in reg["patches"])
           and "ai_kind" not in json.dumps(reg) and "regroups" not in json.dumps(reg),
@@ -390,10 +395,9 @@ def b2_parallel_reads() -> None:
     with fx.a_case(dict(on), {"draft": fx.refused_draft, "zone": fx.slow_zone(1.5)}) as (
             client, rid, pids, uid, state):
         still_running = pipeline.is_running(rid)
-        end = time.time() + 30
-        while pipeline.is_running(rid) and time.time() < end:
-            time.sleep(0.1)
-        time.sleep(0.3)
+        wait_until(lambda: not pipeline.is_running(rid), 30)
+        check(ai_idle(), "(the zone reads' threads too: nothing left that could write \"reading\")",
+              "still running: " + ", ".join(ai_threads()))
         later = client.get(f"/intake/{rid}").json()
         zone_runs = [r for r in t._run_rows(rid) if r["kind"] == "read_zones"]
     check(state["stage"] == "failed" and still_running and later["stage"] == "failed"
@@ -505,12 +509,24 @@ def b3_link_check_parallel() -> None:
           f"{sum(1 for it in s_items or [] if it.get('link_check'))} answered)")
 
 
+def clear_rate_window() -> None:
+    """Empties this test's rate-limit window (its own STORAGE_DIR), so a
+    probe through the real limiter starts with no earlier request's spacing
+    or per-minute count, instead of sleeping past them."""
+    for window in rate_limit._window_dir().glob("*.json"):
+        window.unlink(missing_ok=True)
+
+
 def deadline_probe() -> None:
     """The review's M1 (its probe_b3_deadline.py, scaled): three areas,
-    the real call_structured and rate limiter, a 2.5 s box, 1 s spacing,
-    1.2 s calls. Every area's box used to start at once, so the third spent
-    it queueing for its slot and timed out; now at most 2 calls are in
-    flight and the second starts one spacing later."""
+    the real call_structured and rate limiter, a 4.5 s box, 1.5 s spacing,
+    2.1 s calls. Every area's box used to start at once, so the third spent
+    it queueing for its slot and timed out (its call would end at 5.1 s,
+    0.6 s past the box); now at most 2 calls are in flight and the second
+    starts one spacing later. Every margin the pass needs is at least 3x
+    the 2.5 s / 1 s / 1.2 s probe's (M8 of the 2026-11-26 system check):
+    calls 1 and 2 overlap 0.6 s (was 0.2), the second call ends 0.9 s
+    inside its box (was 0.3), the third 1.5 s (was 0.5)."""
     from app.ai.keys import AiActor
 
     lock = threading.Lock()
@@ -520,14 +536,14 @@ def deadline_probe() -> None:
         with lock:
             live["now"] += 1
             live["max"] = max(live["max"], live["now"])
-        time.sleep(1.2)
+        time.sleep(2.1)
         with lock:
             live["now"] -= 1
         return {"answers": []}
 
     saved = (link_check.TIME_BOX, link_check.TIMEOUT, link_check.build_input, link_check.system_prompt,
              structured.acquire, t.ANSWERS["link"])
-    link_check.TIME_BOX = link_check.TIMEOUT = 2.5
+    link_check.TIME_BOX = link_check.TIMEOUT = 4.5
     link_check.build_input = lambda group, order="candidates_first": [{"type": "text", "text": "x"}]
     link_check.system_prompt = lambda *a, **k: "x"
     structured.acquire = rate_limit.acquire
@@ -538,9 +554,9 @@ def deadline_probe() -> None:
     plan = link_check.Plan(groups=groups, total=3)
     results = {}
     try:
-        with t.Settings(gemini_min_call_interval_seconds=1.0, gemini_max_requests_per_minute=12):
+        with t.Settings(gemini_min_call_interval_seconds=1.5, gemini_max_requests_per_minute=12):
             for mode in ("off", "on"):
-                time.sleep(1.1)  # past the last request's spacing
+                clear_rate_window()  # no earlier request's spacing or count in the way
                 live.update(now=0, max=0)
                 with t.Settings(intake_link_check_parallel=mode):
                     outcome, _ = link_check._ask_all("probe-m1", actor, plan)
@@ -564,7 +580,7 @@ def b4_sort_workers() -> None:
             state["now"] += 1
             state["max"] = max(state["max"], state["now"])
             state["starts"].append(time.monotonic())
-        time.sleep(0.4)
+        time.sleep(1.2)  # 3x the 0.4 s it was: every batch's start lands inside it (M8)
         with lock:
             state["now"] -= 1
         return t._sort_answer(labels)
@@ -582,14 +598,22 @@ def b4_sort_workers() -> None:
     # Through the real rate limiter: the five start spaced.
     fake_acquire = structured.acquire
     structured.acquire = rate_limit.acquire
+    clear_rate_window()
     try:
         with t.Settings(gemini_min_call_interval_seconds=0.25, gemini_max_requests_per_minute=12):
             _, ok, starts = most({"intake_sort_workers": 5})
     finally:
         structured.acquire = fake_acquire
-    gaps = [b - a for a, b in zip(starts, starts[1:])]
-    check(ok and len(starts) == 5 and min(gaps) >= 0.2, "with the real limiter the 5 starts come spaced (min gap "
-                                                        f"{min(gaps) if gaps else 0:.2f} s at 0.25 s)", gaps)
+    # The slots the limiter gave, from its own window (the time each was
+    # claimed, under its lock): the sort's 5 batches come first, then the
+    # reads. The workers' own clocks were the old measure, and a thread woken
+    # late after its slot made a 0.08 s "gap" on a busy machine (M8).
+    claimed = sorted(stamp for window in rate_limit._window_dir().glob("*.json")
+                     for stamp in json.loads(window.read_text() or "[]"))[:5]
+    gaps = [b - a for a, b in zip(claimed, claimed[1:])]
+    check(ok and len(starts) == 5 and len(claimed) == 5 and min(gaps) >= 0.25 - 1e-6,
+          "with the real limiter the 5 batches each took a slot, spaced (min gap "
+          f"{min(gaps) if gaps else 0:.2f} s at 0.25 s)", (gaps, len(starts)))
 
 
 # ------------------------------------------------------------- 5. B5
@@ -768,6 +792,8 @@ def b9_rescue() -> None:
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        return goldens.print_golden(HERE / "test_enh_batching.py", MASTER, golden_env, PROBES)
     t.init_db()
     for name, fn in (
         ("0. settings: defaults and compose", settings_section),

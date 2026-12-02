@@ -12,7 +12,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      touch: a main read every model is busy for, a sort answer that skips
      photos, a placed "(side undetermined)" find on a listed side from
      another photo, a hidden linked part answered "no" -- the same
-     scenarios run on a git archive of master and on this tree;
+     scenarios run here, against the hashes stored from a git archive of
+     master (GOLDEN, scripts/goldens.py);
   2. F1 (intake_main_read_fallback zones): the main read fails -> the zone
      reads, the main read once more; failing again, the zone finds are the
      list, all "Check", with the notice; answering the second time, the
@@ -35,16 +36,14 @@ scripts/test_c10_integration.py, no server, made-up cases only.
     python scripts/test_enh_fixes.py
     python scripts/test_enh_fixes.py --probe OUT.json   (section 1's
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
-        on that tree, as section 1 does with master's)
+        on that tree)
+    python scripts/test_enh_fixes.py --golden   (their hashes, for GOLDEN)
 """
 import contextlib
 import copy
 import json
 import os
-import subprocess
 import sys
-import tarfile
-import tempfile
 import traceback
 from collections import Counter
 from pathlib import Path
@@ -69,6 +68,7 @@ from app.intake.photos import ordered_photos  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+import goldens  # noqa: E402
 
 ZONES = dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason")
 LINKS = dict(ZONES, intake_links="on", intake_link_check="lite")
@@ -380,40 +380,45 @@ def settings_section() -> None:
 # ------------------------------------------------------------- 1. the defaults, as master
 
 
+def golden_env(root: Path) -> dict:
+    """The probe's environment on a bot-service tree (this one, or the pinned
+    commit's git archive for --golden and a mismatch's first difference)."""
+    return clean_env(C10_TEST_ROOT=str(root))
+
+
+# Section 1's scenarios on master c91a2c8's tree, hashed (goldens.digest).
+# Taken on 2 Dec 2026 from a git archive of c91a2c8 -- the same as this tree
+# gave at 75b9bb6, where section 1 still ran both trees and found them
+# equal. --golden prints them anew, and only when this tree and that commit
+# still agree (scripts/goldens.py).
+GOLDEN = {
+    "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
+    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
+    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
+    "main_read_busy": "81a1114f047f5c5fc5d9720fd31edcdb0ffb92b4797268429d3a915d929e40a9",
+    "main_read_busy_single": "81a1114f047f5c5fc5d9720fd31edcdb0ffb92b4797268429d3a915d929e40a9",
+    "sort_partial": "17f1a3e6ce795f68d368eb0900584cafabd26104be0e3c7d3cda44ef77521570",
+    "two_lamps": "f74530a30814ef76e283159cff9fb45a7cbd3b210fb1a397e7fce340a6bc008b",
+    "hidden_no": "dbf0ea38bb003d4e487ecc6fd12dcc4fdfeb8d3056375d40df726ac62516f7b1",
+}
+
+
 def master_equal() -> None:
-    work = Path(tempfile.mkdtemp(prefix="enh-fixes-master-"))
-    tar = work / "master.tar"
-    made = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", "-o", str(tar), MASTER,
-                           "apps/bot-service"], capture_output=True, text=True)
-    if not check(made.returncode == 0, f"master {MASTER}'s bot-service from git (archive)", made.stderr[-300:]):
+    """The scenarios on this tree, against master c91a2c8's stored hashes (GOLDEN;
+    until 2 Dec 2026 they ran a second time on a git archive of master c91a2c8,
+    which took about half this test's time and the full git history)."""
+    here, where = goldens.probe(HERE / "test_enh_fixes.py", ROOT, clean_env(C10_TEST_ROOT=str(ROOT)))
+    if not check(here is not None, "the scenarios ran on this tree", where):
         return
-    with tarfile.open(tar) as archive:
-        archive.extractall(work / "tree", filter="data")
-    master_root = work / "tree" / "apps" / "bot-service"
-    outs = {}
-    for name, root in (("master", master_root), ("here", ROOT)):
-        out = work / f"{name}.json"
-        proc = subprocess.run([PY, str(HERE / "test_enh_fixes.py"), "--probe", str(out)], capture_output=True,
-                              text=True, encoding="utf-8", cwd=str(root), env=clean_env(C10_TEST_ROOT=str(root)),
-                              timeout=1800)
-        if not check(proc.returncode == 0 and out.exists(), f"the scenarios ran on {name}'s tree",
-                     (proc.stdout + proc.stderr)[-1500:]):
-            return
-        outs[name] = json.loads(out.read_text(encoding="utf-8"))
-        check(Path(outs[name]["_tree"]["app"]).parent == root.resolve(), f"... with {name}'s own app",
-              outs[name]["_tree"])
-    for mode, values in PROBE_MODES.items():
-        mine, theirs = outs["here"][mode], outs["master"][mode]
-        check(mine["facts"].get("stage") == "ready" and mine["facts"].get("sign_off") == 200,
+    check(Path(here["_tree"]["app"]).parent == ROOT.resolve(), "... with this tree's own app", here["_tree"])
+    for mode in PROBE_MODES:
+        check(here[mode]["facts"].get("stage") == "ready" and here[mode]["facts"].get("sign_off") == 200,
               f"{mode}: read, filed and signed off")
-        check(mine == theirs, f"{mode} ({', '.join(f'{k}={v}' for k, v in values.items()) or 'the defaults'}): "
-                              f"every request and the stored data byte for byte as master {MASTER}'s",
-              _first_diff(mine, theirs))
-    for name in READ_SCENARIOS:
-        mine, theirs = outs["here"][name], outs["master"][name]
-        check(mine == theirs, f"{name}: the requests, the run log, the photos and the stored draft as master's",
-              _first_diff(mine, theirs))
-    here = outs["here"]
+    for name in list(PROBE_MODES) + list(READ_SCENARIOS):
+        check(goldens.digest(here[name]) == GOLDEN[name],
+              f"{name}: every request and the stored data byte for byte as master c91a2c8's (its stored hash)",
+              goldens.mismatch(name, here, GOLDEN, where, HERE / "test_enh_fixes.py", MASTER, golden_env))
     check(here["main_read_busy"]["stage"] == "failed" and here["main_read_busy_single"]["stage"] == "failed",
           "... a busy main read still fails the run at the defaults")
     check(sum(1 for p in here["sort_partial"]["photos"] if p[0] is None) == 2, "... a skipped photo stays unsorted")
@@ -939,6 +944,9 @@ def f7_sort_retry() -> None:
 
 
 def main() -> int:
+    if "--golden" in sys.argv:
+        return goldens.print_golden(HERE / "test_enh_fixes.py", MASTER, golden_env,
+                                    list(PROBE_MODES) + list(READ_SCENARIOS))
     t.init_db()
     for name, fn in (
         ("0. settings: defaults and compose", settings_section),
