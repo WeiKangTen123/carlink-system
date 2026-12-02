@@ -130,13 +130,15 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
   const askZone = form.noPanel ? null : form.zone;
   // An edited "prints as" is checked (and made plain) too.
   const askWording = form.printsAs;
-  const askKey = JSON.stringify([askName, askZone, askWording]);
+  // This car's side: the API then checks exactly the texts Add will save.
+  const askSide = form.sided ? form.side : null;
+  const askKey = JSON.stringify([askName, askZone, askWording, askSide]);
   const quick = quickProblem(askName);
   useEffect(() => {
     if (quick) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      void previewComponentAction(reportId, { name: askName, zone: askZone, prints_as: askWording }).then((res) => {
+      void previewComponentAction(reportId, { name: askName, zone: askZone, prints_as: askWording, side: askSide }).then((res) => {
         if (!live) return;
         if ("error" in res) setError(res.error);
         else setAnswer({ key: askKey, preview: res });
@@ -146,7 +148,7 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
       live = false;
       window.clearTimeout(timer);
     };
-  }, [askKey, askName, askZone, askWording, quick, reportId]);
+  }, [askKey, askName, askZone, askWording, askSide, quick, reportId]);
   // The answer for what is on the form now; checking while it is on its way.
   const preview = !quick && answer?.key === askKey ? answer.preview : null;
   const checking = !quick && !preview && !error;

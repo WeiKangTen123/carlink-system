@@ -201,7 +201,12 @@ def normalise(text: str | None) -> tuple[str, list[str]]:
     privacy checks read the text before and after (problem)."""
     changes: dict[str, str] = {}
     out = []
-    for ch in str(text or ""):
+    # NFC first: an accent typed as its own mark (text from a PDF or a Mac)
+    # joins its letter, which is then made plain below.
+    for ch in unicodedata.normalize("NFC", str(text or "")):
+        if unicodedata.combining(ch):
+            changes.setdefault(ch, "")
+            continue
         if ch.isspace():
             out.append(" ")
             continue
@@ -218,15 +223,24 @@ def normalise(text: str | None) -> tuple[str, list[str]]:
         if new != ch:
             changes.setdefault(ch, new)
         out.append(new)
-    return " ".join("".join(out).split()), [f"'{a}' to '{b}'" for a, b in changes.items()]
+    notes = [f"'{a}' to '{b}'" for a, b in changes.items() if b]
+    if any(not b for b in changes.values()):
+        notes.append(REMOVED_MARK)
+    return " ".join("".join(out).split()), notes
+
+
+REMOVED_MARK = "removed an accent mark"
 
 
 def change_note(changes: list[str]) -> str | None:
     """ "We changed '\u2013' to '-' and 'e' ... ." for the form; None for none."""
-    if not changes:
-        return None
-    listed = changes[0] if len(changes) == 1 else ", ".join(changes[:-1]) + " and " + changes[-1]
-    return f"We changed {listed}."
+    swaps = [c for c in changes if c != REMOVED_MARK]
+    parts = []
+    if swaps:
+        parts.append("changed " + (swaps[0] if len(swaps) == 1 else ", ".join(swaps[:-1]) + " and " + swaps[-1]))
+    if REMOVED_MARK in changes:
+        parts.append(REMOVED_MARK)
+    return f"We {' and '.join(parts)}." if parts else None
 
 
 # Look-alike letters of the Cyrillic and Greek alphabets, read as the Latin
@@ -235,34 +249,29 @@ _CONFUSABLES = str.maketrans(
     "АВЕКМНОРСТХУаеорсухіІјѕԁӏΑΒΕΖΗΙΚΜΝΟΡΤΥΧοικνρτυχα",
     "ABEKMHOPCTXYaeopcyxiIjsdlABEZHIKMNOPTYXoikvptuxa",
 )
-# Short letters before a small number that are not a plate's (a quantity, a
-# row, a bolt size): "Clip x 2", "Row 2 seat belt", "Bolt M8".
-_NOT_PLATE = frozenset(
+# Titles of a person (review-3b-fixes M2): refused only before another word
+# ("Mr Lim"; a title alone is no one's data). Not "dr" (door) or "ir"
+# (infra-red); "Dr." with its dot before a capitalised word is.
+_TITLE_WORDS = frozenset(
     {
-        "x",
-        "no",
-        "nos",
-        "row",
-        "pc",
-        "pcs",
-        "set",
-        "qty",
-        "m",
-        "mm",
-        "cm",
-        "v",
-        "ver",
-        "gen",
-        "mk",
-        "st",
-        "nd",
-        "rd",
-        "th",
+        "mr",
+        "mrs",
+        "ms",
+        "miss",
+        "mdm",
+        "madam",
+        "encik",
+        "cik",
+        "puan",
+        "tuan",
+        "dato",
+        "datuk",
+        "datin",
     }
 )
-# 1-3 letters, a number of 1-4 digits and maybe a check letter: a plate's
-# shape, in any case (review M4: "Bracket wa 12", "BRACKET WA 12").
-_PLATE_SHAPE = re.compile(r"(?<![0-9A-Za-z])([A-Za-z]{1,3})[\s\-]?(\d{1,4})(?:[\s\-]?[A-Za-z])?(?![0-9A-Za-z])")
+_DR_TITLE = re.compile(r"\bDr\.\s*[A-Z][a-z]")
+_POSSESSIVE = re.compile(r"'s\b")
+_LONE_X = re.compile(r"(?<![A-Za-z0-9])x(?![A-Za-z0-9])", re.I)
 _DIGIT_TOKEN = re.compile(r"\S*\d\S*")
 _AS_DIGITS = str.maketrans("OoIl|", "00111")
 
@@ -278,10 +287,6 @@ def as_digits(text: str) -> str:
     """In a token holding a digit, O / o read as 0 and I / l / | as 1
     ("12O4" is 1204, "Bl2" is B12): how a number is disguised."""
     return _DIGIT_TOKEN.sub(lambda m: m.group(0).translate(_AS_DIGITS), text)
-
-
-def _plate_like(text: str) -> bool:
-    return any(m.group(1).lower() not in _NOT_PLATE for m in _PLATE_SHAPE.finditer(text))
 
 
 def problem(
@@ -303,7 +308,9 @@ def problem(
     norm = normalise(text)[0]
     if not checked_form(typed) and not norm:
         return 'Type the component\'s name, for example "Rear bumper side retainer".'
-    if len(norm) > MAX_NAME:
+    # Once, on the name without its side words: the same for every form
+    # of it checked (review-3b-fixes L2), LH / RH always fit after it.
+    if len(lift_side(norm)[0]) > MAX_NAME:
         return f"Keep the name to {MAX_NAME} characters or fewer: it is a part's name, not a note."
     for raw in dict.fromkeys((checked_form(typed), checked_form(norm))):
         why = _privacy_problem(raw, secrets_, name_words, make, model)
@@ -319,15 +326,29 @@ def problem(
     return None
 
 
-def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
-    """problem()'s privacy checks on one form of the text (checked_form)."""
-    from app.parts.catalogue import _scrubbed
-    from app.parts.history import _COMMON_WORDS
-    from app.reports.observations import _TITLES, _letters
+def _letter_runs(raw: str) -> list[str]:
+    """The words of a text as runs of letters, lower case, a possessive 's
+    dropped: any punctuation splits them ("Zainal,Abidin", "Mr-Lim",
+    "Zainal-clip"), as spaces do (review-3b-fixes M1)."""
+    return re.findall(r"[a-z]+", _POSSESSIVE.sub("", raw.lower()))
 
-    digits = as_digits(raw)
+
+def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
+    """problem()'s privacy checks on one form of the text (checked_form):
+      - an e-mail; 3 or more digits anywhere (most plates have 3-4);
+      - the case's own identifiers (its plate at any length, VIN, numbers)
+        and its people's longer names, against the text's letters and
+        digits alone -- "WA.12", "WA(12)", "WA x 12" are the plate WA12;
+      - a title before a word, a name of a person on the case (or the
+        person's own), a make or model word -- read as letter runs.
+    No guess at plate shapes: it can't tell a plate from "Pin 2", "Bulb
+    T10" or "Battery NS40" (the lead's decision, 2 Dec 2026); the case's
+    own plate, the digit rule and the admin's check (3C) cover it."""
+    from app.parts.history import _COMMON_WORDS
+
     if not raw:
         return None
+    digits = as_digits(raw)
     if "@" in raw:
         return "An e-mail address can't go in a component name. Type the part's name only."
     if sum(ch.isdigit() for ch in digits) >= 3:
@@ -335,33 +356,34 @@ def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
             "A component name can't hold 3 or more digits: they could be a plate, VIN, phone or claim "
             "number. Type the part's name only; the case keeps its own numbers."
         )
-    if library._PLATE.search(raw) or _plate_like(digits):
-        return (
-            "This looks like a number plate. A component name is shared with other cases, so it can't hold "
-            "one: type the part's name only."
-        )
-    if secrets_ and (_scrubbed(raw, list(secrets_)) != raw or _scrubbed(digits, list(secrets_)) != digits):
+    # Letters and digits only -- and once more without a lone "x" (a
+    # quantity's sign: "WA x 12") -- so no punctuation hides the plate.
+    forms = (raw, digits, _LONE_X.sub(" ", raw), _LONE_X.sub(" ", digits))
+    flats = {re.sub(r"[^a-z0-9]", "", form.lower()) for form in forms}
+    if any(secret and secret in flat for secret in secrets_ for flat in flats):
         return (
             "The name holds this case's own details (its plate, VIN, engine or chassis no., policy or claim "
             "no., or a name on it). A component name is shared with other cases: type the part's name only."
         )
-    tokens = raw.split()
-    words = [_letters(t) for t in tokens]
-    if any(word in _TITLES for word in words):
+    runs = _letter_runs(raw)
+    titled = any(run in _TITLE_WORDS for run in runs[:-1]) or any(
+        a == "tan" and b == "sri" for a, b in zip(runs[:-2], runs[1:-1])
+    )
+    if titled or _DR_TITLE.search(raw):
         return (
-            "A person's title or name can't go in a component name (it is shared with other cases). "
+            "A person's title and name can't go in a component name (it is shared with other cases). "
             "Type the part's name only."
         )
-    pairs = {f"{a} {b}" for a, b in zip(words, words[1:])}
-    named = [t for t, w in zip(tokens, words) if w and w in name_words] or [p for p in pairs if p in name_words]
+    pairs = [f"{a} {b}" for a, b in zip(runs, runs[1:])]
+    named = [w for w in runs if w in name_words] or [p for p in pairs if p in name_words]
     if named:
         return (
-            f'"{library.edge_strip(named[0])}" is the name of a person on this case (or yours). A component '
-            "name is shared with other cases, so it can't hold a name: type the part's name only."
+            f'"{named[0]}" is the name of a person on this case (or yours). A component name is shared with '
+            "other cases, so it can't hold a name: type the part's name only."
         )
     banned = _banned(make, model)
-    for token in tokens:
-        word = library.edge_strip(token)
+    words = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", raw) + re.findall(r"[A-Za-z0-9]+", raw)
+    for word in words:
         key = library._key_of(word)
         if key in banned and (key not in _COMMON_WORDS or word.isupper()):
             return (
@@ -384,6 +406,22 @@ def first_problem(texts, secrets_=(), name_words=frozenset(), make=None, model=N
     return None
 
 
+# The case's identifiers checked at any length (guards_for): plates, the
+# car's numbers, policy, claim and police numbers.
+IDENTIFIER_FIELDS = (
+    "vehicle_info.plate_number",
+    "vehicle_info.vin",
+    "vehicle_info.engine_number",
+    "vehicle_info.chassis_number",
+    "third_party_info.plate_number",
+    "insurance_details.policy_number",
+    "insurance_details.claim_number",
+    "police_report.report_number",
+    "police_report.reference_number",
+    "report_id",
+)
+
+
 def guards_for(report, user) -> tuple[list[str], set[str]]:
     """(identifiers, name words) a component name made on `report` is
     checked against (review M3): the case's own -- its plate, VIN, numbers
@@ -392,9 +430,17 @@ def guards_for(report, user) -> tuple[list[str], set[str]]:
     open-signup user which names have an account, and a signup named
     "bracket" blocked the word for everyone. The admin's check of every new
     component (step 3C) is the backstop for anything else."""
-    from app.reports.observations import _key, _name_words, case_secrets
+    from app.reports.observations import _key, _name_words, _texts, case_secrets
 
     secrets_, names = case_secrets(report, None)
+    # The case's own identifiers at ANY length, not only 5+ characters
+    # (review-3b-fixes M1): a 2-digit plate is still this case's plate.
+    data = report.data if isinstance(report.data, dict) else {}
+    for path in IDENTIFIER_FIELDS:
+        for value in _texts(data, path):
+            key = _key(value)
+            if len(key) >= 2 and key not in secrets_:
+                secrets_.append(key)
     own = [v for v in (getattr(user, "name", None), getattr(user, "username", None)) if v]
     email = getattr(user, "email", None)
     for value in own + ([str(email).split("@")[0]] if email else []):
@@ -537,6 +583,45 @@ def suggestions(
     return out
 
 
+def name_texts(typed: str | None, side: str | None = None) -> tuple[list, str, str, str | None, list[str]]:
+    """(every text a name is checked as -- typed, normalised, tidied, with
+    the case's side --, normalised, tidied, the side its words name, what
+    normalise changed). The preview and Add check exactly these (review H1;
+    review-3b-fixes L3)."""
+    normalised, changed = normalise(typed)
+    name, lifted = tidy(normalised)
+    use_side = side if side in ("left", "right") else lifted
+    texts = [typed, normalised, name, with_side(name, use_side)] if name else [typed, normalised]
+    return texts, normalised, name, lifted, changed
+
+
+def wording_texts(
+    raw_wording: str | None, raw_hatch: str | None, name: str, kind: str, side: str | None
+) -> tuple[list, str, str | None, list[str]]:
+    """(every text "prints as" is checked as -- typed, saved, printed with
+    the side, and the tail-gate ones --, the wording saved, the tail-gate
+    wording saved, what normalise changed), for the preview and Add alike."""
+    wording_typed, changed = normalise(raw_wording)
+    hatch_typed, hatch_changed = normalise(raw_hatch)
+    changed += [c for c in hatch_changed if c not in changed]
+    typed_wording = wording_typed or wording_of(name, kind)
+    typed_hatch = hatch_typed or hatch_wording(typed_wording)
+    wording = lift_side(typed_wording)[0] or wording_of(name, kind)
+    wording_hatch = lift_side(typed_hatch)[0] if typed_hatch else None
+    use_side = side if side in ("left", "right") else None
+    texts = [
+        raw_wording,
+        typed_wording,
+        wording,
+        with_side(wording, use_side),
+        raw_hatch,
+        typed_hatch,
+        wording_hatch,
+        with_side(wording_hatch, use_side) if wording_hatch else None,
+    ]
+    return texts, wording, wording_hatch, changed
+
+
 def preview(
     name: str | None,
     *,
@@ -549,6 +634,7 @@ def preview(
     model=None,
     core: dict | None = None,
     prints_as: str | None = None,
+    side: str | None = None,
 ) -> dict:
     """What the form shows as the person types (B.4): the name tidied and
     its side, why it can't be saved (problem) or the library entry it
@@ -556,27 +642,22 @@ def preview(
     the kind its words suggest, and how it prints (sedan and tail gate).
     Pure but for the core file: no database, no AI."""
     core = core or library.load_core()
-    typed_name = name
-    name, changed = normalise(name)
-    tidied, side = tidy(name)
-    # Every text it would be saved as (review H1): as typed, as tidied, with
-    # its side.
-    refusal = first_problem(
-        [typed_name, name, tidied, with_side(tidied, side)] if tidied else [typed_name, name],
-        secrets_,
-        name_words,
-        make,
-        model,
-    )
-    edited, edited_changed = normalise(prints_as) if prints_as else (None, [])
+    guard = dict(secrets_=secrets_, name_words=name_words, make=make, model=model)
+    # The same texts Add checks (name_texts, wording_texts).
+    texts, _, tidied, side_named, changed = name_texts(name, side)
+    refusal = first_problem(texts, **guard)
     same = existing(tidied, core) if tidied else None
     suggested_kind = kind_of(tidied) if tidied else "part"
     use_kind = kind if kind in KINDS else suggested_kind
+    edited_problem, edited_changed = None, []
+    if prints_as:
+        w_texts, _, _, edited_changed = wording_texts(prints_as, None, tidied, use_kind, side or side_named)
+        edited_problem = first_problem(w_texts, **guard)
     wording = wording_of(tidied, use_kind) if tidied else ""
     parents = suggestions(tidied, zone, from_key, core) if tidied else []
     return {
         "name": tidied,
-        "side": side,
+        "side": side_named,
         "problem": refusal,
         "existing": same,
         "kind": suggested_kind,
@@ -590,9 +671,7 @@ def preview(
         # The owner's "flexible" rule: what normalise() changed, said once.
         "note": change_note(changed),
         # An edited "prints as": its own check and note.
-        "prints_as_problem": first_problem([prints_as, edited], secrets_, name_words, make, model)
-        if prints_as
-        else None,
+        "prints_as_problem": edited_problem,
         "prints_as_note": change_note(edited_changed),
     }
 
@@ -684,12 +763,11 @@ def create(
     vehicle = data.get("vehicle_info") or {}
     guard = dict(secrets_=secrets_, name_words=name_words, make=vehicle.get("make"), model=vehicle.get("model"))
     typed = fields.get("name")
-    normalised, changed = normalise(typed)
-    name, typed_side = tidy(normalised)
     case_side = fields.get("side") if fields.get("side") in ("left", "right") else None
     # Exactly what is saved, and what goes on the case (review H1): the name
-    # as typed, as saved, and with this case's side.
-    why = first_problem([typed, normalised, name, with_side(name, case_side)] if name else [typed], **guard)
+    # as typed, as saved, and with this case's side -- as the preview does.
+    texts, _, name, typed_side, changed = name_texts(typed, case_side)
+    why = first_problem(texts, **guard)
     if why:
         raise Refused(why, "bad_name")
     if not name:
@@ -715,28 +793,12 @@ def create(
     comps = {c["key"]: c for c in core["components"]}
     if parent_key and parent_key not in comps:
         raise Refused('Choose the main part it belongs to from the list, or "none".', "bad_parent")
-    raw_wording, raw_hatch = fields.get("prints_as"), fields.get("prints_as_hatch")
-    wording_typed, wording_changed = normalise(raw_wording)
-    hatch_typed, hatch_changed = normalise(raw_hatch)
-    for change in wording_changed + hatch_changed:
-        if change not in changed:
-            changed.append(change)
-    typed_wording = wording_typed or wording_of(name, kind)
-    typed_hatch = hatch_typed or hatch_wording(typed_wording)
-    wording = lift_side(typed_wording)[0] or wording_of(name, kind)
-    wording_hatch = lift_side(typed_hatch)[0] if typed_hatch else None
-    # As typed, as saved and as printed on this case (review H1).
-    why = first_problem(
-        [
-            typed_wording,
-            wording,
-            with_side(wording, case_side),
-            typed_hatch,
-            wording_hatch,
-            with_side(wording_hatch, case_side) if wording_hatch else None,
-        ],
-        **guard,
+    w_texts, wording, wording_hatch, w_changed = wording_texts(
+        fields.get("prints_as"), fields.get("prints_as_hatch"), name, kind, case_side
     )
+    changed += [c for c in w_changed if c not in changed]
+    # As typed, as saved and as printed on this case (review H1).
+    why = first_problem(w_texts, **guard)
     if why:
         raise Refused("How it prints: " + why[0].lower() + why[1:], "bad_wording")
 

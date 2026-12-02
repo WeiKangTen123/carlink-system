@@ -470,8 +470,11 @@ def section_rules() -> None:
         "a middle panel for both sides; no panel: no marker",
     )
 
-    secrets_ = ["szz1234z", "wba3a5c55df123456", "tanahkow", "wxy1204"]
-    names = {"tan", "kow", "tan ah", "ah kow", "zainal", "ahmad"}
+    # Made up: the case's plate WA12 (short), a VIN, a policy no., its
+    # people "Zainal Abidin", "Tan Ah Kow", "Lim", "Ahmad".
+    secrets_ = ["szz1234z", "wba3a5c55df123456", "tanahkow", "wxy1204", "wa12", "zainalabidin"]
+    names = {"tan", "kow", "tan ah", "ah kow", "zainal", "abidin", "zainal abidin", "ahmad", "lim"}
+    own = "this case's own details"
     digits = "3 or more digits"
     refused = {
         "Rear bumper bracket 1234": digits,
@@ -493,9 +496,28 @@ def section_rules() -> None:
         "Bracket 1O2": digits,
         "Bracket WXY 12O4": digits,
         "Bracket Аhmad": "the name of a person",
-        "BRACKET WA 12": "number plate",
-        "Bracket wa 12": "number plate",
-        "Bracket W 1l": "number plate",
+        # review-3b-fixes M1: the case's own plate, however written (any
+        # length), and its people's names however joined.
+        "BRACKET WA 12": own,
+        "Bracket wa 12": own,
+        "Bracket WA.12": own,
+        "Bracket WA,12": own,
+        "Bracket WA(12)": own,
+        "Bracket WA+12": own,
+        "Bracket WA&12": own,
+        "Bracket WA'12": own,
+        "Bracket WA/12": own,
+        "Bracket WA x 12": own,
+        "Bracket Zainal,Abidin": own,
+        "Clip Tan,Ah,Kow": own,
+        "Bracket Zainal-clip": "the name of a person",
+        "Bracket Tan(Ah)Kow": own,
+        "Bracket Tan+Ah+Kow": own,
+        "Mr-Lim clip": "title and name",
+        "Encik-Ahmad clip": "title and name",
+        "Dr. Smith clip": "title and name",
+        "Vezel-emblem": "make or model",
+        "Honda-badge": "make or model",
         "clip a＠b.com": "e-mail",
         "Clip©": "plain letters A-Z",
         # Normalising never lets a refused text through, and what can't be
@@ -505,12 +527,10 @@ def section_rules() -> None:
         "Door trim АБ": "plain letters A-Z",
         "Clip – 1 2 3": digits,
         "Clip — １２３": digits,
-        "Rear clip SBA 12 A": "number plate",
-        "Spoiler WXY 12": "number plate",
         "Rear bumper SZZ-1234-Z": digits,
         "Tanahkow bracket": "this case's own details",
         "Zainal's bumper clip": "the name of a person",
-        "Mr Lim clip": "title or name",
+        "Mr Lim clip": "title and name",
         "clip for a.b@example.com": "e-mail",
         "Vezel emblem": "make or model",
         "Gammamotors badge": "make or model",
@@ -532,6 +552,11 @@ def section_rules() -> None:
         ),
         "flexible: dashes, curly quotes, accents, full-width and spaces made plain, each change listed",
         C.normalise(" Weatherstrip –  rear ‘inner’ café ＡBS "),
+    )
+    check(
+        C.normalise("Cafe\u0301 trim") == ("Cafe trim", [changed("\u00e9", "e")])
+        and C.change_note(C.normalise("x\u0301 cap")[1]) == "We removed an accent mark.",
+        "L1: NFC first, so an accent typed as its own mark is made plain too; a stray mark is removed, and said",
     )
     check(
         C.change_note([changed("–", "-"), changed("é", "e")])
@@ -566,6 +591,28 @@ def section_rules() -> None:
         "Seal “inner” ‘top’",
         "Café door trim",
         "ＡBS sensor clip",
+        # review-3b-fixes M2: part codes and shorthand are no plate or title.
+        "Pin 2",
+        "Lid 2",
+        "Cap 1",
+        "Set of 2 clips",
+        "Clip (set of 2)",
+        'Rim 16"',
+        "Bulb H4",
+        "Bulb T10",
+        "Bulb HB3",
+        "Battery NS40",
+        "Bumper bracket RH 2",
+        "Fr dr moulding",
+        "Rr dr visor",
+        "IR sensor cover",
+        "A-pillar trim",
+        "O-ring seal",
+        "Spoiler WXY 12",
+        "Rear clip SBA 12 A",
+        "Miss",
+        # review-3b-fixes L1: an accent typed as its own mark.
+        "Cafe\u0301 trim",
     ):
         check(
             C.problem(text, secrets_, names, make="Gammamotors", model="Vezel") is None,
@@ -840,6 +887,50 @@ def section_routes() -> None:
             r.status_code == 400 and r.json().get("code") == "bad_wording", "H1: ... and the wording as saved", r.text
         )
         check(not any("12" in c.name for c in rows(Component)), "H1: no such name was saved")
+        # review-3b-fixes M1, through Add: a case whose plate is short (WA12,
+        # made up) and whose driver is "Zainal Abidin".
+        wa = new_case(owner, plate="WA12")
+        for typed in ("Bracket WA.12", "Bracket WA(12)", "Bracket WA x 12", "Bracket Zainal,Abidin", "Mr-Lim clip"):
+            r = owner.post(f"/reports/{wa}/components", json={**new, "name": typed})
+            check(
+                r.status_code == 400 and r.json().get("code") == "bad_name",
+                f"M1 through Add: {typed!r} refused",
+                r.text[:200],
+            )
+        r = owner.post(f"/reports/{wa}/components", json={**new, "name": "Spoiler stay", "prints_as": "Spoiler WA+12"})
+        check(
+            r.status_code == 400 and r.json().get("code") == "bad_wording", "M1: ... and in the wording", r.text[:200]
+        )
+        check(
+            C.problem("Bracket Zainal,Abidin", [], {"zainal", "abidin"}) is not None
+            and C.problem("Clip Tan,Ah,Kow", [], {"tan", "kow"}) is not None,
+            "M1: names joined by punctuation are caught as words too (not only as the case's details)",
+        )
+        # review-3b-fixes M2, through Add: part codes are no plate.
+        for typed in ("Bulb T10", "Battery NS40", "Clip (set of 2)", "Fr dr moulding"):
+            r = owner.post(f"/reports/{wa}/components/preview", json={"name": typed})
+            check(r.status_code == 200 and r.json()["problem"] is None, f"M2: {typed!r} accepted", r.text[:200])
+        # review-3b-fixes L2: the length is the same check in the preview and
+        # Add, LH / RH included.
+        long_name = ("Rear bumper lower side retainer trim cover strip " * 2)[:76].strip()
+        r = owner.post(f"/reports/{wa}/components/preview", json={"name": long_name, "side": "left"})
+        r2 = owner.post(f"/reports/{wa}/components", json={**new, "name": long_name, "side": "left"})
+        check(
+            r.json()["problem"] is None and r2.status_code == 200,
+            f"L2: a {len(long_name)}-character name with LH: fine in the preview and on Add",
+            r2.text[:200],
+        )
+        # review-3b-fixes L3: the preview checks exactly Add's "prints as" texts.
+        for wording in ("Spoiler Zainal left", "Spoiler 1 left 23", "Spoiler stay"):
+            pv = owner.post(
+                f"/reports/{wa}/components/preview", json={"name": "Spoiler fin", "prints_as": wording, "side": "left"}
+            ).json()
+            add = owner.post(f"/reports/{wa}/components", json={**new, "name": "Spoiler fin", "prints_as": wording})
+            check(
+                (pv["prints_as_problem"] is None) == (add.status_code == 200),
+                f"L3: preview and Add agree on prints as {wording!r}",
+                [pv["prints_as_problem"], add.status_code],
+            )
         # The owner's "flexible" rule: harmless punctuation and accents are
         # accepted, saved plain, and the form says so.
         pasted = "Weatherstrip – rear café “inner”"
@@ -1205,6 +1296,37 @@ def section_routes() -> None:
             if re.search(r"\b(catalogue|components)\.forget_case\(", p.read_text(encoding="utf-8"))
         ]
         check(not stray, "only reports/case_delete.forget_case_rows calls the forget steps (one helper for all)", stray)
+        # review-3b-fixes L4: every place that deletes a case or a draft row
+        # is a known one, and forgets the case's rows through the helper;
+        # a new one fails here until someone reviews it.
+        import ast
+
+        deleting = re.compile(r"delete\(Report\b|delete\(IntakeSession\b|db\.delete\((report|r|session)\)")
+        found: dict[tuple[str, str], str] = {}
+        for path in (ROOT / "app").rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    body = ast.get_source_segment(text, node) or ""
+                    if deleting.search(body):
+                        found[(path.relative_to(ROOT).as_posix(), node.name)] = body
+        known = {
+            ("app/api/main.py", "delete_report"): "delete_case_parts",
+            ("app/reports/retention.py", "delete_case"): "delete_case_parts",
+            ("app/intake/cleanup.py", "sweep"): "forget_case_rows",
+            ("app/intake/public.py", "_delete"): "forget_case_rows",
+            ("app/reports/case_delete.py", "delete_intake_files"): None,  # called by delete_case_parts
+            ("app/api/intake.py", "_finalize_claimed"): None,  # the draft's session only: the case stays
+        }
+        unknown = sorted(set(found) - set(known))
+        missing = sorted(
+            f"{f}:{fn}" for (f, fn), helper in known.items() if helper and helper not in found.get((f, fn), "")
+        )
+        check(
+            found and not unknown and not missing,
+            "L4: every place that deletes a case or a draft is a known one that forgets through the helper",
+            {"new places": unknown, "without the helper": missing},
+        )
 
         # A taken public draft (DELETE /reports, the reporter's withdraw and
         # the 30-day sweep all go through public._delete).
