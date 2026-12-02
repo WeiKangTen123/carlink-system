@@ -2,11 +2,18 @@
 
 import { useState } from "react";
 import { Building2, Check, HardDrive, MessageCircle, Save, Send } from "lucide-react";
-import { BACKUP_STALE_HOURS, type AppSettings, type DetectionProfile, type LastBackup } from "@/lib/api";
+import {
+  BACKUP_STALE_HOURS,
+  type AppSettings,
+  type DetectionProfile,
+  type LastBackup,
+  type RetentionStatus,
+} from "@/lib/api";
 import { formatSgtDateTime } from "@/lib/caseFields";
 import { updateSettingsAction } from "./actions";
 import { AiKeyStorageStatus, type AiKeyStorageView } from "./AiKeyStorageStatus";
 import { CompanyAiKeysCard } from "./CompanyAiKeysCard";
+import { DataRetentionCard } from "./DataRetentionCard";
 import { DetectionProfileCard } from "./DetectionProfileCard";
 import { PublicReportsCard } from "./PublicReportsCard";
 import { SetupCard } from "./SetupCard";
@@ -147,8 +154,17 @@ function BrandingCard({ initial }: { initial: AppSettings }) {
 
 /** Settings -> Company (admins): whether people's own AI keys can be read,
  * the last backup (round 3), the company AI key, the Telegram bot, reports
- * from the public (release P6), WhatsApp and report branding. */
-export function CompanyClient({ settings, setup }: { settings: AppSettings; setup: SetupStatus }) {
+ * from the public (release P6), WhatsApp, report branding and data retention
+ * (counts only, app/reports/retention.py). */
+export function CompanyClient({
+  settings,
+  setup,
+  retention = null,
+}: {
+  settings: AppSettings;
+  setup: SetupStatus;
+  retention?: RetentionStatus | null;
+}) {
   const bot = botHandle(setup.telegramBotUsername);
   const botLink = botUrl(setup.telegramBotUsername);
   const connected = setup.telegramAccountsConnected;
@@ -245,6 +261,8 @@ export function CompanyClient({ settings, setup }: { settings: AppSettings; setu
       </SetupCard>
 
       <BrandingCard initial={settings} />
+
+      <DataRetentionCard status={retention} />
     </>
   );
 }

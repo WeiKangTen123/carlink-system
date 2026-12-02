@@ -12,10 +12,15 @@ export const metadata: Metadata = {
  * the Telegram bot, for Singapore's PDPA. Linked from /signup and from the
  * bot's consent message. Keep it in step with what the API actually stores
  * and deletes (models.User, AuthSession, AuditEntry, PublicSubmission,
- * PublicBlock, the cleanup sweep and the backups, apps/bot-service). */
+ * PublicBlock, the cleanup sweep and the backups, apps/bot-service). The
+ * retention periods show only while the API sends them -- while its data
+ * retention clean-up applies them (RETENTION_CLEANUP=on, app/reports/
+ * retention.py); the bot's consent text says them on the same condition. */
 export default async function PrivacyPage() {
   // Set by an admin on Settings -> Company; read without signing in.
   const contact = await getPublicContact();
+  const kept = contact.retention;
+  const years = (n: number) => `${n} year${n === 1 ? "" : "s"}`;
 
   return (
     <div className="login-screen">
@@ -61,8 +66,27 @@ export default async function PrivacyPage() {
         <ul>
           <li>
             Accounts are disabled, not deleted, when someone leaves, so the history on each case stays accurate.
+            {kept && (
+              <>
+                {" "}
+                {years(kept.disabled_account_years)} after an account was last disabled, we remove its name, email,
+                username, password and surveyor details, and the history names it &quot;Deleted user&quot; in place of
+                them and of its Telegram. Reports it signed off keep the name, licence and signature as printed, for as
+                long as the case is kept. Its name also stays where someone typed it into a case (in a remark, for
+                example) or where another account has the same name, and so do history entries from a time it used an
+                email address that another account has now.
+              </>
+            )}
           </li>
           <li>Sign-in sessions are deleted once they end; old invite and reset links after 30 days.</li>
+          {kept && (
+            <li>
+              What you did on a case stays in its history as long as the case is kept: {years(kept.case_years)} after it
+              is signed off (longer while it is reopened or held for a claim or dispute). Other security log entries,
+              such as sign-ins and account changes, which may hold your email, are deleted after{" "}
+              {years(kept.history_years)}.
+            </li>
+          )}
         </ul>
 
         <h2>Seeing or correcting your details</h2>
@@ -114,10 +138,21 @@ export default async function PrivacyPage() {
               Reports we haven&apos;t taken up within 30 days are deleted, with their photos. Reports we decide not to
               take up (for example duplicates) are deleted straight away.
             </li>
-            <li>
-              Once we take a report up and it becomes a case, it is kept like our other case files, with your name, phone
-              number and what you wrote.
-            </li>
+            {kept ? (
+              <li>
+                Once we take a report up and it becomes a case, it is kept like our other case files. When the case is
+                closed (signed off), we keep your name, phone number and location pin for{" "}
+                {years(kept.public_reporter_years)}, then delete them. The rest of the case file, with what you wrote and
+                your photos, is deleted {years(kept.case_years)} after the case is signed off. We keep them longer only
+                while the case is reopened or held for a claim or dispute, or if our records don&apos;t show when it was
+                closed.
+              </li>
+            ) : (
+              <li>
+                Once we take a report up and it becomes a case, it is kept like our other case files, with your name, phone
+                number and what you wrote.
+              </li>
+            )}
             <li>
               Our database backups, which may still hold a deleted report&apos;s details, are kept for up to 30 days.
               Photos of reports we haven&apos;t taken up are not copied to backups.

@@ -1701,6 +1701,55 @@ export type ReportDetail = {
   /** The last "read" run that finished, for tab 1's status line. Null when
    * the AI never read this case; absent from an older API. */
   ai_last_read?: AiLastRead | null;
+  /** The data retention clean-up's view of the case (app/reports/
+   * retention.py): sent to admins only, and only while RETENTION_CLEANUP
+   * isn't off. Absent otherwise. */
+  retention?: CaseRetention;
+};
+
+/** GET /reports/{id}'s retention block: the admin's hold, and when the case
+ * (and, on a report from the public, the reporter's name, phone and pin) is
+ * due -- null while it isn't signed off. */
+export type CaseRetention = {
+  hold: boolean;
+  mode: RetentionMode;
+  case_due_at: string | null;
+  reporter_due_at: string | null;
+};
+
+export type RetentionMode = "off" | "dry_run" | "on";
+
+/** One run's counts (GET /admin/retention last_run): never an id, plate or
+ * name. A dry run's this_run is what an "on" run would do now. */
+export type RetentionRun = {
+  mode: RetentionMode;
+  at: string;
+  periods?: RetentionPeriods;
+  max_per_run?: number;
+  max_history_per_run?: number;
+  cases: { due: number; this_run: number; files?: number; ai_runs?: number; part_observations?: number; history_entries?: number };
+  public_reporters: { due: number; this_run: number };
+  accounts: { due: number; this_run: number };
+  history: { due: number; this_run: number };
+  held?: { cases?: number; public_reporters?: number };
+  skipped?: { reopened?: number; in_progress?: number; no_sign_off_date?: number; account_changed?: number };
+  failed?: number;
+};
+
+export type RetentionPeriods = {
+  case_years: number;
+  public_reporter_years: number;
+  disabled_account_years: number;
+  history_years: number;
+};
+
+export type RetentionStatus = {
+  mode: RetentionMode;
+  periods: RetentionPeriods;
+  max_per_run: number;
+  max_history_per_run: number;
+  run_every_hours: number;
+  last_run: RetentionRun | null;
 };
 
 export type AiReadInfo = {
@@ -2613,6 +2662,9 @@ export type PublicSubmissionInfo = {
   taken_at?: string | null;
   taken_by?: TakenBy | null;
   filed_at?: string | null;
+  /** The name and phone were removed by the data retention clean-up, a year
+   * after the case closed. Absent otherwise. */
+  personal_removed?: boolean;
 };
 
 export const DISCARD_REASONS = ["spam", "duplicate", "test", "not_vehicle", "other"] as const;
@@ -3339,7 +3391,26 @@ export async function updateAppSettings(patch: Partial<AppSettings>): Promise<Ap
  * data-protection contact and the public contact line (release P6). Read
  * without signing in, from GET /privacy/contact; empty strings when they
  * aren't set, or when they couldn't be read. */
-export type PublicContact = { dpo_contact: string; public_contact_phone: string };
+export type PublicContact = {
+  dpo_contact: string;
+  public_contact_phone: string;
+  /** The retention periods the notice states: sent only while the API's
+   * data retention clean-up applies them (RETENTION_CLEANUP=on). */
+  retention?: RetentionPeriods;
+};
+
+function retentionPeriodsOf(value: unknown): RetentionPeriods | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  const keys = ["case_years", "public_reporter_years", "disabled_account_years", "history_years"] as const;
+  if (!keys.every((k) => typeof v[k] === "number" && Number.isInteger(v[k]) && (v[k] as number) > 0)) return undefined;
+  return {
+    case_years: v.case_years as number,
+    public_reporter_years: v.public_reporter_years as number,
+    disabled_account_years: v.disabled_account_years as number,
+    history_years: v.history_years as number,
+  };
+}
 
 export async function getPublicContact(): Promise<PublicContact> {
   const none: PublicContact = { dpo_contact: "", public_contact_phone: "" };
@@ -3350,6 +3421,7 @@ export async function getPublicContact(): Promise<PublicContact> {
     return {
       dpo_contact: typeof body?.dpo_contact === "string" ? body.dpo_contact.trim() : "",
       public_contact_phone: typeof body?.public_contact_phone === "string" ? body.public_contact_phone.trim() : "",
+      ...(retentionPeriodsOf(body?.retention) ? { retention: retentionPeriodsOf(body?.retention) } : {}),
     };
   } catch (err) {
     unstable_rethrow(err);
@@ -3530,6 +3602,34 @@ export async function getSystemInfo(): Promise<SystemInfo> {
     console.warn("Failed to load system info, using fallback default:", err);
     return DEFAULT_SYSTEM_INFO;
   }
+}
+
+/** Settings -> Company -> Data retention (admins): the mode, the periods
+ * and the last run's counts; null when it can't be read (an older API, or
+ * the call failed) -- the card then says so rather than guessing. */
+export async function getRetentionStatus(): Promise<RetentionStatus | null> {
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/retention`, { cache: "no-store" }, { timeoutMs: 8000 });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body && typeof body.mode === "string" && body.periods ? (body as RetentionStatus) : null;
+  } catch (err) {
+    unstable_rethrow(err);
+    return null;
+  }
+}
+
+/** Admins: hold a case (the retention clean-up never deletes nor
+ * anonymises it) or lift the hold. Returns the case's retention block. */
+export async function setRetentionHold(id: string, hold: boolean): Promise<CaseRetention | null> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(id)}/retention-hold`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hold }),
+  });
+  if (!res.ok) throw await apiError(res, "Failed to change the retention hold");
+  const body = await res.json();
+  return body?.retention ?? null;
 }
 
 export async function deleteReport(id: string): Promise<void> {

@@ -8,6 +8,7 @@ import { fieldView, keysInState, PARTY_REVIEW_KEYS, valueAt, type CaseReview, ty
 import { PublicSenderCard } from "@/components/inbox/PublicSenderCard";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { ReviewProgress } from "@/components/ReviewProgress";
+import { RetentionHold } from "@/components/RetentionHold";
 
 const NOT_RECORDED = "Not recorded";
 
@@ -144,6 +145,11 @@ const HISTORY_LABELS: Record<string, string> = {
   // A PDF or Excel made on download (detail: pdf / pdf-no-photos / xlsx);
   // a preview with no stored PDF yet renders one too, hence not "sent".
   exported: "Report downloaded",
+  // The data retention clean-up (app/reports/retention.py): an admin's hold,
+  // and a public reporter's details removed a year after the case closed.
+  retention_hold_on: "Retention hold set",
+  retention_hold_off: "Retention hold lifted",
+  retention_reporter_removed: "Reporter's details removed (data retention)",
 };
 
 /** The Case record drawer: what the report never prints -- who sent it, how
@@ -346,6 +352,9 @@ export function CaseRecordDrawer({
               </div>
             )}
           </section>
+
+          {/* Admins, while the retention clean-up isn't off. */}
+          {report.retention && <RetentionHold reportId={report.id} initial={report.retention} />}
 
           {/* AI RUNS (round 3, B3) -- every Gemini call on this case or its
               draft: what for, when, which photos, which model, how long, how

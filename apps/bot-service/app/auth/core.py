@@ -192,6 +192,25 @@ def display_name(user) -> str:
     return name or username
 
 
+def anonymised_email(user_id: str) -> str:
+    """What the retention clean-up leaves of an account's email
+    (reports/retention.anonymise_account): no address at all."""
+    return f"deleted user #{user_id}"
+
+
+def anonymised_name(user_id: str) -> str:
+    return f"Deleted user #{user_id}"
+
+
+def is_anonymised(user) -> bool:
+    """An account the retention clean-up anonymised (users.anonymised_at,
+    which nothing else writes): never changed, enabled or given a password
+    again (api/auth.refuse_anonymised)."""
+    if user is None:
+        return False
+    return getattr(user, "anonymised_at", None) is not None or (getattr(user, "email", "") or "") == anonymised_email(user.id)
+
+
 def username_taken(db: Session, username: str, exclude_id: str | None = None) -> bool:
     query = db.query(User).filter(User.username == username)
     if exclude_id:

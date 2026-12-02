@@ -1,6 +1,7 @@
 import {
   BACKUP_STALE_HOURS,
   getAppSettings,
+  getRetentionStatus,
   getSystemInfo,
   type DetectionProfile,
   type DetectionProfileValue,
@@ -59,7 +60,8 @@ export default async function CompanySettingsPage() {
 
   // Real, live reads: the company name from the app_settings table, system
   // info read from the running config.
-  const [settings, system] = await Promise.all([getAppSettings(), getSystemInfo()]);
+  // And the data retention periods with the last run's counts (null: not readable).
+  const [settings, system, retention] = await Promise.all([getAppSettings(), getSystemInfo(), getRetentionStatus()]);
 
   // Narrowed deliberately: passing the whole system object would serialize
   // the rate-limit interval, storage paths and other internals into the
@@ -89,5 +91,5 @@ export default async function CompanySettingsPage() {
     detectionProfile: detectionProfileOf(system),
   };
 
-  return <CompanyClient settings={settings} setup={setup} />;
+  return <CompanyClient settings={settings} setup={setup} retention={retention} />;
 }

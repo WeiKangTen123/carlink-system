@@ -70,6 +70,7 @@ from app.api.inbox import clear_stale_run, router as inbox_router
 from app.api.observations import router as observations_router
 from app.api.parts import own_prices_for_case, price_book_for_case, router as parts_router, settle_sent_lines
 from app.api.prices import router as prices_router
+from app.api.retention import router as retention_router
 from app.api.signup import router as signup_router
 from app.api.telegram_link import router as telegram_link_router
 from app.api.intake import (
@@ -77,7 +78,6 @@ from app.api.intake import (
     UNKNOWN_SUGGESTION,
     SuggestionDecideRequest,
     bad_action,
-    delete_intake_files,
     hold_write_lock,
     router as intake_router,
 )
@@ -112,12 +112,13 @@ from app.config import settings
 from app.intake import pipeline, public
 from app.intake.cleanup import draft_deletes_at, last_photo_at
 from app.intake.photos import first_photo_paths, remove_intake_dir
-from app.reports import accuracy, annex_lines, knowledge, observations, owners, suggestions
+from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
 from app.parts import catalogue
 from app.parts import learn
 from app.parts.prefill import item_key, item_source, sync_annex_a, unpriced_rows
 from app.ops import health as ops_health
 from app.ops import stack as ops_stack
+from app.reports.case_delete import delete_case_parts, forget_sign_off
 from app.reports.db import SessionLocal, db_url, init_db
 from app.reports.filing import PHOTO_INDEX_KEYS, ai_read_for
 from app.reports.review import (
@@ -250,6 +251,7 @@ app.include_router(catalogue_router)
 app.include_router(ai_accuracy_router)
 app.include_router(observations_router)
 app.include_router(prices_router)
+app.include_router(retention_router)
 
 
 @app.exception_handler(HashingBusy)
@@ -734,6 +736,10 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
             "ai_runs": run_log.summaries(db, r.id, viewer=user),
             "ai_last_read": run_log.last_read(db, r.id, len(r.photo_paths or [])),
             **access,
+            # For admins while RETENTION_CLEANUP isn't off: the case's hold
+            # and when it (and a public reporter's details) is due
+            # (reports/retention.case_fields); absent otherwise, as before.
+            **retention.case_fields(r, user),
         }
     finally:
         db.close()
@@ -1834,20 +1840,9 @@ def _after_sign_off(report_id: str, signature_date: str) -> None:
             db.close()
 
 
-def _forget_sign_off(db, report_id: str) -> None:
-    """A case reopened or deleted is no longer a signed-off answer: its AI
-    accuracy row, its lines in the parts history and its part observations
-    go, in the caller's transaction. Never fails the reopen or the delete:
-    should it not get done, history.past_lines still leaves out the lines
-    of a case that isn't signed off, GET /admin/ai-accuracy its row, GET
-    /admin/observations/summary its observations, and the cleanup sweep
-    removes them (observations.sweep_old)."""
-    for what, forget in (("AI accuracy", accuracy.forget), ("parts history lines", learn.forget),
-                         ("part observations", observations.forget)):
-        try:
-            forget(db, report_id)
-        except Exception:
-            logger.exception("Could not drop the %s of case %s", what, report_id)
+# A case reopened or deleted is no longer a signed-off answer
+# (reports/case_delete.forget_sign_off).
+_forget_sign_off = forget_sign_off
 
 
 @app.post("/reports/{report_id}/reopen")
@@ -1875,10 +1870,28 @@ def reopen_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
         reopened.pop("knowledge", None)
         r.data = reopened
 
-        r.pdf_path = _render_after_change(user, r, "reopened")
+        pdf_path = _render_after_change(user, r, "reopened")
 
-        # After the render: its DELETEs take SQLite's write lock, which every
-        # other write in both containers would wait on while Chromium works.
+        # After the render, SQLite's write lock -- taken here, not before:
+        # every other write in both containers would wait on it while
+        # Chromium works -- and the case as committed now. The retention
+        # clean-up (reports/retention.py) may have blanked a public
+        # reporter's details, or deleted the case, during the render: the
+        # copy read above must not put them back. (The PDF never prints the
+        # reporter's details, so the render from that copy stands.)
+        hold_write_lock(db, report_id)
+        stored = db.query(Report.data).filter(Report.id == report_id).first()
+        if stored is None:
+            db.rollback()
+            # The render has just written this month's folder for a case
+            # that is gone (report_id: r is expired by the rollback).
+            remove_incident_dirs(report_id)
+            raise HTTPException(status_code=404, detail=CASE_NOT_FOUND)
+        reopened = _with_sign_off(stored.data, status="Draft")
+        reopened.pop("knowledge", None)
+        r.data = reopened
+        r.pdf_path = pdf_path
+
         # A sign-off record committed meanwhile is still caught here.
         _forget_sign_off(db, r.id)
         audit(db, user, "reopened", r.id)
@@ -2220,18 +2233,14 @@ def delete_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
             remove_incident_dirs(report_id)
             return {"deleted": report_id}
 
-        # Unconditional (and a no-op for ordinary cases): a draft that was
-        # turned into a case some other way would otherwise leak its folder.
-        reference = delete_intake_files(db, r.id)
-        # Every month folder the case has files in, not only the PDF's.
-        remove_incident_dirs(r.id)
+        # Its intake rows and folder, every month folder it has files in,
+        # its parts-catalogue look-ups and its sign-off records: the one
+        # path the retention clean-up takes too (reports/case_delete.py).
+        reference = delete_case_parts(db, r.id)
 
         plate = ((r.data or {}).get("vehicle_info") or {}).get("plate_number")
         detail = "Unfinished intake" if r.status == "intake" else (plate or "")
         audit(db, user, "deleted", report_id, detail=" · ".join(p for p in (reference, detail) if p))
-        # Its parts-catalogue look-ups and suggestions go with it.
-        catalogue.forget_case(db, r.id)
-        _forget_sign_off(db, r.id)
         db.delete(r)
         db.commit()
         return {"deleted": report_id}
@@ -2474,10 +2483,16 @@ def update_settings(body: SettingsUpdateRequest, admin: CurrentUser = Depends(re
 def privacy_contact() -> dict:
     """For the public privacy notice (/privacy#public-reports), read without
     signing in (middleware PUBLIC_PATHS): these two settings, nothing else.
-    Empty strings when not set."""
+    Empty strings when not set. While the retention clean-up is on
+    (public.retention_stated), also "retention": the periods the notice
+    states (reports/retention.periods); absent otherwise, as before."""
     db = SessionLocal()
     try:
-        return {"dpo_contact": public.dpo_contact(db), "public_contact_phone": public.public_contact_phone(db)}
+        return {
+            "dpo_contact": public.dpo_contact(db),
+            "public_contact_phone": public.public_contact_phone(db),
+            **({"retention": retention.periods()} if public.retention_stated() else {}),
+        }
     finally:
         db.close()
 

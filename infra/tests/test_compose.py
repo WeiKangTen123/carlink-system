@@ -110,6 +110,10 @@ EXPECTED_PROD_NEW_ENV = {
     # checks them against config.py).
     "INTAKE_SORTER_HINTS": "off",
     "INTAKE_INTACT_RULE": "old",
+    # Personal-data retention (owner, 29 Nov 2026; app/reports/retention.py),
+    # off = nothing of it runs (scripts/test_retention.py checks the default
+    # against config.py).
+    "RETENTION_CLEANUP": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
