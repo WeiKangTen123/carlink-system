@@ -151,13 +151,21 @@ check("a new wording only: \"changed how this part prints\"; no note once kept, 
   assert.equal(Q.componentNote(row("c-w", 0, { component_seen: 1 }), comps2, false), null);
   assert.equal(Q.componentNote(row("c-r", 1), comps2, false), null);
   assert.equal(Q.componentNote(row("c-r", 0), comps2, true), null);
-  assert.equal(Q.componentNote(row("c-r", null), comps2, false), null, "an unsaved row: no note");
 });
 check("prints as: the revision the row keeps; a text removed for privacy prints the row's own name", () => {
   assert.equal(R.printsAs(row("c-r", 0), null, null, comps2).text, "Spoiler end cap LH");
   assert.equal(R.printsAs(row("c-r", 1), null, null, comps2).text, "Spoiler end cover LH");
   const removed = { "c-r": { ...learnedC, texts: [{ name: "[removed]", firm_wording: "[removed]", firm_wording_hatch: null }, learnedC.texts[1]] } };
   assert.equal(R.printsAs(row("c-r", 0), null, null, removed).text, "Spoiler End Cap LH");
+});
+check("a row saved before 3C (no revision) is revision 0: it gets the note, never follows silently (review-3c-fixes L1)", () => {
+  const note = Q.componentNote({ part: OTHER, other_part_name: "Spoiler End Cap LH", component_key: "c-r" }, comps2, false);
+  assert.match(note.message, /renamed this part/);
+  assert.equal(R.printsAs({ part: OTHER, other_part_name: "Spoiler End Cap LH", component_key: "c-r" }, null, null, comps2).text, "Spoiler end cap LH");
+});
+check("an old text the case read leaves out (null): no note, the current wording", () => {
+  const sparse = { "c-r": { ...learnedC, texts: [null, learnedC.texts[1]] } };
+  assert.equal(Q.componentNote(row("c-r", 0), sparse, false), null);
 });
 check("a merge note comes through the same function", () => {
   assert.match(Q.componentNote(item("c-m", "Rear Diffuser Fin"), components, false).message, /merged this into Rear Bumper/);
@@ -201,6 +209,9 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
     assert.ok(tab.includes(a), a);
   assert.match(actions, /decide\(`\/\$\{seg\(key\)\}\/\$\{action\}`/);
   assert.match(tab, /window\.confirm\(`Roll the library back/);
+  assert.match(tab, /rollbackLibraryAction\(d\.version, queue\.admin_version \?\? queue\.version\)/, "the stale-page guard: admin decisions only");
+  assert.match(tab, /Removed for privacy: still printed on these cases/);
+  assert.match(tab, /keep printing the name they saved until someone edits that row/);
 });
 check("the notes on the case page and the Review step, never on a locked case", () => {
   assert.match(table, /componentNote\(item, components, readOnly\)/);

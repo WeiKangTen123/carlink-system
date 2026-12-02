@@ -320,7 +320,8 @@ export function printsAs(
   const found = part === OTHER_PART && item.component_key && components ? components[item.component_key] : null;
   // The revision of its texts the row prints (step 3C: until its person
   // takes an admin's edit); a text removed for privacy prints the row's name.
-  const pinned = found && typeof item.component_rev === "number" ? found.texts?.[item.component_rev] : null;
+  // (a row saved before 3C has no revision: 0 -- review-3c-fixes L1)
+  const pinned = found ? found.texts?.[typeof item.component_rev === "number" ? item.component_rev : 0] : null;
   const learned = found ? { ...found, ...(pinned ?? {}) } : null;
   if (learned && learned.firm_wording !== "[removed]" && learned.name !== "[removed]") {
     const wording = (HATCH_BODIES.has(bodyTypeFor(vehicle, t) || "") && learned.firm_wording_hatch) || learned.firm_wording;

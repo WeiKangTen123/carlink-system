@@ -840,7 +840,12 @@ def section_routes() -> None:
             and not body["reused"]
             and body["component"]["status"] == "pending"
             and body["pick"]
-            == {"part": "Other / Not Listed", "other_part_name": "Boot Lid Spoiler End Cap LH", "component_key": key},
+            == {
+                "part": "Other / Not Listed",
+                "other_part_name": "Boot Lid Spoiler End Cap LH",
+                "component_key": key,
+                "component_rev": 0,
+            },
             "add: pending, and the pick is a named Other carrying its key",
             body,
         )
@@ -1312,7 +1317,7 @@ def section_routes() -> None:
             db.close()
         admin.delete(f"/reports/{a2}")
         check(
-            not rows(Component, key=k2) and not rows(Component, key=k2),
+            not rows(Component, key=k2) and not any(d.report_id == a2 for d in rows(QueueDecision, component_key=k2)),
             "M2: not moved to the maker's case that only mentions the key, nor another person's case: deleted",
         )
 
@@ -1384,7 +1389,10 @@ def section_routes() -> None:
         finally:
             db.close()
         check(
-            r.status_code == 200 and gone and not rows(Component, key=pkey) and not rows(Component, key=pkey),
+            r.status_code == 200
+            and gone
+            and not rows(Component, key=pkey)
+            and not any(d.report_id == pid for d in rows(QueueDecision, component_key=pkey)),
             "a public draft's delete",
             r.text[:200],
         )
@@ -1403,7 +1411,9 @@ def section_routes() -> None:
             db.close()
         counts = retention.delete_case(old, datetime(2040, 1, 1))
         check(
-            counts is not None and not rows(Component, key=okey) and not rows(Component, key=okey),
+            counts is not None
+            and not rows(Component, key=okey)
+            and not any(d.report_id == old for d in rows(QueueDecision, component_key=okey)),
             "the retention clean-up",
             counts,
         )
@@ -1417,7 +1427,7 @@ def section_routes() -> None:
             r.status_code == 200
             and not rows(Report, id=sid)
             and not rows(Component, key=skey)
-            and not rows(Component, key=skey),
+            and not any(d.report_id == sid for d in rows(QueueDecision, component_key=skey)),
             "the idle-draft sweep",
             r.text[:200],
         )

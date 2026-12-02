@@ -224,7 +224,10 @@ lost; a roll forward again picks them up as they are):
   "renamed / merged" notes go (the 3B dashboard doesn't know them).
 
 To undo an admin decision itself, use the queue's own **Roll back to here**
-(a library version, not a release), never a database restore.
+(a library version, not a release), never a database restore. It never
+brings back a part (or its other names) that went with a deleted case, nor
+a text removed for privacy: the page says how many it couldn't put back
+("went with a deleted case"). That is on purpose (PDPA).
 
 ------
 

@@ -731,12 +731,31 @@ def info(row, *, on_case: bool = False) -> dict:
         "created_case_id": row.created_case_id,
         "version_added": row.version_added,
     }
+    texts, rev = texts_of(row)
+    out["rev"] = rev
     if on_case:
         del out["created_case_id"]
-        texts, rev = texts_of(row)
-        out["rev"] = rev
-        out["texts"] = [{k: t.get(k) for k in ("name", "firm_wording", "firm_wording_hatch")} for t in texts]
     return out
+
+
+def row_rev(item: dict) -> int:
+    """The revision a damage item prints: its component_rev, or 0 for a row
+    saved before 3C, when there were no edits (review-3c-fixes L1: it gets
+    the note instead of following an edit silently)."""
+    rev = item.get("component_rev")
+    return rev if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else 0
+
+
+def _case_texts(row, revs: set[int]) -> list:
+    """The component's texts for a case read: only the revisions this case's
+    rows print and the current one; null in the place of every other
+    (review-3c-fixes M1: an old text goes to nobody who doesn't hold it)."""
+    texts, current = texts_of(row)
+    keep = set(revs) | {current}
+    return [
+        {k: t.get(k) for k in ("name", "firm_wording", "firm_wording_hatch")} if i in keep else None
+        for i, t in enumerate(texts)
+    ]
 
 
 def prints_as(
@@ -750,7 +769,7 @@ def prints_as(
     if not entry:
         return None
     texts = entry.get("texts") or []
-    if isinstance(rev, int) and 0 <= rev < len(texts):
+    if isinstance(rev, int) and 0 <= rev < len(texts) and texts[rev]:
         entry = {**entry, **texts[rev]}
     if entry.get("firm_wording") == REDACTED or entry.get("name") == REDACTED:
         return None
@@ -915,6 +934,7 @@ def pick_for(row, side: str | None) -> dict:
         "part": OTHER_PART,
         "other_part_name": with_side(row.name, side if row.side_rule == "sided" else None),
         "component_key": row.key,
+        "component_rev": texts_of(row)[1],
     }
 
 
@@ -946,7 +966,13 @@ def case_components(db, data: dict | None) -> dict[str, dict]:
     keys = keys_on(data)
     if not keys:
         return {}
-    out = {row.key: info(row, on_case=True) for row in db.query(Component).filter(Component.key.in_(keys))}
+    used: dict[str, set[int]] = {}
+    for item in (data or {}).get("damage_summary") or []:
+        if isinstance(item, dict) and item.get("component_key"):
+            used.setdefault(item["component_key"], set()).add(row_rev(item))
+    out = {}
+    for row in db.query(Component).filter(Component.key.in_(keys)):
+        out[row.key] = {**info(row, on_case=True), "texts": _case_texts(row, used.get(row.key, set()))}
     merged = [k for k, c in out.items() if c["status"] == MERGED]
     if merged:
         from app.parts.component_queue import merged_targets
@@ -1018,7 +1044,7 @@ def library_learned(db) -> dict:
     )
     aliases = live_alias_query(db).order_by(ComponentAlias.id).all()
     return {
-        "learned": [info(row, on_case=True) | {"texts": None} for row in rows],
+        "learned": [info(row, on_case=True) for row in rows],
         "aliases": [{"text": a.text, "target_key": a.target_key, "kind": a.kind} for a in aliases],
     }
 
@@ -1047,7 +1073,7 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
             or (row.status == PENDING and row.created_by == user_id)
         ):
             texts, rev = texts_of(row)
-            out[row.key] = {"names": [t.get("name") for t in texts], "rev": rev}
+            out[row.key] = {"names": [t.get("name") for t in texts], "rev": rev, "removed": row.name == REDACTED}
     return out
 
 
@@ -1076,13 +1102,36 @@ def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict
     items = [it for it in data.get("damage_summary") or [] if isinstance(it, dict)]
     lines = [it for it in ((data.get("annex_a") or {}).get("items") or []) if isinstance(it, dict)]
     ok = allowed_keys(db, report_id, user_id, keys_on(data), stored)
+    # The revisions the stored case's rows already print, per key (a row
+    # saved before 3C: 0). Only those may stay on an older name
+    # (review-3c-fixes M1): a new row, or one retyped to an old name, takes
+    # the current revision or loses the key.
+    held: dict[str, set[int]] = {}
+    for old in (stored or {}).get("damage_summary") or []:
+        if isinstance(old, dict) and old.get("component_key"):
+            held.setdefault(old["component_key"], set()).add(row_rev(old))
     for item in items:
         key = item.get("component_key")
         if not key:
             continue
         meta = ok.get(key)
+        if (
+            meta
+            and item.get("part") == OTHER_PART
+            and key in held
+            and (meta["removed"] or meta["names"][min(row_rev(item), len(meta["names"]) - 1)] == REDACTED)
+        ):
+            # Removed for privacy (review-3c-fixes M3): the link stays, so the
+            # admin can find every case still printing the old text.
+            if row_rev(item) not in held[key]:
+                item["component_rev"] = max(held[key])
+            continue
         revs = (
-            [i for i, n in enumerate(meta["names"]) if same_name(item.get("other_part_name"), n)]
+            [
+                i
+                for i, n in enumerate(meta["names"])
+                if same_name(item.get("other_part_name"), n) and (i == meta["rev"] or i in held.get(key, set()))
+            ]
             if meta and item.get("part") == OTHER_PART
             else []
         )
@@ -1092,7 +1141,12 @@ def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict
             continue
         rev = item.get("component_rev")
         if not (isinstance(rev, int) and not isinstance(rev, bool) and rev in revs):
-            item["component_rev"] = meta["rev"] if meta["rev"] in revs else revs[-1]
+            # No revision yet: the one the stored row has (a row saved before
+            # 3C: 0), else the current one.
+            stored_rev = min(held.get(key, set()) & set(revs), default=None) if rev is None else None
+            item["component_rev"] = (
+                stored_rev if stored_rev is not None else (meta["rev"] if meta["rev"] in revs else revs[-1])
+            )
         seen = item.get("component_seen")
         if seen is not None and not (
             isinstance(seen, int) and not isinstance(seen, bool) and 0 <= seen <= len(meta["names"])
