@@ -128,13 +128,15 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
   // the name check, the main parts with their reasons, kind and wording.
   const askName = form.name;
   const askZone = form.noPanel ? null : form.zone;
-  const askKey = JSON.stringify([askName, askZone]);
+  // An edited "prints as" is checked (and made plain) too.
+  const askWording = form.printsAs;
+  const askKey = JSON.stringify([askName, askZone, askWording]);
   const quick = quickProblem(askName);
   useEffect(() => {
     if (quick) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      void previewComponentAction(reportId, { name: askName, zone: askZone }).then((res) => {
+      void previewComponentAction(reportId, { name: askName, zone: askZone, prints_as: askWording }).then((res) => {
         if (!live) return;
         if ("error" in res) setError(res.error);
         else setAnswer({ key: askKey, preview: res });
@@ -144,7 +146,7 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
       live = false;
       window.clearTimeout(timer);
     };
-  }, [askKey, askName, askZone, quick, reportId]);
+  }, [askKey, askName, askZone, askWording, quick, reportId]);
   // The answer for what is on the form now; checking while it is on its way.
   const preview = !quick && answer?.key === askKey ? answer.preview : null;
   const checking = !quick && !preview && !error;
@@ -212,6 +214,8 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
           />
           <div id={`${ids}-name-note`} role="status" aria-live="polite">
             {(quick ?? preview?.problem) && form.name.trim() && <p className="ac-problem">{quick ?? preview?.problem}</p>}
+            {/* The owner's "flexible" rule: harmless punctuation is made plain, and said. */}
+            {!quick && !preview?.problem && preview?.note && <p className="intake-muted ac-note">{preview.note}</p>}
             {preview?.existing && (
               <p className="ac-problem">
                 The library already has &quot;{preview.existing.name}&quot;.{" "}
@@ -338,6 +342,7 @@ export function AddComponentForm({ reportId, surface, typed, side, zone, hatch, 
           <span id={`${ids}-prints-note`} className="intake-muted">
             On Annex A: <em>{withSideCode((hatch && form.printsAs === null && preview?.prints_as_hatch) || wording, form) || "—"}</em>
             {preview?.prints_as_hatch && form.printsAs === null ? ` (tail-gate cars: ${preview.prints_as_hatch})` : ""}
+            {preview?.prints_as_note ? ` ${preview.prints_as_note}` : ""}
           </span>
         </div>
       </div>

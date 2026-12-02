@@ -46,6 +46,8 @@ class ComponentPreview(BaseModel):
     # The core component the person started from (a row, a fitting's part).
     from_key: Optional[str] = Field(default=None, max_length=80)
     kind: Optional[str] = Field(default=None, max_length=20)
+    # An edited "prints as": checked and normalised the same way.
+    prints_as: Optional[str] = Field(default=None, max_length=300)
 
 
 class FittingLine(BaseModel):
@@ -109,6 +111,7 @@ def preview_component(report_id: str, body: ComponentPreview, user: CurrentUser 
             name_words=name_words,
             make=vehicle.get("make"),
             model=vehicle.get("model"),
+            prints_as=body.prints_as,
         )
     finally:
         db.close()
@@ -165,10 +168,18 @@ def add_component(report_id: str, body: ComponentNew, user: CurrentUser = Depend
             )
         secrets_, name_words = components.guards_for(r, user)
         try:
-            row, reused = components.create(db, r, user.id, body.model_dump(), secrets_=secrets_, name_words=name_words)
+            row, reused, changed = components.create(
+                db, r, user.id, body.model_dump(), secrets_=secrets_, name_words=name_words
+            )
         except components.Refused as exc:
             raise ApiError(exc.status, exc.message, exc.code)
-        out: dict = {"component": components.info(row), "reused": reused, "pick": components.pick_for(row, body.side)}
+        out: dict = {
+            "component": components.info(row),
+            "reused": reused,
+            "pick": components.pick_for(row, body.side),
+            # What was normalised ("We changed '-' ..."), else None.
+            "note": components.change_note(changed),
+        }
         if not reused:
             # Its key only, never its name (review L1): the history outlives
             # a deleted case.
