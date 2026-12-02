@@ -179,6 +179,10 @@ _ADDED_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_components_created_by_created_at ON components (created_by, created_at)",
     "CREATE INDEX IF NOT EXISTS ix_components_status ON components (status)",
     "CREATE INDEX IF NOT EXISTS ix_queue_decisions_component_key ON queue_decisions (component_key)",
+    # The day's limit on new components counts a person's "component_added"
+    # history entries over 24 hours (parts/components.create): a plain index
+    # on the history table, so it never reads all of it (review-3b-fixes L5).
+    "CREATE INDEX IF NOT EXISTS ix_audit_log_user_id_action_created_at ON audit_log (user_id, action, created_at)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

@@ -48,6 +48,9 @@ class ComponentPreview(BaseModel):
     kind: Optional[str] = Field(default=None, max_length=20)
     # An edited "prints as": checked and normalised the same way.
     prints_as: Optional[str] = Field(default=None, max_length=300)
+    # This case's side (a sided component): the texts checked are then
+    # exactly Add's, with LH / RH (components.name_texts, wording_texts).
+    side: Optional[Literal["left", "right"]] = None
 
 
 class FittingLine(BaseModel):
@@ -112,6 +115,7 @@ def preview_component(report_id: str, body: ComponentPreview, user: CurrentUser 
             make=vehicle.get("make"),
             model=vehicle.get("model"),
             prints_as=body.prints_as,
+            side=body.side,
         )
     finally:
         db.close()
