@@ -1919,7 +1919,7 @@ const AI_RUN_ERROR_LABELS: Record<string, string> = {
   main_read_fallback: "Overall read busy: list from the area reads only",
 };
 
-/** C3 (bot-service app/ai/runs.py MAIN_READ_FALLBACK): the error_code of a
+/** C3 (bot-service app/ai/runs.py MAIN_READ_FALLBACK_CODE): the error_code of a
  * reading that ended ok but whose overall read failed because Google was
  * busy, so its parts list came from the area reads alone (F1,
  * INTAKE_MAIN_READ_FALLBACK=zones). The only code an "ok" run carries. */

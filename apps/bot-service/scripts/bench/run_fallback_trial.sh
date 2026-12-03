@@ -331,7 +331,11 @@ for ((night = 1; night <= NIGHTS; night++)); do
             break
         fi
         if [ -n "$sent" ] && [ "$sent" -gt $((2 * COST)) ]; then
-            log "the round sent $sent requests, more than twice --round-cost ($COST): the trial stops here"
+            # Staging's day count holds any other staging use during the
+            # round too (README "C3"): the round's own count beside it.
+            own_sent=${own%% *}
+            log "the round sent $sent requests by staging's day count (its own count: ${own_sent:-?}; other staging" \
+                "use counts too), more than twice --round-cost ($COST): the trial stops here"
             failed=1
             done_all=1
             break

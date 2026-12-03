@@ -32,8 +32,12 @@ Each case-run is one of (outcome()):
                 key, a spent day, a 400, a bad answer): it fails with F1 off too
   failed        failed elsewhere (the sort, nothing to read, a crash)
   stopped       cut short, or never started, by the round's request cap
-                (fallback_trial --round-cost; C3 review M3): left out of
-                every number below, and counted (S2)
+                (fallback_trial --round-cost; C3 review M3). Never simply
+                dropped where it could flatter F1 (R2-H1, below): a live run
+                stopped after F1 judged its failure busy counts in R1 as a
+                busy event F1 did NOT make ready, a stopped forced run in
+                Q0 as a run without a list; any other (no busy failure seen
+                yet) is left out of every number below. All are counted (S2)
 
 With B2 (intake_parallel_reads) off -- fallback_trial.py refuses to run
 otherwise -- a run is the same with F1 off up to the main read's failure. So,
@@ -81,10 +85,11 @@ stricter before the first round, never looser after it):
   (review-c3.md), still before any round:
   H1  files of different code, harness or settings are never pooled, and a
       file without its hashes is refused (above) -- one verdict, one version;
-  Q0  forced arm: of the forced runs (none quota-limited or stopped), at
-      most MAX_FORCED_MISS end without a list from F1 (not busy_zones or
-      busy_retry): those used to be dropped with their round, and Q1-Q3
-      judged on the rounds that survived (M2). A separate check, not an
+  Q0  forced arm: of the forced runs (none quota-limited; a stopped one
+      counts as a miss, R2-H1 below), at most MAX_FORCED_MISS end without
+      a list from F1 (not busy_zones or busy_retry): those used to be
+      dropped with their round, and Q1-Q3 judged on the rounds that
+      survived (M2). A separate check, not an
       empty list scored in Q1-Q3: an empty list has no wrong sides or
       extras, so it would make Q1 and Q2 easier, not harder;
   S2  at most MAX_STOPPED_SHARE of the case-runs stopped by the round's cap
@@ -92,6 +97,17 @@ stricter before the first round, never looser after it):
       -- runs, so the rest could flatter F1. Skips of models staging never
       sends to no longer make a run quota-limited (M1, above): more runs
       are judged, none is let off a check.
+  R1, Q0 and the stopped runs (the re-review's R2-H1, 4 Dec 2026, still
+      before any round): a run the round's cap stopped is never simply
+      dropped from R1 or Q0. The cap stops the costliest runs first, and a
+      busy failure F1 can't rescue costs the most, so dropping them would
+      flatter F1 (the re-review's probe turned a FAIL into a PASS). A live
+      run stopped after a worthy fallback_worthy verdict counts as a busy
+      event F1 did NOT make ready -- a failure with F1 on, as with it off
+      -- and a stopped forced run as a Q0 miss: the worst case, since how
+      they would have ended is unknown (quota-limited or not). Only a
+      stopped run with no busy failure seen yet (a normal read cut short,
+      a case never started) is left out, and S2 bounds those.
 
   PASS: every check passes. FAIL: a check fails on enough data. NOT PROVEN:
   a minimum isn't reached and nothing failed -- the switch stays off.
@@ -210,6 +226,12 @@ def _differ(keys: dict[str, dict]) -> str:
 def stopped(run: dict) -> bool:
     """Cut short, or never started, by the round's request cap."""
     return bool(f1_of(run).get("stopped"))
+
+
+def judged_busy(run: dict) -> bool:
+    """fallback_worthy said yes on the run: its main read failed busy or
+    timed out (a forced run's always does)."""
+    return any(isinstance(c, dict) and c.get("worthy") for c in f1_of(run).get("checks") or [])
 
 
 def outcome(run: dict) -> str:
@@ -340,11 +362,19 @@ def analyse(rounds: list[dict], names: list[str]) -> dict:
     live = [r for r in runs if not forced(r) and not stopped(r)]
     forced_runs = [r for r in runs if forced(r) and not stopped(r)]
     live_ok = [r for r in live if not quota_limited(r)]
+    # R2-H1: the cap stops the costliest runs first -- a busy failure F1
+    # can't rescue costs the most -- so a stopped run is never simply
+    # dropped from R1 or Q0. A live one stopped after a worthy verdict is a
+    # busy event F1 did NOT make ready (a failure with F1 on, and off); a
+    # stopped forced run is a Q0 miss. The worst case: how they would have
+    # ended is unknown (quota-limited or not, they count).
+    cut_busy = [r for r in cut if not forced(r) and judged_busy(r)]
+    cut_forced = [r for r in cut if forced(r)]
     count = Counter(outcome(r) for r in live_ok)
-    events = sum(count[o] for o in BUSY)
+    events = sum(count[o] for o in BUSY) + len(cut_busy)
     rescued = sum(count[o] for o in RESCUED)
     off_fail = events + count["failed_other"] + count["failed"]
-    on_fail = count["busy_failed"] + count["failed_other"] + count["failed"]
+    on_fail = count["busy_failed"] + count["failed_other"] + count["failed"] + len(cut_busy)
 
     base_rounds = [rnd for rnd in rounds if rnd["arm"] == "live" and _complete(rnd, names, "normal")]
     forced_rounds = [rnd for rnd in rounds if rnd["arm"] == "forced" and _complete(rnd, names, "busy_zones")]
@@ -353,15 +383,19 @@ def analyse(rounds: list[dict], names: list[str]) -> dict:
     checks: dict[str, dict] = {}
     # Q0 (M2): the forced runs F1 made no list for count, not only the
     # rounds that survived them.
+    # A stopped forced run counts as a miss (R2-H1).
     forced_ok = [r for r in forced_runs if not quota_limited(r)]
-    missed = [r for r in forced_ok if outcome(r) not in RESCUED]
-    if not forced_ok:
-        checks["Q0"] = {"status": NOT_PROVEN, "says": "no forced run (none quota-limited or stopped)"}
+    forced_judged = forced_ok + cut_forced
+    missed = [r for r in forced_ok if outcome(r) not in RESCUED] + cut_forced
+    if not forced_judged:
+        checks["Q0"] = {"status": NOT_PROVEN, "says": "no forced run (none but quota-limited ones)"}
     else:
-        share = len(missed) / len(forced_ok)
+        share = len(missed) / len(forced_judged)
         checks["Q0"] = {"status": OK if share <= MAX_FORCED_MISS else FAIL,
-                        "says": f"F1 made no list on {len(missed)} of {len(forced_ok)} forced runs ({share:.0%}, "
-                                f"rule <= {MAX_FORCED_MISS:.0%})"}
+                        "says": f"F1 made no list on {len(missed)} of {len(forced_judged)} forced runs ({share:.0%}, "
+                                f"rule <= {MAX_FORCED_MISS:.0%})"
+                                + (f"; {len(cut_forced)} of them stopped by the round's cap, counted as without a "
+                                   f"list" if cut_forced else "")}
     if events < MIN_EVENTS:
         checks["R1"] = {"status": NOT_PROVEN, "says": f"{events} live busy event(s), the rule needs {MIN_EVENTS}"}
     else:
@@ -369,7 +403,9 @@ def analyse(rounds: list[dict], names: list[str]) -> dict:
         good = share >= RESCUE_SHARE and on_fail < off_fail
         checks["R1"] = {"status": OK if good else FAIL,
                         "says": f"F1 made a ready case of {rescued} of {events} busy events ({share:.0%}, rule >= "
-                                f"{RESCUE_SHARE:.0%}); failures {off_fail} with F1 off -> {on_fail} with it on"}
+                                f"{RESCUE_SHARE:.0%}); failures {off_fail} with F1 off -> {on_fail} with it on"
+                                + (f"; {len(cut_busy)} of the events stopped by the round's cap, counted as not "
+                                   f"made ready" if cut_busy else "")}
     if len(forced_rounds) < MIN_ROUNDS or len(base_rounds) < MIN_ROUNDS:
         why = (f"{len(forced_rounds)} complete forced round(s) and {len(base_rounds)} complete baseline round(s); "
                f"the rule needs {MIN_ROUNDS} of each")
@@ -440,7 +476,7 @@ def analyse(rounds: list[dict], names: list[str]) -> dict:
         "runs": len(runs), "live": len(live), "forced": len(forced_runs),
         "quota_limited": sum(1 for r in runs if quota_limited(r) and not stopped(r)),
         "stopped": len(cut), "stopped_live": sum(1 for r in cut if not forced(r)),
-        "stopped_after_busy": sum(1 for r in cut if any(c.get("worthy") for c in f1_of(r).get("checks") or [])),
+        "stopped_after_busy": len(cut_busy), "stopped_forced": len(cut_forced),
         "pin": next((rnd.get("pin") for rnd in rounds if rnd.get("pin")), None),
         "live_outcomes": dict(count), "forced_outcomes": dict(Counter(outcome(r) for r in forced_runs
                                                                        if not quota_limited(r))),
@@ -480,7 +516,9 @@ def _triple(values) -> str:
 def lines(result: dict, show_names: bool = False) -> list[str]:
     out = [f"C3 F1 trial: {result['runs']} case-runs ({result['live']} live, {result['forced']} forced), "
            f"{result['quota_limited']} quota-limited (left out), {result['stopped']} stopped by the round's request "
-           f"cap (left out: {result['stopped_live']} live, {result['stopped_after_busy']} after a busy failure)"]
+           f"cap ({result['stopped_after_busy']} live after a busy failure: busy events F1 did not make ready; "
+           f"{result['stopped_forced']} forced: runs without a list; "
+           f"{result['stopped'] - result['stopped_after_busy'] - result['stopped_forced']} left out)"]
     pin = result.get("pin") or {}
     if pin:
         out.append(f"one version: code {str(pin.get('code'))[:12]}, harness {str(pin.get('harness'))[:12]}, "
@@ -488,7 +526,9 @@ def lines(result: dict, show_names: bool = False) -> list[str]:
     out.append("")
     out.append("live outcomes:   " + ", ".join(f"{o} {result['live_outcomes'].get(o, 0)}" for o in OUTCOMES))
     out.append("forced outcomes: " + ", ".join(f"{o} {result['forced_outcomes'].get(o, 0)}" for o in OUTCOMES))
-    out.append(f"live busy events {result['events']}, made ready by F1 {result['rescued']}; "
+    out.append(f"live busy events {result['events']}"
+               + (f" ({result['stopped_after_busy']} stopped by the cap)" if result["stopped_after_busy"] else "")
+               + f", made ready by F1 {result['rescued']}; "
                f"failures with F1 off {result['failures_off']} -> with F1 on {result['failures_on']}")
     out.append("")
     out.append(f"quality, strict score per round (found / wrong sides / extras), mean [min-max]: "

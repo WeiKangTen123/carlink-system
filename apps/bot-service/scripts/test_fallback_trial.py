@@ -6,8 +6,9 @@ C3): the staging trial of F1, settings.intake_main_read_fallback "zones".
      NOT PROVEN), --events, no case names unless --names, --key; the
      fresh-eyes review's stricter rules (review-c3.md): files of other code,
      harness or settings refused (H1), a forced run without a list (Q0, the
-     reviewer's probe A), stopped runs (S2), the strong model's spent day
-     not quota-limiting (M1).
+     reviewer's probe A), stopped runs (S2), a stopped run never simply
+     dropped from R1 or Q0 (the re-review's R2-H1 and its probe B), the
+     strong model's spent day not quota-limiting (M1).
   2. scripts/bench/fallback_trial.py on the real pipeline with a fake Gemini
      (scripts/test_c10_integration.py's): a normal read, a busy main read
      (every try 503), the forced arm (both calls, first call), a refused key
@@ -350,7 +351,8 @@ def refused_of(files: list[Path], *more) -> tuple[int, str]:
 def report_review_rules() -> None:
     """The pass rule made stricter after the fresh-eyes review (review-c3.md),
     before any round: H1 one version, Q0 the forced runs without a list, S2
-    the runs the round's cap stopped."""
+    the runs the round's cap stopped, and (the re-review's R2-H1) those
+    stopped after a busy failure counted against F1 in R1 and Q0."""
     live_ok = event_rounds() + event_rounds((("busy_zones", "normal"), ("normal", "busy_retry")))
     good = base_rounds() + forced_rounds() + live_ok
     code, text, result = verdict_of(good)
@@ -407,20 +409,69 @@ def report_review_rules() -> None:
     check(res["checks"]["Q0"]["status"] == report.NOT_PROVEN and res["verdict"] == "NOT PROVEN",
           "Q0 NOT PROVEN: no forced run", res["checks"]["Q0"])
 
-    # M3 / S2: the runs the round's cap stopped -- left out, counted.
-    one_cut = [a_file("c3-live-cut", [a_stopped(NAMES[0], "busy_zones"), a_run(NAMES[1], "normal")])]
+    # M3 / S2: the runs the round's cap stopped -- counted; one with no
+    # busy failure seen yet left out of every other number.
+    one_cut = [a_file("c3-live-cut", [a_stopped(NAMES[0], "normal"), a_run(NAMES[1], "normal")])]
     _c, text, res = verdict_of(good + one_cut)
-    check(res["stopped"] == 1 and res["stopped_after_busy"] == 1 and res["events"] == result["events"]
-          and res["checks"]["S2"]["status"] == report.OK and res["checks"]["S1"]["status"] == report.OK
-          and res["verdict"] == "PASS" and "1 stopped by the round's request cap" in text,
-          "S2 ok: one run stopped (4%): left out of every number, said in the report; its marker no harm",
-          (res["stopped"], res["checks"]["S2"], res["checks"]["S1"]))
-    many_cut = [a_file(f"c3-live-cut-{i}", [a_stopped(NAMES[0], "busy_zones"), a_stopped(NAMES[1])])
-                for i in range(2)]
+    check(res["stopped"] == 1 and res["stopped_after_busy"] == 0 and res["events"] == result["events"]
+          and (res["rescued"], res["failures_off"], res["failures_on"])
+          == (result["rescued"], result["failures_off"], result["failures_on"])
+          and res["checks"]["Q0"] == result["checks"]["Q0"] and res["checks"]["S2"]["status"] == report.OK
+          and res["verdict"] == "PASS" and "1 stopped by the round's request cap" in text and "1 left out" in text,
+          "S2 ok: one run stopped before any busy failure (4%): counted toward S2 only -- R1 and Q0 as without "
+          "it, said in the report", (res["stopped"], res["events"], res["checks"]["S2"]))
+    many_cut = [a_file(f"c3-live-cut-{i}", [a_stopped(NAMES[0]), a_stopped(NAMES[1])]) for i in range(2)]
     _c, _t, res = verdict_of(good + many_cut)
-    check(res["checks"]["S2"]["status"] == report.NOT_PROVEN and res["verdict"] == "NOT PROVEN",
+    check(res["checks"]["S2"]["status"] == report.NOT_PROVEN and res["verdict"] == "NOT PROVEN"
+          and res["events"] == result["events"],
           "S2 NOT PROVEN: 4 of 26 case-runs stopped (15%, the rule allows 10%): the rest could flatter F1",
           res["checks"]["S2"])
+
+    # R2-H1 (re-review): a stopped run is never simply dropped from R1 or
+    # Q0 -- the cap stops the costliest runs, the failing busy reads first.
+    busy_cut = [a_file("c3-live-busycut", [a_stopped(NAMES[0], "busy_zones"), a_run(NAMES[1], "normal")])]
+    _c, text, res = verdict_of(good + busy_cut)
+    check(res["stopped_after_busy"] == 1 and res["events"] == result["events"] + 1
+          and res["rescued"] == result["rescued"] and res["failures_on"] == result["failures_on"] + 1
+          and res["failures_off"] == result["failures_off"] + 1 and res["checks"]["S1"]["status"] == report.OK
+          and "1 of the events stopped by the round's cap, counted as not made ready" in res["checks"]["R1"]["says"]
+          and "1 live after a busy failure: busy events F1 did not make ready" in text,
+          "R2-H1: a live run stopped after its main read failed busy is a busy event F1 did NOT make ready (a "
+          "failure with F1 on, as off) -- whatever it had done; its marker no harm",
+          (res["events"], res["rescued"], res["failures_on"], res["checks"]["R1"]))
+    forced_cut = [a_file("c3-forced-cut", [a_stopped(NAMES[0], "busy_zones", forced=True)])]
+    _c, _t, res = verdict_of(good + forced_cut)
+    check(res["checks"]["Q0"]["status"] == report.FAIL and res["verdict"] == "FAIL"
+          and "1 of 7 forced runs" in res["checks"]["Q0"]["says"]
+          and "1 of them stopped by the round's cap, counted as without a list" in res["checks"]["Q0"]["says"],
+          "R2-H1: a stopped forced run is a Q0 miss (1 of 7, 14%: FAIL) -- not left out", res["checks"]["Q0"])
+
+    # The re-review's probe (probe_stopped_bias.py): 50 case-runs, 10 busy
+    # events of which F1 rescues 4. A: every failure finished. B: the same
+    # evenings with 5 of the 6 failures stopped by the cap -- it used to
+    # read "4 of 5" and PASS.
+    common = base_rounds() + forced_rounds()
+    filler = [a_file(f"c3-live-fill-{i}", [a_run(c, "normal") for c in NAMES]) for i in range(14)]
+    rescues = [a_file(f"c3-live-res-{i}", [a_run(NAMES[0], "busy_zones"), a_run(NAMES[1], "busy_retry")])
+               for i in range(2)]
+    fails_all = [a_file(f"c3-live-fail-{i}", [a_run(NAMES[0], "busy_failed"), a_run(NAMES[1], "busy_failed")])
+                 for i in range(3)]
+    _c, _t, res = verdict_of(common + filler + rescues + fails_all)
+    check(res["verdict"] == "FAIL" and res["checks"]["R1"]["status"] == report.FAIL
+          and "4 of 10 busy events" in res["checks"]["R1"]["says"],
+          "the re-review's probe A: every busy failure finished -- 4 of 10 made ready, R1 FAIL", res["checks"]["R1"])
+    fails_cut = [a_file(f"c3-live-failcut-{i}", [a_stopped(NAMES[0], "busy_failed"),
+                                                  a_stopped(NAMES[1], "busy_failed")]) for i in range(2)]
+    fails_cut.append(a_file("c3-live-failcut-2", [a_stopped(NAMES[0], "busy_failed"),
+                                                   a_run(NAMES[1], "busy_failed")]))
+    files = common + filler + rescues + fails_cut
+    _c, _t, res = verdict_of(files)
+    events_code, said = refused_of(files, "--events")
+    check(res["verdict"] != "PASS" and res["verdict"] == "FAIL" and res["checks"]["R1"]["status"] == report.FAIL
+          and "4 of 10 busy events" in res["checks"]["R1"]["says"] and res["stopped_after_busy"] == 5
+          and events_code == 0 and said.strip() == "10",
+          "the re-review's probe B (5 of the 6 failures stopped by the cap) does NOT pass: still 4 of 10, R1 FAIL "
+          "(it read 4 of 5 and PASS before); --events counts the 10", (res["verdict"], res["checks"]["R1"], said))
 
 
 # --------------------------------------------- 2. the wrapper, real pipeline
@@ -1034,10 +1085,16 @@ def runner_review_checks() -> None:
           and "it sent 20 request(s)" in out,
           "... each round's real count logged, with the round's own count and its stopped case-runs", out[-900:])
 
-    code, out, log, _home = r.run(base + ["--rounds", "3"], [go(10), go(10), go(140), go(140)])
+    code, out, log, _home = r.run(base + ["--rounds", "3"], [go(10), go(10), go(140), go(140)],
+                                  MOCK_RESULT=json.dumps({"c3": {"round_sent": 61, "stopped": 2}}))
     check(code == 1 and len([x for x in log if x.startswith("run_bench")]) == 1
-          and "the round sent 130 requests, more than twice --round-cost (60): the trial stops here" in out,
-          "M3: a round that really sent more than twice its cap stops the trial (exit 1)", out[-500:])
+          and "the round sent 130 requests by staging's day count (its own count: 61; other staging use counts "
+              "too), more than twice --round-cost (60): the trial stops here" in out,
+          "M3: a round that really sent more than twice its cap stops the trial (exit 1) -- the round's own count "
+          "beside staging's, so other staging use shows (re-review R2-L2)", out[-500:])
+    code, out, _log, _home = r.run(base + ["--rounds", "3"], [go(10), go(10), go(140), go(140)])
+    check(code == 1 and "(its own count: ?; other staging use counts too)" in out,
+          "... a result file without a c3 record: its own count shown as unknown", out[-400:])
 
     code, out, log, _home = r.run(base + ["--rounds", "2", "--target-events", "3"], [GO] * 5,
                                   MOCK_EVENTS_REFUSED="1")
@@ -1115,7 +1172,7 @@ def quota_body_checks() -> None:
 def main() -> int:
     for name, fn in (("1. the report: outcomes and kinds", report_outcomes),
                      ("1b. the report: the pass rule's verdicts", report_verdicts),
-                     ("1c. the report: the review's stricter rules (H1, Q0, S2)", report_review_rules),
+                     ("1c. the report: the review's stricter rules (H1, Q0, S2, R2-H1)", report_review_rules),
                      ("2. the wrapper on the real pipeline (fake Gemini)", wrapper_runs),
                      ("2b. the wrapper's refusals", wrapper_refusals),
                      ("2c. the wrapper: the review's fixes (H1 record, M1, M3 cap)", wrapper_review),

@@ -59,7 +59,8 @@ The fresh-eyes review's fixes (C3 review H1, M1, M3):
     slot, as the staging lane refuses one, nothing sent -- so a busy case
     can't take the round past it (only requests already in flight finish).
     A case cut short, or never started, is "stopped": fallback_report.py
-    leaves it out of every number and shows how many.
+    shows how many, counts one stopped after a busy failure against F1
+    (re-review R2-H1) and leaves the rest out.
 
     python scripts/bench/fallback_trial.py [--force-main-read-fail both|first] [--round-cost N]
         <benchmark_intake.py options>

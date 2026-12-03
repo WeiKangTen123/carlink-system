@@ -305,13 +305,21 @@ with a new `--tag` (or the old files moved away).
 a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request sent and,
 once the round has sent that many, starts no new case and refuses every further try at its
 rate-limit slot, nothing sent (only tries already in flight finish). A case cut short or never
-started is "stopped": left out of every number, counted in the report, and above 10% of the
-case-runs the verdict is NOT PROVEN (rule S2). Before each round the runner reads the day's real
-counts (`--trial-budget`, `--prod-quiet`, every light model's room above production's reserve)
-and keeps room for `--round-cost` or the most a round has really sent (staging's day count before
-and after it), whichever is more; a round that really sent more than twice `--round-cost` stops
-the trial. A recreated staging container loses its sort cache: the next round sends about 22
-more requests for the sort.
+started is "stopped", counted in the report; above 10% of the case-runs the verdict is NOT PROVEN
+(rule S2). The cap stops the costliest runs first, and a busy failure F1 can't rescue costs the
+most, so a stopped run is never simply dropped (re-review R2-H1): a live one stopped after its
+main read failed busy counts as a busy event F1 did NOT make ready, a stopped forced one as a
+forced run without a list (Q0). Only a stopped run with no busy failure yet is left out. If that
+makes the trial fail or NOT PROVEN for want of room, raise `--round-cost`; don't drop the runs.
+Before each round the runner reads the day's real counts (`--trial-budget`, `--prod-quiet`,
+every light model's room above production's reserve) and keeps room for `--round-cost` or the
+most a round has really sent (staging's day count before and after it), whichever is more; a
+round that really sent more than twice `--round-cost` stops the trial, logging the round's own
+count beside staging's. Any other use of staging during a round (an acceptance check, another
+bench) counts in staging's day count as the round's: the checks keep more room and the trial may
+stop early -- the safe side, never an overspend; run the trial when nothing else uses staging.
+A recreated staging container loses its sort cache: the next round sends about 22 more requests
+for the sort.
 
 **Quota-limited runs** (review M1). A run is left out as quota-limited only when a light model the
 trial depends on was refused or spent for the day. A skip of a model the staging lane never sends
