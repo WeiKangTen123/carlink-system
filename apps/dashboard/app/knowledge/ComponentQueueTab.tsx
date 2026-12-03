@@ -6,14 +6,15 @@ import { RefreshCw } from "lucide-react";
 import { KIND_CHOICES, zoneChoices } from "@/lib/addComponent";
 import {
   type CopyGroup,
-  ACTION_LABELS,
   STATUS_LABELS,
   actionsFor,
   canRollBackTo,
   caseLine,
+  decisionLabel,
   groupedPending,
   isSeed,
   mergeTargets,
+  versionLabel,
   type ComponentQueue,
   type QueueAction,
   type QueueComponent,
@@ -193,11 +194,12 @@ export function ComponentQueueTab() {
                 onClick={() => {
                   if (
                     window.confirm(
-                      `Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back). ` +
+                      `Remove the other name "${a.text}" for privacy? Its text becomes "[removed]" for good (no rollback brings it back), ` +
+                        "with the part's other names worded the same (and the parts merged under them). " +
                         (a.kind === "merged"
                           ? "It came from merging another part: that part goes too (its own cases count as this name's cases); the cases of the part it was merged into are only listed, never changed. "
                           : "") +
-                        PRIVACY_CLEARED
+                        (a.kind === "wording" ? SEED_KEEPS_PRICES : PRIVACY_CLEARED)
                     )
                   )
                     void run(() => redactAliasAction(a.id));
@@ -231,6 +233,7 @@ export function ComponentQueueTab() {
         <h4 className="cq-section">Versions</h4>
         <p className="intake-muted">
           Rolling back puts every component and other name as it was at that version, by new decisions: nothing is deleted, and cases keep what they printed.
+          A run of seedings from the price book is one line (its versions a–b): &quot;Roll back to here&quot; on the line below it undoes the whole run.
         </p>
         <table className="cq-versions">
           <thead>
@@ -246,12 +249,9 @@ export function ComponentQueueTab() {
           <tbody>
             {queue.decisions.map((d) => (
               <tr key={d.version}>
-                <td>{d.version}</td>
-                <td>
-                  {ACTION_LABELS[d.action] ?? d.action}
-                  {d.to_version != null ? ` to ${d.to_version}` : ""}
-                </td>
-                <td>{d.component ?? d.component_key}</td>
+                <td>{versionLabel(d)}</td>
+                <td>{decisionLabel(d)}</td>
+                <td>{(d.count ?? 1) > 1 ? "—" : (d.component ?? d.component_key)}</td>
                 <td>{d.by ?? "—"}</td>
                 <td>{d.at ? new Date(d.at + "Z").toLocaleString() : ""}</td>
                 <td>
@@ -280,6 +280,12 @@ export function ComponentQueueTab() {
 
 /** Review-3c M5: every text the component had becomes "[removed]" for
  * good; asked first. */
+
+/** Review-3d M3: what a removal for privacy of a part seeded from the price
+ * book does instead -- its texts are the price book's own wordings, so
+ * nothing is cleared by itself (app/parts/component_queue.py _candidates). */
+const SEED_KEEPS_PRICES =
+  "Nothing is removed automatically: a seed's texts are the price book's own wordings, so even in the cases that use it every remembered price, learned price-book line, part observation, AI accuracy note and history entry worded so is only listed, for you to choose. To take a seed out of the library, Retire it instead.";
 
 /** What a removal for privacy clears besides the library's own texts, said
  * exactly (review-3c-collateral L3). */
@@ -376,7 +382,7 @@ function RedactButton({ c, busy, onRedact }: { c: QueueComponent; busy: boolean;
             window.confirm(
               `Remove "${c.name}" for privacy, with ${ticked.length} text${ticked.length === 1 ? "" : "s"} ticked? It leaves search for good; the ticked texts become "[removed]", the others stay. ` +
                 "The parts merged into it: their cases and texts are only listed for you, not changed. " +
-                PRIVACY_CLEARED +
+                (isSeed(c) ? SEED_KEEPS_PRICES : PRIVACY_CLEARED) +
                 " Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
             )
           )
@@ -483,6 +489,12 @@ function ComponentCard({
         )}
         {(c.privacy_texts ?? []).length > 0 && <RedactButton c={c} busy={busy} onRedact={onRedact} />}
       </div>
+      {isSeed(c) && c.status === "approved" && (
+        <p className="cq-note">
+          To take a seed out of the library, Retire it. &quot;Remove for privacy&quot; is only for a wording that holds personal data: it clears nothing
+          by itself (prices and price-book lines are listed for you).
+        </p>
+      )}
       {editing && (
         <EditForm
           c={c}
@@ -582,7 +594,8 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
       </label>
       <label className="ac-check">
         <input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> The old text held personal data: remove the old texts for good (no rollback brings them back), with the other names worded as an old
-        name and any you tick below (a merged part&apos;s name only when ticked) -- the others stay. {PRIVACY_CLEARED} Cases that saved it keep their row until edited.
+        name and any you tick below (a merged part&apos;s name only when ticked) -- the others stay. {isSeed(c) ? SEED_KEEPS_PRICES : PRIVACY_CLEARED} Cases that saved it keep
+        their row until edited.
       </label>
       {redact && ownNames.length > 0 && (
         <fieldset className="cq-edit">

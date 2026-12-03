@@ -1,14 +1,16 @@
 /** Step 3D (L-library-cycle.md F 3D, G8, C.4; admins only): "Seed from the
  * price book" -- what GET /admin/components/seed answers (the imported
- * reports' wordings grouped by main part, each new, seeded or in the
- * library already), the admin's choice per item (ticked, edited, its other
+ * reports' wordings grouped by main part, each new, seeded, in the
+ * library already or removed for privacy earlier), the admin's choice per item (ticked, edited, its other
  * names) and the request one group's "Approve" sends. The API
  * (app/parts/seed.py) checks and decides; app/knowledge/SeedFromPriceBook.tsx
  * draws it.
  *
  * Pure, with no imports, so Node loads it: scripts/check-seed-library.mjs. */
 
-export type SeedState = "new" | "seeded" | "in_library";
+/** "removed": a wording an admin removed for privacy (review-3d M2) -- shown
+ * with no text, never offered. */
+export type SeedState = "new" | "seeded" | "in_library" | "removed";
 export type SideRule = "sided" | "none";
 
 /** An other name an item may take: the price book's other spelling of it
@@ -184,6 +186,14 @@ export function canTick(item: SeedItem, choice: SeedChoice): boolean {
   return !item.problem || renamed(item, choice) || (choice.prints_as !== null && choice.prints_as.trim() !== "");
 }
 
+/** "Tick all" / "Untick all" for one item (review-3d L3): Tick all leaves an
+ * item a retired part has the wording of as it is -- the admin ticks that
+ * one by hand. */
+export function tickAllChoice(item: SeedItem, choice: SeedChoice, on: boolean): SeedChoice {
+  const ticked = on && canTick(item, choice) && (!item.retired || choice.ticked);
+  return { ...choice, ticked };
+}
+
 /** One item as POST sends it: its id and only what the admin changed. */
 export function seedPick(item: SeedItem, choice: SeedChoice): SeedPick {
   const pick: SeedPick = { id: item.id };
@@ -208,6 +218,7 @@ export function seedRequest(group: Pick<SeedGroup, "key" | "items">, choices: Re
 
 /** The line for an item that isn't offered any more. */
 export function doneLine(item: SeedItem): string {
+  if (item.state === "removed") return "[removed]: an admin removed this wording for privacy, so it isn't offered";
   if (item.state === "in_library") return `${item.name}: in the library already as "${item.existing?.name ?? item.existing?.key ?? "a part"}"`;
   const c = item.component;
   if (!c || c.removed) return c?.removed ? "[removed]: seeded, then removed for privacy" : `${item.name}: seeded`;
@@ -222,6 +233,7 @@ export function groupLine(counts: Record<SeedState, number>): string {
   const parts = [`${counts.new} to review`];
   if (counts.seeded) parts.push(`${counts.seeded} seeded`);
   if (counts.in_library) parts.push(`${counts.in_library} in the library already`);
+  if (counts.removed) parts.push(`${counts.removed} removed for privacy`);
   return parts.join(" · ");
 }
 

@@ -150,12 +150,43 @@ check("the lines for items done: seeded as, retired (roll forward), removed (no 
   assert.equal(S.doneLine(item({ state: "seeded", name: "[removed]", component: { key: "k1", name: "[removed]", status: "retired", removed: true } })), "[removed]: seeded, then removed for privacy");
   assert.equal(S.doneLine(item({ state: "in_library", existing: { key: "boot-lid-garnish", name: "Boot Lid Garnish" } })), 'Tail Gate Chrome Strip: in the library already as "Boot Lid Garnish"');
   assert.equal(S.groupLine({ new: 2, seeded: 1, in_library: 0 }), "2 to review · 1 seeded");
+  assert.equal(S.groupLine({ new: 0, seeded: 1, in_library: 0, removed: 2 }), "0 to review · 1 seeded · 2 removed for privacy");
   assert.equal(S.decidedLine({ added: 1, skipped: 2, versions: [9], keys: ["k"] }), "1 part added to the library; 2 skipped (seeded or in the library already).");
+});
+
+check("a wording removed for privacy earlier (review-3d M2): its own line, no text, never ticked", () => {
+  const gone = item({ state: "removed", name: "[removed]", prints_as: "[removed]", ticked: false, aliases: [] });
+  assert.equal(S.doneLine(gone), "[removed]: an admin removed this wording for privacy, so it isn't offered");
+  assert.equal(S.canTick(gone, { ...S.initialChoice(gone), ticked: true }), false);
+  assert.deepEqual(S.seedRequest({ key: "unplaced", items: [gone] }, { [gone.id]: { ...S.initialChoice(gone), ticked: true } }).items, []);
+  const renamedAway = item({ state: "seeded", name: "[removed]", component: { key: "k1", name: "Bonnet Underside Pad", status: "approved", removed: false } });
+  assert.equal(S.doneLine(renamedAway), '[removed]: seeded as "Bonnet Underside Pad"', "renamed for privacy: the old wording not shown");
+});
+check("Tick all skips a wording a retired part has (review-3d L3); the admin may tick it by hand; Untick all clears all", () => {
+  const plain = item({ id: "aaaaaaaaaaaaaaaa" });
+  const retired = item({ id: "bbbbbbbbbbbbbbbb", retired: "Tail Gate Chrome Strip", ticked: false });
+  const refused = item({ id: "cccccccccccccccc", problem: "Refused.", ticked: false });
+  const off = (it) => ({ ...S.initialChoice(it), ticked: false });
+  assert.equal(S.tickAllChoice(plain, off(plain), true).ticked, true);
+  assert.equal(S.tickAllChoice(retired, off(retired), true).ticked, false, "left unticked");
+  assert.equal(S.tickAllChoice(retired, { ...off(retired), ticked: true }, true).ticked, true, "ticked by hand: kept");
+  assert.equal(S.tickAllChoice(refused, off(refused), true).ticked, false, "a refused name: never");
+  assert.equal(S.tickAllChoice(retired, { ...off(retired), ticked: true }, false).ticked, false, "Untick all");
+  const c = { ...off(plain), name: "Chrome strip", aliases: ["Tailgate chrome strip"] };
+  assert.deepEqual({ ...S.tickAllChoice(plain, c, true), ticked: false }, c, "nothing else of the choice changes");
 });
 
 console.log("-- the queue and the picker");
 check("the versions say what a seeding was; a seed is told apart from a person's part", () => {
   assert.equal(Q.ACTION_LABELS.seeded, "seeded from the price book");
+  const run = { version: 9, from_version: 3, count: 7, action: "seeded", component_key: null, component: null, by: "Ada", at: null, to_version: null, reversible: true };
+  assert.equal(Q.versionLabel(run), "3–9", "a run of seedings is one line (review-3d L6)");
+  assert.equal(Q.decisionLabel(run), "seeded from the price book: 7 parts");
+  const one = { ...run, version: 2, from_version: 2, count: 1, action: "rolled_back", to_version: 1 };
+  assert.equal(Q.versionLabel(one), "2");
+  assert.equal(Q.decisionLabel(one), "rolled back to 1");
+  assert.equal(Q.versionLabel({ version: 5 }), "5", "an older answer without from_version");
+  assert.equal(Q.canRollBackTo(run, 10), true, "a run's 'Roll back to here' keeps all of it");
   assert.equal(Q.isSeed({ source: "seed" }), true);
   assert.equal(Q.isSeed({ source: "person" }), false);
 });
@@ -210,6 +241,13 @@ check("every button goes through the API: the view, and one group's Approve", ()
 check("the page says what a seed is: a library part, never evidence, no price changed, undone by a rollback", () => {
   assert.match(seedTab, /Seeds never\s+count as evidence that a part is common, and no price changes\./);
   assert.match(seedTab, /Undo with &quot;Roll back to here&quot; under Versions\./);
+  assert.match(seedTab, /in staff&apos;s search only \(admins, see-all and\s+sign-off accounts: like the price book, never plain accounts or self-signups\)/, "review-3d H1");
+  assert.doesNotMatch(seedTab, /everyone&apos;s search/, "never 'everyone's search'");
+  assert.match(seedTab, /To take\s+one seed out later, Retire it under &quot;In the library&quot;\./);
+  assert.match(seedTab, /tickAllChoice\(i, choiceOf\(c, i\), on\)/, "Tick all through the rule (review-3d L3)");
+  assert.match(tab, /To take a seed out of the library, Retire it\./, "on a seed's card (review-3d M3)");
+  assert.match(tab, /\{isSeed\(c\) && c\.status === "approved" && \(/);
+  assert.match(tab, /<td>\{versionLabel\(d\)\}<\/td>\s*<td>\{decisionLabel\(d\)\}<\/td>/, "the versions table (review-3d L6)");
   assert.match(tab, /Seeded from the price book \(\{seeded\.length\}\)/, "seeded parts folded away under the approved ones");
   assert.match(libraryTab, /seededInLibrary\(f\) \?/);
 });

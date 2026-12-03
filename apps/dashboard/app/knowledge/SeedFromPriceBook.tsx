@@ -14,6 +14,7 @@ import {
   printsAsShown,
   renamed,
   seedRequest,
+  tickAllChoice,
   type SeedChoice,
   type SeedGroup,
   type SeedItem,
@@ -26,12 +27,14 @@ const kindLabel = (kind: string) => KIND_CHOICES.find((k) => k.key === kind)?.la
 
 /** Knowledge > New components > "Seed from the price book" (admins only:
  * it lives in the admins' tab and the API refuses anyone else; step 3D):
- * the imported reports' wordings grouped by main part. The admin unticks
- * or edits an item, then approves the group's ticked ones in one click:
- * each becomes a library part (source "seed", in everyone's search), one
- * library version each, undone by "Roll back to here" under Versions.
- * Seeds are never counted as evidence and no price changes. Nothing here
- * reaches the AI. */
+ * the imported reports' wordings grouped by main part (one item per part:
+ * singular and plural folded). The admin unticks or edits an item, then
+ * approves the group's ticked ones in one click: each becomes a library
+ * part (source "seed", in staff's search only -- the price book's wordings
+ * never reach a plain account or a self-signup, review-3d H1), one library
+ * version each, undone by "Roll back to here" under Versions. Seeds are
+ * never counted as evidence and no price changes. Nothing here reaches the
+ * AI. */
 export function SeedFromPriceBook({ busy: queueBusy, onSeeded }: { busy: boolean; onSeeded: () => void }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<SeedView | null>(null);
@@ -70,9 +73,12 @@ export function SeedFromPriceBook({ busy: queueBusy, onSeeded }: { busy: boolean
         <div>
           <h4 className="cq-section">Seed from the price book</h4>
           <p className="intake-muted">
-            The part wordings of the price book&apos;s imported reports, grouped by main part, to start the library with. Untick or edit an
-            item, then approve a group: each ticked item becomes a library part marked &quot;seed&quot;, in everyone&apos;s search. Seeds never
-            count as evidence that a part is common, and no price changes. Undo with &quot;Roll back to here&quot; under Versions.
+            The part wordings of the price book&apos;s imported reports, grouped by main part, to start the library with: one item per part
+            (singular and plural, or two spellings that tidy alike, are one item, the other its other name). Untick or edit an item, then
+            approve a group: each ticked item becomes a library part marked &quot;seed&quot;, in staff&apos;s search only (admins, see-all and
+            sign-off accounts: like the price book, never plain accounts or self-signups). Seeds never
+            count as evidence that a part is common, and no price changes. Undo with &quot;Roll back to here&quot; under Versions. To take
+            one seed out later, Retire it under &quot;In the library&quot;. A wording removed for privacy is never offered again.
           </p>
         </div>
         <button
@@ -106,7 +112,7 @@ export function SeedFromPriceBook({ busy: queueBusy, onSeeded }: { busy: boolean
           {!view.groups.length && <p className="intake-muted">The price book has no wordings to seed.</p>}
           {view.groups.map((g) => (
             <SeedGroupCard
-              key={`${g.key}:${g.counts.new}:${g.counts.seeded}`}
+              key={`${g.key}:${g.counts.new}:${g.counts.seeded}:${g.counts.removed ?? 0}`}
               group={g}
               startOpen={g.key === lastGroup}
               busy={busy || queueBusy}
@@ -136,8 +142,8 @@ function SeedGroupCard({
   // An item the page didn't have yet starts as the API offers it.
   const choiceOf = (c: Record<string, SeedChoice>, item: SeedItem) => c[item.id] ?? initialChoice(item);
   const change = (item: SeedItem, patch: Partial<SeedChoice>) => setChoices((c) => ({ ...c, [item.id]: { ...choiceOf(c, item), ...patch } }));
-  const tickAll = (on: boolean) =>
-    setChoices((c) => Object.fromEntries(fresh.map((i) => [i.id, { ...choiceOf(c, i), ticked: on && canTick(i, choiceOf(c, i)) }])));
+  // Tick all skips a wording a retired part has (review-3d L3): tick it by hand.
+  const tickAll = (on: boolean) => setChoices((c) => Object.fromEntries(fresh.map((i) => [i.id, tickAllChoice(i, choiceOf(c, i), on)])));
   const request = seedRequest(group, Object.fromEntries(fresh.map((i) => [i.id, choiceOf(choices, i)])));
   const n = request.items.length;
   return (

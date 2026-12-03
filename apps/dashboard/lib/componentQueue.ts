@@ -64,9 +64,16 @@ export interface QueueAlias {
 }
 
 export interface QueueDecisionRow {
+  /** The line's newest version (a run of seedings: its last). */
   version: number;
+  /** Review-3d L6: a run of seedings from the price book by one admin is
+   * one line, versions from_version..version (`count` decisions); any other
+   * decision is its own line (from_version = version, count 1). */
+  from_version?: number;
+  count?: number;
   action: string;
-  component_key: string;
+  /** null for a run of seedings (many parts). */
+  component_key: string | null;
   component: string | null;
   by: string | null;
   at: string | null;
@@ -186,6 +193,18 @@ export function caseLine(c: QueueCase): string {
 
 /** "Roll back to here" is offered on every version but the latest. */
 export const canRollBackTo = (row: QueueDecisionRow, latest: number) => row.version < latest;
+
+/** The versions table's "Version" cell: a run of seedings as "a–b". */
+export function versionLabel(row: Pick<QueueDecisionRow, "version" | "from_version">): string {
+  return row.from_version != null && row.from_version !== row.version ? `${row.from_version}–${row.version}` : String(row.version);
+}
+
+/** The versions table's "Decision" cell (a run of seedings: how many parts). */
+export function decisionLabel(row: Pick<QueueDecisionRow, "action" | "count" | "to_version">): string {
+  const label = ACTION_LABELS[row.action] ?? row.action;
+  if ((row.count ?? 1) > 1) return `${label}: ${row.count} parts`;
+  return row.to_version != null ? `${label} to ${row.to_version}` : label;
+}
 
 // ---- on a case: the merge note (B.6) ------------------------------------------------
 
