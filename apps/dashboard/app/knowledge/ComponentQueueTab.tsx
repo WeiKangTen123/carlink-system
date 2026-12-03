@@ -199,7 +199,10 @@ export function ComponentQueueTab() {
                         (a.kind === "merged"
                           ? "It came from merging another part: that part goes too (its own cases count as this name's cases); the cases of the part it was merged into are only listed, never changed. "
                           : "") +
-                        (a.kind === "wording" ? SEED_KEEPS_PRICES : PRIVACY_CLEARED)
+                        (a.kind === "wording"
+                          ? SEED_KEEPS_PRICES +
+                            " A part merged into the seed under the same wording goes too; in that part's own cases only what is exactly this text is cleared."
+                          : PRIVACY_CLEARED)
                     )
                   )
                     void run(() => redactAliasAction(a.id));
