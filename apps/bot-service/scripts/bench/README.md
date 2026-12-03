@@ -291,9 +291,41 @@ python3 ~/carlink-bench/code/LABEL/apps/bot-service/scripts/bench/fallback_repor
 ```
 
 The pass rule is in `fallback_report.py`'s header; it may be made stricter before the first
-round, never looser after it. A round costs about 30-40 requests of staging's 300 a day; the
-runner checks the day's counts before each one (`--trial-budget`, `--prod-quiet`, every light
-model's room above production's reserve). Nothing to switch back afterwards.
+round, never looser after it. Nothing to switch back afterwards.
+
+**One version** (review H1). The runner resolves `--code-ref` and `--harness-ref` to full commit
+hashes once, at the start (the dry run too: a ref that doesn't resolve stops it there), and every
+round runs those hashes, never a branch name fetched again. Each result file records them, with
+the detection profile's id and values, in its `c3` record. `fallback_report.py` refuses (exit 2,
+saying which files differ and how) to pool files whose code, harness or settings differ, or that
+have no hashes; the verdict line names the code and harness it is for. A trial on new code starts
+with a new `--tag` (or the old files moved away).
+
+**Cost** (review M3). A round costs about 30-40 requests in quiet hours; that is an estimate, not
+a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request sent and,
+once the round has sent that many, starts no new case and refuses every further try at its
+rate-limit slot, nothing sent (only tries already in flight finish). A case cut short or never
+started is "stopped": left out of every number, counted in the report, and above 10% of the
+case-runs the verdict is NOT PROVEN (rule S2). Before each round the runner reads the day's real
+counts (`--trial-budget`, `--prod-quiet`, every light model's room above production's reserve)
+and keeps room for `--round-cost` or the most a round has really sent (staging's day count before
+and after it), whichever is more; a round that really sent more than twice `--round-cost` stops
+the trial. A recreated staging container loses its sort cache: the next round sends about 22
+more requests for the sort.
+
+**Quota-limited runs** (review M1). A run is left out as quota-limited only when a light model the
+trial depends on was refused or spent for the day. A skip of a model the staging lane never sends
+to (no known daily limit: the strong model, whose day production may have used up) does not
+count.
+
+**Forced runs without a list** (review M2). Every forced run is counted: one where F1 made no
+list counts against rule Q0 (more than 10% of the forced runs: FAIL), not left out.
+
+**Known limit** (review L11). S1's "acted on a failure that wasn't busy or a timeout" reads the
+app's own `busy` flag on each try (`is_overloaded`: status 503, or the words of Google's busy
+error). The trial shows F1 acts consistently with that flag, not that the flag itself is right: a
+non-503 error whose text says "UNAVAILABLE" would count as busy. `scripts/test_enh_fixes.py`
+covers the classification offline.
 
 ## On a PC
 

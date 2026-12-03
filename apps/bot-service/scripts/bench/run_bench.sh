@@ -195,6 +195,12 @@ fi
 
 # --- the code: the ref's apps/bot-service, never a checkout of the live repo
 fetch_commit() {
+    # A full commit hash the checkout already has (run_fallback_trial.sh
+    # pins its refs so, once, for every round): taken as it is.
+    if [[ "$1" =~ ^[0-9a-f]{40}$ ]] && git -C "$REPO" cat-file -e "$1^{commit}" 2>/dev/null; then
+        echo "$1"
+        return 0
+    fi
     git -C "$REPO" fetch --quiet origin "$1"
     git -C "$REPO" rev-parse --verify 'FETCH_HEAD^{commit}'
 }

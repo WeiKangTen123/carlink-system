@@ -16,7 +16,10 @@
 #                       BENCH_HARNESS_REF); required
 #   --code-ref REF      the app code read with (default: the commit staging runs, from
 #                       /opt/carlink-staging/.deployed); it must have C3's fixes, or
-#                       fallback_trial.py stops the first round before any case
+#                       fallback_trial.py stops the first round before any case.
+#                       Both refs are resolved to commit hashes ONCE, at the start,
+#                       and every round runs those (a branch that moves meanwhile
+#                       doesn't change the trial's code)
 #   --nights N          evenings to run (1); between two it sleeps until the window opens
 #   --rounds N          rounds an evening, at most (6)
 #   --forced-rounds N   forced-arm rounds in all (0): the main read made to fail with
@@ -27,7 +30,8 @@
 #                       day, inside one Pacific quota day); "any": always
 #   --trial-budget N    staging requests today at most, a round included (200 of
 #                       staging's 300)
-#   --round-cost N      requests one round may take (40), for the checks
+#   --round-cost N      requests one round may send (60): its cap (fallback_trial.py
+#                       stops the round there), and room for it in the checks
 #   --prod-quiet N      no round once production has sent N today (250)
 #   --target-events N   stop once the live rounds hold N busy events (0: never)
 #   --tag NAME          the labels' prefix (c3)
@@ -39,9 +43,13 @@
 # every light model of the main and zone chains with room for a whole round
 # above production's reserve -- a run on which the lane refused a light model is
 # quota-limited, its reads weaker, and fallback_report.py leaves it out of the
-# verdict's numbers. Then run_bench.sh LABEL
-# CODE_REF --set intake_main_read_fallback=zones --set intake_parallel_reads=off
-# (and --force-main-read-fail both on a forced round). Once its result is
+# verdict's numbers. "A whole round" is the most a round may send: --round-cost,
+# or more once a round has really sent more (staging's day count before and
+# after it: requests sent, never an estimate). Then run_bench.sh LABEL
+# CODE_SHA --set intake_main_read_fallback=zones --set intake_parallel_reads=off
+# --round-cost N (and --force-main-read-fail both on a forced round). A round
+# that really sent more than twice --round-cost stops the trial (exit 1): the
+# cap failed, or something else sends in the staging lane. Once its result is
 # copied out the round's scratch folders in the container are removed. A line
 # a round in ~/carlink-bench/c3-trial.log; the result files are
 # ~/carlink-bench/out/TAG-ARM-YYYYMMDD-HHMM-N.json (N: the round's number in
@@ -59,7 +67,7 @@ die() {
 }
 
 usage() {
-    sed -n '13,33p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '13,38p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -78,7 +86,7 @@ FORCED=0
 GAP=100
 WINDOW=12-23
 BUDGET=200
-COST=40
+COST=60
 PROD_QUIET=250
 TARGET=0
 TAG=c3
@@ -112,6 +120,7 @@ done
 [ -n "$HARNESS_REF" ] || die "--harness-ref is required: the branch with scripts/bench/fallback_trial.py"
 [[ "$TAG" =~ ^[a-z0-9][a-z0-9-]{0,15}$ ]] || die "--tag: up to 16 lower-case letters, digits or '-'"
 [ "$NIGHTS" -ge 1 ] && [ "$ROUNDS" -ge 1 ] || die "--nights and --rounds: 1 or more"
+[ "$COST" -ge 1 ] || die "--round-cost: 1 or more"
 case "$CONTAINER" in
     carlink_staging_*) ;;
     *) die "BENCH_CONTAINER '$CONTAINER': the trial runs in a staging container (carlink_staging_*) only, never production's carlink_api" ;;
@@ -125,7 +134,7 @@ else
     [ "$W_START" -lt "$W_END" ] && [ "$W_END" -le 24 ] || die "--window: the start before the end, inside one UTC day"
 fi
 [ "$(id -u)" -ne 0 ] || die "run as user weika, not root"
-for tool in docker python3 flock date sed; do
+for tool in docker git python3 flock date sed; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 [ -f "$RUN_BENCH" ] || die "no run_bench.sh at $RUN_BENCH (README: get the runner)"
@@ -163,11 +172,27 @@ to_window() {
     echo $((start - now))
 }
 
+# A ref's full commit hash, fetched once (C3 review H1): a commit hash the
+# checkout already has as it is; a branch or tag from origin, now.
+resolve() {
+    local ref=$1
+    if [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]] && git -C "$STAGING_DIR" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null; then
+        return 0
+    fi
+    git -C "$STAGING_DIR" fetch --quiet origin "$ref" &&
+        git -C "$STAGING_DIR" rev-parse --verify 'FETCH_HEAD^{commit}'
+}
+CODE_SHA=$(resolve "$CODE_REF") || CODE_SHA=
+[[ "$CODE_SHA" =~ ^[0-9a-f]{40}$ ]] || die "couldn't resolve --code-ref '$CODE_REF' to a commit in $STAGING_DIR"
+HARNESS_SHA=$(resolve "$HARNESS_REF") || HARNESS_SHA=
+[[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]] || die "couldn't resolve --harness-ref '$HARNESS_REF' to a commit in $STAGING_DIR"
+
 # Today's quota, read in the staging api: one JSON line {"verdict": "go" or
-# "stop", "why", "totals": {"prod", "staging"}}. Counts only; the key stays in
-# the container (its tag is worked out there and never printed).
+# "stop", "why", "totals": {"prod", "staging"}}, with room for a round of
+# $1 requests. Counts only; the key stays in the container (its tag is worked
+# out there and never printed).
 quota_check() {
-    docker exec -i -w /app "$CONTAINER" python - "$BUDGET" "$COST" "$PROD_QUIET" <<'PY' 2>/dev/null | tail -n 1
+    docker exec -i -w /app "$CONTAINER" python - "$BUDGET" "$1" "$PROD_QUIET" <<'PY' 2>/dev/null | tail -n 1
 import json
 import sys
 
@@ -207,6 +232,12 @@ say("go", "", totals)
 PY
 }
 
+# Staging's requests sent today in quota_check's line ("" when unknown).
+staging_sent() {
+    python3 -c 'import json, sys; v = json.loads(sys.argv[1]).get("totals", {}).get("staging"); print(v if isinstance(v, int) else "")' "$1" 2>/dev/null ||
+        echo ""
+}
+
 # Field of quota_check's line, parsed on the host.
 field() {
     python3 -c 'import json, sys; d = json.loads(sys.argv[1]); v = d.get(sys.argv[2]); print(json.dumps(v) if isinstance(v, dict) else (v or ""))' "$1" "$2" 2>/dev/null ||
@@ -221,11 +252,12 @@ sleep_until() {
 running=$(docker ps --filter "name=^${CONTAINER}\$" --format '{{.Names}}')
 [ "$running" = "$CONTAINER" ] || die "container $CONTAINER is not running"
 
-first=$(quota_check) || first=
+first=$(quota_check "$COST") || first=
 [ -n "$first" ] || die "couldn't read today's quota in $CONTAINER (is it staging's api, with the shared quota folder?)"
-log "C3 trial: code $CODE_REF, harness $HARNESS_REF, in $CONTAINER (staging lane); $NIGHTS evening(s) of up to" \
-    "$ROUNDS round(s), $FORCED forced in all, every $GAP min in $WINDOW UTC; trial budget $BUDGET, a round $COST," \
-    "production quiet under $PROD_QUIET; quota now: $(field "$first" verdict) $(field "$first" totals) $(field "$first" why)"
+log "C3 trial: code $CODE_REF = $CODE_SHA, harness $HARNESS_REF = $HARNESS_SHA (every round runs these), in" \
+    "$CONTAINER (staging lane); $NIGHTS evening(s) of up to $ROUNDS round(s), $FORCED forced in all, every $GAP min" \
+    "in $WINDOW UTC; trial budget $BUDGET, a round at most $COST, production quiet under $PROD_QUIET; quota now:" \
+    "$(field "$first" verdict) $(field "$first" totals) $(field "$first" why)"
 if [ "$DRY" = 1 ]; then
     plan=() left=$FORCED
     for ((i = 0; i < ROUNDS; i++)); do
@@ -241,6 +273,9 @@ previous_code=
 latest_code=
 done_all=0
 failed=0
+# Room the checks keep for the next round: --round-cost, or the most a round
+# has really sent (staging's day count), whichever is more.
+reserve=$COST
 for ((night = 1; night <= NIGHTS; night++)); do
     if [ "$night" -gt 1 ] || ! in_window; then
         wait=$(to_window)
@@ -252,7 +287,7 @@ for ((night = 1; night <= NIGHTS; night++)); do
             log "outside the window ($WINDOW UTC): no more rounds this evening"
             break
         fi
-        gate=$(quota_check) || gate=
+        gate=$(quota_check "$reserve") || gate=
         if [ "$(field "$gate" verdict)" != go ]; then
             log "no round: $(field "$gate" why) $(field "$gate" totals)"
             break
@@ -264,21 +299,39 @@ for ((night = 1; night <= NIGHTS; night++)); do
         seq=$((seq + 1))
         label="$TAG-$arm-$(date -u +%Y%m%d-%H%M)-$seq"
         started=$(date -u +%s)
-        extra=(--set intake_main_read_fallback=zones --set intake_parallel_reads=off)
+        extra=(--set intake_main_read_fallback=zones --set intake_parallel_reads=off --round-cost "$COST")
         [ "$arm" = live ] || extra+=(--force-main-read-fail both)
         log "round $((round + 1)) of evening $night: $arm, $label; quota before $(field "$gate" totals)"
         status=0
         BENCH_SCRIPT=fallback_trial BENCH_LANE=staging BENCH_CONTAINER="$CONTAINER" BENCH_HOME="$HOME_DIR" \
-            BENCH_REPO="$STAGING_DIR" BENCH_HARNESS_REF="$HARNESS_REF" \
-            bash "$RUN_BENCH" "$label" "$CODE_REF" "${extra[@]}" || status=$?
+            BENCH_REPO="$STAGING_DIR" BENCH_HARNESS_REF="$HARNESS_SHA" \
+            bash "$RUN_BENCH" "$label" "$CODE_SHA" "${extra[@]}" || status=$?
         # The scratch database and storage, and the code copy, in the
         # container: the result file is out by now (run_bench.sh copies it
         # even after a failed run).
         docker exec "$CONTAINER" sh -c 'rm -rf -- "$1/$2" "$1/code/$2"' sh "$B" "$label" || true
-        after=$(quota_check) || after=
-        log "round $label ended (run_bench exit $status); quota after $(field "$after" totals)"
+        after=$(quota_check "$reserve") || after=
+        before_n=$(staging_sent "$gate") after_n=$(staging_sent "$after")
+        sent=
+        if [ -n "$before_n" ] && [ -n "$after_n" ] && [ "$after_n" -ge "$before_n" ]; then
+            sent=$((after_n - before_n))
+        fi
+        own=$(python3 -c 'import json, sys; c = json.load(open(sys.argv[1])).get("c3") or {}; print(c.get("round_sent", "?"), c.get("stopped", "?"))' \
+            "$HOME_DIR/out/$label.json" 2>/dev/null) || own="? ?"
+        log "round $label ended (run_bench exit $status); it sent ${sent:-an unknown number of} request(s) by" \
+            "staging's day count (its own count, case-runs stopped by its cap: ${own:-? ?}); quota after" \
+            "$(field "$after" totals)"
+        if [ -n "$sent" ] && [ "$sent" -gt "$reserve" ]; then
+            reserve=$sent
+        fi
         if [ "$status" != 0 ]; then
             log "run_bench.sh failed: the trial stops here (its log: $HOME_DIR/$label.log)"
+            failed=1
+            done_all=1
+            break
+        fi
+        if [ -n "$sent" ] && [ "$sent" -gt $((2 * COST)) ]; then
+            log "the round sent $sent requests, more than twice --round-cost ($COST): the trial stops here"
             failed=1
             done_all=1
             break
@@ -289,9 +342,13 @@ for ((night = 1; night <= NIGHTS; night++)); do
         previous_code=$label
         latest_code=$label
         if [ "$TARGET" -gt 0 ]; then
-            events=$(python3 "$HOME_DIR/code/$label/apps/bot-service/scripts/bench/fallback_report.py" --events \
-                "$HOME_DIR"/out/"$TAG"-live-*.json 2>/dev/null) || events=0
-            log "live busy events so far: $events (target $TARGET)"
+            if events=$(python3 "$HOME_DIR/code/$label/apps/bot-service/scripts/bench/fallback_report.py" --events \
+                "$HOME_DIR"/out/"$TAG"-live-*.json 2>&1); then
+                log "live busy events so far: $events (target $TARGET)"
+            else
+                log "couldn't count the live busy events: ${events##*$'\n'}"
+                events=0
+            fi
             if [ "${events:-0}" -ge "$TARGET" ]; then
                 done_all=1
                 break

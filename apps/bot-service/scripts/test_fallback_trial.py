@@ -3,17 +3,27 @@ C3): the staging trial of F1, settings.intake_main_read_fallback "zones".
 
   1. scripts/bench/fallback_report.py: each case-run's outcome, the quota-
      limited runs left out, the pass rule's verdicts (PASS, FAIL per check,
-     NOT PROVEN), --events, no case names unless --names, --key.
+     NOT PROVEN), --events, no case names unless --names, --key; the
+     fresh-eyes review's stricter rules (review-c3.md): files of other code,
+     harness or settings refused (H1), a forced run without a list (Q0, the
+     reviewer's probe A), stopped runs (S2), the strong model's spent day
+     not quota-limiting (M1).
   2. scripts/bench/fallback_trial.py on the real pipeline with a fake Gemini
      (scripts/test_c10_integration.py's): a normal read, a busy main read
      (every try 503), the forced arm (both calls, first call), a refused key
      (a 400, not for F1) -- each with its main-read calls' models and the run
      log's fallback marker -- the settings it refuses to run on, and app code
-     without C3's fixes (code_problem).
-  3. scripts/bench/run_fallback_trial.sh with shims for docker, flock, id,
-     sleep, python3 and a fake run_bench.sh: what it refuses, the dry run's
-     plan, an evening's rounds (the arms, the flags, staging only, the clean-
-     up), the quota stop, a failed round, the target of busy events.
+     without C3's fixes (code_problem); the review's fixes: the result
+     file's c3 record (H1), the round's cap and a case not started (M3), the
+     strong and a light model spent for the day (M1).
+  3. scripts/bench/run_fallback_trial.sh with shims for docker, flock, git,
+     id, sleep, python3 and a fake run_bench.sh: what it refuses, the dry
+     run's plan, an evening's rounds (the arms, the flags, staging only, the
+     clean-up), the quota stop, a failed round, the target of busy events;
+     the review's fixes: the refs resolved once (H1), the cap passed on, the
+     room from real counts, the stop above twice the cap (M3), the report's
+     refusal logged; and its embedded quota check on made-up day counts
+     (L7).
 
     python scripts/test_fallback_trial.py
 
@@ -21,6 +31,7 @@ Synthetic data only: no Gemini call, no real case, plate or chassis number;
 a temporary database and storage folder (BENCHMARK_SCRATCH=1).
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -105,15 +116,46 @@ def a_run(case: str, kind: str, *, found=3, wrong=0, extra=0, forced=False, stop
 
 
 _FILES = [0]
+# A made-up version: the code's and the harness's commit hashes, as
+# run_bench.sh notes them (--ref) and fallback_trial.py records them (c3).
+CODE_SHA = "c3" + "0" * 37 + "1"
+HARNESS_SHA = "c3" + "0" * 37 + "2"
+OTHER_SHA = "c3" + "0" * 37 + "9"
 
 
-def a_file(name: str, runs: list[dict]) -> Path:
-    """A result file of its own (never one an earlier check wrote)."""
+def ref_note(code=CODE_SHA, harness=HARNESS_SHA) -> str:
+    return f"feat/c3-fallback-trial@{code} (harness feat/c3-fallback-trial@{harness})"
+
+
+C3_RECORD = {"code": CODE_SHA, "harness": HARNESS_SHA, "profile": "0123456789ab",
+             "settings": {"intake_main_read_fallback": "zones", "intake_parallel_reads": "off",
+                          "intake_read_mode": "zones"},
+             "round_cost": 60, "round_sent": 30, "round_refused": 0, "stopped": 0}
+AI_SETTINGS = {"model_chain": "test-lite-a,test-lite-b",
+               "overrides": {"intake_main_read_fallback": "zones", "intake_parallel_reads": "off"}}
+
+
+def a_file(name: str, runs: list[dict], **doc) -> Path:
+    """A result file of its own (never one an earlier check wrote), of the
+    made-up version unless `doc` says otherwise (c3=None: no c3 record)."""
     _FILES[0] += 1
     path = _tmp / "report" / f"{name}-{_FILES[0]}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"label": name, "runs": runs}), encoding="utf-8")
+    body = {"label": name, "git_ref": ref_note(), "ai_settings": AI_SETTINGS, "c3": dict(C3_RECORD), "runs": runs}
+    body.update(doc)
+    if body["c3"] is None:
+        del body["c3"]
+    path.write_text(json.dumps(body), encoding="utf-8")
     return path
+
+
+def a_stopped(case: str, kind="normal", forced=False) -> dict:
+    """A made-up case-run the round's cap stopped (after `kind` had begun)."""
+    run = a_run(case, kind, forced=forced)
+    run["f1"]["stopped"] = "the C3 trial's round cap (--round-cost) is reached"
+    run.pop("parts", None)
+    run["error"] = "RuntimeError: stopped"
+    return run
 
 
 def base_rounds(n=3, found=3, wrong=0, extra=1) -> list[Path]:
@@ -140,8 +182,11 @@ def verdict_of(files: list[Path], *more) -> tuple[int, str, dict]:
 
 def report_outcomes() -> None:
     for kind in report.OUTCOMES:
-        run = a_run("TEST CASE A", kind)
+        run = a_stopped("TEST CASE A") if kind == "stopped" else a_run("TEST CASE A", kind)
         check(report.outcome(run) == kind, f"outcome: a made-up {kind} run reads as {kind}", report.outcome(run))
+    check(report.outcome(a_stopped("TEST CASE A", "busy_zones")) == "stopped"
+          and report.outcome(a_stopped("TEST CASE A", "busy_zones", forced=True)) == "stopped",
+          "a run the round's cap stopped is 'stopped', whatever it had done (M3)")
     check(report.outcome(a_run("TEST CASE A", "busy_zones", forced=True)) == "busy_zones"
           and report.forced(a_run("TEST CASE A", "busy_zones", forced=True)),
           "a forced run is told apart (its f1 record), with its own outcome")
@@ -155,6 +200,22 @@ def report_outcomes() -> None:
           and report.quota_limited(a_run("A", "normal", stops={"reserve": 1}))
           and report.quota_limited(a_run("A", "normal", stops={"day_spent": 1})),
           "quota-limited: a light model refused or spent; the strong model staging never sends to is not")
+    check(not report.quota_limited(a_run("A", "normal", stops={"no_limit_day": 3}))
+          and not report.quota_limited(a_run("A", "normal", stops={"no_limit_day": 2, "no_limit": 1}))
+          and report.quota_limited(a_run("A", "normal", stops={"no_limit_day": 2, "day_spent": 1}))
+          and not report.quota_limited(a_run("A", "normal", stops={"round_cap": 2})),
+          "C3 review M1: the strong model's day spent by production (no known limit) doesn't make a run "
+          "quota-limited; a light model's spent day does; the round cap's refusals are 'stopped' instead")
+    limits = {"gemini-light": 500}.get
+    tries = [{"model": "gemini-strong", "outcome": "day_spent", "spent_until": "x"},
+             {"model": "gemini-light", "outcome": "day_spent", "spent_until": "x"},
+             {"model": "gemini-light", "outcome": "day_spent",
+              "lane_stop": f"{trial.ROUND_CAP_TEXT}: 60 sent"},
+             {"model": "gemini-strong", "outcome": "day_spent", "lane_stop": "no known daily limit for gemini-strong"}]
+    check(trial.lane_stops(tries, limits) == {"no_limit_day": 1, "day_spent": 1, "round_cap": 1, "no_limit": 1}
+          and trial.lane_stops(tries) == {"day_spent": 2, "round_cap": 1, "no_limit": 1},
+          "fallback_trial.lane_stops: a spent day of a model with no known limit is 'no_limit_day', of a light "
+          "model 'day_spent'; the round cap's refusals 'round_cap'", trial.lane_stops(tries, limits))
     check(report.requests_sent(a_run("A", "busy_zones", stops={"reserve": 1})) == 4 + 3 - 1,
           "requests sent: every try but those never sent")
     trial_tries = [{"model": "m1", "outcome": "error", "busy": True}, {"model": "m1", "outcome": "timeout"},
@@ -278,6 +339,90 @@ def report_verdicts() -> None:
           "--key: every run's strict parts scored again on the key (names in its order)", parts)
 
 
+def refused_of(files: list[Path], *more) -> tuple[int, str]:
+    """report.main's exit code and what it said on stderr and stdout."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = report.main([str(f) for f in files] + list(more))
+    return code, err.getvalue() + out.getvalue()
+
+
+def report_review_rules() -> None:
+    """The pass rule made stricter after the fresh-eyes review (review-c3.md),
+    before any round: H1 one version, Q0 the forced runs without a list, S2
+    the runs the round's cap stopped."""
+    live_ok = event_rounds() + event_rounds((("busy_zones", "normal"), ("normal", "busy_retry")))
+    good = base_rounds() + forced_rounds() + live_ok
+    code, text, result = verdict_of(good)
+    check(code == 0 and result["pin"]["code"] == CODE_SHA and f"for code {CODE_SHA}, harness {HARNESS_SHA}" in text,
+          "H1: one version's files pool; the verdict names its code and harness commits", text[-300:])
+
+    # H1: files of different versions or settings are never pooled.
+    normal = [a_run(c, "normal") for c in NAMES]
+    for label, doc, says in (
+            ("a different code commit", {"c3": dict(C3_RECORD, code=OTHER_SHA), "git_ref": ref_note(code=OTHER_SHA)},
+             "code: "),
+            ("a different harness commit", {"c3": dict(C3_RECORD, harness=OTHER_SHA),
+                                            "git_ref": ref_note(harness=OTHER_SHA)}, "harness: "),
+            ("different settings (the detection profile's values)",
+             {"c3": dict(C3_RECORD, profile="ffffffffffff",
+                         settings=dict(C3_RECORD["settings"], intake_read_mode="single"))}, "intake_read_mode"),
+            ("different benchmark ai_settings", {"ai_settings": dict(AI_SETTINGS, model_chain="test-lite-b")},
+             "model_chain")):
+        code, said = refused_of(good + [a_file("c3-live-odd", normal, **doc)])
+        check(code == 2 and "may not be pooled" in said and says in said,
+              f"H1: refuses to pool a file of {label} -- exit 2, saying which", said[-400:])
+    for label, doc in (("without a c3 record (not pinned)", {"c3": None}),
+                       ("whose --ref note doesn't name its commits (the reviewer's probe B)",
+                        {"git_ref": "feat/c3@aaaa"}),
+                       ("whose --ref note names other commits than its c3 record",
+                        {"git_ref": ref_note(code=OTHER_SHA)})):
+        code, said = refused_of(good + [a_file("c3-live-odd", normal, **doc)])
+        check(code == 2 and "has no code and harness commit hashes" in said,
+              f"H1: refuses a file {label}", said[-300:])
+    code, said = refused_of(event_rounds() + [a_file("c3-live-odd", normal, c3=dict(C3_RECORD, code=OTHER_SHA),
+                                                     git_ref=ref_note(code=OTHER_SHA))], "--events")
+    check(code == 2 and "may not be pooled" in said, "H1: --events refuses to count mixed files too", said[-200:])
+    check(report.pins_of(ref_note()) == (CODE_SHA, HARNESS_SHA)
+          and report.pins_of(f"feat/x@{CODE_SHA}") == (CODE_SHA, CODE_SHA)
+          and report.pins_of("feat/c3@aaaa") == (None, None) and report.pins_of(None) == (None, None),
+          "pins_of: the commit hashes in run_bench.sh's --ref note (the harness the code's own without one)")
+
+    # M2 / Q0: the reviewer's probe A -- 3 complete forced rounds plus 3
+    # where one case's zone reads found nothing (3 of 12 forced runs) --
+    # used to PASS on the surviving rounds.
+    bad_forced = [a_file(f"c3-forced-bad-{i}", [a_run(NAMES[0], "busy_zones", forced=True),
+                                                 a_run(NAMES[1], "busy_failed", forced=True)]) for i in range(3)]
+    _c, _t, res = verdict_of(base_rounds() + forced_rounds() + bad_forced + live_ok)
+    check(res["verdict"] == "FAIL" and res["checks"]["Q0"]["status"] == report.FAIL
+          and "3 of 12 forced runs" in res["checks"]["Q0"]["says"],
+          "M2 / Q0 FAIL: F1 made no list on 3 of 12 forced runs (the reviewer's probe A no longer passes)",
+          res["checks"]["Q0"])
+    one_miss = [a_file("c3-forced-one", [a_run(NAMES[0], "busy_zones", forced=True),
+                                         a_run(NAMES[1], "busy_failed", forced=True)])]
+    _c, _t, res = verdict_of(base_rounds() + forced_rounds(6) + one_miss + live_ok)
+    check(res["checks"]["Q0"]["status"] == report.OK and res["verdict"] == "PASS",
+          "Q0 ok: 1 of 14 forced runs without a list (7%, the rule allows 10%)", res["checks"]["Q0"])
+    _c, _t, res = verdict_of(base_rounds() + live_ok)
+    check(res["checks"]["Q0"]["status"] == report.NOT_PROVEN and res["verdict"] == "NOT PROVEN",
+          "Q0 NOT PROVEN: no forced run", res["checks"]["Q0"])
+
+    # M3 / S2: the runs the round's cap stopped -- left out, counted.
+    one_cut = [a_file("c3-live-cut", [a_stopped(NAMES[0], "busy_zones"), a_run(NAMES[1], "normal")])]
+    _c, text, res = verdict_of(good + one_cut)
+    check(res["stopped"] == 1 and res["stopped_after_busy"] == 1 and res["events"] == result["events"]
+          and res["checks"]["S2"]["status"] == report.OK and res["checks"]["S1"]["status"] == report.OK
+          and res["verdict"] == "PASS" and "1 stopped by the round's request cap" in text,
+          "S2 ok: one run stopped (4%): left out of every number, said in the report; its marker no harm",
+          (res["stopped"], res["checks"]["S2"], res["checks"]["S1"]))
+    many_cut = [a_file(f"c3-live-cut-{i}", [a_stopped(NAMES[0], "busy_zones"), a_stopped(NAMES[1])])
+                for i in range(2)]
+    _c, _t, res = verdict_of(good + many_cut)
+    check(res["checks"]["S2"]["status"] == report.NOT_PROVEN and res["verdict"] == "NOT PROVEN",
+          "S2 NOT PROVEN: 4 of 26 case-runs stopped (15%, the rule allows 10%): the rest could flatter F1",
+          res["checks"]["S2"])
+
+
 # --------------------------------------------- 2. the wrapper, real pipeline
 
 class Busy(Exception):
@@ -324,8 +469,9 @@ def the_case() -> tuple[Path, Path]:
     return cases, key
 
 
-def trial_run(name: str, extra: list[str], answers: dict | None = None) -> dict:
-    """One fallback_trial.main run of the case; its one run's record."""
+def trial_run(name: str, extra: list[str], answers: dict | None = None, whole: bool = False) -> dict:
+    """One fallback_trial.main run of the case; its one run's record (whole:
+    the result file itself, its runs each with "_kinds" too)."""
     A = bench._app()
     cases, key = the_case()
     out = _tmp / "out" / f"{name}.json"
@@ -347,9 +493,14 @@ def trial_run(name: str, extra: list[str], answers: dict | None = None) -> dict:
         os.environ.pop("BENCHMARK_SCRATCH", None)
     assert code == 0, buf.getvalue()[-2000:]
     doc = json.loads(out.read_text(encoding="utf-8"))
+    doc["_requests"] = len(t.REQUESTS)
+    if whole:
+        return doc
     assert len(doc["runs"]) == 1, doc["runs"]
     run = doc["runs"][0]
     run["_kinds"] = [t.kind_of(r) for r in t.REQUESTS]
+    run["_c3"] = doc.get("c3")
+    run["_requests"] = doc["_requests"]
     return run
 
 
@@ -520,6 +671,79 @@ def code_refusals() -> None:
           (problem, ran))
 
 
+def wrapper_review() -> None:
+    """The wrapper's fixes from the fresh-eyes review on the real pipeline:
+    the result file's c3 record (H1), the round's cap (M3), a spent day of a
+    model the staging lane never sends to (M1)."""
+    from app.ai import allowance, quota_guard, structured
+    from app.ai.keys import AiActor
+
+    whole = trial_run("t-pinned", TRIAL_SET + ["--ref", ref_note(), "--round-cost", "1000"], whole=True)
+    c3 = whole.get("c3") or {}
+    run = (whole.get("runs") or [{}])[0]
+    settings = c3.get("settings") or {}
+    check(c3.get("code") == CODE_SHA and c3.get("harness") == HARNESS_SHA and len(str(c3.get("profile"))) == 12
+          and settings.get("intake_main_read_fallback") == "zones" and settings.get("intake_parallel_reads") == "off"
+          and report.pool_key(whole) is not None,
+          "H1: the result file's c3 record -- the code's and harness's commit hashes from the --ref note, the "
+          "detection profile's id and its values (F1 zones, B2 off): fallback_report can pool it", c3)
+    check(c3.get("round_cost") == 1000 and c3.get("round_sent") == whole["_requests"] > 0
+          and c3.get("round_refused") == 0 and c3.get("stopped") == 0 and report.outcome(run) == "normal",
+          "M3: the round's own count is the requests really sent (the fake Gemini's), under its cap nothing "
+          "refused or stopped", (c3, whole["_requests"]))
+    full = whole["_requests"]
+
+    loose = trial_run("t-unpinned", TRIAL_SET)
+    check((loose["_c3"] or {}).get("code") is None and (loose["_c3"] or {}).get("round_cost") is None
+          and report.pool_key({"git_ref": None, "c3": loose["_c3"]}) is None,
+          "H1: a run with no --ref note has no hashes: fallback_report won't pool its file", loose["_c3"])
+
+    cap = max(1, full // 2)
+    cut = trial_run("t-capped", TRIAL_SET + ["--round-cost", str(cap)])
+    c3, f1 = cut["_c3"] or {}, cut["f1"]
+    check(trial.ROUND_CAP_TEXT in str(f1.get("stopped")) and report.outcome(cut) == "stopped"
+          and c3.get("stopped") == 1 and c3.get("round_refused", 0) >= 1,
+          f"M3: a cap of {cap} (the case sends {full}): the round's further tries refused at their slot, the "
+          "case-run stopped -- left out of every number", (f1.get("stopped"), report.outcome(cut), c3))
+    check(c3.get("round_sent") == cut["_requests"] and cap <= c3["round_sent"] < full,
+          "... nothing went out past the cap but tries already in flight: the round's count is what the fake "
+          "Gemini got", (c3, cut["_requests"]))
+
+    two = trial_run("t-capped-two", TRIAL_SET + ["--round-cost", str(full), "--repeat", "2"], whole=True)
+    runs = two.get("runs") or []
+    c3 = two.get("c3") or {}
+    second = runs[1] if len(runs) == 2 else {}
+    check(len(runs) == 2 and report.outcome(runs[0]) == "normal" and second.get("report_id") is None
+          and str(second.get("error", "")).startswith("stopped:") and report.outcome(second) == "stopped"
+          and c3.get("round_sent") == two["_requests"] == full and c3.get("stopped") == 1,
+          "M3: once the round has sent its cap no new case starts -- the next is a stopped stub, nothing sent "
+          "for it", (len(runs), second, c3))
+
+    fingerprint = structured.resolve_keys(AiActor.cli())[0].fingerprint
+    from app.intake import pipeline
+
+    chain = list(pipeline.main_read_chain())
+    strong = next((m for m in chain if quota_guard.model_limit(m) is None), None)
+    light = next((m for m in chain if quota_guard.model_limit(m) is not None), None)
+    try:
+        allowance.mark_spent(fingerprint, strong)
+        spent = trial_run("t-strong-spent", TRIAL_SET)
+        stops = spent["f1"]["lane_stops"]
+        check(stops.get("no_limit_day", 0) >= 1 and "day_spent" not in stops and not report.quota_limited(spent)
+              and report.outcome(spent) == "normal",
+              f"M1: the strong model ({strong}, no known daily limit) spent for the day -- production's doing, the "
+              "staging lane never sends to it: no_limit_day, the run NOT quota-limited", stops)
+        allowance.forget(fingerprint, limits=True)
+        allowance.mark_spent(fingerprint, light)
+        lean = trial_run("t-light-spent", TRIAL_SET, {"draft": _raise(Busy)})
+        stops = lean["f1"]["lane_stops"]
+        check(stops.get("day_spent", 0) >= 1 and report.quota_limited(lean),
+              f"M1: a light model ({light}) the trial depends on spent for the day: day_spent, the run "
+              "quota-limited (left out of the verdict's numbers)", stops)
+    finally:
+        allowance.forget(fingerprint, limits=True)
+
+
 # --------------------------------------------------- 3. the server runner
 
 RUNNER_SRC = HERE / "bench" / "run_fallback_trial.sh"
@@ -552,6 +776,30 @@ case "$1" in
 esac
 exit 0
 ''',
+    # git -C STAGING_DIR: a fetch records the ref and the fetch's number;
+    # FETCH_HEAD is then sha1("REF#N") -- a ref that moved between two
+    # fetches would name another commit. A hash the checkout has
+    # (MOCK_GIT_LOCAL) is sha1("local:REF"). MOCK_GIT_FAIL: every call fails.
+    "git": r'''#!/usr/bin/env bash
+echo "git $*" >> "$MOCK_LOG"
+[ -z "$MOCK_GIT_FAIL" ] || exit 128
+[ "$1" = -C ] && shift 2
+last=${@: -1}
+case "$1" in
+  fetch)
+    n=$(( $(cat "$MOCK_GITN" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_GITN"
+    printf '%s#%s' "$last" "$n" > "$MOCK_GITHEAD"; exit 0 ;;
+  rev-parse)
+    if [ "$last" = 'FETCH_HEAD^{commit}' ]; then
+      sha1sum < "$MOCK_GITHEAD" | cut -c1-40; exit 0
+    fi
+    if [ -n "$MOCK_GIT_LOCAL" ]; then
+      printf 'local:%s' "${last%^\{commit\}}" | sha1sum | cut -c1-40; exit 0
+    fi
+    exit 1 ;;
+esac
+exit 1
+''',
     "flock": "#!/usr/bin/env bash\nexit 0\n",
     "id": '#!/usr/bin/env bash\necho "${MOCK_UID:-1000}"\n',
     "sleep": '#!/usr/bin/env bash\necho "sleep $*" >> "$MOCK_LOG"\n',
@@ -572,13 +820,32 @@ label=$1
 n=$(( $(cat "$MOCK_RBN" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$MOCK_RBN"
 echo "run_bench $* | script=$BENCH_SCRIPT lane=$BENCH_LANE container=$BENCH_CONTAINER harness=$BENCH_HARNESS_REF repo=$BENCH_REPO" >> "$MOCK_LOG"
 mkdir -p "$BENCH_HOME/code/$label/apps/bot-service/scripts/bench" "$BENCH_HOME/out"
-echo "print($n * ${MOCK_EVENTS_PER_ROUND:-0})" > "$BENCH_HOME/code/$label/apps/bot-service/scripts/bench/fallback_report.py"
-echo '{}' > "$BENCH_HOME/out/$label.json"
+if [ -n "$MOCK_EVENTS_REFUSED" ]; then
+  echo 'import sys; sys.exit("fallback_report: these files can not be pooled")' \
+    > "$BENCH_HOME/code/$label/apps/bot-service/scripts/bench/fallback_report.py"
+else
+  echo "print($n * ${MOCK_EVENTS_PER_ROUND:-0})" > "$BENCH_HOME/code/$label/apps/bot-service/scripts/bench/fallback_report.py"
+fi
+if [ -n "$MOCK_RESULT" ]; then printf '%s\n' "$MOCK_RESULT"; else echo '{}'; fi > "$BENCH_HOME/out/$label.json"
 [ "$n" != "${MOCK_RB_FAIL_AT:-0}" ] || exit 3
 exit 0
 '''
 
 GO = json.dumps({"verdict": "go", "why": "", "totals": {"prod": 40, "staging": 10}})
+
+
+def sha1(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+# The git shim's hashes: .deployed's commit fetched first, the harness
+# branch second (C3 review H1: each fetched once, at the start).
+RUN_CODE = sha1("abc1234def#1")
+RUN_HARNESS = sha1("feat/c3-fallback-trial#2")
+
+
+def go(staging: int, prod: int = 40) -> str:
+    return json.dumps({"verdict": "go", "why": "", "totals": {"prod": prod, "staging": staging}})
 
 
 class Runner:
@@ -617,6 +884,7 @@ class Runner:
             "C3_RUN_BENCH": self.fake.as_posix(), "MOCK_LOG": (state / "log").as_posix(),
             "MOCK_QN": (state / "qn").as_posix(), "MOCK_QUOTA": (state / "quota").as_posix(),
             "MOCK_RBN": (state / "rbn").as_posix(), "MOCK_PY": Path(sys.executable).as_posix(),
+            "MOCK_GITN": (state / "gitn").as_posix(), "MOCK_GITHEAD": (state / "githead").as_posix(),
         })
         for name in ("BENCH_CONTAINER", "BENCH_LANE"):
             e.pop(name, None)
@@ -657,8 +925,10 @@ def runner_checks() -> None:
 
     code, out, log, _home = r.run(base + ["--dry-run", "--rounds", "5", "--forced-rounds", "2"])
     check(code == 0 and "would be: forced live forced live live; nothing run" in out
-          and "code abc1234def" in out and not [x for x in log if x.startswith("run_bench")],
-          "--dry-run: the checks, the code staging runs (.deployed), the evening's plan; no round", out[-600:])
+          and f"code abc1234def = {RUN_CODE}, harness feat/c3-fallback-trial = {RUN_HARNESS}" in out
+          and not [x for x in log if x.startswith("run_bench")],
+          "--dry-run: the checks, the code staging runs (.deployed) and the harness, each resolved to its "
+          "commit hash; the evening's plan; no round", out[-600:])
 
     code, out, log, home = r.run(base + ["--rounds", "3", "--forced-rounds", "1"], [GO] * 7)
     rb = [x for x in log if x.startswith("run_bench")]
@@ -666,12 +936,17 @@ def runner_checks() -> None:
     check(code == 0 and len(rb) == 3 and [lb.split("-")[1] for lb in labels] == ["forced", "live", "live"]
           and [lb.rsplit("-", 1)[1] for lb in labels] == ["1", "2", "3"] and len(set(labels)) == 3,
           "an evening: 3 rounds, the forced one first, each its own label", (code, rb, out[-500:]))
-    check(all("abc1234def --set intake_main_read_fallback=zones --set intake_parallel_reads=off" in x
-              and "script=fallback_trial lane=staging container=carlink_staging_api harness=feat/c3-fallback-trial"
+    check(all(f"{RUN_CODE} --set intake_main_read_fallback=zones --set intake_parallel_reads=off --round-cost 60"
+              in x and f"script=fallback_trial lane=staging container=carlink_staging_api harness={RUN_HARNESS}"
               in x for x in rb)
           and "--force-main-read-fail both" in rb[0] and not [x for x in rb[1:] if "--force-main-read-fail" in x],
-          "... every round F1 zones and B2 off on the deployed code, staging's container and lane; forced only "
-          "where planned", rb)
+          "... every round F1 zones and B2 off on the deployed code, staging's container and lane, its cap "
+          "(--round-cost 60); forced only where planned", rb)
+    fetches = [i for i, x in enumerate(log) if x.startswith("git ") and " fetch " in x]
+    check(len(fetches) == 2 and fetches[-1] < log.index(rb[0]) and "origin abc1234def" in log[fetches[0]]
+          and "origin feat/c3-fallback-trial" in log[fetches[1]],
+          "... (C3 review H1) both refs fetched ONCE, before the first round: every round runs the same two "
+          "commit hashes, never a branch's name", [x for x in log if x.startswith("git ")])
     cleanups = [x for x in log if x.startswith("docker exec carlink_staging_api sh -c")]
     check(len(cleanups) == 3 and all(lb in c for lb, c in zip(labels, cleanups))
           and not [x for x in log if "carlink_api " in x + " "],
@@ -705,12 +980,148 @@ def runner_checks() -> None:
           "--nights 2: the second evening after a sleep until the window opens", out[-500:])
 
 
+def quota_costs(log: list[str]) -> list[int]:
+    """The round size each quota check was asked to find room for (its
+    docker exec's second number: python - BUDGET COST PROD_QUIET)."""
+    out = []
+    for line in log:
+        parts = line.split()
+        if line.startswith("docker exec -i") and "python" in parts and len(parts) > parts.index("python") + 3:
+            out.append(int(parts[parts.index("python") + 3]))
+    return out
+
+
+def runner_review_checks() -> None:
+    """The runner's fixes from the fresh-eyes review: the refs resolved once
+    (H1), the round's cap passed on, the checks' room from the real counts,
+    the stop when a round sent too much (M3), the events count refused."""
+    r = Runner()
+    base = ["--harness-ref", "feat/c3-fallback-trial", "--window", "any", "--gap", "0"]
+
+    code, out, log, _home = r.run(base + ["--rounds", "1"], MOCK_GIT_FAIL="1")
+    check(code != 0 and "couldn't resolve --code-ref 'abc1234def'" in out
+          and not [x for x in log if x.startswith("run_bench") or x.startswith("docker exec")],
+          "H1: a ref that can't be resolved to a commit stops the runner before any check or round", out[-400:])
+
+    code, out, log, _home = r.run(base + ["--code-ref", "0123abcd", "--dry-run"], MOCK_GIT_LOCAL="1")
+    fetched = [x for x in log if x.startswith("git ") and " fetch " in x]
+    check(code == 0 and f"code 0123abcd = {sha1('local:0123abcd')}" in out
+          and f"harness feat/c3-fallback-trial = {sha1('feat/c3-fallback-trial#1')}" in out
+          and len(fetched) == 1 and "origin feat/c3-fallback-trial" in fetched[0],
+          "H1: a commit hash the checkout has is taken as it is (its full hash), a branch is fetched",
+          (out[-400:], fetched))
+
+    code, out, _log, _home = r.run(base + ["--round-cost", "0", "--dry-run"])
+    check(code != 0 and "--round-cost: 1 or more" in out, "--round-cost 0 is refused", out[-300:])
+
+    code, out, log, _home = r.run(base + ["--rounds", "1", "--round-cost", "40"], [GO] * 3)
+    rb = [x for x in log if x.startswith("run_bench")]
+    check(code == 0 and len(rb) == 1 and "--round-cost 40" in rb[0] and quota_costs(log) == [40, 40, 40]
+          and "a round at most 40" in out,
+          "--round-cost 40: the round's cap passed on to fallback_trial.py, and the room the checks ask for",
+          (rb, quota_costs(log)))
+
+    # Staging's day count: 10, then 80 after round 1 (it sent 70, above the
+    # cap of 60: in-flight tries), 100 after round 2, 110 after round 3.
+    quota = [go(10), go(10), go(80), go(80), go(100), go(100), go(110)]
+    code, out, log, _home = r.run(base + ["--rounds", "3"], quota,
+                                  MOCK_RESULT=json.dumps({"c3": {"round_sent": 70, "stopped": 1}}))
+    check(code == 0 and len([x for x in log if x.startswith("run_bench")]) == 3
+          and quota_costs(log) == [60, 60, 60, 70, 70, 70, 70],
+          "M3: once a round really sent 70 (staging's day count before and after it), the checks keep room for "
+          "70 from then on -- never the estimate alone", quota_costs(log))
+    check("it sent 70 request(s) by staging's day count (its own count, case-runs stopped by its cap: 70 1)" in out
+          and "it sent 20 request(s)" in out,
+          "... each round's real count logged, with the round's own count and its stopped case-runs", out[-900:])
+
+    code, out, log, _home = r.run(base + ["--rounds", "3"], [go(10), go(10), go(140), go(140)])
+    check(code == 1 and len([x for x in log if x.startswith("run_bench")]) == 1
+          and "the round sent 130 requests, more than twice --round-cost (60): the trial stops here" in out,
+          "M3: a round that really sent more than twice its cap stops the trial (exit 1)", out[-500:])
+
+    code, out, log, _home = r.run(base + ["--rounds", "2", "--target-events", "3"], [GO] * 5,
+                                  MOCK_EVENTS_REFUSED="1")
+    check(code == 0 and len([x for x in log if x.startswith("run_bench")]) == 2
+          and "couldn't count the live busy events: fallback_report: these files can not be pooled" in out,
+          "the report's refusal to count the busy events (files it won't pool) is logged, not taken as 0 silently",
+          out[-500:])
+
+
+# The runner's quota check: the Python it runs in staging's api container.
+QUOTA_DRIVER = """import json, os, sys
+from app.ai import quota_guard as q
+counts = json.loads(os.environ["C3_TEST_COUNTS"])
+q.day_counts = lambda api_key=None: counts
+body = open(sys.argv[1], encoding="utf-8").read()
+sys.argv = ["-"] + sys.argv[2:]
+exec(compile(body, "quota_check", "exec"), {"__name__": "__main__"})
+"""
+
+
+def quota_body_checks() -> None:
+    """C3 review L7: the runner's embedded quota check (quota_check's
+    heredoc) run as the container runs it, on made-up day counts:
+    quota_guard.day_counts replaced, nothing else."""
+    text = RUNNER_SRC.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    start = text.index("<<'PY' 2>/dev/null | tail -n 1\n") + len("<<'PY' 2>/dev/null | tail -n 1\n")
+    body = text[start:text.index("\nPY\n", start)]
+    folder = _tmp / "quota-body"
+    (folder / "shared").mkdir(parents=True, exist_ok=True)
+    (folder / "body.py").write_text(body, encoding="utf-8")
+    (folder / "driver.py").write_text(QUOTA_DRIVER, encoding="utf-8")
+
+    def ask(counts: dict, cost=60, budget=200, prod_quiet=250, lane="staging") -> dict:
+        env = dict(os.environ)
+        for name in list(env):
+            if name.startswith("GEMINI_") or name.startswith("INTAKE_"):
+                env.pop(name)
+        env.update({"GEMINI_QUOTA_LANE": lane, "GEMINI_SHARED_QUOTA_DIR": str(folder / "shared"),
+                    "C3_TEST_COUNTS": json.dumps(counts), "PYTHONPATH": str(HERE.parent)})
+        proc = subprocess.run([sys.executable, str(folder / "driver.py"), str(folder / "body.py"), str(budget),
+                               str(cost), str(prod_quiet)], cwd=str(HERE.parent), env=env, capture_output=True,
+                              text=True, timeout=120)
+        lines = [x for x in proc.stdout.splitlines() if x.strip()]
+        try:
+            return json.loads(lines[-1])
+        except (IndexError, ValueError):
+            return {"verdict": None, "why": (proc.stdout + proc.stderr)[-600:]}
+
+    strong, lite = "gemini-3-flash-preview", "gemini-3.5-flash-lite"
+    for label, counts, kw, verdict, says in (
+            ("no requests yet today", {}, {}, "go", ""),
+            ("staging has sent 150: 150 + 60 is over the trial budget of 200", {strong: {"staging": 150}}, {},
+             "stop", "staging has sent 150 today; a round may take 60 (trial budget 200)"),
+            ("production has sent 260: over production quiet (250)", {strong: {"prod": 260}}, {},
+             "stop", "production has sent 260 today (the trial pauses at 250)"),
+            ("production has sent 400: the staging lane's own stop", {strong: {"prod": 400}}, {},
+             "stop", "the staging lane is stopped for today: production has sent 400"),
+            ("the light model used 170: room 30 above production's 300, under a round's 60", {lite: {"prod": 170}},
+             {}, "stop", "gemini-3.5-flash-lite has room for 30 more staging requests today"),
+            ("the light model used 140: room 60, a whole round", {lite: {"prod": 140}}, {}, "go", ""),
+            ("... but a round that may take 70 (the reserve after a costly round)", {lite: {"prod": 140}},
+             {"cost": 70}, "stop", "gemini-3.5-flash-lite has room for 60 more staging requests today above "
+                                   "production's reserve; a round may take 70"),
+            ("the strong model's day used up: no known limit, never the staging lane's (M1)",
+             {strong: {"prod": 240}}, {}, "go", ""),
+            ("production's lane", {}, {"lane": "prod"}, "stop", "not in the staging lane")):
+        got = ask(counts, **kw)
+        check(got.get("verdict") == verdict and says in str(got.get("why")),
+              f"the quota check (L7): {label} -> {verdict}", got)
+    got = ask({strong: {"prod": 30, "staging": 5}, lite: {"prod": 10, "staging": 7}})
+    check(got.get("totals") == {"prod": 40, "staging": 12},
+          "... its totals: today's requests by lane, every model (the runner's real count of a round)", got)
+
+
 def main() -> int:
     for name, fn in (("1. the report: outcomes and kinds", report_outcomes),
                      ("1b. the report: the pass rule's verdicts", report_verdicts),
+                     ("1c. the report: the review's stricter rules (H1, Q0, S2)", report_review_rules),
                      ("2. the wrapper on the real pipeline (fake Gemini)", wrapper_runs),
                      ("2b. the wrapper's refusals", wrapper_refusals),
-                     ("3. the server runner (shims)", runner_checks)):
+                     ("2c. the wrapper: the review's fixes (H1 record, M1, M3 cap)", wrapper_review),
+                     ("3. the server runner (shims)", runner_checks),
+                     ("3b. the server runner: the review's fixes (H1, M3)", runner_review_checks),
+                     ("3c. the runner's quota check on made-up counts (L7)", quota_body_checks)):
         print(f"\n{name}")
         try:
             fn()

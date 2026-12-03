@@ -26,8 +26,11 @@ scripts/benchmark_intake.py as it is, with two additions:
     reading then runs as after a real busy failure: fallback_worthy (a
     timeout is one), the zone reads (real calls), the second try, the list
     from the zone reads alone, the linked check. What it can't show is
-    whether a real busy failure is classed right: the live arm shows that
-    (and scripts/test_enh_fixes.py).
+    how F1 meets real busy failures: the live arm shows that. Neither arm
+    shows that the app classes a failure as busy rightly -- the live arm
+    reads the app's own busy flag (is_overloaded), so it shows F1 acts
+    consistently with it; scripts/test_enh_fixes.py tests the flag offline
+    (C3 review L11, a known limit: README "C3").
 
 It refuses to run on app code without C3's fixes (code_problem: the second
 try asking each model once, a skipped last model not blocking F1, the run
@@ -39,7 +42,27 @@ the live arm count, on the same runs, the failures F1 off would have had --
 and, for the forced arm, zone mode (production's). Like run_bench.sh, never in
 production's lane where the shared quota guard is on.
 
-    python scripts/bench/fallback_trial.py [--force-main-read-fail both|first] <benchmark_intake.py options>
+The fresh-eyes review's fixes (C3 review H1, M1, M3):
+
+  - the result file's "c3" record: the code's and the harness's commit
+    hashes (from run_bench.sh's --ref note, "REF@SHA (harness REF@SHA)"),
+    the detection profile's id and values, the round's cap and the
+    requests it sent. fallback_report.py refuses to pool files whose
+    hashes or settings differ, or that have none;
+  - lane_stops tells a skip of a model the staging lane never sends to (no
+    known daily limit: the strong model, whose day production may have
+    used up) from a skip of a light model the trial depends on: only the
+    second makes a run quota-limited;
+  - --round-cost N: the round's cap on requests sent (counted as each try
+    is noted). Once the round has sent N, no new case starts, and no
+    further request goes out -- each try is refused at its rate-limit
+    slot, as the staging lane refuses one, nothing sent -- so a busy case
+    can't take the round past it (only requests already in flight finish).
+    A case cut short, or never started, is "stopped": fallback_report.py
+    leaves it out of every number and shows how many.
+
+    python scripts/bench/fallback_trial.py [--force-main-read-fail both|first] [--round-cost N]
+        <benchmark_intake.py options>
 
 On the server it runs through run_bench.sh (BENCH_SCRIPT=fallback_trial),
 started round by round by scripts/bench/run_fallback_trial.sh;
@@ -68,6 +91,36 @@ FORCED_TEXT = "C3 forced arm: the main read made to fail in the harness; nothing
 # This process's arm: --force-main-read-fail's value, None for the live arm
 # (set by main; the wrappers read it at each call).
 ARM: dict = {"force": None}
+# The round cap's words: in the guard-style refusal of a try past the cap
+# (fallback_report.lane_stop_kind's "round_cap") and in a stopped run's f1.
+ROUND_CAP_TEXT = "the C3 trial's round cap (--round-cost) is reached"
+
+
+class Round:
+    """The requests this round -- this process: one run_bench.sh round --
+    has sent (each try noted as sent: runs.note_attempt, a skipped one
+    not), and its cap (--round-cost; None: no cap)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.cap: int | None = None
+        self.sent = 0
+        self.refused = 0
+
+    def add_sent(self) -> None:
+        with self._lock:
+            self.sent += 1
+
+    def full(self) -> bool:
+        with self._lock:
+            return self.cap is not None and self.sent >= self.cap
+
+    def refuse(self) -> None:
+        with self._lock:
+            self.refused += 1
+
+
+ROUND = Round()
 
 
 class Record:
@@ -84,6 +137,12 @@ class Record:
             self._calls: list[dict] = []
             self._main_calls = 0
             self.injected = 0
+            self.stopped: str | None = None
+
+    def stop(self, why: str) -> None:
+        """The round's cap refused a request of this reading: it is cut short."""
+        with self._lock:
+            self.stopped = self.stopped or why
 
     def add_check(self, check: dict) -> None:
         with self._lock:
@@ -146,10 +205,12 @@ def forced_failure(A, collector) -> RuntimeError:
 
 
 def install(A) -> None:
-    """The two additions on the app the benchmark loaded (A =
-    benchmark_intake._app()), once each: fallback_worthy recorded, and the
-    main read's call made to fail while the arm says so (ARM; the live arm:
-    every call goes through untouched)."""
+    """The additions on the app the benchmark loaded (A =
+    benchmark_intake._app()), once each: fallback_worthy recorded, the main
+    read's call made to fail while the arm says so (ARM; the live arm:
+    every call goes through untouched), and the round's count and cap
+    (install_round_cap)."""
+    install_round_cap(A)
     pipeline = A.pipeline
     if not getattr(pipeline.fallback_worthy, "_c3_wrapped", False):
         worthy_of = pipeline.fallback_worthy
@@ -183,6 +244,46 @@ def install(A) -> None:
                                  "skipped": sum(1 for a in tries if a.get("outcome") == "day_spent")})
         draft._c3_forced = True
         pipeline.draft_report = draft
+
+
+def install_round_cap(A) -> None:
+    """The round's count and cap (C3 review M3), once: every try noted as
+    sent (runs.note_attempt; a skipped one, "day_spent", was never sent)
+    counts; once ROUND is full, every further try is refused at its
+    rate-limit slot -- call_structured's first and retry slots, the
+    Decisions API's -- as the staging lane refuses one (LaneRefused:
+    skipped, nothing sent), and the reading is marked stopped."""
+    from app.ai import decisions, quota_guard, structured
+
+    runs = A.runs
+    if not getattr(runs.note_attempt, "_c3_counted", False):
+        note_of = runs.note_attempt
+
+        def note(attempt):
+            try:
+                return note_of(attempt)
+            finally:
+                if isinstance(attempt, dict) and attempt.get("outcome") != "day_spent":
+                    ROUND.add_sent()
+        note._c3_counted = True
+        note.__wrapped__ = note_of
+        runs.note_attempt = note
+
+    def capped(fn, model_of):
+        def gate(*args, **kwargs):
+            if ROUND.full():
+                ROUND.refuse()
+                RECORD.stop(ROUND_CAP_TEXT)
+                raise quota_guard.LaneRefused(model_of(args, kwargs), f"{ROUND_CAP_TEXT}: {ROUND.sent} sent")
+            return fn(*args, **kwargs)
+        gate._c3_capped = True
+        gate.__wrapped__ = fn
+        return gate
+    for module, name, model_of in ((structured, "_slot", lambda a, k: a[1] if len(a) > 1 else k.get("model_id")),
+                                   (structured, "_retry_slot", lambda a, k: a[1] if len(a) > 1 else k.get("model_id")),
+                                   (decisions, "acquire", lambda a, k: k.get("model"))):
+        if not getattr(getattr(module, name), "_c3_capped", False):
+            setattr(module, name, capped(getattr(module, name), model_of))
 
 
 def unwrapped(fn):
@@ -235,9 +336,14 @@ def settings_problem(settings, force: str | None, quota_mode: str) -> str | None
     return None
 
 
-def lane_stops(attempts) -> dict:
+def lane_stops(attempts, limit_of=None) -> dict:
     """The quota guard's refusals and the spent days among a case's tries,
-    by kind (fallback_report.lane_stop_kind)."""
+    by kind (fallback_report.lane_stop_kind). C3 review M1: a model skipped
+    for its spent day that has no known daily limit (limit_of(model) None:
+    quota_guard.model_limit, the strong model) is one the staging lane never
+    sends to -- production may have used its day up, in the store both
+    share -- so "no_limit_day", like the lane's own "no_limit"; a light
+    model's spent day stays "day_spent"."""
     out: dict[str, int] = {}
     for attempt in attempts or []:
         if not isinstance(attempt, dict):
@@ -245,7 +351,8 @@ def lane_stops(attempts) -> dict:
         if attempt.get("lane_stop"):
             kind = report.lane_stop_kind(attempt["lane_stop"])
         elif attempt.get("outcome") == "day_spent":
-            kind = "day_spent"
+            unlimited = limit_of is not None and limit_of(attempt.get("model")) is None
+            kind = "no_limit_day" if unlimited else "day_spent"
         else:
             continue
         out[kind] = out.get(kind, 0) + 1
@@ -258,7 +365,7 @@ def f1_facts(A, report_id: str | None, force: str | None, at: str) -> dict:
     facts = {"at": at, "setting": getattr(A.settings, "intake_main_read_fallback", None),
              "parallel_reads": getattr(A.settings, "intake_parallel_reads", None), "forced": force,
              "injected": RECORD.injected, "checks": RECORD.checks(), "calls": RECORD.calls(), "main_read": None,
-             "marker": False, "zones_unread": [], "read_notice": None, "lane_stops": {}}
+             "marker": False, "zones_unread": [], "read_notice": None, "lane_stops": {}, "stopped": RECORD.stopped}
     if not report_id:
         return facts
     db = A.SessionLocal()
@@ -273,7 +380,9 @@ def f1_facts(A, report_id: str | None, force: str | None, at: str) -> dict:
         facts["read_notice"] = A.pipeline.read_notice(ai)
         AiRun = A.runs.AiRun
         rows = db.query(AiRun).filter(AiRun.report_id == report_id).all()
-        facts["lane_stops"] = lane_stops([a for row in rows for a in row.attempts or []])
+        from app.ai import quota_guard
+
+        facts["lane_stops"] = lane_stops([a for row in rows for a in row.attempts or []], quota_guard.model_limit)
         # The run log's marker on the reading's row (C3): set exactly when
         # the list came from the zone reads alone.
         marker = getattr(A.runs, "MAIN_READ_FALLBACK_CODE", None)
@@ -296,7 +405,14 @@ def with_f1(run_case, A):
             sys.exit(f"fallback_trial: {problem}")
         RECORD.reset()
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        out = run_case(case, cases_dir, **kwargs)
+        if ROUND.full():
+            # The round has sent its cap (C3 review M3): this case is not
+            # started -- left out, and counted as stopped.
+            RECORD.stop(f"{ROUND_CAP_TEXT} before this case started")
+            out = {"case": case.get("name"), "report_id": None,
+                   "error": f"stopped: {ROUND_CAP_TEXT} ({ROUND.sent} sent) before this case started"}
+        else:
+            out = run_case(case, cases_dir, **kwargs)
         out["f1"] = f1_facts(A, out.get("report_id"), force, at)
         out["f1"]["outcome"] = report.outcome(out)
         return out
@@ -304,15 +420,53 @@ def with_f1(run_case, A):
     return wrapper
 
 
+def c3_record(A, ref_note: str | None, runs: list) -> dict:
+    """The result file's "c3" record (C3 review H1, M3): what fallback_report
+    may pool -- the code's and the harness's commit hashes (run_bench.sh's
+    --ref note; None when it names none), the detection profile's id and
+    values -- and the round's cap, the requests it sent, the tries its cap
+    refused and the case-runs stopped."""
+    from app.ai import profile as detection_profile
+
+    code, harness = report.pins_of(ref_note)
+    return {"code": code, "harness": harness, "profile": detection_profile.profile_id(A.settings),
+            "settings": detection_profile.values(A.settings), "round_cost": ROUND.cap, "round_sent": ROUND.sent,
+            "round_refused": ROUND.refused,
+            "stopped": sum(1 for r in runs if isinstance(r, dict) and (r.get("f1") or {}).get("stopped"))}
+
+
+# benchmark_intake._write_json as it was before main wrapped it.
+WRITE: dict = {}
+
+
+def with_c3_record(write, A, ref_note: str | None):
+    """benchmark_intake._write_json, adding the "c3" record to the result
+    file each time it is written (after every run)."""
+    def wrapper(path, obj):
+        if isinstance(obj, dict) and isinstance(obj.get("runs"), list) and "label" in obj:
+            obj = {**obj, "c3": c3_record(A, ref_note, obj["runs"])}
+        return write(path, obj)
+    return wrapper
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     ap.add_argument("--force-main-read-fail", choices=sorted(FORCE), default=None)
+    ap.add_argument("--round-cost", type=int, default=None)
     ours, rest = ap.parse_known_args(argv)
     if "-h" in rest or "--help" in rest:
         print(__doc__)
         return bench.main(["--help"])
+    if ours.round_cost is not None and ours.round_cost < 1:
+        ap.error("--round-cost: 1 or more")
+    # The benchmark's own --ref (run_bench.sh's note of the commits), read
+    # here too for the c3 record.
+    peek = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    peek.add_argument("--ref", default=None)
+    ref_note = peek.parse_known_args(rest)[0].ref
     ARM["force"] = ours.force_main_read_fail
+    ROUND.cap, ROUND.sent, ROUND.refused = ours.round_cost, 0, 0
     A = bench._app()
     problem = code_problem(A)
     if problem:
@@ -320,6 +474,9 @@ def main(argv=None) -> int:
     install(A)
     if not getattr(bench.run_case, "_c3_wrapped", False):
         bench.run_case = with_f1(bench.run_case, A)
+    # The benchmark's own writer, wrapped afresh for this round's --ref.
+    WRITE.setdefault("of", bench._write_json)
+    bench._write_json = with_c3_record(WRITE["of"], A, ref_note)
     return bench.main(rest)
 
 
