@@ -119,6 +119,8 @@ _ADDED_COLUMNS = [
     # Step 3C: the texts an admin's edits gave a learned component
     # (models.Component.text_history), for rollback.
     ("components", "text_history", "JSON"),
+    # Step 3C: when it was removed for privacy (models.Component.removed_at).
+    ("components", "removed_at", "DATETIME"),
 ]
 
 # Indexes added after their table first shipped. A failure (e.g. existing

@@ -719,6 +719,12 @@ def redact_in(value, pattern):
     return value
 
 
+def is_removed(row) -> bool:
+    """Removed for privacy (step 3C): ticked texts "[removed]", the part
+    out of search, the queue and rollbacks for good."""
+    return getattr(row, "removed_at", None) is not None or row.name == REDACTED
+
+
 def hidden_texts(db, data: dict | None) -> list[str]:
     """What the case's rows on a hidden component (hidden_keys) say: their
     typed names and the Annex A lines they print. A sign-off's AI accuracy
@@ -1056,7 +1062,9 @@ def live_alias_query(db):
 
     from app.reports.models import Component, ComponentAlias
 
-    approved = db.query(Component.key).filter(Component.status == APPROVED, Component.name != REDACTED)
+    approved = db.query(Component.key).filter(
+        Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None)
+    )
     core_keys = [c["key"] for c in library.load_core()["components"]]
     return db.query(ComponentAlias).filter(
         ComponentAlias.active.is_(True),
@@ -1076,7 +1084,12 @@ def existing_learned(db, name: str) -> dict | None:
         return None
     row = (
         db.query(Component)
-        .filter(Component.status == APPROVED, Component.wording_key == key, Component.name != REDACTED)
+        .filter(
+            Component.status == APPROVED,
+            Component.wording_key == key,
+            Component.name != REDACTED,
+            Component.removed_at.is_(None),
+        )
         .first()
     )
     if row is not None:
@@ -1104,7 +1117,7 @@ def library_learned(db) -> dict:
 
     rows = (
         db.query(Component)
-        .filter(Component.status == APPROVED, Component.name != REDACTED)
+        .filter(Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None))
         .order_by(Component.name)
         .all()
     )
@@ -1139,7 +1152,7 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
             or (row.status == PENDING and row.created_by == user_id)
         ):
             texts, rev = texts_of(row)
-            out[row.key] = {"names": [t.get("name") for t in texts], "rev": rev, "removed": row.name == REDACTED}
+            out[row.key] = {"names": [t.get("name") for t in texts], "rev": rev, "removed": is_removed(row)}
     return out
 
 
@@ -1237,7 +1250,12 @@ def own_pending(db, user_id: str) -> list[dict]:
 
     rows = (
         db.query(Component)
-        .filter(Component.created_by == user_id, Component.status == PENDING, Component.name != REDACTED)
+        .filter(
+            Component.created_by == user_id,
+            Component.status == PENDING,
+            Component.name != REDACTED,
+            Component.removed_at.is_(None),
+        )
         .order_by(Component.created_at.desc(), Component.id.desc())
         .limit(200)
     )

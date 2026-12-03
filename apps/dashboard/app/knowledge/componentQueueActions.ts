@@ -63,6 +63,7 @@ export async function redactAliasAction(aliasId: number) {
 }
 
 /** Review-3c M5: remove for privacy -- every text it had, for good. */
-export async function redactComponentAction(key: string) {
-  return decide(`/${seg(key)}/redact`, { body: {} });
+/** texts: the part's texts ticked as personal data (at least one). */
+export async function redactComponentAction(key: string, texts: string[]) {
+  return decide(`/${seg(key)}/redact`, { body: { texts } });
 }
