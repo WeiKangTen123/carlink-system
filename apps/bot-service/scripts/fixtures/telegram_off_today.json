@@ -1,0 +1,195 @@
+[
+ [
+  "🚨 *Carlink AI Incident Reporting System* 🚨\n\nI will assist you in generating an official, structured **Security Incident Report PDF** from your photos & description.\n\n📋 *3 Simple Steps to File a Report:*\n\n1️⃣ *Send Photos / Documents* 📸\n   • Upload 1 or more photos of the scene, damage, log card, or repair estimate.\n\n2️⃣ *Provide Incident Particulars* 📝\n   • Reply with details or copy the short template.\n   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n3️⃣ *Interactive Review & Buttons* 📄\n   • Tap the interactive buttons below the draft to select side, insurer, or confirm.\n\n----------------------------------------\n💡 *Available Commands:*\n• /new or /start — Start a new report session\n• /help — Display this step-by-step guide\n• /cancel — Reset current session\n• /whoami — The Carlink account this Telegram files as\n• /unlink — Disconnect this Telegram from Carlink\n\n👇 *Please send your first photo (or type /new) to begin!*",
+  [],
+  "Markdown"
+ ],
+ [
+  "🚨 *Carlink AI Incident Reporting System* 🚨\n\nI will assist you in generating an official, structured **Security Incident Report PDF** from your photos & description.\n\n📋 *3 Simple Steps to File a Report:*\n\n1️⃣ *Send Photos / Documents* 📸\n   • Upload 1 or more photos of the scene, damage, log card, or repair estimate.\n\n2️⃣ *Provide Incident Particulars* 📝\n   • Reply with details or copy the short template.\n   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n3️⃣ *Interactive Review & Buttons* 📄\n   • Tap the interactive buttons below the draft to select side, insurer, or confirm.\n\n----------------------------------------\n💡 *Available Commands:*\n• /new or /start — Start a new report session\n• /help — Display this step-by-step guide\n• /cancel — Reset current session\n• /whoami — The Carlink account this Telegram files as\n• /unlink — Disconnect this Telegram from Carlink\n\n👇 *Please send your first photo (or type /new) to begin!*",
+  [],
+  "Markdown"
+ ],
+ [
+  "Got it -- 1 photo(s) received. Send more or describe what happened.",
+  [],
+  null
+ ],
+ [
+  "📋 *Report details*\n\nPlease fill in the fields below and send them back. I'll work out the *damaged parts* from your photos.\n\nVehicle Plate: \nRequested by (insurer / company): \nType of claim (Own damage / Third party): \nWorkshop: \nDate/time of accident: \nDamaged Side (Left / Right / Front / Rear): \nWhat happened: ",
+  [],
+  "Markdown"
+ ],
+ [
+  "📄 Evidence document received: scan.png. Added to case.",
+  [],
+  null
+ ],
+ [
+  "Drafting your report...",
+  [],
+  null
+ ],
+ [
+  "👤 Filing as @ann (Ann Lim)\n\n🚗 *TST 1234* · Honda Zentra\n⚪ *UNRATED* · 1 damaged part\n\n🔧 *Damage Found*\n🟠 Front Door (side undetermined) · Dent\n\n⚠️ *Missing:* location, date/time — tell me and I'll add it\n\n❓ *Which side?* Front Door — reply e.g. \"the damage is on the right side\" and I'll place it\n\n📝 *What Happened*\nRear-ended at a junction\n\n━━━━━━━━━━━━━━\n✅ Reply *confirm* to generate the PDF\n✏️ Or tell me what to change",
+  [
+   [
+    [
+     "✅ Confirm & save to my cases",
+     "confirm",
+     null
+    ]
+   ],
+   [
+    [
+     "⬅️ Left Side",
+     "side_left",
+     null
+    ],
+    [
+     "➡️ Right Side",
+     "side_right",
+     null
+    ],
+    [
+     "⬆️ Front",
+     "side_front",
+     null
+    ],
+    [
+     "⬇️ Rear",
+     "side_rear",
+     null
+    ]
+   ],
+   [
+    [
+     "🚙 SUV",
+     "body_SUV",
+     null
+    ],
+    [
+     "🚗 Sedan",
+     "body_Sedan",
+     null
+    ],
+    [
+     "🚐 Van",
+     "body_Van",
+     null
+    ],
+    [
+     "🚐 MPV",
+     "body_MPV",
+     null
+    ],
+    [
+     "🚗 Hatch",
+     "body_Hatchback",
+     null
+    ]
+   ]
+  ],
+  "Markdown"
+ ],
+ [
+  "Redrafting with your changes...",
+  [],
+  null
+ ],
+ [
+  "👤 Filing as @ann (Ann Lim)\n\n🚗 *TST 1234* · Honda Zentra\n⚪ *UNRATED* · 1 damaged part\n\n🔧 *Damage Found*\n🟠 Front Door Left · Dent\n\n⚠️ *Missing:* location, date/time — tell me and I'll add it\n\n📝 *What Happened*\nRear-ended at a junction\nthe damage is on the left side\n\n━━━━━━━━━━━━━━\n✅ Reply *confirm* to generate the PDF\n✏️ Or tell me what to change",
+  [
+   [
+    [
+     "✅ Confirm & save to my cases",
+     "confirm",
+     null
+    ]
+   ],
+   [
+    [
+     "🚙 SUV",
+     "body_SUV",
+     null
+    ],
+    [
+     "🚗 Sedan",
+     "body_Sedan",
+     null
+    ],
+    [
+     "🚐 Van",
+     "body_Van",
+     null
+    ],
+    [
+     "🚐 MPV",
+     "body_MPV",
+     null
+    ],
+    [
+     "🚗 Hatch",
+     "body_Hatchback",
+     null
+    ]
+   ]
+  ],
+  "Markdown"
+ ],
+ [
+  "Redrafting with your changes...",
+  [],
+  null
+ ],
+ [
+  "👤 Filing as @ann (Ann Lim)\n\n🚗 *TST 1234* · Honda Zentra (SUV)\n⚪ *UNRATED* · 1 damaged part\n\n🔧 *Damage Found*\n🟠 Front Door Left · Dent\n\n⚠️ *Missing:* location, date/time — tell me and I'll add it\n\n📝 *What Happened*\nRear-ended at a junction\nthe damage is on the left side\nvehicle body type is SUV\n\n━━━━━━━━━━━━━━\n✅ Reply *confirm* to generate the PDF\n✏️ Or tell me what to change",
+  [
+   [
+    [
+     "✅ Confirm & save to my cases",
+     "confirm",
+     null
+    ]
+   ]
+  ],
+  "Markdown"
+ ],
+ [
+  "📸 Additional photo received (3 total). Updating draft...",
+  [],
+  null
+ ],
+ [
+  "Redrafting with your changes...",
+  [],
+  null
+ ],
+ [
+  "👤 Filing as @ann (Ann Lim)\n\n🚗 *TST 1234* · Honda Zentra (SUV)\n⚪ *UNRATED* · 1 damaged part\n\n🔧 *Damage Found*\n🟠 Front Door Left · Dent\n\n⚠️ *Missing:* location, date/time — tell me and I'll add it\n\n📝 *What Happened*\nRear-ended at a junction\nthe damage is on the left side\nvehicle body type is SUV\n\n━━━━━━━━━━━━━━\n✅ Reply *confirm* to generate the PDF\n✏️ Or tell me what to change",
+  [
+   [
+    [
+     "✅ Confirm & save to my cases",
+     "confirm",
+     null
+    ]
+   ]
+  ],
+  "Markdown"
+ ],
+ [
+  "✅ Report saved to your cases in Carlink.\n\nOpen it (sign in to see the PDF):\nhttps://carlink.test/reports/<ID>\n\nSend /new or a photo to file another report.",
+  [],
+  null
+ ],
+ [
+  "🔄 Current report session cancelled and reset. Send /new or a photo to start a fresh report.",
+  [],
+  null
+ ],
+ [
+  "Please send at least one incident photo or document first, then describe what happened.",
+  [],
+  null
+ ]
+]

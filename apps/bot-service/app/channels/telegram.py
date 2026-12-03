@@ -46,7 +46,11 @@ through the same checks, in this order:
   8. Confirm, under the lock with the finalizing flag: the case row takes
      SQLite's write lock, then the link and the daily case cap are checked
      again in that transaction, and the case is saved as theirs. The chat
-     gets its link -- not the PDF, which stays behind sign-in (agent6 D8).
+     gets its link -- not the PDF, which stays behind sign-in (agent6 D8) --
+     unless settings.telegram_pdf_in_chat is on (owner, 4 Dec 2026): then
+     "Your report is ready" with [Get PDF here] [Open in Carlink], and the
+     PDF comes on a tap, after tg_pdf's checks at tap time. /myreports (on
+     only) lists the account's last cases the same way.
 
 "Unvetted": no admin role and none of the three ticks, a fresh self-signup
 (api/limits._unvetted). Their prompts and drafts say so, and their
@@ -55,6 +59,7 @@ through the same checks, in this order:
 import asyncio
 import functools
 import html
+import io
 import logging
 import math
 import secrets
@@ -78,6 +83,7 @@ from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready,
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
 from app.channels import telegram_public as tg_public
+from app.channels import tg_pdf
 # Shared with the public flow; re-exported here, where they used to live.
 from app.channels.tg_common import (  # noqa: F401
     MAX_ENTRIES,
@@ -250,6 +256,26 @@ NO_LONGER_CONNECTED = "This Telegram isn't connected to that Carlink account any
 # look-alike signup is how someone would be talked into connecting to it.
 UNVETTED_WARNING = "⚠ This is a self-registered account that Carlink hasn't checked. Only continue if it's yours."
 STILL_DRAFTING = "Your earlier report is still being drafted. Wait for it to finish, then try again."
+
+# settings.telegram_pdf_in_chat on (app/channels/tg_pdf.py): the ready
+# report, its buttons and what a tap on [Get PDF here] can answer.
+GET_PDF = "📄 Get PDF here"
+OPEN_IN_CARLINK = "🔗 Open in Carlink"
+REPORT_READY = "✅ Your report is ready\n{ref} · saved to your cases.\nSend a photo to start another."
+PDF_DRAFT = "⏳ This report is still in progress. Open it in Carlink to finish it, then tap 📄 Get PDF here again."
+PDF_MISSING = "I can't find that report. It may have been deleted, or it isn't one you can open."
+PDF_STALE = "This report has changed since its PDF was made. Open it in Carlink to get the latest."
+PDF_TOO_BIG = "This PDF is too big to send here. Open it in Carlink:"
+PDF_NOT_SENT = "I couldn't send the PDF here. Open it in Carlink:"
+PDF_RATE = (f"You've had {tg_pdf.PDFS_PER_HOUR} PDFs here in the last hour. "
+            "Open it in Carlink, or try again later.")
+PDF_PASSWORD = "Sign in to Carlink and change your temporary password first."
+PDF_UNLINKED = "This Telegram isn't connected to that Carlink account any more."
+MY_REPORTS = "Your last {n} report{s}, newest first. Tap one for its PDF:"
+MY_REPORTS_NONE = "You have no reports in Carlink yet. Send a photo to start one."
+MY_REPORTS_NOT_LINKED = (
+    "/myreports is for Carlink staff. To connect this Telegram, open Carlink → Settings → My Telegram:\n{url}"
+)
 
 
 def _base_url() -> str:
@@ -1690,7 +1716,10 @@ async def _watch_detection(chat_id: str, report_id: str, target, user: Linked) -
                 )
                 return
         result = await asyncio.to_thread(bridge.outcome, report_id)
-        await _send_quietly(target, _detection_text(result, link, user), link_preview_options=NO_PREVIEW)
+        if tg_pdf.on() and result.state == "ready":
+            await _send_ready_quietly(target, _detection_ready_text(result, user), report_id)
+        else:
+            await _send_quietly(target, _detection_text(result, link, user), link_preview_options=NO_PREVIEW)
     except Exception:
         logger.exception("Telegram draft %s: couldn't report the reading", report_id)
         await _send_quietly(
@@ -1735,6 +1764,143 @@ def _detection_text(result, link: str, user: Linked) -> str:
         # The person's AI isn't available (ai/keys.AiUnavailable): where to fix it.
         text += f"\n\nYour AI settings: {_settings_url('my-ai-key')}"
     return text
+
+
+def _detection_ready_text(result, user: Linked) -> str:
+    """settings.telegram_pdf_in_chat on: _detection_text's "ready" answers,
+    which go with [Get PDF here] [Open in Carlink] instead of the link. The
+    draft is filed on the website, so its PDF comes once it is: the same
+    button then sends it (tg_pdf checks at tap time)."""
+    if getattr(result, "read_notice", None):
+        head = f"⚠️ {result.read_notice}"
+        tail = "Check it in Carlink, then Re-read when ready."
+    else:
+        head = f"✅ Your report is ready to check ({result.photos} photo{'' if result.photos == 1 else 's'} read)"
+        tail = "Check it in Carlink, decide the suggestions and file it. Then tap 📄 Get PDF here."
+    return (
+        f"{head}\n"
+        f"👤 Draft for {user.filing_label or user.label}\n\n"
+        f"{summarize_detection(result)}\n\n"
+        f"{tail}"
+    )
+
+
+# ------------------------------------------- the PDF in the chat (tg_pdf)
+
+
+def _ready_keyboard(report_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(GET_PDF, callback_data=tg_pdf.tap_data(report_id)),
+        InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id)),
+    ]])
+
+
+def _open_keyboard(report_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id))]])
+
+
+def _without_links(markup: InlineKeyboardMarkup):
+    rows = [[b for b in row if not b.url] for row in markup.inline_keyboard]
+    rows = [row for row in rows if row]
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def _say_with_buttons(target, text: str, markup: InlineKeyboardMarkup, report_id: str) -> None:
+    """A message with an [Open in Carlink] button. If Telegram refuses the
+    button's address (BadRequest: an address it won't take), the same
+    message again with the link in its text and the other buttons."""
+    try:
+        await target.reply_text(text, reply_markup=markup, link_preview_options=NO_PREVIEW)
+    except BadRequest as exc:
+        logger.warning("A message with an Open in Carlink button was refused (%s): the link goes in its text",
+                       type(exc).__name__)
+        await target.reply_text(f"{text}\n{_case_link(report_id)}", reply_markup=_without_links(markup),
+                                link_preview_options=NO_PREVIEW)
+
+
+async def _send_ready_quietly(target, text: str, report_id: str) -> None:
+    """The full path's ready answer from the watcher (never raises, as
+    _send_quietly): with its buttons, else plain with the link."""
+    if target is None:
+        return
+    try:
+        await _say_with_buttons(target, text, _ready_keyboard(report_id), report_id)
+    except Exception as exc:
+        logger.warning("A ready report's buttons weren't sent (%s): sending its link", type(exc).__name__)
+        await _send_quietly(target, f"{text}\n{_case_link(report_id)}", link_preview_options=NO_PREVIEW)
+
+
+async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
+    """[Get PDF here] (settings.telegram_pdf_in_chat on), from a linked
+    person in a private chat (the gate and _handle_callback saw to both).
+    Everything else is checked now, at tap time (tg_pdf.find_pdf): the link
+    again, the account's right to see the case, a filed case with a current
+    PDF, the size; then the hourly count. The PDF goes as a document named
+    by the case's reference; anything that stops it gets the link instead."""
+    target = _reply_target(update)
+    if target is None:
+        return
+    report_id = tg_pdf.case_from_tap(data)
+    found = await asyncio.to_thread(tg_pdf.find_pdf, str(update.effective_user.id), user.id, report_id)
+    words = {"unlinked": PDF_UNLINKED, "password": PDF_PASSWORD, "missing": PDF_MISSING}
+    if found.outcome in words:
+        await target.reply_text(words[found.outcome])
+        return
+    linked_words = {"draft": PDF_DRAFT, "stale": PDF_STALE, "too_big": PDF_TOO_BIG}
+    if found.outcome in linked_words:
+        await _say_with_buttons(target, linked_words[found.outcome], _open_keyboard(report_id), report_id)
+        return
+    if not tg_pdf.sends.take(user.id):
+        await _say_with_buttons(target, PDF_RATE, _open_keyboard(report_id), report_id)
+        return
+    pdf = await asyncio.to_thread(tg_pdf.read_pdf, found.path)
+    try:
+        if pdf is None:
+            raise ValueError("not a whole PDF under the size limit")
+        await target.reply_document(document=io.BytesIO(pdf), filename=tg_pdf.file_name(found.ref),
+                                    write_timeout=120)
+    except Exception as exc:
+        tg_pdf.sends.refund(user.id)
+        # Only the error's type: a request's text can name the bot's token.
+        logger.warning("A report PDF wasn't sent in Telegram (%s): sending its link", type(exc).__name__)
+        try:
+            await _say_with_buttons(target, PDF_NOT_SENT, _open_keyboard(report_id), report_id)
+        except Exception as again:
+            logger.warning("...nor its link (%s)", type(again).__name__)
+        return
+    await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id)
+
+
+@_private_only
+async def myreports_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/myreports (settings.telegram_pdf_in_chat on; build_app adds it only
+    then): the linked account's own last cases, newest first, one button
+    each for its PDF -- the case's reference, date and car, never a plate.
+    Someone not connected is told how to connect, from the public reply
+    budget; nothing of a case is looked up for them."""
+    chat_id = str(update.effective_chat.id)
+    async with _lock_for(chat_id):
+        if not tg_pdf.on():
+            return
+        user = await _who(update)
+        if _too_soon(chat_id, user):
+            return
+        if user is None:
+            await _tell(update.message, None, MY_REPORTS_NOT_LINKED.format(url=_settings_url()),
+                        link_preview_options=NO_PREVIEW)
+            return
+        mine = await asyncio.to_thread(tg_pdf.my_reports, str(update.effective_user.id), user.id)
+        if not mine.linked:
+            await update.message.reply_text(PDF_UNLINKED)
+            return
+        if not mine.items:
+            await update.message.reply_text(MY_REPORTS_NONE)
+            return
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(item.label, callback_data=tg_pdf.tap_data(item.report_id))] for item in mine.items
+        ])
+        n = len(mine.items)
+        await update.message.reply_text(MY_REPORTS.format(n=n, s="" if n == 1 else "s"), reply_markup=keyboard)
 
 
 # ------------------------------------------------------- buttons and Confirm
@@ -1809,6 +1975,11 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     user = await _who(update)
     if user is None:
         await tg_public.on_staff_button(update, context)
+        return
+    if tg_pdf.on() and data.startswith(tg_pdf.PDF_TAP):
+        # Not about the chat's draft: it is left as it is (off, a "pdf:"
+        # tap goes on below and does nothing, as any unknown button).
+        await _pdf_tap(update, user, data)
         return
     session, stale = await _current_session(update, chat_id, user)
     if stale:
@@ -1950,7 +2121,12 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
     _discard_temp_files(session)
     reset_session(chat_id)
 
-    if msg_target:
+    if msg_target and tg_pdf.on() and pdf_path is not None:
+        # Owner, 4 Dec 2026 (replaces D8): ready, and the PDF on a tap
+        # (_pdf_tap checks again then). Without a PDF, the link as before.
+        ref = tg_pdf.case_ref(report_id, data)
+        await _say_with_buttons(msg_target, REPORT_READY.format(ref=ref), _ready_keyboard(report_id), report_id)
+    elif msg_target:
         # The link, not the PDF file: the PDF stays behind sign-in (D8). No
         # CIR- code: the firm's reference (Our Ref) is issued on the case
         # page, and a made-up one read as if it were.
@@ -2008,6 +2184,7 @@ async def _post_init(app: Application) -> None:
             ("cancel", "Stop the report you're filling in"),
             ("withdraw", "Take back a report you've sent"),
             ("new", "Staff: start a new report"),
+            *([("myreports", "Staff: your last 5 reports")] if tg_pdf.on() else []),
             ("link", "Staff: connect this Telegram with a code from Carlink"),
             ("whoami", "Staff: the Carlink account this Telegram files as"),
             ("unlink", "Staff: disconnect this Telegram from Carlink"),
@@ -2071,6 +2248,9 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("unlink", unlink_command, filters=new_message))
     application.add_handler(CommandHandler("whoami", whoami_command, filters=new_message))
     application.add_handler(CommandHandler("withdraw", withdraw_command, filters=new_message))
+    if tg_pdf.on():
+        # Off, /myreports is a command this bot doesn't have (handle_other).
+        application.add_handler(CommandHandler("myreports", myreports_command, filters=new_message))
     application.add_handler(CallbackQueryHandler(handle_callback))
     application.add_handler(MessageHandler(filters.PHOTO & new_message, handle_photo))
     application.add_handler(MessageHandler(filters.Document.ALL & new_message, handle_document))

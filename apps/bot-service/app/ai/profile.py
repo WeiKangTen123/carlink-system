@@ -228,6 +228,8 @@ EXCLUDED = {
     "catalogue_makes": "the parts-catalogue look-up after the reading",
     "seal_company_keys": "how company AI keys are stored (sealed at rest, PR #70): the same key reaches Gemini "
                          "either way",
+    "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
+                            "after the reading, never what the AI is asked",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the
