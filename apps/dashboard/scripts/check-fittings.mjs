@@ -261,7 +261,7 @@ check("long names wrap; the box keeps to the visible width", () => {
   const css = read("../app/globals.css");
   const block = css.slice(css.indexOf("Step 4A"), css.indexOf("end Step 4A"));
   assert.ok(/\.fit-name > span:first-of-type \{[^}]*overflow-wrap: anywhere/.test(block));
-  assert.ok(/\.fit-box \{[^}]*max-width: min\(100%, calc\(100vw - 56px\)\)/.test(block));
+  assert.ok(/\.fit-box \{[^}]*max-width: min\(760px, 100%, calc\(100vw - 56px\)\)/.test(block));
   assert.ok(/\.fit-row \{[^}]*flex-wrap: wrap/.test(block));
   assert.ok(/\.paste-box textarea \{[^}]*width: 100%/.test(block));
 });

@@ -12633,7 +12633,8 @@ html:has(.save-all-bar) {
 .fit-box {
   position: sticky;
   left: 0;
-  max-width: min(100%, calc(100vw - 56px));
+  /* A wide screen keeps the controls near the names. */
+  max-width: min(760px, 100%, calc(100vw - 56px));
   font-size: 12px;
 }
 .fit-head {
@@ -12798,6 +12799,7 @@ html:has(.save-all-bar) {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  font-size: 12px;
 }
 .paste-refused {
   font-size: 11px;
