@@ -24,6 +24,7 @@ import {
   type AnnexRow,
 } from "@/lib/annexRows";
 import { AnnexSuggestionsPanel } from "./AnnexSuggestionsPanel";
+import { PasteLinesPanel } from "./PasteLinesPanel";
 import { CatalogueSuggestionsPanel, useCatalogue } from "./CatalogueSuggestionsPanel";
 import {
   applyCataloguePicks,
@@ -263,6 +264,17 @@ export function AnnexATab({
           .filter((it) => !have.has(sameLineKey(it.part_name)))
           .map((it) => toAnnexRow({ ...it, origin: it.origin ?? "history", source_part: it.source_part ?? null, stale: false })),
       ];
+    });
+  };
+
+  // Step 4A (P-S2): "Paste lines" -- checked by the name scrub, each the
+  // person's line (typed, no part of its own), appended, not saved; a
+  // wording already on the table is skipped.
+  const handleAddPastedLines = (items: AnnexAPartItem[]) => {
+    if (annexALocked) return;
+    store.setAnnexA((prev) => {
+      const have = new Set(prev.map((r) => sameLineKey(r.part_name)));
+      return [...prev, ...items.filter((it) => !have.has(sameLineKey(it.part_name))).map((it) => toAnnexRow(it))];
     });
   };
 
@@ -926,6 +938,10 @@ export function AnnexATab({
       )}
 
       {!readOnly && <AnnexSuggestionsPanel reportId={report.id} existingNames={annexAItems.map((r) => r.part_name)} onAdd={handleAddSuggestedLines} />}
+
+      {!readOnly && (
+        <PasteLinesPanel reportId={report.id} tableNames={annexAItems.map((r) => r.part_name)} locked={annexALocked} onAdd={handleAddPastedLines} />
+      )}
 
       {/* Ticked rows go into the draft ([Use N ticked]); a reference only:
           never the estimate, never printed. */}

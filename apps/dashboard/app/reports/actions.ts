@@ -8,6 +8,9 @@ import {
   reopenReport,
   patchDamageItem,
   addComponent,
+  getFittingSuggestions,
+  checkFittingLines,
+  saveFittingLines,
   addDamageItem,
   previewComponent,
   removeDamageItem,
@@ -50,6 +53,10 @@ import {
   type AnnexCRequest,
   type AnnexSuggestionGroup,
   type AnnexSuggestions,
+  type FittingCheck,
+  type FittingLineIn,
+  type FittingPartAsked,
+  type FittingSuggestions,
   type AiUsage,
   type AiUsageDays,
   type CaseCounts,
@@ -276,6 +283,38 @@ export async function addComponentAction(reportId: string, body: NewComponentReq
   } catch (err) {
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Couldn't add the component" };
+  }
+}
+
+/** "Fittings to renew" (step 4A): the lines offered under each part. */
+export async function getFittingSuggestionsAction(reportId: string, parts: FittingPartAsked[]): Promise<FittingSuggestions | { error: string }> {
+  try {
+    return await getFittingSuggestions(reportId, parts);
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Couldn't load the usual fittings" };
+  }
+}
+
+/** "Paste lines" and a typed fitting (step 4A): the name scrub's answer. */
+export async function checkFittingLinesAction(reportId: string, text: string): Promise<FittingCheck | { error: string }> {
+  try {
+    return await checkFittingLines(reportId, text);
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Couldn't check the lines" };
+  }
+}
+
+/** The fittings ticked under one part of a filed case (step 4A). */
+export async function saveFittingLinesAction(reportId: string, itemIndex: number, lines: FittingLineIn[]): Promise<DamageItemsResponse | { error: string }> {
+  try {
+    const result = await saveFittingLines(reportId, itemIndex, lines);
+    revalidatePath(`/reports/${reportId}`);
+    return result;
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "The fittings weren't saved" };
   }
 }
 
