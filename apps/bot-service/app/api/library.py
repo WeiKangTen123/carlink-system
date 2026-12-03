@@ -40,7 +40,6 @@ from sqlalchemy import func
 
 from app.auth.core import CurrentUser
 from app.auth.deps import current_user
-from app.auth.permissions import can_view_all_cases, is_staff
 from app.config import settings
 from app.intake import public
 from app.parts import components, history, library
@@ -64,8 +63,9 @@ _cache_lock = threading.Lock()
 
 def sees_library_counts(user) -> bool:
     """Decision G9: usage counts and the price book's fitting names are for
-    staff -- admins, "see all cases" and "may sign off" accounts."""
-    return can_view_all_cases(user) or is_staff(user)
+    staff -- admins, "see all cases" and "may sign off" accounts; the same
+    people as the seeds (components.sees_price_book_words, review-3d H1)."""
+    return components.sees_price_book_words(user)
 
 
 def _case_datas(db):
@@ -155,19 +155,21 @@ def own_pending(user) -> list[dict]:
         db.close()
 
 
-def learned_for_all() -> dict:
+def learned_for_all(user) -> dict:
     """Step 3C: the approved learned components and the active other names,
-    for everyone's search (components.library_learned)."""
+    for everyone's search (components.library_learned) -- the parts seeded
+    from the price book and their other names for staff only (review-3d
+    H1), as the price book's wordings are."""
     db = SessionLocal()
     try:
-        return components.library_learned(db)
+        return components.library_learned(db, staff=sees_library_counts(user))
     finally:
         db.close()
 
 
 @router.get("/library")
 def get_library(user: CurrentUser = Depends(current_user)) -> dict:
-    return {**library_for(user), "pending": own_pending(user), **learned_for_all()}
+    return {**library_for(user), "pending": own_pending(user), **learned_for_all(user)}
 
 
 @router.get("/library/tree")
