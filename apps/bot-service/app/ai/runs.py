@@ -97,8 +97,9 @@ DAY_ALLOWANCE_USED = "day_allowance_used"
 # failed (busy) and whose list came from the zone reads alone (F1,
 # settings.intake_main_read_fallback "zones"): status "ok", so it isn't a
 # failure, yet AI usage can count it apart from a normal read. The only
-# code an "ok" row carries; none at the defaults.
-MAIN_READ_FALLBACK = "main_read_fallback"
+# code an "ok" row carries; none at the defaults. (Its own name: pipeline.
+# MAIN_READ_FALLBACK is the reading's ai_draft["main_read"], a dict.)
+MAIN_READ_FALLBACK_CODE = "main_read_fallback"
 
 
 def _now() -> datetime:
@@ -397,7 +398,7 @@ def finish_run(
     are the try that answered, else the last one tried; tokens are summed
     over the tries that reported them (None when none did). On anything
     but ok: error_code (the given one, else error_code_for) and the
-    scrubbed error. On ok: error_code only when given (MAIN_READ_FALLBACK),
+    scrubbed error. On ok: error_code only when given (MAIN_READ_FALLBACK_CODE),
     else none, as always."""
     row = db.get(AiRun, run if isinstance(run, str) else run.id)
     if row is None:
@@ -457,7 +458,7 @@ class Run:
         # ("nothing_to_read").
         self.error_code: str | None = None
         # C3: set on work that ended ok but not the usual way -- F1's list
-        # from the zone reads alone (MAIN_READ_FALLBACK) -- kept as the ok
+        # from the zone reads alone (MAIN_READ_FALLBACK_CODE) -- kept as the ok
         # row's error_code. None: an ok row has none, as always.
         self.ok_code: str | None = None
         # Set (to a code) when the work ended with nothing to keep, e.g. the
@@ -645,7 +646,7 @@ def last_read(db, report_id: str, photos_total: int) -> dict | None:
     """GET /reports/{id}'s ai_last_read, for tab 1's line "AI read 14 of 41
     photos on 27 Feb 10:16 (48 s)": None when the AI never read the case.
     C3: "fallback": True when that reading's list came from the zone reads
-    alone (MAIN_READ_FALLBACK: its overall read sent no photo, so the line
+    alone (MAIN_READ_FALLBACK_CODE: its overall read sent no photo, so the line
     says what happened instead of "AI read 0 of 41 photos"); absent
     otherwise, so the answer is as before."""
     row = _newest_read(db, report_id)
@@ -661,7 +662,7 @@ def last_read(db, report_id: str, photos_total: int) -> dict | None:
         "seconds": seconds,
         "model": row.model_used,
     }
-    if row.status == "ok" and row.error_code == MAIN_READ_FALLBACK:
+    if row.status == "ok" and row.error_code == MAIN_READ_FALLBACK_CODE:
         out["fallback"] = True
     return out
 

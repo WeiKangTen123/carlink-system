@@ -506,6 +506,18 @@ def f1_main_read_fallback() -> None:
               and text.startswith("⚠️ " + pipeline.MAIN_READ_FAILED_NOTE)
               and "vehicle facts and the description were not read" in text,
               "C3: the Telegram chat gets the same words as the review step's banner", text[:300])
+        check(outcome.main_read_fallback is True and text.count("Re-read when ready") == 1
+              and text.endswith("Open the draft to check it:\nhttps://carlink.test/x"),
+              "C3 review L4: the chat says \"Re-read when ready\" once (the note's); its closing line points to the "
+              "draft", text[-200:])
+        areas_only = telegram_bridge.Outcome(state="ready", photos=3,
+                                             read_notice="Areas not checked: rear (Google was busy). "
+                                                         + pipeline.UNREAD_HINT)
+        plain = _detection_text(areas_only, "https://carlink.test/x", type("U", (), {"filing_label": None,
+                                                                                     "label": "Test User"})())
+        check(areas_only.main_read_fallback is False
+              and plain.endswith("Open the draft to check it, then Re-read when ready:\nhttps://carlink.test/x"),
+              "... a notice of unread areas alone (no F1): the closing line as before", plain[-200:])
         run_rows = [r for r in t._run_rows(rid) if r["kind"] == "read"]
         check(session.read_photo_ids == [] and run_rows and run_rows[0]["photos_sent"] == [],
               "a first read's fallback: no photo counted as read by the main read (read_photo_ids, run log)",
@@ -600,6 +612,20 @@ def f1_main_read_fallback() -> None:
           in pipeline.MAIN_READ_FAILED_REREAD_NOTE,
           "... the re-read's notice says the facts and description are the last read's (C3)",
           pipeline.MAIN_READ_FAILED_REREAD_NOTE)
+    # C3 review L5: the note says what the form shows. A re-read after a
+    # reading that left facts or a description but no list keeps those
+    # (fallback_draft), so its note says so too -- not "fill them in".
+    facts_only = {"description": "Hit at the rear.", "vehicle_info": {"make": "Gammamotors"},
+                  "damage_summary": [], "damaged_parts": []}
+    notes = [pipeline.fallback_notice(prev)["note"] for prev in (
+        None, {}, pipeline.fallback_draft(None), facts_only, dict(facts_only, damage_summary=[{"part": "Boot Lid"}]))]
+    check(notes == [pipeline.MAIN_READ_FAILED_NOTE] * 3 + [pipeline.MAIN_READ_FAILED_KEPT_NOTE,
+                                                           pipeline.MAIN_READ_FAILED_REREAD_NOTE]
+          and "they are as the last read left them" in pipeline.MAIN_READ_FAILED_KEPT_NOTE
+          and "fill them in" not in pipeline.MAIN_READ_FAILED_KEPT_NOTE
+          and pipeline.fallback_draft(facts_only)["description"] == "Hit at the rear.",
+          "C3 review L5: the fallback's note follows what the form keeps -- a first read's (nothing kept), the "
+          "kept facts' (facts or a description, no list), the re-read's (a list)", notes)
 
     # (h) the second try ends inside the zone stage's time box (M3's deadline).
     def slow_after_zone(kwargs, labels):
@@ -646,7 +672,11 @@ def f1_main_read_fallback() -> None:
     # Which failures it is for, and the draft it keeps.
     busy = [{"outcome": "error", "busy": True}, {"outcome": "timeout"}, {"outcome": "day_spent"}]
     chain_failed = RuntimeError("All Gemini fallback models (a, b) failed across 1 key(s).")
-    check(pipeline.fallback_worthy(chain_failed, busy) and pipeline.fallback_worthy(TimeoutError("deadline"))
+    check(pipeline.fallback_worthy(chain_failed, busy)
+          and pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "timeout"}])
+          and not pipeline.fallback_worthy(TimeoutError("deadline"))
+          and not pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "day_spent"}])
+          and not pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "error"}])
           and not pipeline.fallback_worthy(chain_failed, busy + [{"outcome": "error"}])
           and not pipeline.fallback_worthy(chain_failed, [{"outcome": "429", "spent_until": "x"}])
           and not pipeline.fallback_worthy(chain_failed, [{"outcome": "day_spent"}])
@@ -657,8 +687,8 @@ def f1_main_read_fallback() -> None:
           and not pipeline.fallback_worthy(ValueError("there is nothing to read"), busy)
           and not pipeline.fallback_worthy(FileNotFoundError("x"), busy)
           and not pipeline.fallback_worthy(RuntimeError("something else"), busy),
-          "only busy (503) or timeout: never a refused/invalid key, a spent day, a 400, a bad answer, nothing to "
-          "read")
+          "only busy (503) or timeout, with a request sent (C3 review L3: a timeout with nothing sent never): "
+          "never a refused/invalid key, a spent day, a 400, a bad answer, nothing to read")
     prev = {"description": "Hit at the rear.", "vehicle_info": {"make": "Gammamotors", "plate_number": "SZZ1Z"},
             "damage_summary": [{"part": "Boot Lid"}], "damaged_parts": ["Boot Lid"], "zone_reads": ["overall"]}
     kept = pipeline.fallback_draft(prev)
@@ -726,9 +756,14 @@ def f1_second_try_models() -> None:
         return _models_asked()
     with fakes({"draft": busy_draft()}):
         capped, each_once = ask(max_tries=2), ask(max_tries=2, once_per_model=True)
+        alone, plain = ask(once_per_model=True), ask()
     check(capped == ["test-lite-a", "test-lite-a"] and each_once == ["test-lite-a", "test-lite-b"],
           "call_structured: max_tries alone retries a busy model as before; once_per_model asks the next one",
           (capped, each_once))
+    check(alone == ["test-lite-a", "test-lite-b"] and plain == ["test-lite-a"] * 2 + ["test-lite-b"] * 2
+          + ["test-lite-a"] * 2 + ["test-lite-b"] * 2,
+          "... once_per_model without max_tries: no \"all busy\" round either (C3 review L1), each model once; "
+          "without it, as before (twice each, then the busy round)", (alone, plain))
 
 
 # ------------------------------------- 2c. C3: when F1 acts, real error shapes
@@ -754,6 +789,11 @@ def _answer_of(what: str):
     if what == "429_day":
         raise GoogleSaid(429, "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, "
                               "limit: 500. GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    if what == "429_min":
+        # Google's per-minute request limit (no day words): waited out once
+        # (its own short delay), then on to the next model.
+        raise GoogleSaid(429, "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, "
+                              "limit: 10. Please retry in 0.1s.")
     if what == "bad_answer":
         return {"bad": True}
     raise AssertionError(what)
@@ -818,6 +858,7 @@ def f1_worthy_real_errors() -> None:
             ("busy, then a 400 (Google refused the request)", {a: "busy", b: "400"}, (), (), False),
             ("busy, then the key refused (API key not valid)", {a: "busy", b: "key_refused"}, (), (), False),
             ("busy, then a sent 429 for the day's allowance", {a: "busy", b: "429_day"}, (), (), False),
+            ("busy, then a per-minute 429 (C3 review L8)", {a: "busy", b: "429_min"}, (), (), False),
             ("a sent 429 for the day, the last model skipped", {a: "429_day", b: "busy"}, (b,), (), False),
             ("busy, then a bad answer", {a: "busy", b: "bad_answer"}, (), (), False),
             ("busy, the last refused by the lane, a 400 between", {a: "400", b: "busy"}, (), (b,), False),
@@ -878,7 +919,7 @@ def _usage_counts(client) -> tuple[dict, int, int, int]:
     db = SessionLocal()
     try:
         rows = db.query(AiRun).all()
-        marked = sum(1 for r in rows if r.status == "ok" and r.error_code == run_log.MAIN_READ_FALLBACK)
+        marked = sum(1 for r in rows if r.status == "ok" and r.error_code == run_log.MAIN_READ_FALLBACK_CODE)
         failed = sum(1 for r in rows if run_log.effective_status(r) in run_log.FAILED_STATUSES)
         return usage, marked, failed, len(rows)
     finally:
@@ -888,7 +929,7 @@ def _usage_counts(client) -> tuple[dict, int, int, int]:
 def f1_run_marker() -> None:
     """C3's fourth finding: a reading whose list came from the zone reads
     alone was an "ok" run like any other in the run log. Now its row says
-    so (error_code runs.MAIN_READ_FALLBACK on an ok row, no schema change),
+    so (error_code runs.MAIN_READ_FALLBACK_CODE on an ok row, no schema change),
     AI usage counts it apart, and the accuracy page's models and the
     failures still count as before."""
     from app.ai import runs as run_log
@@ -932,16 +973,16 @@ def f1_run_marker() -> None:
         finally:
             db.close()
     check(state["stage"] == "ready" and [(r.status, r.error_code, r.model_used) for r in rows]
-          == [("ok", run_log.MAIN_READ_FALLBACK, None)],
+          == [("ok", run_log.MAIN_READ_FALLBACK_CODE, None)],
           "a fallback reading: its row is ok, marked main_read_fallback (error_code), no model answered",
           [(r.status, r.error_code, r.model_used) for r in rows])
     check(usage.get("fallbacks") == before + 1 == marked and usage["failed"] == failed,
           "AI usage counts it among the fallbacks, not the failures", (usage.get("fallbacks"), before, usage["failed"]))
     check(len(listed_runs) == 1 and listed_runs[0].get("status") == "ok"
-          and listed_runs[0].get("error_code") == run_log.MAIN_READ_FALLBACK,
+          and listed_runs[0].get("error_code") == run_log.MAIN_READ_FALLBACK_CODE,
           "... and the case's run list says so (what the case record's drawer shows)", listed_runs)
     check(models_first == [] and again["stage"] == "ready" and len(rows_after) == 2
-          and [r.error_code for r in rows_after] == [run_log.MAIN_READ_FALLBACK, None]
+          and [r.error_code for r in rows_after] == [run_log.MAIN_READ_FALLBACK_CODE, None]
           and models_after == [rows_after[1].model_used] and models_after[0],
           "the accuracy page's models: none from the fallback reading, the re-read's model once it answers",
           (models_first, models_after, [r.error_code for r in rows_after]))

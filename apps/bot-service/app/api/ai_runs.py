@@ -18,7 +18,7 @@ same pass over the same rows: no extra query, a bounded answer.
 
 C3: "fallbacks", the readings that ended ok with their list from the zone
 reads alone because the main read failed busy (F1; the row's error_code
-runs.MAIN_READ_FALLBACK) -- not failures, but not normal reads either.
+runs.MAIN_READ_FALLBACK_CODE) -- not failures, but not normal reads either.
 Only in the answer when there was one: with F1 off (the default) the
 answer is as before.
 
@@ -34,7 +34,7 @@ from app.ai.runs import (
     CHECK_KIND,
     FAILED_STATUSES,
     LINK_CHECK_KIND,
-    MAIN_READ_FALLBACK,
+    MAIN_READ_FALLBACK_CODE,
     ZONES_KIND,
     actor_names,
     effective_error_code,
@@ -159,7 +159,7 @@ def ai_usage(days: int = 30, admin: CurrentUser = Depends(require_admin)) -> dic
                 failed_by_code[key] = failed_by_code.get(key, 0) + 1
                 if len(failures) < MAX_FAILURES:
                     failures.append((row, status, code))
-            elif status == "ok" and code == MAIN_READ_FALLBACK:
+            elif status == "ok" and code == MAIN_READ_FALLBACK_CODE:
                 fallbacks += 1
             by_kind[row.kind] = by_kind.get(row.kind, 0) + 1
             key_row = by_key.setdefault(

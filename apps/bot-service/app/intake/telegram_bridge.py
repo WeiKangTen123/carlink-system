@@ -100,6 +100,9 @@ class Outcome:
     # read_notice), else None. The chat says it instead of "Finished
     # reading".
     read_notice: Optional[str] = None
+    # ... and whether it holds F1's note (pipeline.fell_back): that note
+    # already says "Re-read when ready" (the chat's closing line doesn't).
+    main_read_fallback: bool = False
 
 
 # ----------------------------------------------------------------- the draft
@@ -403,6 +406,7 @@ def outcome(report_id: str) -> Outcome:
             suggestions=open_items,
             vehicle=data.get("vehicle_info") if isinstance(data.get("vehicle_info"), dict) else {},
             read_notice=pipeline.read_notice(session.ai_draft) if state == "ready" else None,
+            main_read_fallback=state == "ready" and pipeline.fell_back(session.ai_draft),
         )
     finally:
         db.close()

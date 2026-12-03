@@ -287,9 +287,10 @@ def call_structured(
 
     once_per_model: each model of the chain asked at most once on a key --
     no wait-and-retry on the same model after a "busy" (503) or a per-minute
-    429 -- so a capped call (max_tries) reaches the chain's next model
-    instead of spending its tries on the first one. F1's second try
-    (intake/pipeline). False (every other call): as before.
+    429, and no "all busy" round after the chain -- so a capped call
+    (max_tries) reaches the chain's next model instead of spending its tries
+    on the first one. F1's second try (intake/pipeline). False (every other
+    call): as before.
     """
     # Two nested fallbacks. Inner: each model in the chain, since they have
     # independent per-model quotas. Outer: each key, since every model
@@ -519,7 +520,8 @@ def call_structured(
         # than "the AI failed". (Not chained: the SDK's error stays in the
         # log lines above, scrubbed.)
         raise AiUnavailable(refused[-1]) from None
-    if all_busy and not _busy_round and max_tries is None and not no_more(CHAIN_BUSY_RETRY_SECONDS):
+    if (all_busy and not _busy_round and max_tries is None and not once_per_model
+            and not no_more(CHAIN_BUSY_RETRY_SECONDS)):
         # Every model of the chain said "busy" (each already asked twice):
         # a short pause and one more round, rather than failing a run when
         # the light models -- what most reads run on -- are all busy at once.

@@ -1214,7 +1214,7 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         run.photos_sent = []
         # C3: the run log's row says so (error_code on an ok row), so AI
         # usage counts it apart from a normal read.
-        run.ok_code = runs.MAIN_READ_FALLBACK
+        run.ok_code = runs.MAIN_READ_FALLBACK_CODE
     run.parts_found = len(data.get("damage_summary") or [])
 
     vehicle = data.get("vehicle_info")
@@ -1309,15 +1309,25 @@ MAIN_READ_FAILED_REREAD_NOTE = ("The overall read failed because Google was busy
                                 "parts and adds what the area reads found, marked Check. The vehicle facts and the "
                                 "description were not read again: they are as the last read left them. Press "
                                 "Re-read when ready.")
+# A re-read after a reading that left no list but left facts or a
+# description (C3 review L5): the form shows those, so the note says so.
+MAIN_READ_FAILED_KEPT_NOTE = ("The overall read failed because Google was busy. This list comes from the area reads "
+                              "only. The vehicle facts and the description were not read again: they are as the last "
+                              "read left them. Press Re-read when ready.")
 MAIN_READ_FALLBACK = {"status": "failed", "fallback": "zones", "note": MAIN_READ_FAILED_NOTE}
 
 
 def fallback_notice(previous_ai: dict | None) -> dict:
     """ai_draft["main_read"] of an F1 list: MAIN_READ_FALLBACK, its note the
-    re-read's when the last reading left a list."""
+    re-read's when the last reading left a list, and (C3 review L5) the
+    kept-facts one when it left no list but facts or a description the form
+    still shows (fallback_draft keeps them) -- the note says what the form
+    shows."""
     out = dict(MAIN_READ_FALLBACK)
     if previous_list(previous_ai):
         out["note"] = MAIN_READ_FAILED_REREAD_NOTE
+    elif fallback_draft(previous_ai) != fallback_draft(None):
+        out["note"] = MAIN_READ_FAILED_KEPT_NOTE
     return out
 
 
@@ -1373,12 +1383,17 @@ def fallback_worthy(exc: BaseException, tries: list[dict] | None = None) -> bool
     now: a skipped one ("day_spent", never sent) counts neither way, the
     sent ones must all be busy or a timeout. A day used up on every model
     (DayUsedUp) or a sent try that failed any other way -- a per-day 429
-    ("429") too -- still never falls back."""
+    ("429") too -- still never falls back.
+
+    C3 review L3: the same for our TimeoutError -- a request must have been
+    sent and timed out (or been busy); one with nothing sent never falls
+    back."""
     if isinstance(exc, (AiUnavailable, allowance.DayUsedUp)):
         return False
     if isinstance(exc, TimeoutError):
-        return not allowance.day_spent_error(exc)
-    if not (isinstance(exc, RuntimeError) and "fallback models" in str(exc)):
+        if allowance.day_spent_error(exc):
+            return False
+    elif not (isinstance(exc, RuntimeError) and "fallback models" in str(exc)):
         return False
     sent = [a for a in tries or [] if isinstance(a, dict) and a.get("outcome") != "day_spent"]
     return bool(sent) and all(a.get("busy") or a.get("outcome") == "timeout" for a in sent)
@@ -1552,14 +1567,20 @@ def unread_line(ai_draft) -> str | None:
     return f"Areas not checked: {', '.join(parts)}. {UNREAD_HINT}"
 
 
+def fell_back(ai_draft) -> bool:
+    """Whether the reading's list came from the zone reads alone (F1: its
+    ai_draft["main_read"] failed)."""
+    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
+    return isinstance(look, dict) and look.get("status") == "failed"
+
+
 def read_notice(ai_draft) -> str | None:
     """GET /intake/{id}'s read_notice: the note of an F1 list and (A5) the
     areas no zone read checked (unread_line), a line each; None when
     neither."""
     lines = []
-    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
-    if isinstance(look, dict) and look.get("status") == "failed":
-        lines.append(str(look.get("note") or MAIN_READ_FAILED_NOTE))
+    if fell_back(ai_draft):
+        lines.append(str(ai_draft["main_read"].get("note") or MAIN_READ_FAILED_NOTE))
     areas = unread_line(ai_draft)
     if areas:
         lines.append(areas)

@@ -75,9 +75,10 @@ def a_run(case: str, kind: str, *, found=3, wrong=0, extra=0, forced=False, stop
     checks = []
     if kind != "normal" and kind != "failed":
         busy = kind != "failed_other"
-        checks.append({"error": "TimeoutError" if forced else "RuntimeError", "worthy": busy, "forced": forced,
+        checks.append({"error": "RuntimeError", "worthy": busy, "forced": forced,
                        "sent": 0 if forced else 4, "busy": 4 if busy and not forced else 0, "timeout": 0,
-                       "other": 0 if busy or forced else 4, "skipped": 0, "models": []})
+                       "other": 0 if busy or forced else 4, "skipped": 0, "forced_tries": 2 if forced else 0,
+                       "models": []})
     # Each main-read call's models (fallback_trial's "calls"): the first
     # call tries each model twice, F1's second try asks each once.
     calls = [{"n": 1, "injected": False, "once_per_model": False,
@@ -158,9 +159,11 @@ def report_outcomes() -> None:
           "requests sent: every try but those never sent")
     trial_tries = [{"model": "m1", "outcome": "error", "busy": True}, {"model": "m1", "outcome": "timeout"},
                    {"model": "m2", "outcome": "error"}, {"model": "m3", "outcome": "day_spent"}, "junk"]
+    trial_tries.append({"model": "m4", "outcome": "timeout", "forced": True})
     check(trial.tries_summary(trial_tries) == {"sent": 3, "busy": 1, "timeout": 1, "other": 1, "skipped": 1,
-                                               "models": ["m1", "m2"]},
-          "fallback_trial.tries_summary: sent / busy / timeout / other / skipped, the models asked",
+                                               "forced_tries": 1, "models": ["m1", "m2"]},
+          "fallback_trial.tries_summary: sent / busy / timeout / other / skipped / the forced arm's stand-ins, "
+          "the models asked",
           trial.tries_summary(trial_tries))
     check(trial.lane_stops([{"lane_stop": "staging has sent 300 requests today"}, {"outcome": "day_spent"},
                             {"outcome": "ok"}, None]) == {"staging_day": 1, "day_spent": 1},
@@ -400,6 +403,10 @@ def wrapper_runs() -> None:
     check(sorted(forced.get("drafted_parts") or []) == ["Left Tail Lamp", "Rear Bumper"]
           and report.forced(forced) and report.outcome(forced) == "busy_zones",
           "... the list is the zone reads' alone, counted in the forced arm")
+    check(first.get("error") == "RuntimeError" and first.get("forced_tries") == len(chain)
+          and not ((forced.get("accounting") or {}).get("draft") or {}).get("attempts"),
+          "... in call_structured's own shape (C3 review L3: fallback_worthy needs a sent try): a timeout try per "
+          "model, marked forced -- none in the benchmark's request counts", (first, forced.get("accounting")))
     check([(c["n"], c["injected"], c["sent"]) for c in f1["calls"]] == [(1, True, []), (2, True, [])]
           and f1["marker"] is True and report.second_tries(forced) == [],
           "... both calls recorded as failed in the harness (nothing sent); the run log's row marked",
@@ -497,8 +504,8 @@ def code_refusals() -> None:
     wrapped = SimpleNamespace(pipeline=SimpleNamespace(fallback_worthy=pipeline.fallback_worthy), runs=runs)
     check(trial.code_problem(wrapped) is None and getattr(pipeline.fallback_worthy, "_c3_wrapped", False),
           "code_problem: probes the app's own fallback_worthy under the trial's recording wrapper")
-    marker = runs.MAIN_READ_FALLBACK
-    del runs.MAIN_READ_FALLBACK
+    marker = runs.MAIN_READ_FALLBACK_CODE
+    del runs.MAIN_READ_FALLBACK_CODE
     try:
         problem = trial.code_problem(A)
         try:
@@ -507,7 +514,7 @@ def code_refusals() -> None:
         except SystemExit as exc:
             ran = exc.code
     finally:
-        runs.MAIN_READ_FALLBACK = marker
+        runs.MAIN_READ_FALLBACK_CODE = marker
     check(problem and "marker" in problem and "C3 run log marker" in str(ran),
           "code_problem: refuses app code without the run log's marker -- and main stops before any case",
           (problem, ran))

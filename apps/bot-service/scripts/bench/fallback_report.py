@@ -62,7 +62,7 @@ stricter before the first round, never looser after it):
       app code had the fixes); F1's second try (a main-read call after the
       first, not one the forced arm failed) asked each model once
       (once_per_model, no model twice); every zones-only list's run log row
-      is marked as one (runs.MAIN_READ_FALLBACK), and no other run is.
+      is marked as one (runs.MAIN_READ_FALLBACK_CODE), and no other run is.
 
   PASS: every check passes. FAIL: a check fails on enough data. NOT PROVEN:
   a minimum isn't reached and nothing failed -- the switch stays off.

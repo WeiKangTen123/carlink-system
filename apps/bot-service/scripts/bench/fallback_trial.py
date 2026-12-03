@@ -8,7 +8,7 @@ scripts/benchmark_intake.py as it is, with two additions:
     skipped), each main-read call's models asked in order ("calls": the
     second try must ask each once), whether the list came from the zone
     reads alone (ai_draft["main_read"]) and whether the run log's row is
-    marked so ("marker": runs.MAIN_READ_FALLBACK), the areas no zone read
+    marked so ("marker": runs.MAIN_READ_FALLBACK_CODE), the areas no zone read
     checked (ai_draft["zones_unread"]), the notice the surveyor would be
     shown (GET /intake/{id}'s read_notice), the quota guard's refusals on
     the case's calls (lane_stops, from the run log's tries), when it ran,
@@ -16,7 +16,13 @@ scripts/benchmark_intake.py as it is, with two additions:
   - --force-main-read-fail both|first, the FORCED arm: the main read's first
     call (first) or both its calls (both) in each reading fail at once as a
     timeout, in the harness, before call_structured -- NOTHING is sent for
-    them: no request, no rate-limit slot, no quota counted. The rest of the
+    them: no request, no rate-limit slot, no quota counted. The failure is
+    call_structured's own shape for a main read that timed out on every
+    model (its "All Gemini fallback models ... failed" error, a timeout try
+    per model in the run's tries, marked "forced"): the app's
+    fallback_worthy needs a try to have been sent and timed out (C3 review
+    L3), and the forced tries stand in for those -- in the scratch
+    database's run log only, never in the benchmark's request counts. The rest of the
     reading then runs as after a real busy failure: fallback_worthy (a
     timeout is one), the zone reads (real calls), the second try, the list
     from the zone reads alone, the linked check. What it can't show is
@@ -111,13 +117,32 @@ RECORD = Record()
 def tries_summary(tries) -> dict:
     """A failed main read's tries (call_structured's, as fallback_worthy
     gets them): sent, busy (503), timeout, other; skipped = never sent (a
-    spent day or the staging lane); the models asked."""
+    spent day or the staging lane); forced_tries = the forced arm's
+    stand-ins (never sent either); the models asked."""
     tries = [a for a in tries or [] if isinstance(a, dict)]
-    sent = [a for a in tries if a.get("outcome") != "day_spent"]
+    forced_tries = [a for a in tries if a.get("forced")]
+    sent = [a for a in tries if a.get("outcome") != "day_spent" and not a.get("forced")]
     busy = sum(1 for a in sent if a.get("busy"))
     timeout = sum(1 for a in sent if a.get("outcome") == "timeout" and not a.get("busy"))
     return {"sent": len(sent), "busy": busy, "timeout": timeout, "other": len(sent) - busy - timeout,
-            "skipped": len(tries) - len(sent), "models": sorted({str(a.get("model")) for a in sent})}
+            "skipped": len(tries) - len(sent) - len(forced_tries), "forced_tries": len(forced_tries),
+            "models": sorted({str(a.get("model")) for a in sent})}
+
+
+def forced_failure(A, collector) -> RuntimeError:
+    """The forced arm's failure of a main-read call, in call_structured's
+    own shape for a read that timed out on every model of the chain: its
+    "All Gemini fallback models ... failed" error, and a timeout try per
+    model added to the run's tries (fallback_worthy reads them), each marked
+    "forced" -- nothing was sent. Added to the collector itself, not through
+    runs.note_attempt, so the benchmark's request counts never see them."""
+    chain = [str(m) for m in A.pipeline.main_read_chain()] or ["gemini"]
+    if collector is not None:
+        for model in chain:
+            collector.add({"model": model, "outcome": "timeout", "busy": False, "forced": True,
+                           "key": "c3-forced-arm"})
+    return RuntimeError(f"All Gemini fallback models ({', '.join(chain)}) failed across 0 configured API key(s): "
+                        f"{FORCED_TEXT}")
 
 
 def install(A) -> None:
@@ -148,7 +173,7 @@ def install(A) -> None:
             n, fail = RECORD.next_main_call(FORCE.get(ARM["force"], 0))
             if fail:
                 RECORD.add_call({"n": n, "injected": True, "sent": [], "skipped": 0})
-                raise TimeoutError(FORCED_TEXT)
+                raise forced_failure(A, collector)
             try:
                 return draft_of(*args, **kwargs)
             finally:
@@ -191,8 +216,8 @@ def code_problem(A) -> str | None:
     if not worthy(exc, [{"model": "model-a", "outcome": "error", "busy": True},
                         {"model": "model-b", "outcome": "day_spent"}]):
         return "the app code has no C3 fix of a skipped last model (fallback_worthy): use a ref with C3's fixes"
-    if not getattr(A.runs, "MAIN_READ_FALLBACK", None):
-        return "the app code has no C3 run log marker (runs.MAIN_READ_FALLBACK): use a ref with C3's fixes"
+    if not getattr(A.runs, "MAIN_READ_FALLBACK_CODE", None):
+        return "the app code has no C3 run log marker (runs.MAIN_READ_FALLBACK_CODE): use a ref with C3's fixes"
     return None
 
 
@@ -251,7 +276,7 @@ def f1_facts(A, report_id: str | None, force: str | None, at: str) -> dict:
         facts["lane_stops"] = lane_stops([a for row in rows for a in row.attempts or []])
         # The run log's marker on the reading's row (C3): set exactly when
         # the list came from the zone reads alone.
-        marker = getattr(A.runs, "MAIN_READ_FALLBACK", None)
+        marker = getattr(A.runs, "MAIN_READ_FALLBACK_CODE", None)
         facts["marker"] = bool(marker) and any(row.kind in ("read", "redraft") and row.status == "ok"
                                                and row.error_code == marker for row in rows)
     finally:
