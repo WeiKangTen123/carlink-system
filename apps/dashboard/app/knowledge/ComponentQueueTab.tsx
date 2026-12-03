@@ -138,7 +138,7 @@ export function ComponentQueueTab() {
                 queue={queue}
                 busy={busy}
                 onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
-                onRedact={() => run(() => redactComponentAction(c.key))}
+                onRedact={(texts) => run(() => redactComponentAction(c.key, texts))}
               />
             ))}
           </div>
@@ -155,7 +155,7 @@ export function ComponentQueueTab() {
             queue={queue}
             busy={busy}
             onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
-            onRedact={() => run(() => redactComponentAction(c.key))}
+            onRedact={(texts) => run(() => redactComponentAction(c.key, texts))}
           />
         ))}
       </section>
@@ -203,7 +203,9 @@ export function ComponentQueueTab() {
               <li key={c.key}>
                 {c.name} · {STATUS_LABELS[c.status] ?? c.status}
                 {c.merged_into ? ` into ${c.merged_into.name}` : ""} · on {c.uses} case{c.uses === 1 ? "" : "s"}{" "}
-                {c.name !== "[removed]" && <RedactButton name={c.name} busy={busy} onRedact={() => void run(() => redactComponentAction(c.key))} />}
+                {(c.privacy_texts ?? []).length > 0 && (
+                  <RedactButton c={c} busy={busy} onRedact={(texts) => void run(() => redactComponentAction(c.key, texts))} />
+                )}
               </li>
             ))}
           </ul>
@@ -267,7 +269,7 @@ export function ComponentQueueTab() {
 /** What a removal for privacy clears besides the library's own texts, said
  * exactly (review-3c-collateral L3). */
 const PRIVACY_CLEARED =
-  "Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove (any case, spacing or punctuation) -- a learned price-book line or a price last set there worded so, a part observation, and that phrase in their history entries and AI accuracy notes. " +
+  "Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove (any case, spacing or punctuation) -- a learned price-book line or a price last set there, a part observation or an AI accuracy note worded so, and that phrase in their history entries. " +
   "Elsewhere -- the cases of parts merged into it included -- and for texts only taken along (a removed part's other names, a merged part's texts), we list exact copies for you to choose; nothing else is touched.";
 
 /** Review-3c-collateral-2: a removal's exact copies elsewhere, each to
@@ -319,26 +321,59 @@ function CopiesList({ group, busy, onClear }: { group: CopyGroup; busy: boolean;
   );
 }
 
-function RedactButton({ name, busy, onRedact }: { name: string; busy: boolean; onRedact: () => void }) {
+/** "Remove for privacy" (owner, 3 Dec 2026): the admin ticks which of
+ * the part's texts hold personal data -- at least one, none ticked for them.
+ * Only those become "[removed]"; the part leaves search for good. */
+function RedactButton({ c, busy, onRedact }: { c: QueueComponent; busy: boolean; onRedact: (texts: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const [ticked, setTicked] = useState<string[]>([]);
+  const texts = c.privacy_texts ?? [];
+  if (!open)
+    return (
+      <button type="button" className="intake-link" disabled={busy} onClick={() => setOpen(true)}>
+        Remove for privacy
+      </button>
+    );
   return (
-    <button
-      type="button"
-      className="intake-link"
-      disabled={busy}
-      onClick={() => {
-        if (
-          window.confirm(
-            `Remove "${name}" for privacy? Every text it ever had, its other names and the parts merged into it become "[removed]" for good, and it leaves search. ` +
-              "The parts merged into it: their cases and texts are only listed for you, not changed. " +
-              PRIVACY_CLEARED +
-              " Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
+    <fieldset className="cq-edit">
+      <legend>Remove &quot;{c.name}&quot; for privacy: tick the texts that hold personal data</legend>
+      {texts.map((t) => (
+        <label key={t.text} className="ac-check">
+          <input
+            type="checkbox"
+            checked={ticked.includes(t.text)}
+            disabled={busy}
+            onChange={(e) => setTicked((x) => (e.target.checked ? [...x, t.text] : x.filter((y) => y !== t.text)))}
+          />{" "}
+          &quot;{t.text}&quot; <span className="intake-muted">({t.kind})</span>
+        </label>
+      ))}
+      <p className="intake-muted">
+        The ticked texts become &quot;[removed]&quot; for good (a ticked merged part goes whole); the others stay as they are. Either way the
+        part leaves search and can&apos;t be approved, merged or edited back.
+      </p>
+      <button
+        type="button"
+        className="btn-secondary-modern"
+        disabled={busy || !ticked.length}
+        onClick={() => {
+          if (
+            window.confirm(
+              `Remove "${c.name}" for privacy, with ${ticked.length} text${ticked.length === 1 ? "" : "s"} ticked? It leaves search for good; the ticked texts become "[removed]", the others stay. ` +
+                "The parts merged into it: their cases and texts are only listed for you, not changed. " +
+                PRIVACY_CLEARED +
+                " Not changed: the reports of cases that saved it -- they keep printing the name they saved until someone edits that row (listed afterwards; signed-off ones need reopening)."
+            )
           )
-        )
-          onRedact();
-      }}
-    >
-      Remove for privacy
-    </button>
+            onRedact(ticked);
+        }}
+      >
+        Remove the ticked texts for privacy
+      </button>{" "}
+      <button type="button" className="intake-link" disabled={busy} onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+    </fieldset>
   );
 }
 
@@ -353,7 +388,7 @@ function ComponentCard({
   queue: ComponentQueue;
   busy: boolean;
   onDecide: (action: QueueAction, body?: Record<string, unknown>) => void;
-  onRedact: () => void;
+  onRedact: (texts: string[]) => void;
 }) {
   const [into, setInto] = useState("");
   const [editing, setEditing] = useState(false);
@@ -423,7 +458,7 @@ function ComponentCard({
             Retire
           </button>
         )}
-        <RedactButton name={c.name} busy={busy} onRedact={onRedact} />
+        {(c.privacy_texts ?? []).length > 0 && <RedactButton c={c} busy={busy} onRedact={onRedact} />}
       </div>
       {editing && (
         <EditForm
@@ -451,7 +486,7 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
   const [parent, setParent] = useState(c.parent_key ?? "");
   const [redact, setRedact] = useState(false);
   const [alsoNames, setAlsoNames] = useState<number[]>([]);
-  const ownNames = queue.aliases.filter((a) => a.target_key === c.key && a.text !== "[removed]");
+  const ownNames = queue.aliases.filter((a) => a.target_key === c.key && a.active && a.text !== "[removed]");
   const save = () => {
     const fields: Record<string, unknown> = {};
     if (name !== c.name) fields.name = name;

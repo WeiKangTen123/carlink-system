@@ -28,7 +28,9 @@ component changes no AI request is scripts/test_add_component.py's section
      -- learned lines, remembered prices, observations, history text;
      18, review-3c-collateral(-2): the exact wording in its own cases;
      copies elsewhere listed for the admin, nothing else touched;
-     19, review-3c-copies: own cases are the removed part's own only.)
+     19, review-3c-copies: own cases are the removed part's own only;
+     20, review-3c-invariant: own merge names, rolled-back merges, and
+     "Remove for privacy" taking only the texts ticked.)
 
     python scripts/test_admin_queue.py
 
@@ -146,6 +148,16 @@ def put_on(client, rid: str, pick: dict) -> dict:
     r = client.post(f"/reports/{rid}/damage-items", json={**pick, "condition": "Cracked"})
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def privacy_texts_of(admin, key: str) -> list[str]:
+    """Every text "Remove for privacy" offers for this part (all ticked)."""
+    queue = admin.get("/admin/components").json()
+    for name in ("pending", "approved", "others"):
+        for c in queue.get(name) or []:
+            if c["key"] == key:
+                return [t["text"] for t in c.get("privacy_texts") or []]
+    return []
 
 
 def data_of(rid: str) -> dict:
@@ -660,7 +672,7 @@ def main_section() -> None:
             kq = add(owner, m, "Spoiler end plate", side_rule="none", side=None)["component"]["key"]
             admin.post(f"/admin/components/{kq}/approve")
             v_q = version()
-            r = admin.post(f"/admin/components/{kq}/redact")
+            r = admin.post(f"/admin/components/{kq}/redact", json={"texts": privacy_texts_of(admin, kq)})
             row = rows(Component, key=kq)[0]
             check(
                 r.status_code == 200
@@ -792,7 +804,7 @@ def main_section() -> None:
             xv = new_case(other, "SZZ3004Z")
             put_on(other, xv, {"part": OTHER, "other_part_name": "Ravi Bumper Cap", "component_key": kv})
             v_before = version()
-            r = admin.post(f"/admin/components/{kv}/redact")
+            r = admin.post(f"/admin/components/{kv}/redact", json={"texts": privacy_texts_of(admin, kv)})
             removed = {c["key"]: c for c in r.json().get("removed", [])}
             check(
                 kv in removed and any(c["id"] == xv for c in removed[kv]["cases"]),
@@ -1019,7 +1031,7 @@ def main_section() -> None:
                 obs_before,
             )
             signed = data_of(s1)
-            r = admin.post(f"/admin/components/{ks}/redact")
+            r = admin.post(f"/admin/components/{ks}/redact", json={"texts": privacy_texts_of(admin, ks)})
             hist = admin.get("/parts-history").json()
             sugg = admin.get(f"/reports/{x1}/annex-suggestions").json()
             check(
@@ -1258,7 +1270,7 @@ def main_section() -> None:
                 return n("line") >= 1 and n("price") >= 2 and n("shared_price") >= 1 and found.get("history")
 
             def remove(key: str):
-                r = admin.post(f"/admin/components/{key}/redact")
+                r = admin.post(f"/admin/components/{key}/redact", json={"texts": privacy_texts_of(admin, key)})
                 return r, (r.json().get("decided") if r.status_code == 200 else None)
 
             # Scenario 1: "Lim Bumper Cap".
@@ -1317,10 +1329,12 @@ def main_section() -> None:
             )
             own_acc = rows(AiAccuracy, report_id=c2)[0].metrics
             check(
-                not has_word("siti", own_acc)
-                and own_acc["annex_a"]["added_lines"] == ["[removed]", "Front wind screen"],
-                "L2: its own case's accuracy row: the exact wordings only",
-                own_acc,
+                own_acc["annex_a"]["added_lines"] == ["[removed]", "Front wind screen"]
+                and own_acc["damage"]["added_parts"] == ["Other / Not Listed: Siti Wind Deflector"]
+                and any("Siti Wind Deflector" in t for t in listed(va).get("accuracy", [])),
+                "invariant L1: its own case's accuracy notes: one that IS the wording goes; "
+                "one only containing it is listed",
+                (own_acc, listed(va).get("accuracy")),
             )
             db = SessionLocal()
             try:
@@ -1681,6 +1695,164 @@ def main_section() -> None:
                 "L3: the second clears its own phrase; an unticked entry stays",
                 rows(AuditEntry, id=shared_entry)[0].detail,
             )
+        with _section("20"):
+            print("\n20. review-3c-invariant: own merge names, rolled-back merges, ticked texts on a removal")
+            with TestClient(app) as una:
+                sign_in(una, role="user", name="Una User")
+
+                def entry_of(key: str) -> dict:
+                    queue = admin.get("/admin/components").json()
+                    return next(c for n in ("pending", "approved", "others") for c in queue.get(n) or []
+                                if c["key"] == key)
+
+                # M1 (PG2): merged, rolled back, privacy-edited, rolled back again.
+                g1 = new_case(owner, "SZZ7001Z")
+                kg = add(owner, g1, "Siti Bumper Lip", side_rule="none", side=None)["component"]["key"]
+                g2 = new_case(other, "SZZ7002Z")
+                kt = add(other, g2, "Bumper Lip Spoiler", side_rule="none", side=None)["component"]["key"]
+                admin.post(f"/admin/components/{kt}/approve")
+                v_before_merge = version()
+                admin.post(f"/admin/components/{kg}/merge", json={"into": kt})
+                v_merged = version()
+                roll(v_before_merge)
+                r = admin.post(f"/admin/components/{kg}/edit",
+                               json={"name": "Lip Trim Strip", "prints_as": "Lip trim strip", "redact_old": True})
+                roll(v_merged)
+                own_merge = [a for a in rows(ComponentAlias) if a.source_key == kg]
+                check(
+                    r.status_code == 200 and own_merge and all(a.text == "[removed]" for a in own_merge)
+                    and not has_word("siti", una.get("/library").json()),
+                    "M1: a privacy edit takes the part's own merge name; a rollback brings it back to no search",
+                    [(a.text, a.active) for a in own_merge],
+                )
+
+                # M2 (PD2): a rolled-back merge links nothing.
+                d1 = new_case(other, "SZZ7003Z")
+                ko = add(other, d1, "Mud Flap Guard", side_rule="none", side=None)["component"]["key"]
+                d2 = new_case(owner, "SZZ7004Z")
+                kol = add(owner, d2, "Siti Mudflap", side_rule="none", side=None)["component"]["key"]
+                admin.post(f"/admin/components/{kol}/approve")
+                v0 = version()
+                admin.post(f"/admin/components/{ko}/merge", json={"into": kol})
+                roll(v0)
+                stale = next(a for a in rows(ComponentAlias) if a.source_key == ko and a.target_key == kol)
+                offered = [t["text"] for t in entry_of(kol)["privacy_texts"]]
+                r = admin.post(f"/admin/components/{kol}/edit",
+                               json={"name": "Siti Mudflap Two", "redact_old": True, "redact_aliases": [stale.id]})
+                check(r.status_code == 400 and r.json().get("code") == "unknown_alias"
+                      and "Mud Flap Guard" not in offered,
+                      "M2: a rolled-back merge's name is neither offered nor tickable", (r.text[:200], offered))
+                r = admin.post(f"/admin/components/{kol}/redact", json={"texts": offered})
+                oscar_part = rows(Component, key=ko)[0]
+                check(
+                    r.status_code == 200 and oscar_part.name == "Mud Flap Guard" and oscar_part.status == "pending"
+                    and rows(ComponentAlias, id=stale.id)[0].text == "Mud Flap Guard"
+                    and admin.post(f"/admin/components/{ko}/approve").status_code == 200,
+                    "M2 (PD2): removing the old target leaves the un-merged part whole (it can still be approved)",
+                    (oscar_part.name, oscar_part.status),
+                )
+                # PD: the same part since merged into Una's part.
+                d3 = new_case(other, "SZZ7005Z")
+                kp2 = add(other, d3, "Mud Flap Shield", side_rule="none", side=None)["component"]["key"]
+                d4 = new_case(owner, "SZZ7006Z")
+                kol2 = add(owner, d4, "Siti Mud Guard", side_rule="none", side=None)["component"]["key"]
+                d5 = new_case(una, "SZZ7007Z")
+                ku = add(una, d5, "Mudguard Flap", side_rule="none", side=None)["component"]["key"]
+                admin.post(f"/admin/components/{kol2}/approve")
+                admin.post(f"/admin/components/{ku}/approve")
+                v1 = version()
+                admin.post(f"/admin/components/{kp2}/merge", json={"into": kol2})
+                roll(v1)
+                admin.post(f"/admin/components/{kp2}/merge", json={"into": ku})
+                r = admin.post(f"/admin/components/{kol2}/redact",
+                               json={"texts": [t["text"] for t in entry_of(kol2)["privacy_texts"]]})
+                live = [a for a in rows(ComponentAlias) if a.source_key == kp2 and a.target_key == ku]
+                check(
+                    r.status_code == 200 and live and live[0].active and live[0].text == "Mud Flap Shield"
+                    and rows(Component, key=kp2)[0].name == "Mud Flap Shield"
+                    and has_word("shield", una.get("/library").json()["aliases"]),
+                    "M2 (PD): a third person's part keeps its live other name",
+                    [(a.text, a.active) for a in live],
+                )
+
+                # "Remove for privacy" removes only the texts ticked (owner, 3 Dec).
+                u1 = new_case(owner, "SZZ7008Z")
+                kf = add(owner, u1, "Faizal Wind Deflector", side_rule="none", side=None, prints_as="Wind deflector")
+                kf = kf["component"]["key"]
+                admin.post(f"/admin/components/{kf}/approve")
+                admin.post("/admin/components/aliases", json={"target_key": kf, "text": "Deflector shield"})
+                u2 = new_case(una, "SZZ7009Z")
+                put_on(una, u2, {"part": OTHER, "other_part_name": "Faizal Wind Deflector", "component_key": kf})
+                sign_and_learn(u2, lines=["Wind deflector", "Faizal Wind Deflector"])
+                una_id = rows(Report, id=u2)[0].owner_id
+                db = SessionLocal()
+                try:
+                    for text in ("Wind deflector", "Faizal Wind Deflector"):
+                        db.add(UserPrice(user_id=una_id, make="Honda", model_key="m-una", item_key=normalise_item(text),
+                                         wording=text, unit_price=90, last_case_id=u2))
+                    db.commit()
+                finally:
+                    db.close()
+                offered = {t["text"]: t["kind"] for t in entry_of(kf)["privacy_texts"]}
+                check(offered.get("Faizal Wind Deflector") == "name" and offered.get("Wind deflector") == "prints as"
+                      and offered.get("Deflector shield") == "other name",
+                      "the dialog offers its name, how it prints and its other names", offered)
+                check(admin.post(f"/admin/components/{kf}/redact", json={"texts": []}).status_code == 400
+                      and admin.post(f"/admin/components/{kf}/redact", json={"texts": ["Bonnet"]}).status_code == 400,
+                      "at least one text, and only its own, must be ticked")
+                v_before = version()
+                r = admin.post(f"/admin/components/{kf}/redact", json={"texts": ["Faizal Wind Deflector"]})
+                part = rows(Component, key=kf)[0]
+                una_lines = sorted(ln.item for ln in rows(PastAnnexLine, case_ref=learn.case_ref(u2)))
+                una_prices = sorted(p.wording for p in rows(UserPrice, user_id=una_id) if p.last_case_id == u2)
+                shield = next(a for a in rows(ComponentAlias, target_key=kf) if a.text == "Deflector shield")
+                check(
+                    r.status_code == 200 and part.name == "[removed]" and part.firm_wording == "Wind deflector"
+                    and part.status == "retired" and part.removed_at is not None
+                    and "Wind deflector" in una_lines and "Faizal Wind Deflector" not in una_lines
+                    and una_prices == ["Wind deflector"] and not shield.active,
+                    "only the ticked name goes: Una's plain Wind deflector line and price stay; "
+                    "an unticked other name is only switched off",
+                    (part.name, part.firm_wording, una_lines, una_prices, shield.text, shield.active),
+                )
+                roll(v_before)
+                check(
+                    rows(Component, key=kf)[0].status == "retired"
+                    and not rows(ComponentAlias, id=shield.id)[0].active
+                    and admin.post(f"/admin/components/{kf}/approve").status_code == 409
+                    and admin.post(f"/admin/components/{kf}/edit", json={"name": "Wind deflector trim"}).status_code
+                    == 409
+                    and not has_word("faizal", una.get("/library").json()),
+                    "removed for privacy stays out: no rollback, approve or edit brings it back",
+                )
+
+                # Invariant L1, L2: in its own case only what IS a ticked wording.
+                w1 = new_case(owner, "SZZ7010Z")
+                kw = add(owner, w1, "Kumar Wind Spoiler", side_rule="none", side=None, prints_as="Wind spoiler assy")
+                put_on(owner, w1, kw["pick"])
+                kw = kw["component"]["key"]
+                admin.post(f"/admin/components/{kw}/approve")
+                sign_and_learn(w1, lines=["Wind spoiler assy clip"], others=["Wind spoiler"],
+                               metrics={"annex_a": {"added_lines": ["Wind spoiler assy", "Wind spoiler assy clip"]}})
+                r = admin.post(f"/admin/components/{kw}/redact",
+                               json={"texts": ["Kumar Wind Spoiler", "Wind spoiler assy"]})
+                acc = rows(AiAccuracy, report_id=w1)[0].metrics
+                obs = sorted(o.other_name or "" for o in rows(PartObservation, report_id=w1))
+                found = listed(r.json()["decided"])
+                check(
+                    "wind spoiler" in obs and acc["annex_a"]["added_lines"] == ["[removed]", "Wind spoiler assy clip"]
+                    and "Wind spoiler assy clip" in found.get("line", [])
+                    and any("Wind spoiler assy clip" in t for t in found.get("accuracy", [])),
+                    "L1/L2: an accuracy note or observation that only shares words stays (listed when it holds "
+                    "the wording)",
+                    (obs, acc, found),
+                )
+                ids = [i["id"] for g in admin.get("/admin/components").json()["copies"]
+                       if g["version"] == r.json()["decided"] for i in g["items"] if i["kind"] == "accuracy"]
+                admin.post("/admin/components/copies/clear", json={"version": r.json()["decided"], "ids": ids})
+                check(rows(AiAccuracy, report_id=w1)[0].metrics["annex_a"]["added_lines"]
+                      == ["[removed]", "[removed] clip"],
+                      "Clear selected on an accuracy note cuts the ticked phrase only")
 
 def main() -> int:
     try:

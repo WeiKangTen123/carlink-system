@@ -1115,6 +1115,11 @@ class Component(Base):
     # (only the index, "text_rev"). Null until its first edit. Added by
     # db._ADDED_COLUMNS (the table shipped with 3B).
     text_history: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Step 3C: when an admin removed it for privacy ("Remove for privacy",
+    # the texts ticked as personal data now "[removed]", the rest kept): it
+    # never comes back into search, the queue or by a rollback. Null
+    # otherwise. Added by db._ADDED_COLUMNS.
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class QueueDecision(Base):

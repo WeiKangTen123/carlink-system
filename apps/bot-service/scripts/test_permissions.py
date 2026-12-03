@@ -261,7 +261,8 @@ DECISIONS = {
     ("POST", "/admin/components/{key}/edit"): ("admin", "3C: a pending or approved component's fields; a version"),
     ("POST", "/admin/components/{key}/reject"): ("admin", "3C: pending -> rejected (its case only); a version"),
     ("POST", "/admin/components/{key}/retire"): ("admin", "3C: approved -> retired (offered no more); a version"),
-    ("POST", "/admin/components/{key}/redact"): ("admin", "3C (review M5): every text it had becomes [removed]; a version"),
+    ("POST", "/admin/components/{key}/redact"): ("admin", "3C: the texts ticked as personal data become [removed]; "
+                                                         "out of search for good; a version"),
     ("POST", "/admin/components/aliases"): ("admin", "3C: an other name for a library part; a version"),
     ("DELETE", "/admin/components/aliases/{alias_id}"): ("admin", "3C: an other name made inactive; a version"),
     ("POST", "/admin/components/aliases/{alias_id}/redact"): ("admin", "3C (privacy M1): an other name's text "

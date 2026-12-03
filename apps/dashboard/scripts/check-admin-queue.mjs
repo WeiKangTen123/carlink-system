@@ -216,7 +216,7 @@ check("every button is one API decision (approve, merge, edit, reject, retire, o
 check("remove for privacy: one other name too, and the dialogs say what is cleared and what isn't (review-3c-privacy)", () => {
   assert.ok(tab.includes("void run(() => redactAliasAction(a.id))"), "the other name's button");
   assert.match(actions, /decide\(`\/aliases\/\$\{seg\(aliasId\)\}\/redact`, \{ body: \{\} \}\)/);
-  assert.match(tab, /Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove \(any case, spacing or punctuation\)/);
+  assert.match(tab, /Removed automatically: in the cases that used this part itself, only what is exactly a text you chose to remove \(any case, spacing or punctuation\) -- a learned price-book line or a price last set there, a part observation or an AI accuracy note worded so, and that phrase in their history entries\./);
   assert.match(tab, /Elsewhere -- the cases of parts merged into it included -- and for texts only taken along \(a removed part's other names, a merged part's texts\), we list exact copies for you to choose; nothing else is touched\./);
   assert.match(tab, /The parts merged into it: their cases and texts are only listed for you, not changed\./);
   assert.match(tab, /the cases of the part it was merged into are only listed, never changed/);
@@ -233,6 +233,13 @@ check("copies found elsewhere: listed, nothing ticked for the admin, cleared onl
   assert.match(actions, /decide\("\/copies\/clear", \{ body: \{ version, ids \} \}\)/);
   assert.match(tab, /const \[alsoNames, setAlsoNames\] = useState<number\[\]>\(\[\]\)/, "no other name ticked for the admin");
   assert.match(tab, /fields\.redact_aliases = alsoNames/);
+  assert.match(tab, /a\.target_key === c\.key && a\.active && a\.text !== "\[removed\]"/, "a rolled-back merge's name is not tickable");
+});
+check("remove for privacy: the admin ticks which texts hold personal data (owner, 3 Dec 2026)", () => {
+  assert.match(tab, /const \[ticked, setTicked\] = useState<string\[\]>\(\[\]\)/, "none ticked for the admin");
+  assert.match(tab, /disabled=\{busy \|\| !ticked\.length\}/, "at least one");
+  assert.match(tab, /onRedact\(ticked\)/);
+  assert.match(actions, /decide\(`\/\$\{seg\(key\)\}\/redact`, \{ body: \{ texts \} \}\)/);
   assert.match(tab, /no case prints it/, "a part removed whole is listed with no case");
 });
 check("the notes on the case page and the Review step, never on a locked case", () => {

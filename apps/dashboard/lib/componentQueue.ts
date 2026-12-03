@@ -45,6 +45,9 @@ export interface QueueComponent extends LearnedComponent {
   makes: string[];
   close: { key: string; name: string } | null;
   merged_into?: MergeTarget | null;
+  /** "Remove for privacy": the texts to tick as personal data (owner, 3 Dec
+   * 2026) -- its name, how it prints, earlier texts, other names. */
+  privacy_texts?: { text: string; kind: string }[];
 }
 
 export interface QueueAlias {
@@ -73,7 +76,7 @@ export interface QueueDecisionRow {
  * it. */
 export interface CopyItem {
   id: number;
-  kind: "line" | "price" | "shared_price" | "observation" | "history";
+  kind: "line" | "price" | "shared_price" | "observation" | "history" | "accuracy";
   text: string;
   where: string;
   case_id: string | null;

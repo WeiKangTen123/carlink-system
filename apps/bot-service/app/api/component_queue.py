@@ -12,7 +12,7 @@ Admins only; the logic is app/parts/component_queue.py's.
                                                  side_rule, zone, parent_key}
     POST /admin/components/{key}/reject
     POST /admin/components/{key}/retire
-    POST /admin/components/{key}/redact          remove for privacy
+    POST /admin/components/{key}/redact          {texts}: remove for privacy
     POST /admin/components/aliases               {target_key, text, kind}
     DELETE /admin/components/aliases/{alias_id}
     POST /admin/components/aliases/{alias_id}/redact   remove for privacy
@@ -54,6 +54,12 @@ class EditBody(BaseModel):
     # Review-3c-collateral-2: with redact_old, other names of this part the
     # admin ticked to remove for privacy too (none is guessed).
     redact_aliases: list[int] = Field(default_factory=list, max_length=200)
+
+
+class RedactBody(BaseModel):
+    # The owner's decision (3 Dec 2026): the texts of the part that hold
+    # personal data, ticked by the admin (at least one).
+    texts: list[str] = Field(default_factory=list, max_length=200)
 
 
 class AliasBody(BaseModel):
@@ -128,9 +134,9 @@ def retire(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
 
 
 @router.post("/admin/components/{key}/redact")
-def redact(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
+def redact(key: str, body: RedactBody, admin: CurrentUser = Depends(require_admin)) -> dict:
     """Review-3c M5: remove for privacy -- every text it had, for good."""
-    return _run(admin, lambda db: Q.redact(db, admin, key))
+    return _run(admin, lambda db: Q.redact(db, admin, key, body.texts))
 
 
 @router.post("/admin/components/aliases")
