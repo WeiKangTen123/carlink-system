@@ -12,14 +12,15 @@ base images pinned. Checked, offline, from the repo's files only:
    on an even (LTS) Node line no older than 22, and CI builds and checks on
    that same line.
 2. PYTHON LOCKS. apps/bot-service/requirements.txt,
-   tools/parts_mcp/requirements-worker.txt and infra/tests/requirements.txt
-   are locks made from their .in files: only "name==version" lines (no URL,
-   VCS, extras, ranges or pip options), each with at least one sha256; every
-   direct dependency of the .in in it at a version its range allows; made for
-   the Python the image runs (the lock's --python-version = the Dockerfile's
-   FROM python:X.Y = the folder's .python-version; CI's for the infra
-   tests'). The Dockerfiles install them with --require-hashes, and every
-   pip install in CI is a hashed lock.
+   tools/parts_mcp/requirements-worker.txt, infra/tests/requirements.txt and
+   tools/lint/requirements.txt are locks made from their .in files: only
+   "name==version" lines (no URL, VCS, extras, ranges or pip options), each
+   with at least one sha256; every direct dependency of the .in in it at a
+   version its range allows; made for the Python the image runs (the lock's
+   --python-version = the Dockerfile's FROM python:X.Y = the folder's
+   .python-version; CI's for the infra tests' and the lint ratchet's). The
+   Dockerfiles install them with --require-hashes, and every pip install in
+   CI is a hashed lock.
 3. RUN-TIME HARDENING. The dashboard runs as the image's "node" user, owning
    only .next; the api/bot image writes no .pyc, and production mounts its
    code read-only.
@@ -40,6 +41,7 @@ LOCKS = (
     ("apps/bot-service/requirements.txt", "apps/bot-service/requirements.in", "apps/bot-service/Dockerfile"),
     ("tools/parts_mcp/requirements-worker.txt", "tools/parts_mcp/requirements-worker.in", "tools/parts_mcp/Dockerfile"),
     ("infra/tests/requirements.txt", "infra/tests/requirements.in", None),
+    ("tools/lint/requirements.txt", "tools/lint/requirements.in", None),  # ruff, CI's lint ratchet
 )
 PINNED = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
 CI_FILE = ".github/workflows/ci.yml"

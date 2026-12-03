@@ -1,0 +1,18 @@
+# ruff, the Python linter. CI runs it as a ratchet (tools/lint/ratchet.py):
+# today's findings (tools/lint/ruff-baseline.txt) may stay, new code may
+# not add any. The version is locked in tools/lint/requirements.txt.
+#
+# The rules are named here, not left to ruff's defaults, so a newer ruff
+# doesn't change what is checked: 0.17's own defaults add some 3,000 style
+# hits to this code. Widen the list deliberately, with a new baseline.
+
+# The api/bot image's Python (apps/bot-service/Dockerfile); the parts worker
+# runs 3.12 (tools/parts_mcp/.python-version).
+target-version = "py311"
+per-file-target-version = { "tools/parts_mcp/**" = "py312" }
+
+[lint]
+# Pyflakes (F: unused imports and variables, undefined names, ...) and
+# pycodestyle's error classes E4 (imports), E7 (statements) and E9 (syntax):
+# ruff's long-standing default set.
+select = ["E4", "E7", "E9", "F"]
