@@ -14,6 +14,10 @@ folder holds what runs it on the server and compares two runs:
 | `gate.py` | the owner's gate: PASS or FAIL for each candidate result file against a baseline |
 | `replay_sorter_hints.py` | Detection Round 1, offline, 0 calls: what A1 (the sorter's finds as suggestions) and A2 (the strict intact rule) would add on stored case "trails" -- the pipeline's own `app/intake/sorter_hints.find` -- and what A2 does to the linked parts (`links_diff`: old vs strict, rebuilt with `second_look.build_links`, checked against the stored ones); its docstring has the trail format and the flags; made-up fixture: `../fixtures/sorter_hints_sample.json` |
 | `../test_benchmark_scoring.py` | offline tests of the scoring (synthetic data, no Gemini) |
+| `fallback_trial.py` | C3: the benchmark with each run's `f1` record (what the main read's fallback did) and the forced arm (`--force-main-read-fail both` or `first`: the main read made to fail in the harness, nothing sent); run through `run_bench.sh` with `BENCH_SCRIPT=fallback_trial` |
+| `run_fallback_trial.sh` | C3, on the server: the trial's rounds over the evening, each only while the day's quota leaves room (staging lane only) |
+| `fallback_report.py` | C3, offline: the trial's outcomes, quality and cost, and its verdict by the pass rule in its header (written before the trial) |
+| `../test_fallback_trial.py` | offline tests of the three C3 files (fake Gemini, shims for the server tools) |
 
 ## Rules
 
@@ -254,6 +258,37 @@ is "inside noise" has not shown a real gain. A measure missing on either side (n
 run) fails, and so do files scored on keys of a different size: `--key` scores every run's
 strict parts again on one key first. Exit status 0 when every candidate passes. It prints no
 case names.
+
+## C3: the main read's fallback trial
+
+F1 (`intake_main_read_fallback=zones`): when the main read fails because Google is busy (503)
+or slow (timeout), the zone reads' finds become the list (every row "Check") instead of a
+failed run. The trial measures it in the staging lane, without touching the staging stack's
+settings (each round passes `--set intake_main_read_fallback=zones --set intake_parallel_reads=off`):
+
+- **live rounds**: real busy failures. With B2 off, a run is the same with F1 off up to the
+  main read's failure, so the same runs give the failures with F1 off and on.
+- **forced rounds**: the main read fails in the harness (nothing sent), so every case gets the
+  zones-only list, scored against the live rounds' normal reads.
+
+```
+# get the runner and the round script from the branch (once, or after a change)
+git -C /opt/carlink-staging fetch origin feat/c3-fallback-trial
+git -C /opt/carlink-staging show FETCH_HEAD:apps/bot-service/scripts/bench/run_bench.sh > ~/carlink-bench/run_bench.sh
+git -C /opt/carlink-staging show FETCH_HEAD:apps/bot-service/scripts/bench/run_fallback_trial.sh > ~/carlink-bench/run_fallback_trial.sh
+
+# the checks and the plan, then an evening in tmux
+bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --forced-rounds 4 --dry-run
+bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --forced-rounds 4
+
+# the verdict (exit 0 only on PASS)
+python3 ~/carlink-bench/code/LABEL/apps/bot-service/scripts/bench/fallback_report.py ~/carlink-bench/out/c3-*.json --key ~/carlink-bench/key.json
+```
+
+The pass rule is in `fallback_report.py`'s header; it may be made stricter before the first
+round, never looser after it. A round costs about 30-40 requests of staging's 300 a day; the
+runner checks the day's counts before each one (`--trial-budget`, `--prod-quiet`, every light
+model's room above production's reserve). Nothing to switch back afterwards.
 
 ## On a PC
 
