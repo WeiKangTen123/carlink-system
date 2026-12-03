@@ -20,7 +20,9 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      list as a clean read's, zone reads not repeated; zone reads finding
      nothing, single mode, or the setting off: the run fails as before; a
      re-read that works clears the notice; (C3) the second try asks each
-     model of the chain once, in order;
+     model of the chain once, in order; it falls back when every request
+     sent was busy or a timeout, a skipped last model too (call_structured's
+     real errors), never on any other failure;
   3. F2 + F5 (intake_keep_cut on): what the caps cut -- the suggestions'
      16, the linked parts' per-group and overall caps, a zone read's
      intact -- kept in second_look.cut with its reason and counts, items
@@ -702,6 +704,130 @@ def f1_second_try_models() -> None:
           (capped, each_once))
 
 
+# ------------------------------------- 2c. C3: when F1 acts, real error shapes
+
+class GoogleSaid(Exception):
+    """An SDK error with its HTTP status (keys.http_status reads .status_code)."""
+
+    def __init__(self, status: int, text: str):
+        super().__init__(text)
+        self.status_code = status
+
+
+# Each model's answer for real_failure, by what Google does.
+def _answer_of(what: str):
+    if what == "busy":
+        raise Busy()
+    if what == "timeout":
+        raise TimeoutError("no answer within 5s")
+    if what == "400":
+        raise Refused()
+    if what == "key_refused":
+        raise GoogleSaid(400, "400 INVALID_ARGUMENT: API key not valid. Please pass a valid API key.")
+    if what == "429_day":
+        raise GoogleSaid(429, "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, "
+                              "limit: 500. GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    if what == "bad_answer":
+        return {"bad": True}
+    raise AssertionError(what)
+
+
+def real_failure(answers: dict[str, str], *, spent=(), lane=()) -> tuple[BaseException, list[dict]]:
+    """call_structured itself on a made-up chain (the fake Gemini answering
+    each model as `answers` says), with models skipped the real ways: their
+    free day marked used up on the company key (allowance.mark_spent), or the
+    staging lane refusing them (LaneRefused from the rate-limit slot). The
+    error it raised -- its type and cause chain as the pipeline gets them --
+    and its tries, as the run log collects them."""
+    from app.ai import quota_guard, runs, structured
+    from app.ai.keys import AiActor
+
+    chain = list(answers)
+    key = structured.resolve_keys(AiActor.cli())[0]
+    slot = structured._slot
+
+    def lane_slot(k, model_id):
+        if model_id in lane:
+            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300")
+        return slot(k, model_id)
+
+    def parse(text):
+        if json.loads(text).get("bad"):
+            raise ValueError("the answer didn't match the schema")
+        return text
+    for model in spent:
+        allowance.mark_spent(key.fingerprint, model)
+    structured._slot = lane_slot
+    try:
+        with fakes({"draft": lambda kwargs, labels: _answer_of(answers[kwargs["model"]])}), \
+                runs.collecting() as collected:
+            try:
+                structured.call_structured(purpose="draft", system_instruction="x",
+                                           input_parts=[{"type": "text", "text": "x"}],
+                                           schema={"type": "object", "properties": {}}, parse=parse, models=chain,
+                                           actor=AiActor.cli(), timeout=5)
+            except Exception as exc:
+                return exc, collected.snapshot()
+        raise AssertionError(f"{answers}: answered")
+    finally:
+        structured._slot = slot
+        allowance.forget(key.fingerprint, limits=True)
+
+
+def f1_worthy_real_errors() -> None:
+    """C3's second bug: F1 never acted when the chain's LAST model was skipped
+    (its day spent, or the staging lane refusing it), though every request
+    sent was busy -- call_structured's error is chained from its last try's,
+    a DaySpent, and fallback_worthy read that as "day used up". The errors
+    here are call_structured's own (its type, its cause chain, its tries)."""
+    a, b = "test-lite-a", "test-lite-b"
+    for label, answers, spent, lane, worthy in (
+            ("one sent request busy, the last model skipped for its spent day (the mixed case)",
+             {a: "busy", b: "busy"}, (b,), (), True),
+            ("busy, the last model refused by the staging lane (LaneRefused)", {a: "busy", b: "busy"}, (), (b,), True),
+            ("the first model skipped for its spent day, the last busy", {a: "busy", b: "busy"}, (a,), (), True),
+            ("busy, then a timeout", {a: "busy", b: "timeout"}, (), (), True),
+            ("every model busy", {a: "busy", b: "busy"}, (), (), True),
+            ("busy, then a 400 (Google refused the request)", {a: "busy", b: "400"}, (), (), False),
+            ("busy, then the key refused (API key not valid)", {a: "busy", b: "key_refused"}, (), (), False),
+            ("busy, then a sent 429 for the day's allowance", {a: "busy", b: "429_day"}, (), (), False),
+            ("a sent 429 for the day, the last model skipped", {a: "429_day", b: "busy"}, (b,), (), False),
+            ("busy, then a bad answer", {a: "busy", b: "bad_answer"}, (), (), False),
+            ("busy, the last refused by the lane, a 400 between", {a: "400", b: "busy"}, (), (b,), False),
+            ("every model skipped for its spent day (DayUsedUp)", {a: "busy", b: "busy"}, (a, b), (), False)):
+        exc, tries = real_failure(answers, spent=spent, lane=lane)
+        cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else None
+        check(pipeline.fallback_worthy(exc, tries) is worthy,
+              f"{'falls back' if worthy else 'never falls back'}: {label}",
+              (type(exc).__name__, cause, [(x.get("model"), x.get("outcome"), x.get("busy")) for x in tries]))
+    exc, tries = real_failure({a: "busy", b: "busy"}, spent=(b,))
+    check(type(exc) is RuntimeError and isinstance(exc.__cause__, allowance.DaySpent)
+          and allowance.day_spent_error(exc) and [x["outcome"] for x in tries][-1] == "day_spent",
+          "... the mixed case's real shape: a RuntimeError chained from the skipped model's DaySpent "
+          "(what the old rule read as a used-up day)", (type(exc).__name__, type(exc.__cause__).__name__))
+
+    # End to end: the read's chain's last model spent for the day, the first
+    # busy -- F1 on falls back (before: failed); off, fails as before.
+    from app.ai import structured
+    from app.ai.keys import AiActor
+
+    fingerprint = structured.resolve_keys(AiActor.cli())[0].fingerprint
+    on = dict(ZONES, intake_main_read_fallback="zones", gemini_model_chain=f"{a},{b}")
+    try:
+        for values, want in ((on, "ready"), (dict(on, intake_main_read_fallback="off"), "failed")):
+            allowance.mark_spent(fingerprint, b)
+            with a_case(values, {"draft": busy_draft()}) as (client, rid, pids, uid, state):
+                ai = t.db_row(IntakeSession, rid).ai_draft or {}
+                asked = _models_asked()
+            check(state["stage"] == want and set(asked) == {a}
+                  and (want == "failed" or (ai.get("main_read") or {}).get("fallback") == "zones"),
+                  f"a read whose last model's day is spent, the first busy: F1 "
+                  f"{values['intake_main_read_fallback']} -> {want}" + (" (the zone list)" if want == "ready" else ""),
+                  (state["stage"], sorted(set(asked)), ai.get("main_read")))
+    finally:
+        allowance.forget(fingerprint, limits=True)
+
+
 # ------------------------------------------------------------- 3. F2 + F5
 
 
@@ -1014,6 +1140,7 @@ def main() -> int:
         (f"1. the defaults: byte for byte as master {MASTER}", master_equal),
         ("2. F1: a failed main read falls back to the zone reads", f1_main_read_fallback),
         ("2b. C3: F1's second try asks each model of the chain once", f1_second_try_models),
+        ("2c. C3: when F1 acts, on call_structured's real errors", f1_worthy_real_errors),
         ("3a. F2 + F5: the caps' cuts kept (units)", f5_units),
         ("3b. F2 + F5: end to end, decisions, filing, re-link", f5_end_to_end),
         ("4. F3: two of a pair stay two", f3_other_side),

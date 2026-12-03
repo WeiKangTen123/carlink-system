@@ -1354,11 +1354,20 @@ def fallback_worthy(exc: BaseException, tries: list[dict] | None = None) -> bool
     AI being unavailable (AiUnavailable: a refused, invalid or unticked
     key), a spent daily allowance (DayUsedUp, a per-day 429), a request
     Google refused (400, 403) or a bad answer -- the zone reads would fail
-    the same way -- nor for a photo removed mid-run or nothing to read."""
-    if isinstance(exc, AiUnavailable) or allowance.day_spent_error(exc):
+    the same way -- nor for a photo removed mid-run or nothing to read.
+
+    C3 (bug 2): call_structured's error is chained from its LAST try's, so
+    when the chain's last model was skipped -- its free day spent, or the
+    staging lane refusing it (LaneRefused, a DaySpent) -- the cause read as
+    "day used up" and a busy main read never fell back. The tries decide
+    now: a skipped one ("day_spent", never sent) counts neither way, the
+    sent ones must all be busy or a timeout. A day used up on every model
+    (DayUsedUp) or a sent try that failed any other way -- a per-day 429
+    ("429") too -- still never falls back."""
+    if isinstance(exc, (AiUnavailable, allowance.DayUsedUp)):
         return False
     if isinstance(exc, TimeoutError):
-        return True
+        return not allowance.day_spent_error(exc)
     if not (isinstance(exc, RuntimeError) and "fallback models" in str(exc)):
         return False
     sent = [a for a in tries or [] if isinstance(a, dict) and a.get("outcome") != "day_spent"]
