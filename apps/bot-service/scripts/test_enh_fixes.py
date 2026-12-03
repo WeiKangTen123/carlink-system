@@ -482,8 +482,30 @@ def f1_main_read_fallback() -> None:
               [(it["part"], it.get("ai_confidence"), it.get("found_by")) for it in listed])
         check(state.get("read_notice") == pipeline.MAIN_READ_FAILED_NOTE
               and pipeline.MAIN_READ_FAILED_NOTE == "The overall read failed because Google was busy. This list "
-                                                   "comes from the area reads only. Press Re-read when ready.",
-              "GET /intake/{id} says so (read_notice), in plain words", state.get("read_notice"))
+                                                   "comes from the area reads only, and the vehicle facts and the "
+                                                   "description were not read: fill them in, or press Re-read when "
+                                                   "ready.",
+              "GET /intake/{id} says so (read_notice), in plain words -- (C3) the vehicle facts and the description "
+              "not read too", state.get("read_notice"))
+        from app.ai import runs as run_log
+        from app.channels.telegram import _detection_text
+        from app.intake import telegram_bridge
+
+        db = SessionLocal()
+        try:
+            first_last = run_log.last_read(db, rid, len(pids))
+        finally:
+            db.close()
+        check(first_last and first_last.get("fallback") is True and first_last.get("photos_read") == 0,
+              "C3: tab 1's last read says it was a fallback (ai_last_read.fallback), not a bare 'AI read 0 of N'",
+              first_last)
+        outcome = telegram_bridge.outcome(rid)
+        text = _detection_text(outcome, "https://carlink.test/x", type("U", (), {"filing_label": None,
+                                                                                 "label": "Test User"})())
+        check(outcome.read_notice == pipeline.MAIN_READ_FAILED_NOTE
+              and text.startswith("⚠️ " + pipeline.MAIN_READ_FAILED_NOTE)
+              and "vehicle facts and the description were not read" in text,
+              "C3: the Telegram chat gets the same words as the review step's banner", text[:300])
         run_rows = [r for r in t._run_rows(rid) if r["kind"] == "read"]
         check(session.read_photo_ids == [] and run_rows and run_rows[0]["photos_sent"] == [],
               "a first read's fallback: no photo counted as read by the main read (read_photo_ids, run log)",
@@ -571,9 +593,13 @@ def f1_main_read_fallback() -> None:
     check(again.get("read_notice") == pipeline.MAIN_READ_FAILED_REREAD_NOTE
           and "keeps the last read's parts" in pipeline.MAIN_READ_FAILED_REREAD_NOTE,
           "... with the re-read's notice", again.get("read_notice"))
-    check(session.read_photo_ids == read_ids and last and last.get("photos_read") == 0,
-          "... read_photo_ids as the last good read left them; the run log's reading sent no photo (L1)",
-          (len(session.read_photo_ids or []), last))
+    check(session.read_photo_ids == read_ids and last and last.get("photos_read") == 0 and last.get("fallback") is True,
+          "... read_photo_ids as the last good read left them; the run log's reading sent no photo (L1), and says "
+          "it was a fallback (C3)", (len(session.read_photo_ids or []), last))
+    check("The vehicle facts and the description were not read again: they are as the last read left them."
+          in pipeline.MAIN_READ_FAILED_REREAD_NOTE,
+          "... the re-read's notice says the facts and description are the last read's (C3)",
+          pipeline.MAIN_READ_FAILED_REREAD_NOTE)
 
     # (h) the second try ends inside the zone stage's time box (M3's deadline).
     def slow_after_zone(kwargs, labels):
@@ -872,8 +898,15 @@ def f1_run_marker() -> None:
     with a_case(dict(on)) as (client, rid, pids, uid, state):
         clean = _read_rows(rid)
         usage, marked, failed, total = _usage_counts(client)
+        db = SessionLocal()
+        try:
+            clean_last = run_log.last_read(db, rid, len(pids))
+        finally:
+            db.close()
     check(state["stage"] == "ready" and [(r.status, r.error_code) for r in clean] == [("ok", None)],
           "F1 on, a normal read: an ok row with no code, as always", [(r.status, r.error_code) for r in clean])
+    check(clean_last and "fallback" not in clean_last and clean_last["photos_read"] > 0,
+          "... and tab 1's last read as before (no fallback key)", clean_last)
     check(usage.get("fallbacks", 0) == marked and usage["failed"] == failed and usage["runs"] == total,
           "AI usage: the fallbacks so far counted apart (only sent when there is one), failures as the rows say",
           (usage.get("fallbacks"), marked, usage["failed"], failed))

@@ -1835,6 +1835,9 @@ export type AiLastRead = {
   /** Null when the run never finished (no finished_at). */
   seconds: number | null;
   model: string | null;
+  /** C3: the reading's overall read failed (Google busy) and its parts list
+   * came from the area reads alone; absent otherwise (lib/lastRead.ts). */
+  fallback?: boolean;
 };
 
 /** GET /ai-usage?days=N (admins): the run log summed over the last N days.

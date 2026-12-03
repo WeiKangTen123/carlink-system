@@ -643,20 +643,27 @@ def read_by(db, report_id: str) -> dict | None:
 
 def last_read(db, report_id: str, photos_total: int) -> dict | None:
     """GET /reports/{id}'s ai_last_read, for tab 1's line "AI read 14 of 41
-    photos on 27 Feb 10:16 (48 s)": None when the AI never read the case."""
+    photos on 27 Feb 10:16 (48 s)": None when the AI never read the case.
+    C3: "fallback": True when that reading's list came from the zone reads
+    alone (MAIN_READ_FALLBACK: its overall read sent no photo, so the line
+    says what happened instead of "AI read 0 of 41 photos"); absent
+    otherwise, so the answer is as before."""
     row = _newest_read(db, report_id)
     if row is None:
         return None
     seconds = None
     if row.finished_at is not None:
         seconds = round((_as_utc(row.finished_at) - _as_utc(row.started_at)).total_seconds())
-    return {
+    out = {
         "at": iso_utc(row.finished_at or row.started_at),
         "photos_read": len(row.photos_sent),
         "photos_total": photos_total,
         "seconds": seconds,
         "model": row.model_used,
     }
+    if row.status == "ok" and row.error_code == MAIN_READ_FALLBACK:
+        out["fallback"] = True
+    return out
 
 
 def relabel_last_read(db, report_id: str, read_ids: list[str], label_of: dict[str, str]) -> None:

@@ -1297,11 +1297,18 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
 # /intake/{id}'s read_notice is its note). Nothing found by the zone reads:
 # the run fails as before.
 
+# C3: each says too that the overall read's other work wasn't done -- the
+# vehicle facts and the description (fallback_draft: empty on a first
+# read, the last read's on a re-read). The same words reach the review
+# step's banner and the Telegram chat (read_notice).
 MAIN_READ_FAILED_NOTE = ("The overall read failed because Google was busy. This list comes from the area reads "
-                         "only. Press Re-read when ready.")
+                         "only, and the vehicle facts and the description were not read: fill them in, or press "
+                         "Re-read when ready.")
 # A re-read's (the review's H1): the last reading's list is kept.
 MAIN_READ_FAILED_REREAD_NOTE = ("The overall read failed because Google was busy. The list keeps the last read's "
-                                "parts and adds what the area reads found, marked Check. Press Re-read when ready.")
+                                "parts and adds what the area reads found, marked Check. The vehicle facts and the "
+                                "description were not read again: they are as the last read left them. Press "
+                                "Re-read when ready.")
 MAIN_READ_FALLBACK = {"status": "failed", "fallback": "zones", "note": MAIN_READ_FAILED_NOTE}
 
 
