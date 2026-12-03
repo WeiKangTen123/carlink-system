@@ -101,7 +101,21 @@ BOOK = [
     ("CL 90004", "Toyota", "Quorra", "Wheel nut x 4", "Necessary"),
     ("CL 90004", "Toyota", "Quorra", "Boot lid emblem", "Necessary"),
     ("CL 90004", "Toyota", "Quorra", "Tail gate chrome strip", "Scratched"),
+    # Review-3d M4: the plural in two reports, the singular in one -- one part.
+    ("CL 90002", "Honda", "Zentra", "Rear bumper clips", "Necessary"),
+    ("CL 90003", "Toyota", "Quorra", "Rear bumper clip", "Necessary"),
+    # Review-3d L1: an accent only -- one part, on purpose.
+    ("CL 90003", "Toyota", "Quorra", "Door mouldíng", "Scratched"),
+    ("CL 90004", "Toyota", "Quorra", "Door moulding", "Scratched"),
+    # Review-3d M2 (b) and (c): a seed renamed for privacy, a person's part
+    # of a price-book wording removed for privacy.
+    ("CL 90004", "Toyota", "Quorra", "Bonnet insulator pad", "Necessary"),
+    ("CL 90002", "Honda", "Zentra", "Wind deflector", "Scratched"),
 ]
+# The price book's wordings no plain account or self-signup may read
+# (review-3d H1): none is a core part's name.
+BOOK_WORDS = ("side retainer", "bumper clip", "chrome strip", "lower moulding", "emblem", "joint seal",
+              "door mould", "insulator pad", "deflector")
 LEARNED = ("carlink:abc123", "Honda", "Zentra", "Learnedonly mudguard clip", "Necessary")
 
 
@@ -214,6 +228,37 @@ def has_text(value, *words) -> bool:
     return any(w.lower() in text for w in words)
 
 
+def self_signup() -> TestClient:
+    """A real self-signup (POST /auth/signup): a plain "user" account, no ticks."""
+    client = TestClient(app, base_url="https://carlink.test")
+    r = client.post("/auth/signup", json={"username": "samsignup", "email": "samsignup@example.com",
+                                          "password": "purple tiger lamp bicycle"},
+                    headers={"X-Real-IP": "10.77.0.1"})
+    assert r.status_code == 200, r.text
+    return client
+
+
+def lib_texts(lib: dict) -> set[str]:
+    """Every name GET /library offers in search -- learned parts, other
+    names, fittings and their other spellings -- as 3C compares texts (any
+    case, spacing or punctuation)."""
+    texts = [c["name"] for c in lib.get("learned", [])] + [a["text"] for a in lib.get("aliases", [])]
+    for f in lib.get("fittings", []):
+        texts += [f["name"]] + [a.get("text") for a in f.get("aliases") or []]
+    return {Q._flat(t) for t in texts if t}
+
+
+def seed_free(lib: dict, keys) -> tuple[bool, list]:
+    """GET /library without a seed, an other name of one, a price-book
+    wording or "source" (review-3d H1). (ok, what was found)."""
+    keys = set(keys)
+    found = [c["key"] for c in lib.get("learned", []) if c["key"] in keys or "source" in c]
+    found += [a["text"] for a in lib.get("aliases", []) if a["target_key"] in keys]
+    found += [w for w in BOOK_WORDS if has_text(lib, w)]
+    found += ["fittings"] if lib.get("fittings") else []
+    return not found and lib.get("staff") is False, found
+
+
 # ============================================================ 1. the rules
 
 
@@ -257,15 +302,17 @@ def main_section() -> None:
     add_book()
     prices_before = price_rows()
     admin, owner, staff, anon = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
-    with admin, owner, staff, anon:
+    signup = self_signup()
+    with admin, owner, staff, anon, signup:
         admin_id = sign_in(admin, role="admin", name="Ada Admin")
         sign_in(owner, role="user", name="Olive Owner")
-        sign_in(staff, role="user", name="Pat Plain", sees_all_cases=True, may_sign_off=True)
+        pat_id = sign_in(staff, role="user", name="Pat Plain", sees_all_cases=True, may_sign_off=True)
+        plain = (("a plain account", owner), ("a self-signup", signup))
 
         with _section("2"):
             print("\n2. admins only")
-            for who, client, code in (("a plain account", owner, 403), ("see-all staff", staff, 403),
-                                      ("signed out", anon, 401)):
+            for who, client, code in (("a plain account", owner, 403), ("a self-signup", signup, 403),
+                                      ("see-all staff", staff, 403), ("signed out", anon, 401)):
                 r1 = client.get("/admin/components/seed")
                 r2 = client.post("/admin/components/seed", json={"group": "rear-bumper", "items": [{"id": "x"}]})
                 check(r1.status_code == code and r2.status_code == code,
@@ -336,6 +383,37 @@ def main_section() -> None:
             )
             check(view["counts"]["new"] == len(items) and view["counts"]["seeded"] == 0,
                   "counts: all new, none seeded yet", view["counts"])
+            # Review-3d M4: singular and plural are one part, the other wording
+            # its other name (ticked unless a check refuses it).
+            clips_item = items.get("Rear Bumper Clips", {})
+            check(
+                "Rear Bumper Clip" not in items and clips_item.get("reports") == 2
+                and {"text": "Rear Bumper Clip", "why": S.SAME_PART, "problem": None} in clips_item.get("aliases", []),
+                "plural and singular: ONE item (the one most reports wrote), the other its other name",
+                clips_item,
+            )
+            # Review-3d L1: an accent only folds on purpose -- one item, so no
+            # two items share an id.
+            ids = [it["id"] for g in view["groups"] for it in g["items"]]
+            mould = [it for g in view["groups"] for it in g["items"] if it["name"] == "Door Moulding"]
+            check(
+                len(ids) == len(set(ids)) and len(mould) == 1,
+                "an accent-only difference: one item (both tidy to one name); every id unique",
+                mould,
+            )
+            # Review-3d L4: a "front or rear" family is not placed.
+            for name in ("Wheel Nut", "Door Moulding"):
+                it = items.get(name, {})
+                check(
+                    it.get("group_key") == S.UNPLACED and it.get("parent_key") is None and it.get("area") is None,
+                    f"{name}: belongs to front or rear (two main parts): not placed, no main part or area",
+                    it,
+                )
+            # Review-3d H1: the price book's wordings reach staff only.
+            for who, client in plain:
+                ok, found = seed_free(client.get("/library").json(), set())
+                check(ok, f"before seeding, {who}'s GET /library: no price-book wording, no fittings", found)
+            check(staff.get("/library").json()["fittings"], "... while staff get them (2A, G9)")
             check(rows(Component) == [], "reading the view writes nothing")
 
         with _section("4"):
@@ -372,8 +450,12 @@ def main_section() -> None:
             check(not any(has_text(d.detail, "retainer", "clip", "moulding") for d in decs.values()),
                   "no name or wording in any decision")
             listed = [d for d in admin.get("/admin/components").json()["decisions"] if d["action"] == "seeded"]
-            check(len(listed) == 3 and all(d["reversible"] for d in listed),
-                  "the queue's versions list them (seeded), each one a 'roll back to here'")
+            check(
+                len(listed) == 1 and listed[0]["count"] == 3 and listed[0]["from_version"] == v0 + 1
+                and listed[0]["version"] == v0 + 3 and listed[0]["reversible"] and listed[0]["component"] is None,
+                "the queue's versions list the click as ONE line (seeded: 3, versions a-b), a 'roll back to here'",
+                listed,
+            )
             hist = [a for a in rows(AuditEntry) if a.action == "component_seeded"]
             check(len(hist) == 3 and not any(has_text(a.detail, "retainer", "clip", "moulding") for a in hist),
                   "a history entry each, with no name or wording", [a.detail for a in hist])
@@ -385,10 +467,31 @@ def main_section() -> None:
                 "it carries its main part, area, 3D zone, kind, sides and wording",
                 (retainer.zones, retainer.area),
             )
-            lib = owner.get("/library").json()
-            check(set(keys) <= {c["key"] for c in lib.get("learned", [])} and all(
-                c.get("source") == "seed" for c in lib["learned"] if c["key"] in keys),
-                "in everyone's search (GET /library learned), marked seed")
+            lib = staff.get("/library").json()
+            check(
+                set(keys) <= {c["key"] for c in lib.get("learned", [])}
+                and not any("source" in c for c in lib["learned"]),
+                "in staff's search (GET /library learned) -- never said to be a seed",
+            )
+            clip_alias = [a for a in lib.get("aliases", []) if a["text"] == "Rear Bumper Clip"]
+            check(clip_alias and clip_alias[0]["target_key"] in keys and clip_alias[0]["kind"] == "wording",
+                  "the singular is the plural's other name (kind wording), in staff's search", clip_alias)
+            for who, client in plain:
+                ok, found = seed_free(client.get("/library").json(), keys)
+                check(ok, f"after seeding, {who}'s GET /library: no seed, no other name of one, no price-book "
+                          f"wording, no 'source' (review-3d H1)", found)
+
+            # Review-3d M1: staff's waiting part worded as a seed's price-book
+            # spelling (made before the seed exists: after, staff get a 409).
+            pat_case = new_case(staff, "TST1005A")
+            r = staff.post(f"/reports/{pat_case}/components", json={"name": "Tailgate chrome strip", "kind": "part",
+                                                                    "side_rule": "none"})
+            pat_part = r.json()["component"]["key"]
+            r2 = staff.post(f"/reports/{pat_case}/damage-items", json={
+                "part": OTHER, "other_part_name": "Tailgate Chrome Strip", "component_key": pat_part,
+                "condition": "Cracked", "damage_type": "Crack"})
+            check(r.status_code == 200 and r2.status_code == 200, "staff's case with a waiting 'Tailgate chrome strip'",
+                  (r.text[:200], r2.text[:200]))
 
             # The boot lid: one edited, one with its other spelling, one unticked.
             bl = {it["name"]: it for it in groups["boot-lid"]["items"]}
@@ -407,9 +510,12 @@ def main_section() -> None:
                 rows(QueueDecision, component_key=g.key)[0].detail.get("aliases") == [[al[0].id, False, True]],
                 "... recorded on its decision, so a rollback switches it off",
             )
-            lib = owner.get("/library").json()
-            check({"text": "Tailgate chrome strip", "target_key": g.key, "kind": "wording"} in lib.get("aliases", []),
-                  "and search finds it by that spelling")
+            spelling = {"text": "Tailgate chrome strip", "target_key": g.key, "kind": "wording"}
+            check(
+                spelling in staff.get("/library").json().get("aliases", [])
+                and not any(spelling in c.get("/library").json().get("aliases", []) for _, c in plain),
+                "and staff's search finds it by that spelling -- a plain account's and a self-signup's don't",
+            )
             v = admin.get("/admin/components/seed").json()
             emblem = items_of(v)["Boot Lid Emblem"]
             check(emblem["state"] == "new" and emblem["ticked"],
@@ -472,6 +578,20 @@ def main_section() -> None:
                 and sealant.parent_key is None and sealant.zones == {"plain": None},
                 "renamed and no other name ticked: none kept (a rename may be for what the wording held)",
             )
+            # Review-3d L6: a run of seedings is one line of the versions list,
+            # so the versions before it stay listed, each a 'roll back to here'.
+            saved = Q.VERSION_ROWS
+            Q.VERSION_ROWS = 3
+            try:
+                decs = admin.get("/admin/components").json()["decisions"]
+            finally:
+                Q.VERSION_ROWS = saved
+            check(
+                [(d["action"], d["count"]) for d in decs] == [("seeded", 3), ("added", 1), ("seeded", 3)]
+                and decs[-1]["from_version"] == v0 + 1 and decs[0]["reversible"] and decs[-1]["reversible"],
+                "3 lines list all 7 versions: each run of seedings one line, the oldest version still there",
+                [(d["action"], d["from_version"], d["version"]) for d in decs],
+            )
 
         with _section("5"):
             print("\n5. idempotent")
@@ -525,6 +645,20 @@ def main_section() -> None:
                 "the queue: a seed is never evidence and has no uses, people or makes of its own; "
                 "a person's is evidence",
             )
+            # Review-3d L5: what 4B / 4D's counts must leave out -- the seeds,
+            # and only them (a person's approved part stays in).
+            r = admin.post(f"/admin/components/{p['component']['key']}/approve")
+            db = SessionLocal()
+            try:
+                sk = C.seed_keys(db)
+            finally:
+                db.close()
+            check(
+                r.status_code == 200 and sk == {c.key for c in rows(Component) if c.source == "seed"}
+                and len(sk) == 6 and p["component"]["key"] not in sk,
+                "seed_keys after a person's part is approved: still exactly the 6 seeds, not that part",
+                r.text[:200],
+            )
             check(rows(PartObservation) == [] and rows(AiAccuracy) == [],
                   "seeding wrote no part observation and no AI accuracy row")
             obs = admin.get("/admin/observations/summary").json()
@@ -546,7 +680,7 @@ def main_section() -> None:
             r = admin.post("/admin/components/rollback", json={"version": first - 1, "expected_latest": latest})
             seeds = [c for c in rows(Component) if c.source == "seed"]
             wording = [a for a in rows(ComponentAlias) if a.kind == "wording"]
-            lib = owner.get("/library").json()
+            lib = staff.get("/library").json()
             check(
                 r.status_code == 200 and len(rows(Component)) == n_components
                 and all(c.status == "retired" for c in seeds) and wording and not any(a.active for a in wording),
@@ -556,7 +690,7 @@ def main_section() -> None:
             check(
                 not ({c.key for c in seeds} & {c["key"] for c in lib.get("learned", [])})
                 and not any(a["kind"] == "wording" for a in lib.get("aliases", [])),
-                "out of everyone's search",
+                "out of staff's search too",
             )
             check(any(d.action == "rolled_back" for d in rows(QueueDecision)), "by new decisions (rolled_back)")
             v = admin.get("/admin/components/seed").json()
@@ -573,7 +707,7 @@ def main_section() -> None:
             latest = admin.get("/admin/components").json()["admin_version"]
             r = admin.post("/admin/components/rollback", json={"version": last_seed, "expected_latest": latest})
             seeds = {c.key: c for c in rows(Component) if c.source == "seed"}
-            lib = owner.get("/library").json()
+            lib = staff.get("/library").json()
             check(
                 r.status_code == 200 and all(c.status == "approved" for c in seeds.values())
                 and all(a.active for a in rows(ComponentAlias) if a.kind == "wording")
@@ -586,13 +720,21 @@ def main_section() -> None:
         with _section("8"):
             print("\n8. as any approved component (3C)")
             rid = new_case(owner, "TST1002A")
-            r = owner.post(f"/reports/{rid}/components", json={"name": "Rear bumper clips", "kind": "fitting"})
+            clips = next(c for c in rows(Component) if c.name == "Rear Bumper Clips")
+            r = staff.post(f"/reports/{pat_case}/components", json={"name": "Rear bumper clips", "kind": "fitting"})
             check(r.status_code == 409 and r.json().get("code") == "component_exists",
-                  "a person can't add a seed's name: 'use it from the search'", r.text[:200])
+                  "staff can't add a seed's name: 'use it from the search'", r.text[:200])
+            # Review-3d H1: the seed isn't in a plain account's search, so their
+            # own part of that name is made (an admin merges it later) -- no
+            # 409 tells them the price book has it.
+            r = owner.post(f"/reports/{rid}/components", json={"name": "Rear bumper clips", "kind": "fitting",
+                                                               "side_rule": "none"})
+            mine = r.json().get("component") or {}
+            check(r.status_code == 200 and mine.get("status") == "pending" and mine.get("key") != clips.key,
+                  "a plain account adding a seed's name: their own waiting part", r.text[:200])
             p2 = owner.post(f"/reports/{rid}/components", json={"name": "Rear bumper clip set", "kind": "fitting",
                                                                 "side_rule": "none", "zone": "rear_bumper",
                                                                 "parent_key": "rear-bumper"}).json()
-            clips = next(c for c in rows(Component) if c.name == "Rear Bumper Clips")
             r = admin.post(f"/admin/components/{p2['component']['key']}/merge", json={"into": clips.key})
             check(
                 r.status_code == 200 and any(a.text == "Rear Bumper Clip Set" and a.kind == "merged" and a.active
@@ -600,16 +742,40 @@ def main_section() -> None:
                 "a pending part merges into a seed (its name an other name of it)",
                 r.text[:200],
             )
+            got = owner.get(f"/reports/{rid}").json()
+            check(
+                "merged_into" not in (got.get("components") or {}).get(p2["component"]["key"], {})
+                and clips.key not in json.dumps(got),
+                "... a plain account's case gets no note pointing at the seed (review-3d H1): its row keeps its name",
+            )
             r = admin.post("/admin/components/aliases", json={"target_key": clips.key, "text": "Bumper push pins",
                                                               "kind": "synonym"})
             check(r.status_code == 200, "an other name is added to a seed", r.text[:200])
-            # A seed on a case: prints its wording.
+            # A seed on a case: only where the saver and the case's owner are
+            # staff (review-3d H1).
             now = rows(Component, key=retainer.key)[0].name  # the roll forward undid section 5's rename
             pick = {"part": OTHER, "other_part_name": f"{now} LH", "component_key": retainer.key,
                     "condition": "Cracked", "damage_type": "Crack"}
             r = owner.post(f"/reports/{rid}/damage-items", json=pick)
+            items = r.json().get("damage_summary") or []
+            check(
+                r.status_code == 200 and len(items) == 2 and items[-1].get("other_part_name")
+                and not items[-1].get("component_key"),
+                "a plain account's pick of a seed: the row is kept, the seed's key dropped",
+                r.text[:300],
+            )
+            r = admin.post(f"/reports/{rid}/damage-items", json=pick)
+            check(r.status_code == 200 and not r.json()["damage_summary"][-1].get("component_key"),
+                  "... and an admin's on that account's case (the case's owner never sees a seed)", r.text[:200])
+            r = staff.post(f"/reports/{pat_case}/damage-items", json=pick)
             check(r.status_code == 200 and r.json()["damage_summary"][-1].get("component_key") == retainer.key,
-                  "anyone may put a seed on their case", r.text[:200])
+                  "staff put a seed on their own case", r.text[:200])
+            got = staff.get(f"/reports/{pat_case}").json()
+            check(
+                (got.get("components") or {}).get(retainer.key, {}).get("firm_wording") == "Rear bumper side retainer"
+                and "source" not in got["components"][retainer.key],
+                "... their case read has its wording (no 'source')",
+            )
             # A wording a person's approved component already is: in the library.
             nut = owner.post(f"/reports/{rid}/components", json={"name": "Wheel nut", "kind": "fitting",
                                                                  "side_rule": "none"}).json()
@@ -625,29 +791,159 @@ def main_section() -> None:
             r = admin.post("/admin/components/seed", json={"group": it["group"], "items": [{"id": it["id"]}]})
             check(r.status_code == 200 and r.json()["decided"]["added"] == 0 and library_rows() == before,
                   "... and sending it adds nothing")
-            # Staff's GET /library: the seeded wordings carry their component.
+            # Staff's GET /library: the seeded wordings carry their component,
+            # the singular folded into the plural too (review-3d M4).
             fits = {f["name"]: f for f in staff.get("/library").json()["fittings"]}
             check(
                 fits.get("Rear bumper clips", {}).get("component_key") == clips.key
                 and fits.get("Rear bumper clips", {}).get("component_status") == "approved"
+                and fits.get("Rear bumper clip", {}).get("component_key") == clips.key
                 and "component_key" not in fits.get("Mr Testname door visor", {"component_key": 1}),
-                "staff's library: a seeded wording carries its component (the picker offers that instead)",
+                "staff's library: a seeded wording (and its singular) carries its component",
                 sorted(fits),
             )
-            # Removal for privacy: out of the seed view's texts and the library.
-            r = admin.post(f"/admin/components/{g.key}/redact", json={"texts": ["Tail Gate Chrome Strip",
-                                                                                  "Tail gate chrome strip",
-                                                                                  "Tailgate chrome strip"]})
+
+            # Review-3d M1: staff's waiting part worded exactly as the seed's
+            # price-book spelling, merged into the seed as the page says.
+            r = admin.post(f"/admin/components/{pat_part}/approve")
+            check(r.status_code == 409 and r.json().get("code") == "component_exists",
+                  "approving the waiting part: 409, the library has it -- merge it", r.text[:200])
+            r = admin.post(f"/admin/components/{pat_part}/merge", json={"into": g.key})
+            got = staff.get(f"/reports/{pat_case}").json()
+            entry = (got.get("components") or {}).get(pat_part, {})
+            q = admin.get("/admin/components").json()
+            other = next((c for c in q["others"] if c["key"] == pat_part), {})
+            check(
+                r.status_code == 200 and entry.get("status") == "merged"
+                and (entry.get("merged_into") or {}).get("key") == g.key
+                and (other.get("merged_into") or {}).get("key") == g.key,
+                "the SAME wording merged into the seed: the open case's 'An admin merged this into X' note, "
+                "and the queue's target",
+                (r.text[:200], entry, other.get("merged_into")),
+            )
+            # A self-signup's part of that wording merged into the seed: no
+            # note, nothing of the seed on their case (review-3d H1).
+            s_case = new_case(signup, "TST1006A")
+            r = signup.post(f"/reports/{s_case}/components", json={"name": "Tailgate chrome strip", "kind": "part",
+                                                                   "side_rule": "none"})
+            s_part = (r.json().get("component") or {}).get("key")
+            signup.post(f"/reports/{s_case}/damage-items", json={
+                "part": OTHER, "other_part_name": "Tailgate Chrome Strip", "component_key": s_part,
+                "condition": "Cracked", "damage_type": "Crack"})
+            r2 = admin.post(f"/admin/components/{s_part}/merge", json={"into": g.key})
+            got = signup.get(f"/reports/{s_case}").json()
+            entry = (got.get("components") or {}).get(s_part, {})
+            check(
+                r.status_code == 200 and r2.status_code == 200 and entry.get("status") == "merged"
+                and "merged_into" not in entry and "source" not in entry
+                and not has_text(got, g.key, "Tail Gate Chrome Strip"),
+                "a self-signup's part merged into the seed: their row keeps its own name, no note naming the seed",
+                (r.text[:200], r2.text[:200], entry),
+            )
+
+            # Review-3d M2 (a): an other name removed for privacy stays out of
+            # the seed view and staff's library -- its twins with it (the
+            # merge names of the parts merged into the seed, worded the same).
+            spelling = next(a for a in rows(ComponentAlias, target_key=g.key) if a.kind == "wording")
+            r = admin.post(f"/admin/components/aliases/{spelling.id}/redact")
+            v = admin.get("/admin/components/seed").json()
+            lib = staff.get("/library").json()
+            fits = {f["name"]: f for f in lib["fittings"]}
+            twins = [a for a in rows(ComponentAlias, target_key=g.key) if a.kind in ("wording", "merged")]
+            check(
+                r.status_code == 200 and not has_text(v, "tailgate") and "tailgate chrome strip" not in lib_texts(lib)
+                and fits.get("Tail gate chrome strip", {}).get("component_key") == g.key
+                and twins and all(a.text == C.REDACTED and not a.active for a in twins)
+                and all(C.is_removed(rows(Component, key=k)[0]) for k in (pat_part, s_part)),
+                "an other name removed for privacy: gone from the seed view, staff's fittings and search, with "
+                "its twins (the parts merged under it go whole, as 3C's merge names do)",
+                (r.text[:200], [(a.kind, a.text, a.active) for a in twins]),
+            )
+
+            # Review-3d M3: removing a seed used on a case clears no remembered
+            # price and no learned line by itself -- they are listed.
+            r = staff.post(f"/reports/{pat_case}/damage-items", json={
+                "part": OTHER, "other_part_name": "Tail Gate Chrome Strip", "component_key": g.key,
+                "condition": "Cracked", "damage_type": "Crack"})
+            check(r.status_code == 200 and r.json()["damage_summary"][-1].get("component_key") == g.key,
+                  "the seed on staff's case", r.text[:200])
+            from app.parts.learn import case_ref
+
+            db = SessionLocal()
+            try:
+                db.add(UserPrice(user_id=pat_id, make="Honda", model_key="zentra", item_key="tail gate chrome strip",
+                                 wording="Tail gate chrome strip", unit_price=70.0, last_case_id=pat_case))
+                db.add(PastAnnexLine(case_ref=case_ref(pat_case), source_file="", plate="", make="Honda",
+                                     model="Zentra", make_model_raw="Honda Zentra", item="Tail gate chrome strip",
+                                     item_key="tail gate chrome strip", family=family_of("Tail gate chrome strip"),
+                                     condition="Scratched", qty=1, workshop_est=80.0, adjusted_cost=70.0,
+                                     origin="carlink", confirmed=True))
+                db.commit()
+            finally:
+                db.close()
+            prices_before = price_rows()
+            card = next(c for c in admin.get("/admin/components").json()["approved"] if c["key"] == g.key)
+            ticks = [t["text"] for t in card["privacy_texts"]]
+            r = admin.post(f"/admin/components/{g.key}/redact", json={"texts": ticks})
+            copies = [(i["kind"], i["text"]) for grp in admin.get("/admin/components").json()["copies"]
+                      if grp["component_key"] == g.key for i in grp["items"]]
+            check(
+                r.status_code == 200 and price_rows() == prices_before
+                and ("price", "Tail gate chrome strip") in copies and ("line", "Tail gate chrome strip") in copies
+                and ("shared_price", "Tail gate chrome strip") in copies,
+                "removing a seed: its case's remembered price and learned line stay, listed with the shared price "
+                "for the admin to tick (nothing cleared by itself)",
+                (r.text[:200], ticks, copies),
+            )
             v = admin.get("/admin/components/seed").json()
             fits = staff.get("/library").json()["fittings"]
             check(
-                r.status_code == 200 and not has_text(v, "chrome strip") and not has_text(fits, "chrome strip")
+                not has_text(v, "chrome strip") and not has_text(fits, "chrome strip")
                 and any(it.get("component", {}) and it["component"].get("removed") for it in items_of(v).values()),
                 "removed for privacy: its texts gone from the seed view and staff's library, still not offered",
-                r.text[:200],
             )
-            check(price_rows() == prices_before,
-                  "the price book's lines and prices stay (a seed is on no case: a removal only lists copies)")
+
+            # Review-3d M2 (b): a privacy rename of a seed -- the old wording
+            # stays out of the seed view and staff's library.
+            pad = items_of(admin.get("/admin/components/seed").json())["Bonnet Insulator Pad"]
+            r = admin.post("/admin/components/seed", json={"group": pad["group"], "items": [{"id": pad["id"]}]})
+            pad_key = r.json()["decided"]["keys"][0]
+            r = admin.post(f"/admin/components/{pad_key}/edit", json={
+                "name": "Bonnet underside pad", "prints_as": "Bonnet underside pad", "redact_old": True})
+            v = admin.get("/admin/components/seed").json()
+            done = [it for it in items_of(v).values() if (it.get("component") or {}).get("key") == pad_key]
+            check(
+                r.status_code == 200 and not has_text(v, "insulator pad")
+                and not has_text(staff.get("/library").json(), "insulator pad")
+                and len(done) == 1 and done[0]["name"] == C.REDACTED
+                and done[0]["component"]["name"] == "Bonnet Underside Pad",
+                "a seed renamed for privacy: its old wording gone from the seed view (seeded as the new name) and "
+                "staff's library",
+                (r.text[:200], done),
+            )
+
+            # Review-3d M2 (c): a person's part removed for privacy -- the price
+            # book's same wording is never offered (it would put the text back).
+            it = items_of(admin.get("/admin/components/seed").json()).get("Wind Deflector", {})
+            check(it.get("state") == "new" and it.get("ticked"), "the price book's 'Wind deflector': new, ticked")
+            wd = owner.post(f"/reports/{rid}/components", json={"name": "Wind deflector", "kind": "part",
+                                                                "side_rule": "none"}).json()["component"]["key"]
+            r = admin.post(f"/admin/components/{wd}/redact", json={"texts": ["Wind Deflector"]})
+            v = admin.get("/admin/components/seed").json()
+            gone = [it for it in items_of(v).values() if it["state"] == "removed"]
+            check(
+                r.status_code == 200 and len(gone) == 1 and gone[0]["id"] == it["id"]
+                and gone[0]["name"] == C.REDACTED and not gone[0]["ticked"] and not has_text(v, "deflector")
+                and v["counts"]["removed"] == 1,
+                "a person's part of that wording removed for privacy: the item shows 'removed', no text, unticked",
+                (r.text[:200], gone),
+            )
+            before = library_rows()
+            r = admin.post("/admin/components/seed", json={"group": gone[0]["group"], "items": [{"id": gone[0]["id"]}]})
+            check(r.status_code == 200 and r.json()["decided"]["added"] == 0 and library_rows() == before,
+                  "... sent anyway: nothing added", r.text[:200])
+            check(not has_text(staff.get("/library").json(), "deflector"), "... and staff's library leaves it out")
+            check(price_rows() == prices_before, "the price book's lines and prices stay")
 
         with _section("9"):
             print("\n9. deleting a case")
