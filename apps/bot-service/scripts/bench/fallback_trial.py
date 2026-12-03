@@ -5,12 +5,14 @@ scripts/benchmark_intake.py as it is, with two additions:
 
   - every run's "f1" record, what F1 did on it: each fallback_worthy verdict
     (the main read's failure and the tries it sent: busy, timeout, other,
-    skipped), whether the list came from the zone reads alone (ai_draft
-    ["main_read"]), the areas no zone read checked (ai_draft
-    ["zones_unread"]), the notice the surveyor would be shown (GET
-    /intake/{id}'s read_notice), the quota guard's refusals on the case's
-    calls (lane_stops, from the run log's tries), when it ran, and its
-    outcome (fallback_report.outcome);
+    skipped), each main-read call's models asked in order ("calls": the
+    second try must ask each once), whether the list came from the zone
+    reads alone (ai_draft["main_read"]) and whether the run log's row is
+    marked so ("marker": runs.MAIN_READ_FALLBACK), the areas no zone read
+    checked (ai_draft["zones_unread"]), the notice the surveyor would be
+    shown (GET /intake/{id}'s read_notice), the quota guard's refusals on
+    the case's calls (lane_stops, from the run log's tries), when it ran,
+    and its outcome (fallback_report.outcome);
   - --force-main-read-fail both|first, the FORCED arm: the main read's first
     call (first) or both its calls (both) in each reading fail at once as a
     timeout, in the harness, before call_structured -- NOTHING is sent for
@@ -21,8 +23,11 @@ scripts/benchmark_intake.py as it is, with two additions:
     whether a real busy failure is classed right: the live arm shows that
     (and scripts/test_enh_fixes.py).
 
-It refuses to run unless the run's settings are the trial's, after every
---set: F1 "zones", and B2 (intake_parallel_reads) "off" -- with B2 off a run
+It refuses to run on app code without C3's fixes (code_problem: the second
+try asking each model once, a skipped last model not blocking F1, the run
+log's marker) -- the trial measures F1 as it will ship -- and unless the
+run's settings are the trial's, after every --set: F1 "zones", and B2
+(intake_parallel_reads) "off" -- with B2 off a run
 is the same as with F1 off up to the main read's failure, which is what lets
 the live arm count, on the same runs, the failures F1 off would have had --
 and, for the forced arm, zone mode (production's). Like run_bench.sh, never in
@@ -36,6 +41,7 @@ scripts/bench/fallback_report.py reads the result files. The cases come from
 ~/carlink-bench, never from git.
 """
 import argparse
+import inspect
 import sys
 import threading
 from datetime import datetime, timezone
@@ -69,6 +75,7 @@ class Record:
     def reset(self) -> None:
         with self._lock:
             self._checks: list[dict] = []
+            self._calls: list[dict] = []
             self._main_calls = 0
             self.injected = 0
 
@@ -80,13 +87,22 @@ class Record:
         with self._lock:
             return [dict(c) for c in self._checks]
 
-    def next_main_call(self, limit: int) -> bool:
-        """Counts a main-read call; whether it is one the forced arm fails."""
+    def add_call(self, call: dict) -> None:
+        with self._lock:
+            self._calls.append(call)
+
+    def calls(self) -> list[dict]:
+        with self._lock:
+            return [dict(c) for c in self._calls]
+
+    def next_main_call(self, limit: int) -> tuple[int, bool]:
+        """Counts a main-read call: (its number in the reading, whether it is
+        one the forced arm fails)."""
         with self._lock:
             self._main_calls += 1
             fail = self._main_calls <= limit
             self.injected += 1 if fail else 0
-            return fail
+            return self._main_calls, fail
 
 
 RECORD = Record()
@@ -119,16 +135,65 @@ def install(A) -> None:
                               "forced": FORCED_TEXT in str(exc), **tries_summary(tries)})
             return verdict
         worthy._c3_wrapped = True
+        worthy.__wrapped__ = worthy_of
         pipeline.fallback_worthy = worthy
     if not getattr(pipeline.draft_report, "_c3_forced", False):
         draft_of = pipeline.draft_report
 
         def draft(*args, **kwargs):
-            if RECORD.next_main_call(FORCE.get(ARM["force"], 0)):
+            # Each main-read call's tries, from the run log's collector on
+            # this thread: the models it asked, in order.
+            collector = getattr(A.runs._local, "attempts", None)
+            before = len(collector.snapshot()) if collector is not None else 0
+            n, fail = RECORD.next_main_call(FORCE.get(ARM["force"], 0))
+            if fail:
+                RECORD.add_call({"n": n, "injected": True, "sent": [], "skipped": 0})
                 raise TimeoutError(FORCED_TEXT)
-            return draft_of(*args, **kwargs)
+            try:
+                return draft_of(*args, **kwargs)
+            finally:
+                tries = collector.snapshot()[before:] if collector is not None else []
+                RECORD.add_call({"n": n, "injected": False, "once_per_model": bool(kwargs.get("once_per_model")),
+                                 "sent": [str(a.get("model")) for a in tries if a.get("outcome") != "day_spent"],
+                                 "skipped": sum(1 for a in tries if a.get("outcome") == "day_spent")})
         draft._c3_forced = True
         pipeline.draft_report = draft
+
+
+def unwrapped(fn):
+    """fn under any wrappers: functools' __wrapped__, or the benchmark's own
+    (benchmark_intake._counting keeps the function it wraps as `fn`)."""
+    for _ in range(8):
+        inner = getattr(fn, "__wrapped__", None)
+        if inner is None and inspect.isfunction(fn):
+            inner = inspect.getclosurevars(fn).nonlocals.get("fn")
+        if not callable(inner):
+            break
+        fn = inner
+    return fn
+
+
+def code_problem(A) -> str | None:
+    """Why the app code (CODE_REF) is not what the trial measures -- F1 with
+    C3's fixes -- or None. Probed, not read from a version: the second try's
+    once_per_model (call_structured under the benchmark's wrapper, and
+    draft_report); fallback_worthy on call_structured's error shape when the
+    chain's last model was skipped (one try busy, the last skipped for its
+    day); the run log's marker."""
+    from app.ai import allowance, extraction, structured
+
+    if not all("once_per_model" in inspect.signature(unwrapped(fn)).parameters
+               for fn in (structured.call_structured, extraction.draft_report)):
+        return "the app code has no C3 fix of the second try (call_structured once_per_model): use a ref with C3's fixes"
+    exc = RuntimeError("All Gemini fallback models (model-a, model-b) failed across 1 configured API key(s).")
+    exc.__cause__ = allowance.DaySpent("model-b")
+    worthy = unwrapped(A.pipeline.fallback_worthy)
+    if not worthy(exc, [{"model": "model-a", "outcome": "error", "busy": True},
+                        {"model": "model-b", "outcome": "day_spent"}]):
+        return "the app code has no C3 fix of a skipped last model (fallback_worthy): use a ref with C3's fixes"
+    if not getattr(A.runs, "MAIN_READ_FALLBACK", None):
+        return "the app code has no C3 run log marker (runs.MAIN_READ_FALLBACK): use a ref with C3's fixes"
+    return None
 
 
 def settings_problem(settings, force: str | None, quota_mode: str) -> str | None:
@@ -167,8 +232,8 @@ def f1_facts(A, report_id: str | None, force: str | None, at: str) -> dict:
     are still in the scratch database then)."""
     facts = {"at": at, "setting": getattr(A.settings, "intake_main_read_fallback", None),
              "parallel_reads": getattr(A.settings, "intake_parallel_reads", None), "forced": force,
-             "injected": RECORD.injected, "checks": RECORD.checks(), "main_read": None, "zones_unread": [],
-             "read_notice": None, "lane_stops": {}}
+             "injected": RECORD.injected, "checks": RECORD.checks(), "calls": RECORD.calls(), "main_read": None,
+             "marker": False, "zones_unread": [], "read_notice": None, "lane_stops": {}}
     if not report_id:
         return facts
     db = A.SessionLocal()
@@ -182,8 +247,13 @@ def f1_facts(A, report_id: str | None, force: str | None, at: str) -> dict:
                                  for e in ai.get("zones_unread") or [] if isinstance(e, dict)]
         facts["read_notice"] = A.pipeline.read_notice(ai)
         AiRun = A.runs.AiRun
-        tries = [a for row in db.query(AiRun).filter(AiRun.report_id == report_id).all() for a in row.attempts or []]
-        facts["lane_stops"] = lane_stops(tries)
+        rows = db.query(AiRun).filter(AiRun.report_id == report_id).all()
+        facts["lane_stops"] = lane_stops([a for row in rows for a in row.attempts or []])
+        # The run log's marker on the reading's row (C3): set exactly when
+        # the list came from the zone reads alone.
+        marker = getattr(A.runs, "MAIN_READ_FALLBACK", None)
+        facts["marker"] = bool(marker) and any(row.kind in ("read", "redraft") and row.status == "ok"
+                                               and row.error_code == marker for row in rows)
     finally:
         db.close()
     return facts
@@ -219,6 +289,9 @@ def main(argv=None) -> int:
         return bench.main(["--help"])
     ARM["force"] = ours.force_main_read_fail
     A = bench._app()
+    problem = code_problem(A)
+    if problem:
+        sys.exit(f"fallback_trial: {problem}")
     install(A)
     if not getattr(bench.run_case, "_c3_wrapped", False):
         bench.run_case = with_f1(bench.run_case, A)

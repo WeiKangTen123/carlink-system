@@ -7,7 +7,9 @@ C3): the staging trial of F1, settings.intake_main_read_fallback "zones".
   2. scripts/bench/fallback_trial.py on the real pipeline with a fake Gemini
      (scripts/test_c10_integration.py's): a normal read, a busy main read
      (every try 503), the forced arm (both calls, first call), a refused key
-     (a 400, not for F1), and the settings it refuses to run on.
+     (a 400, not for F1) -- each with its main-read calls' models and the run
+     log's fallback marker -- the settings it refuses to run on, and app code
+     without C3's fixes (code_problem).
   3. scripts/bench/run_fallback_trial.sh with shims for docker, flock, id,
      sleep, python3 and a fake run_bench.sh: what it refuses, the dry run's
      plan, an evening's rounds (the arms, the flags, staging only, the clean-
@@ -64,6 +66,7 @@ def check(cond, label: str, why="") -> bool:
 # ------------------------------------------------------- 1. the report
 
 NAMES = ("TEST CASE A", "TEST CASE B")
+BUSY_KINDS = ("busy_retry", "busy_zones", "busy_failed")
 
 
 def a_run(case: str, kind: str, *, found=3, wrong=0, extra=0, forced=False, stops=None, rep=1,
@@ -75,13 +78,23 @@ def a_run(case: str, kind: str, *, found=3, wrong=0, extra=0, forced=False, stop
         checks.append({"error": "TimeoutError" if forced else "RuntimeError", "worthy": busy, "forced": forced,
                        "sent": 0 if forced else 4, "busy": 4 if busy and not forced else 0, "timeout": 0,
                        "other": 0 if busy or forced else 4, "skipped": 0, "models": []})
+    # Each main-read call's models (fallback_trial's "calls"): the first
+    # call tries each model twice, F1's second try asks each once.
+    calls = [{"n": 1, "injected": False, "once_per_model": False,
+              "sent": ["m1"] if not checks else ["m1", "m1", "m2", "m2"], "skipped": 0}]
+    if forced:
+        calls = [{"n": n, "injected": True, "sent": [], "skipped": 0} for n in (1, 2)]
+    elif kind in BUSY_KINDS:
+        calls.append({"n": 2, "injected": False, "once_per_model": True,
+                      "sent": ["m1"] if kind == "busy_retry" else ["m1", "m2"], "skipped": 0})
     run = {"case": case, "rep": rep, "read_seconds": 50.0,
            "accounting": {"draft": {"attempts": 4 if checks else 1, "outcomes": {}},
                           "draft_zone": {"attempts": 3, "outcomes": {"day_spent": 1} if stops else {}}},
            "f1": {"at": at, "setting": setting, "parallel_reads": parallel, "forced": "both" if forced else None,
-                  "injected": 2 if forced else 0, "checks": checks,
-                  "main_read": "zones" if kind == "busy_zones" else None, "zones_unread": [],
-                  "read_notice": "notice" if kind == "busy_zones" else None, "lane_stops": stops or {}}}
+                  "injected": 2 if forced else 0, "checks": checks, "calls": calls,
+                  "main_read": "zones" if kind == "busy_zones" else None, "marker": kind == "busy_zones",
+                  "zones_unread": [], "read_notice": "notice" if kind == "busy_zones" else None,
+                  "lane_stops": stops or {}}}
     if kind not in ("busy_failed", "failed_other", "failed"):
         run["parts"] = {"found": found, "wrong_side": ["x"] * wrong, "extra": ["y"] * extra}
         run["drafted_parts"] = ["Rear Bumper"]
@@ -194,13 +207,43 @@ def report_verdicts() -> None:
     empty = a_run("TEST CASE B", "busy_zones")
     empty["drafted_parts"] = []
     off = a_run("TEST CASE A", "normal", setting="off")
+    # Made stricter on 4 Dec 2026 (C3's fixes): the second try's models, the
+    # run log's marker, and records from app code without the fixes.
+    twice = a_run("TEST CASE A", "busy_zones")
+    twice["f1"]["calls"][1]["sent"] = ["m1", "m1"]
+    not_once = a_run("TEST CASE A", "busy_retry")
+    not_once["f1"]["calls"][1]["once_per_model"] = False
+    unmarked = a_run("TEST CASE A", "busy_zones")
+    unmarked["f1"]["marker"] = False
+    forced_unmarked = a_run("TEST CASE A", "busy_zones", forced=True)
+    forced_unmarked["f1"]["marker"] = False
+    marked = a_run("TEST CASE A", "busy_retry")
+    marked["f1"]["marker"] = True
+    unfixed = a_run("TEST CASE A", "normal")
+    del unfixed["f1"]["calls"], unfixed["f1"]["marker"]
     for label, runs in (("F1 acted on a failure that wasn't busy or a timeout",
                          [harm_worthy, a_run("TEST CASE B", "normal")]),
                         ("an empty list from the fallback", [a_run("TEST CASE A", "normal"), empty]),
-                        ("a run without F1 'zones' and B2 'off'", [off, a_run("TEST CASE B", "normal")])):
+                        ("a run without F1 'zones' and B2 'off'", [off, a_run("TEST CASE B", "normal")]),
+                        ("F1's second try asked a model twice", [twice, a_run("TEST CASE B", "normal")]),
+                        ("F1's second try wasn't once per model", [not_once, a_run("TEST CASE B", "normal")]),
+                        ("a zones-only list the run log doesn't mark", [unmarked, a_run("TEST CASE B", "normal")]),
+                        ("... nor in the forced arm", [forced_unmarked, a_run("TEST CASE B", "busy_zones",
+                                                                               forced=True)]),
+                        ("a run marked as a zones-only list whose list wasn't one",
+                         [marked, a_run("TEST CASE B", "normal")]),
+                        ("a run recorded without C3's fixes", [unfixed, a_run("TEST CASE B", "normal")])):
         _c, _t, res = verdict_of(good + [a_file("c3-live-harm", runs)])
         check(res["verdict"] == "FAIL" and res["checks"]["S1"]["status"] == report.FAIL,
               f"S1 FAIL: {label}", res["checks"]["S1"])
+    sound = a_run("TEST CASE A", "busy_zones")
+    sound["f1"]["calls"][1].update(sent=["m1"], skipped=1)
+    retry_sound = a_run("TEST CASE B", "busy_retry")
+    _c, _t, res = verdict_of(good + [a_file("c3-live-sound", [sound, retry_sound])])
+    check(res["checks"]["S1"]["status"] == report.OK and report.second_tries(sound) == [sound["f1"]["calls"][1]]
+          and report.second_tries(a_run("A", "busy_zones", forced=True)) == [],
+          "S1 ok: a second try that asked each model once (one skipped for its day), marked lists only on "
+          "zones-only runs; the forced arm's failed calls are no second try", res["checks"]["S1"])
 
     limited = [a_file(f"c3-live-lim-{i}", [a_run(c, "busy_zones", stops={"reserve": 1}) for c in NAMES])
                for i in range(4)]
@@ -318,6 +361,11 @@ def wrapper_runs() -> None:
           "a normal read: outcome normal, F1 never asked, the settings recorded", f1)
     check(report.outcome(normal) == "normal" and normal["_kinds"].count("draft") == 1,
           "... one main-read request, as with F1 off")
+    chain = list(pipeline.main_read_chain())
+    check(len(f1["calls"]) == 1 and f1["calls"][0]["n"] == 1 and f1["calls"][0]["once_per_model"] is False
+          and f1["calls"][0]["sent"] == chain[:1] and f1["marker"] is False,
+          "... its one main-read call recorded (the chain's first model answered); no fallback marker",
+          (f1["calls"], f1["marker"]))
 
     busy = trial_run("t-busy", TRIAL_SET, {"draft": _raise(Busy)})
     f1 = busy["f1"]
@@ -330,6 +378,16 @@ def wrapper_runs() -> None:
           "... the list is the zone reads' finds, with the notice the surveyor sees", (f1, busy.get("drafted_parts")))
     check(f1["lane_stops"] == {} and busy["parts"]["found"] == 2,
           "... scored like any run (2 of the key's 3 parts); no lane stops on the local quota")
+    calls = f1["calls"]
+    check(len(chain) >= 2 and len(calls) == 2 and calls[0]["once_per_model"] is False
+          and sorted(set(calls[0]["sent"])) == sorted(chain) and calls[1]["n"] == 2
+          and calls[1]["once_per_model"] is True and calls[1]["sent"] == chain and calls[1]["skipped"] == 0
+          and report.second_tries(busy) == [calls[1]],
+          "... the calls recorded: the second try asked each model of the chain once, in order", (chain, calls))
+    check(f1["marker"] is True and report.analyse(
+              [{"file": "x", "rep": 1, "arm": "live", "runs": [busy]}], ["TEST CASE T"])["checks"]["S1"]["status"]
+          == report.OK,
+          "... the run log's row is marked as a zones-only list; the report's S1 sees no harm", f1["marker"])
 
     forced = trial_run("t-forced", TRIAL_SET + ["--force-main-read-fail", "both"])
     f1 = forced["f1"]
@@ -342,6 +400,10 @@ def wrapper_runs() -> None:
     check(sorted(forced.get("drafted_parts") or []) == ["Left Tail Lamp", "Rear Bumper"]
           and report.forced(forced) and report.outcome(forced) == "busy_zones",
           "... the list is the zone reads' alone, counted in the forced arm")
+    check([(c["n"], c["injected"], c["sent"]) for c in f1["calls"]] == [(1, True, []), (2, True, [])]
+          and f1["marker"] is True and report.second_tries(forced) == [],
+          "... both calls recorded as failed in the harness (nothing sent); the run log's row marked",
+          (f1["calls"], f1["marker"]))
 
     retry = trial_run("t-forced-first", TRIAL_SET + ["--force-main-read-fail", "first"])
     f1 = retry["f1"]
@@ -349,6 +411,11 @@ def wrapper_runs() -> None:
           and f1["main_read"] is None and "Boot Lid" in (retry.get("drafted_parts") or []),
           "forced first: F1's second try answers -- a normal read's list (busy_retry)",
           (f1, retry.get("drafted_parts")))
+    check([(c["n"], c["injected"]) for c in f1["calls"]] == [(1, True), (2, False)]
+          and f1["calls"][1]["once_per_model"] is True and f1["calls"][1]["sent"] == chain[:1]
+          and f1["marker"] is False,
+          "... the second try recorded (once per model, the first model answered); no fallback marker",
+          (f1["calls"], f1["marker"]))
 
     again = trial_run("t-live-after", TRIAL_SET)
     check(again["f1"]["outcome"] == "normal" and again["f1"]["injected"] == 0 and again["f1"]["forced"] is None,
@@ -361,6 +428,8 @@ def wrapper_runs() -> None:
           and "error" in refused and "zone" not in [k for k in refused["_kinds"][refused["_kinds"].index("draft"):]],
           "a refused request (400): not for F1 -- failed_other, as with F1 off, no zone read after it",
           (f1, refused["_kinds"]))
+    check(len(f1["calls"]) == 1 and f1["marker"] is False, "... one main-read call, no fallback marker",
+          (f1["calls"], f1["marker"]))
 
 
 def wrapper_refusals() -> None:
@@ -386,6 +455,62 @@ def wrapper_refusals() -> None:
         check(False, "--force-main-read-fail takes first or both only", "it ran")
     except SystemExit as exc:
         check(exc.code == 2, "--force-main-read-fail takes first or both only")
+    code_refusals()
+
+
+def code_refusals() -> None:
+    """fallback_trial.code_problem: the trial runs only on app code with
+    C3's fixes (the second try once per model, a skipped last model not
+    blocking F1, the run log's marker)."""
+    from types import SimpleNamespace
+
+    from app.ai import runs, structured
+    from app.intake import pipeline
+
+    from app.ai import extraction
+
+    A = bench._app()
+    check(trial.code_problem(A) is None and getattr(structured.call_structured, "_bench_wrapped", False),
+          "code_problem: this branch's app code has C3's fixes (seen under the benchmark's own wrapper)",
+          trial.code_problem(A))
+    real_call, real_draft = structured.call_structured, extraction.draft_report
+
+    def old_call(*, purpose, system_instruction, input_parts, schema, parse, models, actor, max_tries=None):
+        raise AssertionError("never called")
+
+    def old_draft(photos, *, actor, deadline=None, max_tries=None):
+        raise AssertionError("never called")
+    problems = []
+    try:
+        for call, draft in ((bench._counting(old_call), real_draft), (real_call, old_draft)):
+            structured.call_structured, extraction.draft_report = call, draft
+            problems.append(trial.code_problem(A))
+    finally:
+        structured.call_structured, extraction.draft_report = real_call, real_draft
+    check(all(p and "once_per_model" in p for p in problems),
+          "code_problem: refuses a second try without once_per_model (call_structured, under the benchmark's "
+          "wrapper too, or draft_report)", problems)
+    old = SimpleNamespace(pipeline=SimpleNamespace(fallback_worthy=lambda exc, tries=None: False), runs=runs)
+    problem = trial.code_problem(old)
+    check(problem and "skipped last model" in problem,
+          "code_problem: refuses a fallback_worthy that a skipped last model blocks", problem)
+    wrapped = SimpleNamespace(pipeline=SimpleNamespace(fallback_worthy=pipeline.fallback_worthy), runs=runs)
+    check(trial.code_problem(wrapped) is None and getattr(pipeline.fallback_worthy, "_c3_wrapped", False),
+          "code_problem: probes the app's own fallback_worthy under the trial's recording wrapper")
+    marker = runs.MAIN_READ_FALLBACK
+    del runs.MAIN_READ_FALLBACK
+    try:
+        problem = trial.code_problem(A)
+        try:
+            trial_run("t-refuse-unfixed", TRIAL_SET)
+            ran = "it ran"
+        except SystemExit as exc:
+            ran = exc.code
+    finally:
+        runs.MAIN_READ_FALLBACK = marker
+    check(problem and "marker" in problem and "C3 run log marker" in str(ran),
+          "code_problem: refuses app code without the run log's marker -- and main stops before any case",
+          (problem, ran))
 
 
 # --------------------------------------------------- 3. the server runner

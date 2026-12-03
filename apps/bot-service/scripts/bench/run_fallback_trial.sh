@@ -15,7 +15,8 @@
 #   --harness-ref REF   the branch with scripts/bench/fallback_trial.py (run_bench.sh's
 #                       BENCH_HARNESS_REF); required
 #   --code-ref REF      the app code read with (default: the commit staging runs, from
-#                       /opt/carlink-staging/.deployed)
+#                       /opt/carlink-staging/.deployed); it must have C3's fixes, or
+#                       fallback_trial.py stops the first round before any case
 #   --nights N          evenings to run (1); between two it sleeps until the window opens
 #   --rounds N          rounds an evening, at most (6)
 #   --forced-rounds N   forced-arm rounds in all (0): the main read made to fail with
@@ -36,8 +37,9 @@
 # read in the staging api (quota_guard.day_counts: counts only, never a key):
 # the staging lane's own stop rules, the trial budget, production quiet, and
 # every light model of the main and zone chains with room for a whole round
-# above production's reserve -- a LAST model the lane refuses would make a busy
-# failure look "not busy" to F1 (the C3 report). Then run_bench.sh LABEL
+# above production's reserve -- a run on which the lane refused a light model is
+# quota-limited, its reads weaker, and fallback_report.py leaves it out of the
+# verdict's numbers. Then run_bench.sh LABEL
 # CODE_REF --set intake_main_read_fallback=zones --set intake_parallel_reads=off
 # (and --force-main-read-fail both on a forced round). Once its result is
 # copied out the round's scratch folders in the container are removed. A line

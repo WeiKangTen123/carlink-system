@@ -271,6 +271,11 @@ settings (each round passes `--set intake_main_read_fallback=zones --set intake_
 - **forced rounds**: the main read fails in the harness (nothing sent), so every case gets the
   zones-only list, scored against the live rounds' normal reads.
 
+The app code must have C3's fixes (the second try asks each model of the chain once; a skipped
+last model doesn't stop F1; the run log marks a zones-only list): `fallback_trial.py` checks
+and stops the first round before any case otherwise. Until they are merged and deployed to
+staging (F1 off there), pass `--code-ref feat/c3-fallback-trial`.
+
 ```
 # get the runner and the round script from the branch (once, or after a change)
 git -C /opt/carlink-staging fetch origin feat/c3-fallback-trial
@@ -278,8 +283,8 @@ git -C /opt/carlink-staging show FETCH_HEAD:apps/bot-service/scripts/bench/run_b
 git -C /opt/carlink-staging show FETCH_HEAD:apps/bot-service/scripts/bench/run_fallback_trial.sh > ~/carlink-bench/run_fallback_trial.sh
 
 # the checks and the plan, then an evening in tmux
-bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --forced-rounds 4 --dry-run
-bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --forced-rounds 4
+bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --code-ref feat/c3-fallback-trial --forced-rounds 4 --dry-run
+bash ~/carlink-bench/run_fallback_trial.sh --harness-ref feat/c3-fallback-trial --code-ref feat/c3-fallback-trial --forced-rounds 4
 
 # the verdict (exit 0 only on PASS)
 python3 ~/carlink-bench/code/LABEL/apps/bot-service/scripts/bench/fallback_report.py ~/carlink-bench/out/c3-*.json --key ~/carlink-bench/key.json

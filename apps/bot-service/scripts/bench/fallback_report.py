@@ -35,8 +35,10 @@ on the SAME live runs:
 A run on which the staging lane refused a light model, or a model's free day
 was used up (lane_stops other than "no_limit", the strong model staging never
 sends to), is quota-limited: counted, and left out of every number below --
-its weaker reads say nothing about F1. (The C3 report's second finding: a
-skipped LAST model of the chain makes a busy failure "not worthy".)
+its weaker reads say nothing about F1. (The C3 report's second finding, that
+a skipped LAST model of the chain made a busy failure "not worthy", is fixed
+in the app since; such runs are still left out, for their weaker reads, and
+S1 still judges them.)
 
 THE PASS RULE (written 4 Dec 2026, before any trial round; it may be made
 stricter before the first round, never looser after it):
@@ -54,7 +56,13 @@ stricter before the first round, never looser after it):
       every case read normally), none quota-limited.
   S1  no harm: F1 never acted on a live failure that wasn't busy or a
       timeout; no run ended ready with an empty list from the fallback;
-      every run had F1 "zones" and B2 "off".
+      every run had F1 "zones" and B2 "off". Made stricter on 4 Dec 2026,
+      still before any round, with C3's fixes (the bugs the trial's review
+      found): every run's f1 record has C3's "calls" and "marker" (the
+      app code had the fixes); F1's second try (a main-read call after the
+      first, not one the forced arm failed) asked each model once
+      (once_per_model, no model twice); every zones-only list's run log row
+      is marked as one (runs.MAIN_READ_FALLBACK), and no other run is.
 
   PASS: every check passes. FAIL: a check fails on enough data. NOT PROVEN:
   a minimum isn't reached and nothing failed -- the switch stays off.
@@ -126,6 +134,15 @@ def outcome(run: dict) -> str:
     if failed:
         return "busy_failed"
     return "busy_zones" if f1.get("main_read") else "busy_retry"
+
+
+def second_tries(run: dict) -> list[dict]:
+    """F1's second tries on the run (fallback_trial's "calls"): the main-read
+    calls after the first that went to call_structured (not ones the forced
+    arm failed in the harness)."""
+    calls = f1_of(run).get("calls")
+    return [c for c in calls if isinstance(c, dict) and not c.get("injected") and int(c.get("n") or 0) >= 2
+            ] if isinstance(calls, list) else []
 
 
 def forced(run: dict) -> bool:
@@ -259,6 +276,20 @@ def analyse(rounds: list[dict], names: list[str]) -> dict:
              if outcome(r) == "busy_zones" and not [p for p in r.get("drafted_parts") or [] if p]]
     harm += ["a run without F1 'zones' and B2 'off'" for r in runs
              if f1_of(r).get("setting") != "zones" or f1_of(r).get("parallel_reads") != "off"]
+    # Made stricter on 4 Dec 2026, before any round (the docstring's S1).
+    harm += ["a run recorded without C3's fixes (no calls or marker in its f1 record)" for r in runs
+             if not isinstance(f1_of(r).get("calls"), list) or not isinstance(f1_of(r).get("marker"), bool)]
+    for r in runs:
+        for call in second_tries(r):
+            if not call.get("once_per_model"):
+                harm.append("F1's second try wasn't once per model")
+            sent = [str(m) for m in call.get("sent") or []]
+            if len(sent) != len(set(sent)):
+                harm.append("F1's second try asked a model twice")
+    harm += ["a zones-only list the run log doesn't mark as one" for r in runs
+             if outcome(r) == "busy_zones" and f1_of(r).get("marker") is False]
+    harm += ["a run the run log marks as a zones-only list whose list wasn't one" for r in runs
+             if f1_of(r).get("marker") is True and outcome(r) != "busy_zones"]
     checks["S1"] = ({"status": OK, "says": "no harm seen"} if not harm else
                     {"status": FAIL, "says": "; ".join(f"{n} x {why}" for why, n in Counter(harm).items())})
     statuses = [c["status"] for c in checks.values()]
