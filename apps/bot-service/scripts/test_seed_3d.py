@@ -1,0 +1,694 @@
+"""Step 3D, "Seed from the price book" (plans/2026-11-23-report-and-parts/
+L-library-cycle.md F 3D, G8, C.4, D.6; app/parts/seed.py, GET / POST
+/admin/components/seed) -- offline: TestClient, a scratch database and
+storage, no AI call.
+
+  1. the rules, no database: an item's id is a fingerprint (no text); the
+     price book's own makes and models are refused in a name; a seed's 3D
+     zones come from its main part;
+  2. admins only: GET and POST refused to a plain account, to see-all
+     staff and to anyone signed out;
+  3. the view: the imported reports' wording keys grouped by main part --
+     no core part's wording, no Carlink case's learned line, no side,
+     number, make or model in a name; a name a check refuses is shown with
+     its reason and not ticked;
+  4. one click per group: each ticked item an APPROVED component, source
+     "seed", no case, with its "seeded" queue_decisions row (the next
+     version, before = retired) and history entry -- no text in either --
+     and the other spellings as other names; in everyone's search; an
+     unticked item stays offered; the admin's edits are checked as 3B's
+     names are (a plate, a long number, a title, an e-mail, a make or model
+     from the price book), all or nothing;
+  5. idempotent: seeding a group twice adds nothing, nor after a rename;
+  6. never evidence: counts_as_evidence / seed_keys; the queue's counts;
+     no observation, accuracy row, price or price-book line written, the
+     3B day's limit untouched;
+  7. rollback through 3C's versions: out of search (retired, other names
+     off) by new decisions, nothing deleted, not offered again; forward
+     again puts them back;
+  8. as any approved component (3C): a person can't add its name, a
+     pending part merges into it, an other name is added to it, removal
+     for privacy takes its texts out of the seed view and GET /library;
+  9. deleting a case that uses a seed (and its own pending part) leaves
+     every seed row as it was;
+ 10. prices and their stored keys untouched throughout; the AI's modules
+     never read the seed or the components table.
+
+    python scripts/test_seed_3d.py
+
+Makes, models, references, plates and names are made up.
+"""
+
+import contextlib
+import json
+import re
+import sys
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
+
+import test_annexes  # noqa: E402  (the scratch storage and database, the render stand-ins)
+from auth_helpers import sign_in  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.api.main import app  # noqa: E402
+from app.parts import component_queue as Q  # noqa: E402
+from app.parts import components as C  # noqa: E402
+from app.parts import seed as S  # noqa: E402
+from app.parts.history import family_of, normalise_item  # noqa: E402
+from app.reports.db import SessionLocal, init_db  # noqa: E402
+from app.reports.models import (  # noqa: E402
+    AiAccuracy,
+    AuditEntry,
+    BookPrice,
+    Component,
+    ComponentAlias,
+    PartObservation,
+    PastAnnexLine,
+    QueueDecision,
+    Report,
+    UserPrice,
+)
+
+PASSED = [0]
+FAILURES: list[str] = []
+OTHER = "Other / Not Listed"
+
+# The made-up price book: four imported reports (two made-up models, so the
+# price book's own model names are refused), and one Carlink case's learned
+# line that must never be seeded.
+BOOK = [
+    ("CL 90001", "Honda", "Zentra", "Rear bumper side retainer LH", "Necessary"),
+    ("CL 90001", "Honda", "Zentra", "Rear bumper side retainer RH", "Necessary"),
+    ("CL 90001", "Honda", "Zentra", "Rear bumper clips", "Necessary"),
+    ("CL 90001", "Honda", "Zentra", "Tail gate chrome strip", "Scratched"),
+    ("CL 90001", "Honda", "Zentra", "Tail lamp LH", "Cracked"),
+    ("CL 90001", "Honda", "Zentra", "Rear bumper fascia", "Torn"),
+    ("CL 90002", "Honda", "Zentra", "Rear bumper side retainer L/H", "Necessary"),
+    ("CL 90002", "Honda", "Zentra", "Tailgate chrome strip", "Scratched"),
+    ("CL 90002", "Honda", "Zentra", "Rear bumper lower moulding (2 pcs)", "Scratched"),
+    ("CL 90003", "Toyota", "Quorra", "Boot lid emblem QUORRA", "Necessary"),
+    ("CL 90003", "Toyota", "Quorra", "Mr Testname door visor", "Scratched"),
+    ("CL 90003", "Toyota", "Quorra", "Body panel joint sealer", "Necessary"),
+    ("CL 90004", "Toyota", "Quorra", "Wheel nut x 4", "Necessary"),
+    ("CL 90004", "Toyota", "Quorra", "Boot lid emblem", "Necessary"),
+    ("CL 90004", "Toyota", "Quorra", "Tail gate chrome strip", "Scratched"),
+]
+LEARNED = ("carlink:abc123", "Honda", "Zentra", "Learnedonly mudguard clip", "Necessary")
+
+
+@contextlib.contextmanager
+def _section(name: str):
+    try:
+        yield
+    except Exception as exc:
+        FAILURES.append(f"section {name} crashed: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+
+
+def check(cond, label: str, why="") -> bool:
+    if cond:
+        PASSED[0] += 1
+        print(f"    ok   {label}")
+    else:
+        FAILURES.append(label)
+        print(f"    FAIL {label}" + (f"\n         {why}" if why != "" else ""))
+    return bool(cond)
+
+
+def rows(model, **where):
+    db = SessionLocal()
+    try:
+        q = db.query(model)
+        for k, v in where.items():
+            q = q.filter(getattr(model, k) == v)
+        out = q.all()
+        for o in out:
+            db.expunge(o)
+        return out
+    finally:
+        db.close()
+
+
+def table_dump(model) -> list:
+    """Every row of a table as plain values (the snapshot a write is
+    compared with)."""
+    db = SessionLocal()
+    try:
+        cols = [c.name for c in model.__table__.columns]
+        return sorted(
+            (json.dumps({c: getattr(r, c) for c in cols}, sort_keys=True, default=str) for r in db.query(model)),
+        )
+    finally:
+        db.close()
+
+
+def library_rows() -> tuple:
+    return table_dump(Component), table_dump(ComponentAlias), table_dump(QueueDecision)
+
+
+def price_rows() -> tuple:
+    return table_dump(PastAnnexLine), table_dump(UserPrice), table_dump(BookPrice)
+
+
+def add_book() -> None:
+    init_db()
+    db = SessionLocal()
+    try:
+        for ref, make, model, item, cond in BOOK:
+            db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=make, model=model,
+                                 make_model_raw=f"{make} {model}", item=item, item_key=normalise_item(item),
+                                 family=family_of(item), condition=cond, qty=1, workshop_est=100.0,
+                                 adjusted_cost=90.0, origin="import", confirmed=True))
+        ref, make, model, item, cond = LEARNED
+        db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=make, model=model,
+                             make_model_raw=f"{make} {model}", item=item, item_key=normalise_item(item),
+                             family=family_of(item), condition=cond, qty=1, workshop_est=100.0,
+                             adjusted_cost=90.0, origin="carlink", confirmed=False))
+        # A person's remembered price and a shared price on a seeded wording:
+        # never touched.
+        db.add(UserPrice(user_id="u-price", make="Honda", model_key="zentra", item_key="rear bumper clips",
+                         wording="Rear bumper clips", unit_price=12.0, last_case_id=None))
+        db.add(BookPrice(make="Honda", model_key="zentra", item_key="tailgate chrome strip", wording="Tail gate chrome strip",
+                         decision="update", unit_price=80.0, decided_by="admin", active=True))
+        db.commit()
+    finally:
+        db.close()
+
+
+def new_case(client, plate: str) -> str:
+    r = client.post(
+        "/reports",
+        json={
+            "draft": {
+                "category": ["Vehicle Collision or Damage"],
+                "description": "Rear-ended at a junction",
+                "vehicle_info": {"plate_number": plate, "make": "Honda", "model": "Zentra"},
+                "damage_summary": [{"part": "Rear Bumper", "damage_type": "Deformation", "condition": "Deformed"}],
+            }
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def items_of(view: dict) -> dict[str, dict]:
+    """{name: item} over every group (a removed one by its id)."""
+    out = {}
+    for g in view["groups"]:
+        for it in g["items"]:
+            out[it["name"] if it["name"] != C.REDACTED else it["id"]] = {**it, "group_key": g["key"]}
+    return out
+
+
+def has_text(value, *words) -> bool:
+    text = json.dumps(value).lower()
+    return any(w.lower() in text for w in words)
+
+
+# ============================================================ 1. the rules
+
+
+def section_rules() -> None:
+    print("\n1. the rules (no database)")
+    sid = S.seed_id("rear bumper side retainer")
+    check(
+        re.fullmatch(r"[0-9a-f]{16}", sid) and sid == S.seed_id("rear bumper side retainer")
+        and sid != S.seed_id("rear bumper clips"),
+        "an item's id is a stable 16-hex fingerprint of its wording key, never the text",
+        sid,
+    )
+    banned = {"zentra", "quorra"}
+    check(S.model_problem(["Zentra bumper clip"], banned) is not None, "a model the price book holds is refused")
+    check(S.model_problem(["ZENTRA emblem"], banned) is not None, "... in capitals too")
+    check(S.model_problem(["Rear bumper clip", None], banned) is None, "a plain part name passes")
+    core = C.library.load_core()
+    comps = {c["key"]: c for c in core["components"]}
+    known = C.known_zones(core)
+    rb = S._zones(comps["rear-bumper"], "sided", known)
+    check(rb["left"] == rb["right"] and rb["left"], "a sided seed under the rear bumper: the bumper on both sides", rb)
+    tl = S._zones(comps["tail-lamp"], "sided", known)
+    check(tl["left"] != tl["right"] and tl["left"] and tl["right"], "under a sided part: its left and right", tl)
+    check(S._zones(comps["tail-lamp"], "none", known) == {"plain": None},
+          "a side-less one under a sided part: no panel (none to choose)")
+    check(S._zones(None, "none", known) == {"plain": None}, "with no main part: no panel")
+    row_seed = Component(key="c-x", name="X", wording_key="x", firm_wording="X", source=C.SEED)
+    row_person = Component(key="c-y", name="Y", wording_key="y", firm_wording="Y", source=C.PERSON)
+    check(not C.counts_as_evidence(row_seed) and C.counts_as_evidence(row_person),
+          "counts_as_evidence: a seed never, a person's component yes")
+
+
+# ============================================================ the API
+
+
+def main_section() -> None:
+    C.DAILY_LIMIT = 1000
+    from app.api import limits
+
+    limits.MAX_NEW_CASES_PER_DAY = 1000
+    add_book()
+    prices_before = price_rows()
+    admin, owner, staff, anon = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
+    with admin, owner, staff, anon:
+        admin_id = sign_in(admin, role="admin", name="Ada Admin")
+        sign_in(owner, role="user", name="Olive Owner")
+        sign_in(staff, role="user", name="Pat Plain", sees_all_cases=True, may_sign_off=True)
+
+        with _section("2"):
+            print("\n2. admins only")
+            for who, client, code in (("a plain account", owner, 403), ("see-all staff", staff, 403),
+                                      ("signed out", anon, 401)):
+                r1 = client.get("/admin/components/seed")
+                r2 = client.post("/admin/components/seed", json={"group": "rear-bumper", "items": [{"id": "x"}]})
+                check(r1.status_code == code and r2.status_code == code,
+                      f"{who}: GET and POST refused ({code})", (r1.status_code, r2.status_code))
+            check(rows(Component) == [] and rows(QueueDecision) == [], "... and nothing was written")
+
+        with _section("3"):
+            print("\n3. the view")
+            r = admin.get("/admin/components/seed")
+            check(r.status_code == 200, "the admin opens the seed view", r.text[:200])
+            view = r.json()
+            items = items_of(view)
+            groups = {g["key"]: g for g in view["groups"]}
+            check(view["reports"] == 4, "the price book's imported reports: 4 (the learned case not one)",
+                  view["reports"])
+            check(
+                {"Rear Bumper Side Retainer", "Rear Bumper Clips", "Rear Bumper Lower Moulding"}
+                <= {it["name"] for it in groups.get("rear-bumper", {}).get("items", [])},
+                "grouped by main part: the rear bumper's wordings under Rear Bumper",
+                sorted(groups),
+            )
+            check(
+                groups.get("rear-bumper", {}).get("name") == "Rear Bumper"
+                and items.get("Tail Gate Chrome Strip", {}).get("group_key") == "boot-lid"
+                and items.get("Boot Lid Emblem", {}).get("group_key") == "boot-lid"
+                and items.get("Body Panel Joint Sealer", {}).get("group_key") == S.UNPLACED,
+                "each group named by its part; one no rule places in its own group",
+            )
+            check(not any(k in items for k in ("Tail Lamp", "Rear Bumper", "Rear Bumper Fascia")),
+                  "a core part's own wording is not offered (it is the core part)")
+            check(not has_text(view, "learnedonly"), "a Carlink case's learned line is never seeded")
+            names = " ".join(it["name"] for it in items.values())
+            check(not re.search(r"\d|\b(LH|RH|L/H)\b|zentra|quorra", names, re.I),
+                  "no number, side, make or model in any name", names)
+            ret = items.get("Rear Bumper Side Retainer", {})
+            check(
+                ret.get("side_rule") == "sided" and ret.get("kind") == "fitting" and ret.get("reports") == 2
+                and ret.get("prints_as") == "Rear bumper side retainer" and ret.get("state") == "new"
+                and ret.get("ticked") is True,
+                "an item: sided, a small fitting by its words, in 2 reports, prints in sentence case, ticked",
+                ret,
+            )
+            garnish = items.get("Tail Gate Chrome Strip", {})
+            check(
+                [a["text"] for a in garnish.get("aliases", [])] == ["Tailgate chrome strip"]
+                and garnish.get("prints_as_hatch") is None,
+                "its other spelling in the price book is offered as an other name",
+                garnish,
+            )
+            visor = next((it for n, it in items.items() if "Visor" in n), {})
+            check(
+                visor.get("problem") and "title" in visor["problem"].lower() and visor.get("ticked") is False,
+                "a wording with a person's title and name: shown with the reason, not ticked",
+                visor,
+            )
+            check(view["counts"]["new"] == len(items) and view["counts"]["seeded"] == 0,
+                  "counts: all new, none seeded yet", view["counts"])
+            check(rows(Component) == [], "reading the view writes nothing")
+
+        with _section("4"):
+            print("\n4. one click per group")
+            v0 = Q.current_version(SessionLocal())
+            rb = groups["rear-bumper"]
+            ticked = [{"id": it["id"]} for it in rb["items"] if it["ticked"]]
+            r = admin.post("/admin/components/seed", json={"group": "rear-bumper", "items": ticked})
+            body = r.json()
+            check(r.status_code == 200 and body["decided"]["added"] == len(ticked) == 3,
+                  "one click approves the group's ticked items (3)", r.text[:300])
+            keys = body["decided"]["keys"]
+            seeds = {c.key: c for c in rows(Component)}
+            check(
+                set(seeds) == set(keys)
+                and all(c.status == "approved" and c.source == "seed" and c.created_case_id is None
+                        and c.created_by == admin_id for c in seeds.values()),
+                "each an APPROVED component, source seed, on no case",
+            )
+            decs = {d.component_key: d for d in rows(QueueDecision, action="seeded")}
+            check(
+                set(decs) == set(keys)
+                and sorted(d.version for d in decs.values()) == list(range(v0 + 1, v0 + 4))
+                and all(seeds[k].version_added == decs[k].version for k in keys),
+                "each with its own seeded decision: the next library versions",
+                sorted(d.version for d in decs.values()),
+            )
+            check(
+                all(d.detail["before"]["status"] == "retired" and d.detail["after"]["status"] == "approved"
+                    and d.detail["from"] == "price_book" and re.fullmatch(r"[0-9a-f]{16}", d.detail["seed"])
+                    for d in decs.values()),
+                "the decision: before = retired (not in the library), after = approved, the item's fingerprint",
+            )
+            check(not any(has_text(d.detail, "retainer", "clip", "moulding") for d in decs.values()),
+                  "no name or wording in any decision")
+            listed = [d for d in admin.get("/admin/components").json()["decisions"] if d["action"] == "seeded"]
+            check(len(listed) == 3 and all(d["reversible"] for d in listed),
+                  "the queue's versions list them (seeded), each one a 'roll back to here'")
+            hist = [a for a in rows(AuditEntry) if a.action == "component_seeded"]
+            check(len(hist) == 3 and not any(has_text(a.detail, "retainer", "clip", "moulding") for a in hist),
+                  "a history entry each, with no name or wording", [a.detail for a in hist])
+            retainer = next(c for c in seeds.values() if c.name == "Rear Bumper Side Retainer")
+            check(
+                retainer.side_rule == "sided" and retainer.kind == "fitting" and retainer.parent_key == "rear-bumper"
+                and retainer.area == "rear" and retainer.zones.get("left") and retainer.firm_wording
+                == "Rear bumper side retainer",
+                "it carries its main part, area, 3D zone, kind, sides and wording",
+                (retainer.zones, retainer.area),
+            )
+            lib = owner.get("/library").json()
+            check(set(keys) <= {c["key"] for c in lib.get("learned", [])} and all(
+                c.get("source") == "seed" for c in lib["learned"] if c["key"] in keys),
+                "in everyone's search (GET /library learned), marked seed")
+
+            # The boot lid: one edited, one with its other spelling, one unticked.
+            bl = {it["name"]: it for it in groups["boot-lid"]["items"]}
+            r = admin.post("/admin/components/seed", json={"group": "boot-lid", "items": [
+                {"id": bl["Tail Gate Chrome Strip"]["id"]},
+            ]})
+            g = next(c for c in rows(Component) if c.name == "Tail Gate Chrome Strip")
+            al = rows(ComponentAlias, target_key=g.key)
+            check(
+                r.status_code == 200 and [(a.text, a.kind, a.active) for a in al] == [("Tailgate chrome strip", "wording", True)]
+                and al[0].version_added == g.version_added,
+                "its other spelling becomes its other name (kind wording), in the same version",
+                r.text[:300],
+            )
+            check(
+                rows(QueueDecision, component_key=g.key)[0].detail.get("aliases") == [[al[0].id, False, True]],
+                "... recorded on its decision, so a rollback switches it off",
+            )
+            lib = owner.get("/library").json()
+            check({"text": "Tailgate chrome strip", "target_key": g.key, "kind": "wording"} in lib.get("aliases", []),
+                  "and search finds it by that spelling")
+            v = admin.get("/admin/components/seed").json()
+            emblem = items_of(v)["Boot Lid Emblem"]
+            check(emblem["state"] == "new" and emblem["ticked"],
+                  "an item left unticked stays offered (ticked by default)")
+
+            # The admin's edits are checked as 3B's names are; all or nothing.
+            before = library_rows()
+            bad_edits = [
+                ({"name": "Zentra emblem"}, "bad_name", "a model the price book holds"),
+                ({"name": "Emblem WA1234"}, "bad_name", "a run of digits (a plate)"),
+                ({"name": "Mr Testname emblem"}, "bad_name", "a title and a name"),
+                ({"name": "Emblem a@b.co"}, "bad_name", "an e-mail"),
+                ({"prints_as": "QUORRA emblem"}, "bad_wording", "how it prints with a model"),
+                ({"aliases": ["Anything else"]}, "unknown_alias", "an other name not from its list"),
+                ({"name": "Rear Bumper Side Retainer"}, "component_exists", "a name the library has"),
+                ({"kind": "gizmo"}, "bad_kind", "an unknown kind"),
+            ]
+            for edit, code, label in bad_edits:
+                r = admin.post("/admin/components/seed", json={"group": "boot-lid", "items": [
+                    {"id": emblem["id"], **edit}]})
+                check(r.status_code in (400, 409) and r.json().get("code") == code, f"refused: {label} ({code})",
+                      r.text[:200])
+            r = admin.post("/admin/components/seed", json={"group": "rear-bumper", "items": [{"id": emblem["id"]}]})
+            check(r.status_code == 400 and r.json().get("code") == "unknown_item", "an item of another group: 400")
+            r = admin.post("/admin/components/seed", json={"group": "boot-lid", "items": []})
+            check(r.status_code == 400 and r.json().get("code") == "choose_items", "nothing ticked: 400")
+            r = admin.post("/admin/components/seed", json={"group": "no-such-part", "items": [{"id": "abc"}]})
+            check(r.status_code == 404, "an unknown group: 404")
+            unplaced = groups[S.UNPLACED]["items"]
+            visor_id = visor["id"]
+            vis_group = items_of(view)[visor["name"]]["group_key"]
+            r = admin.post("/admin/components/seed", json={"group": vis_group, "items": [{"id": visor_id}]})
+            check(r.status_code == 400 and r.json().get("code") == "bad_name",
+                  "the item a check refuses, sent as it is: 400 with the reason", r.text[:200])
+            check(library_rows() == before, "every refusal saved nothing")
+            # All or nothing: a good item and a bad one in one click.
+            sealer = next(it for it in unplaced if it["name"] == "Body Panel Joint Sealer")
+            r = admin.post("/admin/components/seed", json={"group": S.UNPLACED, "items": [
+                {"id": sealer["id"]}, {"id": sealer["id"]}]})
+            check(r.status_code == 400 and library_rows() == before, "an item twice: 400, nothing saved")
+
+            # An edit that passes: renamed, its old wording kept as an other
+            # name only because the admin ticked it.
+            r = admin.post("/admin/components/seed", json={"group": "boot-lid", "items": [
+                {"id": emblem["id"], "name": "Boot lid badge", "prints_as": "Boot lid badge", "kind": "fitting",
+                 "side_rule": "none", "aliases": ["Boot lid emblem"]}]})
+            badge = next((c for c in rows(Component) if c.name == "Boot Lid Badge"), None)
+            check(
+                r.status_code == 200 and badge is not None and badge.firm_wording == "Boot lid badge"
+                and badge.firm_wording_hatch == "Tail gate badge" and badge.kind == "fitting"
+                and [a.text for a in rows(ComponentAlias, target_key=badge.key)] == ["Boot Lid Emblem"],
+                "an edited item: its name, wording (and the tail-gate one), kind; the old wording only as ticked",
+                r.text[:300],
+            )
+            r = admin.post("/admin/components/seed", json={"group": S.UNPLACED, "items": [
+                {"id": sealer["id"], "name": "Body panel joint sealant"}]})
+            sealant = next((c for c in rows(Component) if c.name == "Body Panel Joint Sealant"), None)
+            check(
+                r.status_code == 200 and sealant is not None and rows(ComponentAlias, target_key=sealant.key) == []
+                and sealant.parent_key is None and sealant.zones == {"plain": None},
+                "renamed and no other name ticked: none kept (a rename may be for what the wording held)",
+            )
+
+        with _section("5"):
+            print("\n5. idempotent")
+            before = library_rows()
+            r = admin.post("/admin/components/seed", json={"group": "rear-bumper", "items": ticked})
+            check(r.status_code == 200 and r.json()["decided"]["added"] == 0
+                  and r.json()["decided"]["skipped"] == 3 and library_rows() == before,
+                  "the same group again: nothing added, nothing changed", r.text[:200])
+            v = admin.get("/admin/components/seed").json()
+            states = {it["name"]: it["state"] for it in items_of(v).values()}
+            check(
+                all(states.get(n) == "seeded" for n in ("Rear Bumper Side Retainer", "Rear Bumper Clips",
+                                                        "Tail Gate Chrome Strip")),
+                "they show as seeded, with their component",
+                states,
+            )
+            r = admin.post(f"/admin/components/{retainer.key}/edit", json={"name": "Rear bumper end retainer"})
+            v = admin.get("/admin/components/seed").json()
+            it = items_of(v).get("Rear Bumper Side Retainer", {})
+            check(
+                r.status_code == 200 and it.get("state") == "seeded"
+                and it.get("component", {}).get("name") == "Rear Bumper End Retainer",
+                "renamed afterwards (3C edit): still seeded, never offered again",
+                it,
+            )
+            before = library_rows()
+            r = admin.post("/admin/components/seed", json={"group": "rear-bumper", "items": [{"id": it["id"]}]})
+            check(r.status_code == 200 and r.json()["decided"]["added"] == 0 and library_rows() == before,
+                  "and sending it again adds nothing")
+
+        with _section("6"):
+            print("\n6. never evidence")
+            db = SessionLocal()
+            try:
+                sk = C.seed_keys(db)
+                check(sk == {c.key for c in rows(Component) if c.source == "seed"} and len(sk) == 6,
+                      "seed_keys: every seeded component (6)", len(sk))
+            finally:
+                db.close()
+            rid = new_case(owner, "TST1001A")
+            p = owner.post(f"/reports/{rid}/components", json={"name": "Rear diffuser fin", "kind": "part",
+                                                               "side_rule": "none", "zone": "rear_bumper",
+                                                               "parent_key": "rear-bumper"}).json()
+            q = admin.get("/admin/components").json()
+            seeds_q = [c for c in q["approved"] if c["source"] == "seed"]
+            person_q = [c for c in q["pending"] if c["key"] == p["component"]["key"]]
+            check(
+                len(seeds_q) == 6 and all(c["evidence"] is False and c["uses"] == 0 and c["people"] == 0
+                                          and c["makes"] == [] for c in seeds_q)
+                and person_q and person_q[0]["evidence"] is True,
+                "the queue: a seed is never evidence and has no uses, people or makes of its own; "
+                "a person's is evidence",
+            )
+            check(rows(PartObservation) == [] and rows(AiAccuracy) == [],
+                  "seeding wrote no part observation and no AI accuracy row")
+            obs = admin.get("/admin/observations/summary").json()
+            check(obs["totals"]["cases"] == 0 and obs["by_part"] == [],
+                  "'What people changed' counts nothing from seeds", obs["totals"])
+            check(
+                not [a for a in rows(AuditEntry) if a.user_id == admin_id and a.action == C.ADDED_ACTION],
+                "no 3B 'added' entry: the admin's day's limit of new components is untouched",
+            )
+            check(price_rows() == prices_before,
+                  "past_annex_lines, user_prices and book_prices unchanged (stored keys too)")
+
+        with _section("7"):
+            print("\n7. rollback through 3C's versions")
+            seeded_versions = sorted(d.version for d in rows(QueueDecision, action="seeded"))
+            first = seeded_versions[0]
+            n_components = len(rows(Component))
+            latest = admin.get("/admin/components").json()["admin_version"]
+            r = admin.post("/admin/components/rollback", json={"version": first - 1, "expected_latest": latest})
+            seeds = [c for c in rows(Component) if c.source == "seed"]
+            wording = [a for a in rows(ComponentAlias) if a.kind == "wording"]
+            lib = owner.get("/library").json()
+            check(
+                r.status_code == 200 and len(rows(Component)) == n_components
+                and all(c.status == "retired" for c in seeds) and wording and not any(a.active for a in wording),
+                "rolled back past the seeds: all retired, their other names off -- nothing deleted",
+                r.text[:200],
+            )
+            check(
+                not ({c.key for c in seeds} & {c["key"] for c in lib.get("learned", [])})
+                and not any(a["kind"] == "wording" for a in lib.get("aliases", [])),
+                "out of everyone's search",
+            )
+            check(any(d.action == "rolled_back" for d in rows(QueueDecision)), "by new decisions (rolled_back)")
+            v = admin.get("/admin/components/seed").json()
+            it = items_of(v)
+            check(
+                it["Rear Bumper Clips"]["state"] == "seeded" and it["Rear Bumper Clips"]["component"]["status"]
+                == "retired",
+                "the seed view shows them seeded (retired), not offered again",
+            )
+            before = library_rows()
+            r = admin.post("/admin/components/seed", json={"group": "rear-bumper", "items": ticked})
+            check(r.json()["decided"]["added"] == 0 and library_rows() == before, "seeding again adds nothing")
+            last_seed = seeded_versions[-1]
+            latest = admin.get("/admin/components").json()["admin_version"]
+            r = admin.post("/admin/components/rollback", json={"version": last_seed, "expected_latest": latest})
+            seeds = {c.key: c for c in rows(Component) if c.source == "seed"}
+            lib = owner.get("/library").json()
+            check(
+                r.status_code == 200 and all(c.status == "approved" for c in seeds.values())
+                and all(a.active for a in rows(ComponentAlias) if a.kind == "wording")
+                and set(seeds) <= {c["key"] for c in lib["learned"]},
+                "forward again to the last seed: approved, other names on, in search",
+                r.text[:200],
+            )
+            check(price_rows() == prices_before, "prices untouched by the rollbacks")
+
+        with _section("8"):
+            print("\n8. as any approved component (3C)")
+            rid = new_case(owner, "TST1002A")
+            r = owner.post(f"/reports/{rid}/components", json={"name": "Rear bumper clips", "kind": "fitting"})
+            check(r.status_code == 409 and r.json().get("code") == "component_exists",
+                  "a person can't add a seed's name: 'use it from the search'", r.text[:200])
+            p2 = owner.post(f"/reports/{rid}/components", json={"name": "Rear bumper clip set", "kind": "fitting",
+                                                                "side_rule": "none", "zone": "rear_bumper",
+                                                                "parent_key": "rear-bumper"}).json()
+            clips = next(c for c in rows(Component) if c.name == "Rear Bumper Clips")
+            r = admin.post(f"/admin/components/{p2['component']['key']}/merge", json={"into": clips.key})
+            check(
+                r.status_code == 200 and any(a.text == "Rear Bumper Clip Set" and a.kind == "merged" and a.active
+                                             for a in rows(ComponentAlias, target_key=clips.key)),
+                "a pending part merges into a seed (its name an other name of it)",
+                r.text[:200],
+            )
+            r = admin.post("/admin/components/aliases", json={"target_key": clips.key, "text": "Bumper push pins",
+                                                              "kind": "synonym"})
+            check(r.status_code == 200, "an other name is added to a seed", r.text[:200])
+            # A seed on a case: prints its wording.
+            now = rows(Component, key=retainer.key)[0].name  # the roll forward undid section 5's rename
+            pick = {"part": OTHER, "other_part_name": f"{now} LH", "component_key": retainer.key,
+                    "condition": "Cracked", "damage_type": "Crack"}
+            r = owner.post(f"/reports/{rid}/damage-items", json=pick)
+            check(r.status_code == 200 and r.json()["damage_summary"][-1].get("component_key") == retainer.key,
+                  "anyone may put a seed on their case", r.text[:200])
+            # A wording a person's approved component already is: in the library.
+            nut = owner.post(f"/reports/{rid}/components", json={"name": "Wheel nut", "kind": "fitting",
+                                                                 "side_rule": "none"}).json()
+            it = items_of(admin.get("/admin/components/seed").json())["Wheel Nut"]
+            check(it["state"] == "new" and it["waiting"] == 1,
+                  "a person's pending part of the same name: still offered, with 'waiting: 1' (merge it after)")
+            admin.post(f"/admin/components/{nut['component']['key']}/approve")
+            it = items_of(admin.get("/admin/components/seed").json())["Wheel Nut"]
+            check(it["state"] == "in_library" and it["existing"]["key"] == nut["component"]["key"]
+                  and not it["ticked"],
+                  "once approved: 'in the library' as that part, not offered", it)
+            before = library_rows()
+            r = admin.post("/admin/components/seed", json={"group": it["group"], "items": [{"id": it["id"]}]})
+            check(r.status_code == 200 and r.json()["decided"]["added"] == 0 and library_rows() == before,
+                  "... and sending it adds nothing")
+            # Staff's GET /library: the seeded wordings carry their component.
+            fits = {f["name"]: f for f in staff.get("/library").json()["fittings"]}
+            check(
+                fits.get("Rear bumper clips", {}).get("component_key") == clips.key
+                and fits.get("Rear bumper clips", {}).get("component_status") == "approved"
+                and "component_key" not in fits.get("Mr Testname door visor", {"component_key": 1}),
+                "staff's library: a seeded wording carries its component (the picker offers that instead)",
+                sorted(fits),
+            )
+            # Removal for privacy: out of the seed view's texts and the library.
+            r = admin.post(f"/admin/components/{g.key}/redact", json={"texts": ["Tail Gate Chrome Strip",
+                                                                                  "Tail gate chrome strip",
+                                                                                  "Tailgate chrome strip"]})
+            v = admin.get("/admin/components/seed").json()
+            fits = staff.get("/library").json()["fittings"]
+            check(
+                r.status_code == 200 and not has_text(v, "chrome strip") and not has_text(fits, "chrome strip")
+                and any(it.get("component", {}) and it["component"].get("removed") for it in items_of(v).values()),
+                "removed for privacy: its texts gone from the seed view and staff's library, still not offered",
+                r.text[:200],
+            )
+            check(price_rows() == prices_before,
+                  "the price book's lines and prices stay (a seed is on no case: a removal only lists copies)")
+
+        with _section("9"):
+            print("\n9. deleting a case")
+            before = library_rows()
+            seeds_before = [c for c in before[0] if '"source": "seed"' in c]
+            rid = new_case(owner, "TST1003A")
+            p3 = owner.post(f"/reports/{rid}/components", json={"name": "Rear tow eye cap", "kind": "part",
+                                                                "side_rule": "none", "zone": "rear_bumper",
+                                                                "parent_key": "rear-bumper"}).json()
+            owner.post(f"/reports/{rid}/damage-items", json={
+                "part": OTHER, "other_part_name": "Rear Bumper Clips", "component_key": clips.key,
+                "condition": "Cracked", "damage_type": "Crack"})
+            r = admin.delete(f"/reports/{rid}")
+            after = library_rows()
+            check(
+                r.status_code == 200 and rows(Component, key=p3["component"]["key"]) == []
+                and [c for c in after[0] if '"source": "seed"' in c] == seeds_before,
+                "the case's own pending part goes with it; every seed row is exactly as it was",
+                r.text[:200],
+            )
+            seed_keys = {c.key for c in rows(Component) if c.source == "seed"}
+            check(
+                [a for a in after[1] if any(k in a for k in seed_keys)]
+                == [a for a in before[1] if any(k in a for k in seed_keys)]
+                and [d for d in after[2] if any(k in d for k in seed_keys)]
+                == [d for d in before[2] if any(k in d for k in seed_keys)],
+                "... and so are their other names and decisions",
+            )
+
+        with _section("10"):
+            print("\n10. prices and the AI")
+            check(price_rows() == prices_before,
+                  "past_annex_lines, user_prices, book_prices: the same rows, the same stored keys")
+            ai_dirs = [HERE.parent / "app" / d for d in ("ai", "intake")]
+            readers = [
+                str(p.relative_to(HERE.parent)) for d in ai_dirs for p in d.rglob("*.py")
+                if re.search(r"parts\.seed|parts import seed|parts\.components|parts import components|Component\b",
+                             p.read_text(encoding="utf-8"))
+            ]
+            check(not readers, "no AI or intake module reads the seed, the components or their table", readers)
+
+
+def main() -> int:
+    for fn in (section_rules, main_section):
+        try:
+            fn()
+        except Exception as exc:
+            FAILURES.append(f"crashed: {exc}")
+            traceback.print_exc()
+    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
+    for label in FAILURES:
+        print(f"  FAIL {label}")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
