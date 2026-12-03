@@ -1088,8 +1088,9 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         # inside the zone stage's time box (zones.TIME_BOX from when the
         # zone reads started; with none, from when the reading began), and
         # (the review's M3) it must end inside it: that box as its
-        # deadline, at most one request per model of the chain, no "all
-        # busy" round.
+        # deadline, at most one request per model of the chain -- each
+        # model once, in the chain's order (C3: not the first model twice,
+        # which left the next light model unasked) -- no "all busy" round.
         box_end = (zone_started or read_started) + zones.TIME_BOX
         if time.monotonic() >= box_end:
             if not found_some:
@@ -1098,7 +1099,7 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
                            "reads' finds", report_id)
         else:
             try:
-                draft = read_once(deadline=box_end, max_tries=max(1, len(main_read_chain())))
+                draft = read_once(deadline=box_end, max_tries=max(1, len(main_read_chain())), once_per_model=True)
             except Exception as again:
                 if not found_some:
                     raise

@@ -240,6 +240,7 @@ def call_structured(
     tools_note: str | None = None,
     max_tries: int | None = None,
     deadline: float | None = None,
+    once_per_model: bool = False,
     _busy_round: int = 0,
 ) -> T:
     """Returns parse(raw JSON text) from the first key/model that produces
@@ -283,6 +284,12 @@ def call_structured(
     time left. A caller's time box that gives up on the call (its thread
     can't be killed) then knows nothing more is sent in the background.
     None (every other call): none.
+
+    once_per_model: each model of the chain asked at most once on a key --
+    no wait-and-retry on the same model after a "busy" (503) or a per-minute
+    429 -- so a capped call (max_tries) reaches the chain's next model
+    instead of spending its tries on the first one. F1's second try
+    (intake/pipeline). False (every other call): as before.
     """
     # Two nested fallbacks. Inner: each model in the chain, since they have
     # independent per-model quotas. Outer: each key, since every model
@@ -472,7 +479,7 @@ def call_structured(
                     # No try left for the retry, or it would start past the
                     # deadline (no_more): not waited for -- on to the next
                     # model, if a try is left for it.
-                    if delay is not None and attempt == 1 and not no_more(delay):
+                    if delay is not None and attempt == 1 and not once_per_model and not no_more(delay):
                         logger.warning(
                             "Gemini model %r rate-limited or busy on %s; waiting %.1fs before asking again",
                             model_id, key.label, delay,

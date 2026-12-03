@@ -19,7 +19,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      list, all "Check", with the notice; answering the second time, the
      list as a clean read's, zone reads not repeated; zone reads finding
      nothing, single mode, or the setting off: the run fails as before; a
-     re-read that works clears the notice;
+     re-read that works clears the notice; (C3) the second try asks each
+     model of the chain once, in order;
   3. F2 + F5 (intake_keep_cut on): what the caps cut -- the suggestions'
      16, the linked parts' per-group and overall caps, a zone read's
      intact -- kept in second_look.cut with its reason and counts, items
@@ -641,6 +642,66 @@ def f1_main_read_fallback() -> None:
           "read_notice: None for any other draft (an old one too)")
 
 
+# ------------------------------------------- 2b. C3: F1's second try's models
+
+def _models_asked(kind: str = "draft") -> list[str]:
+    return [str(r.get("model")) for r in t.REQUESTS if t.kind_of(r) == kind]
+
+
+def f1_second_try_models() -> None:
+    """C3's first bug (plans/2026-11-26-system-check SUMMARY C3): F1's second
+    try asked the chain's first model twice (a busy answer's wait-and-retry
+    on the same model spent its one try per model) and never the next one.
+    Fixed: each model of the chain once, in the chain's order -- WHICH
+    models, not only how many requests."""
+    on = dict(ZONES, intake_main_read_fallback="zones")
+    for chain in (["test-lite-a", "test-lite-b"], ["test-strong", "test-lite-a", "test-lite-b"]):
+        with a_case(dict(on, gemini_model_chain=",".join(chain)), {"draft": busy_draft()}) as (
+                client, rid, pids, uid, state):
+            asked = _models_asked()
+        # The first call as before: each model asked twice (busy, a short
+        # wait, once more), then the whole chain again ("all busy" round).
+        first = [m for m in chain for _ in (1, 2)] * 2
+        check(state["stage"] == "ready" and asked == first + chain,
+              f"{len(chain)}-model chain, every try busy: the second try asks {', '.join(chain)} -- each once, in the "
+              "chain's order (the first call unchanged: each model twice, then the 'all busy' round)", asked)
+
+    # The next light model answers: the second try reaches it (before the
+    # fix it asked the busy first model twice and fell back to the zone list).
+    def busy_first_model(kwargs, labels):
+        if any(t.kind_of(r) == "zone" for r in t.REQUESTS) and kwargs.get("model") == "test-lite-b":
+            return t._draft_answer(labels)
+        raise Busy()
+    with a_case(dict(on, gemini_model_chain="test-lite-a,test-lite-b"), {"draft": busy_first_model}) as (
+            client, rid, pids, uid, state):
+        asked = _models_asked()
+        ai = t.db_row(IntakeSession, rid).ai_draft or {}
+        listed = {it["part"] for it in t.db_row(Report, rid).data.get("damage_summary") or []}
+    check(state["stage"] == "ready" and asked[-2:] == ["test-lite-a", "test-lite-b"] and "main_read" not in ai
+          and state.get("read_notice") is None and {"Rear Bumper", "Boot Lid", "Left Rear Door"} <= listed,
+          "the chain's next model answers the second try: a normal read's list, no notice", (asked[-3:], sorted(listed)))
+
+    # call_structured itself: once_per_model only where asked; a capped call
+    # without it (the linked check's "one retry, then unchanged") as before.
+    from app.ai import structured
+    from app.ai.keys import AiActor
+
+    def ask(**limits) -> list[str]:
+        t.REQUESTS.clear()
+        try:
+            structured.call_structured(purpose="draft", system_instruction="x", input_parts=[{"type": "text", "text": "x"}],
+                                       schema={"type": "object", "properties": {}}, parse=lambda s: s,
+                                       models=["test-lite-a", "test-lite-b"], actor=AiActor.cli(), timeout=5, **limits)
+        except RuntimeError:
+            pass
+        return _models_asked()
+    with fakes({"draft": busy_draft()}):
+        capped, each_once = ask(max_tries=2), ask(max_tries=2, once_per_model=True)
+    check(capped == ["test-lite-a", "test-lite-a"] and each_once == ["test-lite-a", "test-lite-b"],
+          "call_structured: max_tries alone retries a busy model as before; once_per_model asks the next one",
+          (capped, each_once))
+
+
 # ------------------------------------------------------------- 3. F2 + F5
 
 
@@ -952,6 +1013,7 @@ def main() -> int:
         ("0. settings: defaults and compose", settings_section),
         (f"1. the defaults: byte for byte as master {MASTER}", master_equal),
         ("2. F1: a failed main read falls back to the zone reads", f1_main_read_fallback),
+        ("2b. C3: F1's second try asks each model of the chain once", f1_second_try_models),
         ("3a. F2 + F5: the caps' cuts kept (units)", f5_units),
         ("3b. F2 + F5: end to end, decisions, filing, re-link", f5_end_to_end),
         ("4. F3: two of a pair stay two", f3_other_side),
