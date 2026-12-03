@@ -26,7 +26,11 @@ Step 3B adds "pending": the pending new components this person added
 only, marked "pending" (decision G3) -- never anyone else's. Step 3C adds,
 for everyone, "learned" (the components an admin approved) and "aliases"
 (the active other names, [{text, target_key, kind}]) -- data people see,
-never the AI's lists.
+never the AI's lists. Step 3D: a seed fitting an admin seeded from the
+price book (app/parts/seed.py) carries its component's key and status
+(the picker offers the component instead of the bare wording); one removed
+for privacy is left out. Worked out per request, after the cache: a seed
+shows at once.
 """
 import threading
 import time
@@ -40,6 +44,7 @@ from app.auth.permissions import can_view_all_cases, is_staff
 from app.config import settings
 from app.intake import public
 from app.parts import components, history, library
+from app.parts import seed as seeding
 from app.reports.db import SessionLocal
 from app.reports.models import PastAnnexLine, Report
 
@@ -114,7 +119,7 @@ def library_for(user) -> dict:
 
         components = [with_counts(c) for c in components]
         twins = [with_counts(t) for t in twins]
-        fittings = [dict(f) for f in seeds]
+        fittings = seeded_marks([dict(f) for f in seeds])
     return {
         "format": core["format"],
         "version": core["version"],
@@ -129,6 +134,16 @@ def library_for(user) -> dict:
         "families": core["families"],
         "other": core["other"],
     }
+
+
+def seeded_marks(fittings: list[dict]) -> list[dict]:
+    """Step 3D: the seed fittings with what the admin seeded of them
+    (seed.mark_fittings), read fresh -- never cached."""
+    db = SessionLocal()
+    try:
+        return seeding.mark_fittings(db, fittings)
+    finally:
+        db.close()
 
 
 def own_pending(user) -> list[dict]:

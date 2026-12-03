@@ -25,6 +25,11 @@ history entry -- never a name or a wording in either):
               new decisions ("rolled_back") -- nothing is deleted, and the
               search set (approved components and active other names) is
               exactly version N's again
+    seeded    step 3D (app/parts/seed.py): a price-book wording an admin
+              approved from the seed view -- a new APPROVED component,
+              source "seed", with the other spellings the admin ticked as
+              its other names; its "before" is retired, so rolling back
+              past it takes it (and those names) out of search
 
 A case's printed text never changes here: a signed-off case is locked and
 keeps its stored Annex A lines; an open one prints from its own rows until a
@@ -60,8 +65,11 @@ ACTIONS = (
     "rolled_back",
     "redacted",
     "alias_redacted",
+    "seeded",
 )
-ALIAS_KINDS = ("synonym", "typo", "merged")
+# "wording": the price book's own other spelling of a seeded component
+# (step 3D), as library.seed_fittings names them.
+ALIAS_KINDS = ("synonym", "typo", "merged", "wording")
 
 
 def _now() -> datetime:
@@ -1445,6 +1453,9 @@ def overview(db) -> dict:
             "uses": len(cases),
             "people": len({c["owner_id"] for c in cases if c["owner_id"]}),
             "makes": sorted({c["make"] for c in cases if c["make"]}),
+            # Step 3D: a seed's own row is never evidence (C.4, G8); the
+            # cases above are real picks, counted by their own rules.
+            "evidence": C.counts_as_evidence(row),
             "close": C.existing(row.name) or None,
             # "Remove for privacy": the texts to tick (owner, 3 Dec 2026).
             "privacy_texts": [] if C.is_removed(row) else privacy_texts(db, row),

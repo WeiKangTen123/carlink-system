@@ -72,6 +72,34 @@ REDACTED = "[removed]"
 # The history action of an add (api/components.py): the day's limit counts
 # these, which outlive a deleted draft (review L2).
 ADDED_ACTION = "component_added"
+# Where a component came from (models.Component.source): a person's "+ Add
+# new component" (3B), or the price book's wordings, seeded by an admin
+# (step 3D, app/parts/seed.py).
+PERSON = "person"
+SEED = "seed"
+
+
+def counts_as_evidence(row) -> bool:
+    """Whether a component's own row may count toward any learning or
+    promotion threshold (L-library-cycle C.4 P1 -> P4, D.6; K-pricing K3,
+    4B / 4D): only one a person added. A seed never does (decision G8, the
+    C.4 fair-test trap): the price book's imported reports ARE the 4
+    practice cases, so a seed is their wording, not new evidence -- and
+    nor is its price-book count (the seeded decision's "reports"). Only
+    real cases that pick a component later are observations
+    (part_observations), counted by their own rules. Every count of
+    components for learning or promotion must go through this (or leave
+    out seed_keys)."""
+    return getattr(row, "source", None) != SEED
+
+
+def seed_keys(db) -> set[str]:
+    """The keys of every component seeded from the price book (step 3D),
+    whatever its status now: what a learning or promotion count leaves
+    out as a component row of its own (counts_as_evidence)."""
+    from app.reports.models import Component
+
+    return {key for (key,) in db.query(Component.key).filter(Component.source == SEED)}
 
 # B.4 rule 4: the words that make a component a small fitting.
 FITTING_WORDS = library.FITTING_WORDS
@@ -468,6 +496,31 @@ def _entries(core: dict) -> list[dict]:
     return list(core["components"]) + list(core["twins"])
 
 
+_CORE_INDEX: dict[str, dict[str, dict]] = {}
+
+
+def core_index(core: dict) -> dict[str, dict]:
+    """{wording key: the first core entry that is it} -- a component's or a
+    twin's name, firm wording or true other name, in the core's order (as
+    existing() reads them). Kept per core fingerprint: the step 3D seed
+    view and the queue ask it once per name."""
+    sha = core.get("core")
+    if sha and sha in _CORE_INDEX:
+        return _CORE_INDEX[sha]
+    index: dict[str, dict] = {}
+    for entry in _entries(core):
+        texts = [entry["name"], entry.get("firm_wording"), entry.get("firm_wording_hatch")]
+        texts += [a["text"] for a in entry.get("aliases") or [] if a.get("kind") != library.FILED_UNDER]
+        for text in texts:
+            key = normalise_item(text) if text else ""
+            if key:
+                index.setdefault(key, {"key": entry["key"], "name": entry["name"], "kind": entry.get("kind"),
+                                       "status": "core"})
+    if sha:
+        _CORE_INDEX[sha] = index
+    return index
+
+
 def existing(name: str, core: dict | None = None) -> dict | None:
     """The library entry that already is this name (B.7): the same wording
     key (history.normalise_item) as a component's or a twin's name, firm
@@ -477,12 +530,8 @@ def existing(name: str, core: dict | None = None) -> dict | None:
     key = normalise_item(name)
     if not key:
         return None
-    for entry in _entries(core):
-        texts = [entry["name"], entry.get("firm_wording"), entry.get("firm_wording_hatch")]
-        texts += [a["text"] for a in entry.get("aliases") or [] if a.get("kind") != library.FILED_UNDER]
-        if any(normalise_item(t) == key for t in texts if t):
-            return {"key": entry["key"], "name": entry["name"], "kind": entry.get("kind"), "status": "core"}
-    return None
+    found = core_index(core).get(key)
+    return dict(found) if found else None
 
 
 def known_zones(core: dict | None = None) -> set[str]:
@@ -979,7 +1028,7 @@ def create(
         zones=zones,
         parent_key=parent_key,
         status=PENDING,
-        source="person",
+        source=PERSON,
         created_case_id=report.id,
         created_by=user_id,
         created_at=_utc_now(),
