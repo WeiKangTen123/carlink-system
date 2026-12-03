@@ -936,6 +936,22 @@ def _without_c10(ai_draft):
 # ("<mode>:models"). Kept out of facts, which the probes of older trees
 # compare too.
 KNOWLEDGE_SEEN: dict[str, object] = {}
+# Each scenario's AI-accuracy version, row and metrics (mode -> the pair),
+# as stored: checked on their own (section 4).
+VERSION_SEEN: dict[str, object] = {}
+# Step 4A (decision D5, Dec 2026) bumped the AI-accuracy definitions 3 -> 4:
+# a small fitting a person adds is no AI miss (its counts only on a case
+# that has one, so a case without stores what it did). What the goldens
+# hash reads that version as contract 10's 3, so every other byte is still
+# proved against the pinned commits; the version itself is checked on its
+# own (VERSION_SEEN; scripts/test_fittings_4a.py).
+D5_VERSION = 4
+
+
+def before_d5(version):
+    """An AI-accuracy version as the goldens were taken: 4 (step 4A's D5
+    bump) reads as 3; any other as it is."""
+    return 3 if version == D5_VERSION else version
 
 
 def off_scenario(mode: str) -> tuple[dict, dict]:
@@ -990,7 +1006,8 @@ def off_scenario(mode: str) -> tuple[dict, dict]:
         # The version (row and metrics) is contract 10's bump, 2 -> 3 (4.7):
         # checked on its own, not hashed.
         metrics = dict(row.metrics or {}) if row else None
-        facts["version"] = (row.version, metrics.pop("version", None)) if row else None
+        VERSION_SEEN[mode] = (row.version, metrics.pop("version", None)) if row else None
+        facts["version"] = tuple(before_d5(v) for v in VERSION_SEEN[mode]) if row else None
         out["accuracy"] = {"metrics": metrics, "models": row.models if row else None}
         # Step 2B (24 Nov 2026): the knowledge stamp on the case (data.
         # knowledge) -- not hashed (normalised leaves it out), its values
@@ -1044,8 +1061,9 @@ def everything_off() -> None:
         want = mode == "zones"
         check(facts["zone_intact_read"] is want and facts["zone_intact_filed"] is want,
               f"{mode}: ai_draft['zone_intact'] {'kept (Z, contract 10 4.1)' if want else 'absent'}")
-        check(facts["version"] == (accuracy.VERSION, accuracy.VERSION) and accuracy.VERSION >= 3,
-              f"{mode}: the accuracy row and its metrics are VERSION 3 (contract 10 4.7)", facts["version"])
+        check(VERSION_SEEN.get(mode) == (accuracy.VERSION, accuracy.VERSION) and accuracy.VERSION >= 3,
+              f"{mode}: the accuracy row and its metrics are today's VERSION, 3 or later (contract 10 4.7; "
+              "4: step 4A D5)", VERSION_SEEN.get(mode))
         check(not [r for r in REQUESTS if kind_of(r) == "link"], f"{mode}: no linked-check request")
 
 

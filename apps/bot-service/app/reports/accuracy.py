@@ -17,8 +17,9 @@ surveyor kept, removed, added or changed before signing:
            (taxonomy.annex_condition) changed by people, or filled where the
            AI left them blank. VERSION 4 (step 4A, D5): a named "Other /
            Not Listed" part people added with the condition "Necessary" is
-           a small fitting, counted as "fittings" -- never added (missed),
-           nor in "final".
+           a small fitting, counted as "fittings" (with "fitting_parts";
+           both only on a case that has some) -- never added (missed), nor
+           in "final".
   annex_a  the lines the machine writes from the AI's damage list
            (machine_annex, from machine_annex_a: what filing writes, with the
            history as it was when the case was filed) against the
@@ -143,7 +144,7 @@ READ_KINDS = ("read", "redraft", "redetect")
 MAX_NAMES = 60
 
 DAMAGE_COUNTS = ("ai_found", "final", "kept", "removed", "added", "side_changed", "side_set",
-                 "remarks_changed", "remarks_filled", "condition_changed", "condition_filled", "fittings")
+                 "remarks_changed", "remarks_filled", "condition_changed", "condition_filled")
 # D5 (VERSION 4): the condition that makes an added Other a small fitting.
 FITTING_CONDITION = "Necessary"
 ANNEX_COUNTS = ("machine", "kept", "removed", "added", "added_machine", "added_suggested", "added_typed",
@@ -281,7 +282,7 @@ def _damage(ai_draft: dict, final_data: dict) -> dict:
     added = [k for k in added if k not in fittings]
     out = {key: 0 for key in DAMAGE_COUNTS}
     out.update(ai_found=len(ai), final=len(final) - len(fittings), kept=len(pairs), removed=len(removed),
-               added=len(added), fittings=len(fittings))
+               added=len(added))
     side_changed, remarks_changed = [], []
     for a, f, how in pairs:
         if how != "same":
@@ -298,7 +299,11 @@ def _damage(ai_draft: dict, final_data: dict) -> dict:
                 out[f"{name}_filled"] += 1
     out["removed_parts"] = [part_label(k, ai[k]) for k in removed][:MAX_NAMES]
     out["added_parts"] = [part_label(k, final[k]) for k in added][:MAX_NAMES]
-    out["fitting_parts"] = [part_label(k, final[k]) for k in fittings][:MAX_NAMES]
+    if fittings:
+        # Only on a case that has some (as B5's regroups): a case without
+        # is stored as before.
+        out["fittings"] = len(fittings)
+        out["fitting_parts"] = [part_label(k, final[k]) for k in fittings][:MAX_NAMES]
     out["side_changed_parts"] = side_changed[:MAX_NAMES]
     out["remarks_changed_parts"] = remarks_changed[:MAX_NAMES]
 

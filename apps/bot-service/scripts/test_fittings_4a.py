@@ -536,14 +536,17 @@ def section_accuracy() -> None:
           {k: a[k] for k in ("added_machine", "added_typed", "final_typed", "final_machine")})
     plain = {"damage_summary": final["damage_summary"][:1] + final["damage_summary"][-1:], "annex_a": {"items": []}}
     d2 = accuracy.compare(ai, plain, machine)["damage"]
-    check(d2["fittings"] == 0 and d2["added"] == 1 and d2["final"] == 2 and d2["removed"] == 1,
-          "a case with no fitting: counted as before", d2)
+    check("fittings" not in d2 and "fitting_parts" not in d2 and d2["added"] == 1 and d2["final"] == 2
+          and d2["removed"] == 1,
+          "a case with no fitting: counted and stored as before (no fittings keys)", d2)
     from app.api.ai_accuracy import _summed
 
     old = {"damage": {"kept": 2, "added": 1, "final": 3}, "annex_a": {}}
     total = _summed([m, old])
     check(total["damage"]["fittings"] == 1 and total["damage"]["added"] == 4,
           "the sums: a VERSION 3 row adds no fittings and still sums", total["damage"])
+    check("fittings" not in _summed([old, {"damage": d2}])["damage"],
+          "...and with no case that has fittings, the sums have no fittings key (as before)")
 
 
 # ============================================================ 7. the AI untouched

@@ -618,11 +618,12 @@ def _end_to_end_on() -> None:
         check(t.sign_off(client, rid).status_code == 200, "signed off")
         row = t.db_row(AiAccuracy, rid)
         s = (row.metrics or {}).get("suggestions") if row else {}
-        check(row is not None and row.version == 3 and "rear-bumper" in (s.get("by_assembly") or {})
+        check(row is not None and row.version == accuracy.VERSION >= 3 and "rear-bumper" in (s.get("by_assembly") or {})
               and (s.get("by_hop") or {}).get("2", {}).get("shown", 0) >= 1
               and (s.get("folded") or {}).get("shown", 0) >= 1 and (s.get("sign_lifted") or {}).get("shown", 0) >= 2
               and s.get("links_table") == "K1.0",
-              "the AI-accuracy row (still VERSION 3): by assembly, by hop, the folded block, the sign-lifted parts, "
+              "the AI-accuracy row (today's VERSION, 3 or later): by assembly, by hop, the folded block, the "
+              "sign-lifted parts, "
               "table K1.0", {k: s.get(k) for k in ("by_hop", "folded", "sign_lifted", "links_table")} if s else row)
 
 
