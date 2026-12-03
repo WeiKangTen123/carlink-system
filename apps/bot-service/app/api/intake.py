@@ -52,6 +52,7 @@ from app.intake.photos import (
 )
 from app.parts import catalogue
 from app.parts import components as learned_components
+from app.parts import fittings
 from app.reports import owners, suggestions
 # Moved to reports/case_delete.py (the retention clean-up deletes cases the
 # same way); still importable from here.
@@ -612,6 +613,9 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         # damage item (parts/components.check_keys).
         if learned_components.keys_on(data):
             learned_components.check_keys(db, report_id, user.id, data, report.data)
+        # Step 4A: the fittings ticked under each part, as they may be kept
+        # (the name scrub, no repeats, the cap; parts/fittings.clean_picks).
+        fittings.clean_picks(db, report, user, data)
         data["report_id"] = limits.checked_our_ref(user, data.get("report_id"), (report.data or {}).get("report_id"))
         keep_review_marks(data, report.data, user)
         # Contract 9: the suggestions and the decisions on them are the
@@ -957,6 +961,8 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     # carry stay on its damage items.
     if learned_components.keys_on(data):
         learned_components.check_keys(db, report_id, user.id, data, report.data)
+    # Step 4A: the ticked fittings as autosave keeps them.
+    fittings.clean_picks(db, report, user, data)
     # Contract 10: "Confirm at strip-down" as stored (the server's), against
     # the browser's copy, as on autosave.
     suggestions.kept_strip_down(data["damage_summary"], (report.data or {}).get("damage_summary"))
@@ -985,12 +991,21 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     # the session row below, so the case keeps it as photo_index[i].read,
     # and the run log names that reading's photos by their final P-numbers.
     read_ids = list(session.read_photo_ids or [])
+    # Step 4A (D4): the ticked fittings come off the damage items, and go
+    # on Annex A under their parts once filing has rebuilt it.
+    picks = fittings.take_picks(data)
     data = file_case_data(
         db, data, user, ai_draft=ai_draft,
         photo_kinds=[{"id": p.id, **{key: getattr(p, key) for key in PHOTO_INDEX_KEYS},
                       **({"ai_kind": p.ai_kind} if getattr(p, "ai_kind", None) else {})} for p in photos],
         owner=owner, report_id=report_id, read_ids=set(read_ids),
     )
+    try:
+        data = fittings.add_pick_lines(data, picks)
+    except Exception:
+        # As filing's own sync: the case is filed, without the ticked
+        # fittings, rather than not at all.
+        logger.exception("Could not put the ticked fittings of case %s on Annex A", report_id)
     label_of = {p.id: photo_label(i) for i, p in enumerate(photos)}
     run_log.relabel_last_read(db, report_id, read_ids, label_of)
     # Contract 8 D2: the zone calls' photos, kept as "@<photo id>" until now;

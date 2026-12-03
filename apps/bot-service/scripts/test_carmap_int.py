@@ -902,7 +902,7 @@ def accuracy_section() -> None:
           and s["folded"] == {"shown": 1, "added": 0, "dismissed": 0, "left": 1}
           and s["sign_lifted"] == {"shown": 2, "added": 1, "dismissed": 0, "left": 1}
           and s["car_map_shadow"]["predicted"] == 1 and s["car_map_shadow"]["on_final_list"] == 1
-          and s["links_table"] == "K1.0" and new["version"] == accuracy.VERSION == 3,
+          and s["links_table"] == "K1.0" and new["version"] == accuracy.VERSION >= 3,
           "a car map case: by assembly (the side cut off), by hop, folded, sign-lifted, the car map's shadow; "
           "VERSION 3", {k: s.get(k) for k in ("by_assembly", "by_hop", "folded", "sign_lifted", "car_map_shadow")})
     before = accuracy.sum_suggestions([old])

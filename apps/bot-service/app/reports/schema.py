@@ -13,7 +13,7 @@ lookup, etc.) in docs/proposal.md section F is still the target once claims
 volume justifies the added complexity; don't add more claim-specific fields
 here without checking whether that point has arrived.
 """
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator, model_serializer, model_validator
@@ -226,6 +226,18 @@ FIX_LOOK_DEFAULTS = {"cut": [], "cut_counts": {}}
 WAVE2_SUGGESTION_DEFAULTS = {"wrong_end_note": None}
 
 
+# Step 4A (P-S1, decision D4): the small fittings a person ticked under a
+# damage item during intake ("Fittings to renew"). Filing turns them into
+# Annex A lines under the item (app/parts/fittings.py) and takes them off
+# the item, so a filed case never carries them. Left out of a dump while
+# empty, so a draft without any saves what it did before.
+FITTING_ITEM_DEFAULTS = {"fittings": []}
+# Step 4A: an Annex A line that is a small fitting (kind "fitting"), left
+# out of a dump while None.
+ANNEX_KIND_DEFAULTS = {"kind": None}
+FITTING_NAME_MAX = 80
+
+
 def _without_defaults(dumped, defaults: dict):
     """A model's dump without the fields of `defaults` still at their
     default. Leaves anything but a dict alone."""
@@ -234,6 +246,25 @@ def _without_defaults(dumped, defaults: dict):
             if name in dumped and dumped[name] == empty:
                 del dumped[name]
     return dumped
+
+
+class FittingPick(BaseModel):
+    """A small fitting ticked under a damage item during intake (step 4A,
+    P-S1): what filing puts on Annex A under that item. Code- and
+    person-set, never the model's (out of the drafting schema)."""
+
+    name: str = Field(min_length=1, max_length=FITTING_NAME_MAX)
+    qty: float = Field(default=1.0, gt=0, le=999)
+    condition: Literal["Necessary", "Serviceable"] = "Necessary"
+    # S/Nett: no discount, on the S/Nett part of Annex A.
+    nett: bool = True
+    # The learned component it is, when the checklist knew one.
+    component_key: Optional[str] = Field(default=None, max_length=80)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _one_line(cls, value):
+        return " ".join(str(value).split()) if isinstance(value, str) else value
 
 
 class DamageSummaryItem(BaseModel):
@@ -368,6 +399,9 @@ class DamageSummaryItem(BaseModel):
     # edit). Not in a dump while None.
     component_rev: SkipJsonSchema[Optional[int]] = None
     component_seen: SkipJsonSchema[Optional[int]] = None
+    # Step 4A (P-S1): the fittings ticked under this part during intake
+    # (FittingPick; FITTING_ITEM_DEFAULTS). Never the model's.
+    fittings: SkipJsonSchema[list[FittingPick]] = Field(default_factory=list)
 
     @field_validator("other_part_name", mode="before")
     @classmethod
@@ -382,7 +416,8 @@ class DamageSummaryItem(BaseModel):
 
     @model_serializer(mode="wrap")
     def _without_unset_links(self, handler):
-        return _without_defaults(_without_defaults(handler(self), LINK_ITEM_DEFAULTS), COMPONENT_DEFAULTS)
+        dumped = _without_defaults(_without_defaults(handler(self), LINK_ITEM_DEFAULTS), COMPONENT_DEFAULTS)
+        return _without_defaults(dumped, FITTING_ITEM_DEFAULTS)
 
 
 class TyreItem(BaseModel):
@@ -591,10 +626,21 @@ class AnnexAPartItem(BaseModel):
     # damage item carrying one; or a small fitting a person added under its
     # part, decision D4). Not in a dump while None (COMPONENT_DEFAULTS).
     component_key: SkipJsonSchema[Optional[str]] = None
+    # Step 4A (D4, D5): "fitting" on a small fitting's line under its part
+    # (source_part) -- ticked under the part, or added as one in 3B -- so the
+    # checklist finds it and the AI-accuracy record never counts it as a
+    # line the machine missed. Anything else reads as None. Not in a dump
+    # while None (ANNEX_KIND_DEFAULTS).
+    kind: SkipJsonSchema[Optional[str]] = None
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, value):
+        return "fitting" if value == "fitting" else None
 
     @model_serializer(mode="wrap")
     def _without_unset_component(self, handler):
-        return _without_defaults(handler(self), COMPONENT_DEFAULTS)
+        return _without_defaults(_without_defaults(handler(self), COMPONENT_DEFAULTS), ANNEX_KIND_DEFAULTS)
 
 
 class AnnexAInfo(BaseModel):

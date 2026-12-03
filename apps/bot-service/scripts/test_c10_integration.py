@@ -585,7 +585,7 @@ def links_on() -> None:
             check(r.status_code == 200, "signed off", r.text[:300])
             row = db_row(AiAccuracy, rid)
             sug = (row.metrics or {}).get("suggestions") or {} if row else {}
-            check(row is not None and row.version == accuracy.VERSION == 3, "an AI-accuracy row, VERSION 3")
+            check(row is not None and row.version == accuracy.VERSION >= 3, "an AI-accuracy row, VERSION 3 or later (4: step 4A D5)")
             check("link" in (sug.get("by_source") or {}) and sug.get("by_link_type") and sug.get("by_bucket")
                   and sug.get("link_check") and sug.get("links_table") == links.TABLE_VERSION,
                   "with the link groups: by source link, type, bucket, the linked check's verdicts, table L1",
@@ -1044,7 +1044,7 @@ def everything_off() -> None:
         want = mode == "zones"
         check(facts["zone_intact_read"] is want and facts["zone_intact_filed"] is want,
               f"{mode}: ai_draft['zone_intact'] {'kept (Z, contract 10 4.1)' if want else 'absent'}")
-        check(facts["version"] == (3, 3) and accuracy.VERSION == 3,
+        check(facts["version"] == (accuracy.VERSION, accuracy.VERSION) and accuracy.VERSION >= 3,
               f"{mode}: the accuracy row and its metrics are VERSION 3 (contract 10 4.7)", facts["version"])
         check(not [r for r in REQUESTS if kind_of(r) == "link"], f"{mode}: no linked-check request")
 

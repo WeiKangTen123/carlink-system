@@ -67,6 +67,7 @@ from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
 from app.api.component_queue import router as component_queue_router
 from app.api.components import router as components_router
+from app.api.fittings import router as fittings_router
 from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
@@ -252,6 +253,7 @@ app.include_router(parts_router)
 app.include_router(annexes_router)
 app.include_router(library_router)
 app.include_router(components_router)
+app.include_router(fittings_router)
 app.include_router(component_queue_router)
 app.include_router(intake_router)
 app.include_router(ai_keys_router)
