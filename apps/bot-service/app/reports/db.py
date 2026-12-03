@@ -116,6 +116,11 @@ _ADDED_COLUMNS = [
     ("reports", "retention_hold", "BOOLEAN"),
     ("users", "disabled_at", "DATETIME"),
     ("users", "anonymised_at", "DATETIME"),
+    # Step 3C: the texts an admin's edits gave a learned component
+    # (models.Component.text_history), for rollback.
+    ("components", "text_history", "JSON"),
+    # Step 3C: when it was removed for privacy (models.Component.removed_at).
+    ("components", "removed_at", "DATETIME"),
 ]
 
 # Indexes added after their table first shipped. A failure (e.g. existing
@@ -183,6 +188,14 @@ _ADDED_INDEXES = [
     # history entries over 24 hours (parts/components.create): a plain index
     # on the history table, so it never reads all of it (review-3b-fixes L5).
     "CREATE INDEX IF NOT EXISTS ix_audit_log_user_id_action_created_at ON audit_log (user_id, action, created_at)",
+    # Other names of library components (step 3C, models.ComponentAlias): the
+    # same names as its __table_args__; new table.
+    "CREATE INDEX IF NOT EXISTS ix_component_aliases_target_key ON component_aliases (target_key)",
+    "CREATE INDEX IF NOT EXISTS ix_component_aliases_wording_key ON component_aliases (wording_key)",
+    # Step 3C (review-3c-copies L4): the "Copies found elsewhere" lists
+    # (models.ComponentCopy), the names create_all gives index=True.
+    "CREATE INDEX IF NOT EXISTS ix_component_copies_version ON component_copies (version)",
+    "CREATE INDEX IF NOT EXISTS ix_component_copies_status ON component_copies (status)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

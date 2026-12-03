@@ -266,10 +266,10 @@ check("the form asks the API (no AI) and saves through it; Use it picks the exis
 });
 check("the Review step: surface 'review', the key on the new row, prints as and the map from its components", () => {
   assert.match(review, /addNew=\{\{ reportId: draftId, surface: "review"/);
-  assert.match(review, /\.\.\.\(component_key && other_part_name \? \{ component_key \} : \{\}\)/);
+  assert.match(review, /\.\.\.\(component_key && other_part_name \? \{ component_key(?:, \.\.\.\(typeof component_rev === "number" \? \{ component_rev \} : \{\}\))? \} : \{\}\)/);
   assert.match(review, /printsAs\(item, taxonomy, v, learned\)/);
   assert.match(review, /buildFindings\(listOnly, \{ showDismissed: true, components: learned \}\)/);
-  assert.match(review, /\.\.\.\(renamed && it\.component_key \? \{ component_key: null \} : \{\}\)/, "a renamed row drops its key");
+  assert.match(review, /\.\.\.\(renamed && it\.component_key (?:&& patch\.component_key === undefined )?\? \{ component_key: null \} : \{\}\)/, "a renamed row drops its key");
 });
 check("the case page: surface 'case', the key sent with the add (dropped when the name is retyped), a fitting's Annex A applied", () => {
   assert.match(table, /surface: "case"/);

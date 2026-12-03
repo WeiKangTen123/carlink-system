@@ -1109,6 +1109,17 @@ class Component(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     # The library version (queue_decisions.version) its "added" made.
     version_added: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Step 3C: the texts an admin's edits gave it, oldest first -- [{name,
+    # firm_wording, firm_wording_hatch, wording_key}] -- so a rollback can
+    # put back the texts of any version while queue_decisions holds no text
+    # (only the index, "text_rev"). Null until its first edit. Added by
+    # db._ADDED_COLUMNS (the table shipped with 3B).
+    text_history: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Step 3C: when an admin removed it for privacy ("Remove for privacy",
+    # the texts ticked as personal data now "[removed]", the rest kept): it
+    # never comes back into search, the queue or by a rollback. Null
+    # otherwise. Added by db._ADDED_COLUMNS.
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class QueueDecision(Base):
@@ -1137,3 +1148,63 @@ class QueueDecision(Base):
     report_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     decided_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     detail: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+
+class ComponentCopy(Base):
+    """An exact copy of a text removed for privacy, found outside the
+    removed part's own cases (review-3c-collateral-2; app/parts/
+    component_queue._clear_own_and_list): a learned price-book line, a
+    person's remembered price, a shared price, a part observation or a
+    history entry. Nothing clears it by itself: the admin's "Copies found
+    elsewhere" list ticks which to clear (clear_copies); the rest are kept.
+
+    Never holds the text: which removal found it (version, component_key),
+    where it is (kind and the row's id), a short hash of the field to
+    clear it only if unchanged (dropped once decided) and, for a history
+    entry, where in it the phrase is. New table, made by create_all."""
+    __tablename__ = "component_copies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    component_key: Mapped[str] = mapped_column(String, nullable=False)
+    # line | price | shared_price | observation | history
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    ref: Mapped[str] = mapped_column(String, nullable=False)
+    fingerprint: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    spans: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # open | cleared | kept | changed
+    status: Mapped[str] = mapped_column(String, nullable=False, default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class ComponentAlias(Base):
+    """Another name of a parts-library component (L-library-cycle.md A.4
+    "aliases", B.6; step 3C): a new component an admin merged into an
+    existing one (kind "merged", source_key the merged component), or one
+    an admin added (kind "synonym" / "typo"). Its target is a core key
+    (library_core.json) or an approved learned one. Search finds the
+    target by it; nothing else uses it, and never the AI.
+
+    Never deleted: removing one (or a rollback) sets active False, so the
+    library at any version can be put back (queue_decisions). Holds no
+    customer data: its text passed components.problem() (no plate, VIN,
+    name or long number). New table, made by create_all."""
+    __tablename__ = "component_aliases"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES.
+        Index("ix_component_aliases_target_key", "target_key"),
+        Index("ix_component_aliases_wording_key", "wording_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    wording_key: Mapped[str] = mapped_column(String, nullable=False)
+    target_key: Mapped[str] = mapped_column(String, nullable=False)
+    # merged | synonym | typo
+    kind: Mapped[str] = mapped_column(String, nullable=False, default="synonym")
+    source_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    version_added: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

@@ -5,6 +5,7 @@ import { redirect, unstable_rethrow } from "next/navigation";
 import { isPublicPage } from "./publicPages";
 import type { MustHaveItem, Review } from "./review";
 import type { AddComponentResult, ComponentPreview, ComponentsMap, NewComponentRequest } from "./addComponent";
+import type { ComponentQueue } from "./componentQueue";
 import { CATALOGUE_OFF, normalizeCatalogue, type CatalogueJob, type CatalogueRef, type CatalogueState, type CatalogueSuggestion } from "./catalogue";
 import { seg } from "./apiPath";
 import {
@@ -958,6 +959,12 @@ export type DamageSummaryItem = {
    * is: "+ Add new component", or the person's own pending one from the
    * search. Absent on every other item: the server leaves it out. */
   component_key?: string | null;
+  /** Step 3C: "Keep mine" on an admin's merge of its component. */
+  component_kept?: boolean;
+  /** Step 3C (review-3c H1): the revision of its component's texts the row
+   * prints, and the newest one its person saw and kept. */
+  component_rev?: number | null;
+  component_seen?: number | null;
 };
 
 // ---- Contract 9: the evidence for every finding ------------------------------
@@ -2324,6 +2331,12 @@ export type DamageItemPatch = {
   oem_part_number?: string | null;
   condition?: string | null;
   remarks?: DamageRemarks | null;
+  /** Step 3C, an admin's merge note: "Use X" (a learned X's key with its
+   * name), "Keep mine". */
+  component_key?: string | null;
+  component_kept?: boolean;
+  component_rev?: number | null;
+  component_seen?: number | null;
 };
 
 /** POST /reports/{id}/damage-items: what the add row sends. */
@@ -2383,6 +2396,29 @@ export async function previewComponent(
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await apiError(res, "Couldn't check the name");
+  return res.json();
+}
+
+/** GET /admin/components (step 3C, admins only): the queue of new
+ * components, the library's learned parts, other names and versions. */
+export async function getComponentQueue(): Promise<ComponentQueue> {
+  const res = await apiFetch(`${API_BASE_URL}/admin/components`, { cache: "no-store" }, { timeoutMs: 15000 });
+  if (!res.ok) throw await apiError(res, "Couldn't load the queue");
+  return res.json();
+}
+
+/** One admin decision (step 3C): POST /admin/components/{key}/{action},
+ * aliases or rollback. Answers the queue as it now is. */
+export async function decideComponentQueue(
+  path: string,
+  init: { method?: "POST" | "DELETE"; body?: unknown } = {}
+): Promise<ComponentQueue> {
+  const res = await apiFetch(`${API_BASE_URL}/admin/components${path}`, {
+    method: init.method ?? "POST",
+    headers: { "Content-Type": "application/json" },
+    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+  });
+  if (!res.ok) throw await apiError(res, "The decision wasn't saved");
   return res.json();
 }
 

@@ -638,6 +638,14 @@ def case_rows(db: Session, report: Report) -> list[dict]:
     ai = report.ai_draft if isinstance(report.ai_draft, dict) else None
     secrets, name_words = case_secrets(report, db)
     rows = observe(data, ai, secrets, name_words)
+    # A row whose learned component's text was removed for privacy keeps no
+    # typed name (review-3c-privacy M2).
+    from app.parts.components import REDACTED, hidden_keys
+
+    hidden = hidden_keys(db, data)
+    for row in rows:
+        if row.get("component_key") in hidden:
+            row["other_name"] = REDACTED
     placed = [(r["area"], r["side"]) for r in rows if r["outcome"] in ("kept", "added")]
     end, side = impact_of(placed)
     sign_off = data.get("sign_off") if isinstance(data.get("sign_off"), dict) else {}
