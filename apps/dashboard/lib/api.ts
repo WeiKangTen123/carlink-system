@@ -6,6 +6,7 @@ import { isPublicPage } from "./publicPages";
 import type { MustHaveItem, Review } from "./review";
 import type { AddComponentResult, ComponentPreview, ComponentsMap, NewComponentRequest } from "./addComponent";
 import type { ComponentQueue } from "./componentQueue";
+import type { SeedRequest, SeedView } from "./seedLibrary";
 import { CATALOGUE_OFF, normalizeCatalogue, type CatalogueJob, type CatalogueRef, type CatalogueState, type CatalogueSuggestion } from "./catalogue";
 import { seg } from "./apiPath";
 import {
@@ -2419,6 +2420,27 @@ export async function decideComponentQueue(
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
   if (!res.ok) throw await apiError(res, "The decision wasn't saved");
+  return res.json();
+}
+
+/** GET /admin/components/seed (step 3D, admins only): the price book's
+ * wordings grouped by main part, each new, seeded or in the library. */
+export async function getSeedView(): Promise<SeedView> {
+  const res = await apiFetch(`${API_BASE_URL}/admin/components/seed`, { cache: "no-store" }, { timeoutMs: 20000 });
+  if (!res.ok) throw await apiError(res, "Couldn't load the price book's wordings");
+  return res.json();
+}
+
+/** POST /admin/components/seed (step 3D): one group's ticked items
+ * approved into the library, all or nothing. Answers the view as it now
+ * is, with what it did (decided). */
+export async function seedLibraryGroup(body: SeedRequest): Promise<SeedView> {
+  const res = await apiFetch(
+    `${API_BASE_URL}/admin/components/seed`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    { timeoutMs: 30000 }
+  );
+  if (!res.ok) throw await apiError(res, "The items weren't added");
   return res.json();
 }
 

@@ -48,6 +48,9 @@ export interface QueueComponent extends LearnedComponent {
   /** "Remove for privacy": the texts to tick as personal data (owner, 3 Dec
    * 2026) -- its name, how it prints, earlier texts, other names. */
   privacy_texts?: { text: string; kind: string }[];
+  /** Step 3D: false for a part seeded from the price book -- never counted
+   * as evidence (the uses above are people's cases only). */
+  evidence?: boolean;
 }
 
 export interface QueueAlias {
@@ -145,7 +148,11 @@ export const ACTION_LABELS: Record<string, string> = {
   redacted: "removed for privacy",
   alias_redacted: "other name removed for privacy",
   copies_cleared: "copies elsewhere cleared (privacy)",
+  seeded: "seeded from the price book",
 };
+
+/** Step 3D: a part seeded from the price book (source "seed"). */
+export const isSeed = (c: Pick<QueueComponent, "source">): boolean => c.source === "seed";
 
 /** The queue's waiting components grouped as the API grouped them (the
  * same wording), each group in the queue's order. */

@@ -12,6 +12,7 @@ import {
   canRollBackTo,
   caseLine,
   groupedPending,
+  isSeed,
   mergeTargets,
   type ComponentQueue,
   type QueueAction,
@@ -28,6 +29,7 @@ import {
   removeComponentAliasAction,
   rollbackLibraryAction,
 } from "./componentQueueActions";
+import { SeedFromPriceBook } from "./SeedFromPriceBook";
 
 /** Knowledge > New components (admins only; L-library-cycle.md B.6, D.3;
  * step 3C): the components people added, waiting for a decision, with
@@ -71,6 +73,18 @@ export function ComponentQueueTab() {
   const groups = groupedPending(queue);
   const decided = typeof queue.decided === "object" ? queue.decided : null;
   const active = queue.aliases.filter((a) => a.active);
+  const seeded = queue.approved.filter(isSeed);
+  const added = queue.approved.filter((c) => !isSeed(c));
+  const card = (c: QueueComponent) => (
+    <ComponentCard
+      key={c.key}
+      c={c}
+      queue={queue}
+      busy={busy}
+      onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
+      onRedact={(texts) => run(() => redactComponentAction(c.key, texts))}
+    />
+  );
 
   return (
     <div className="cq">
@@ -148,17 +162,18 @@ export function ComponentQueueTab() {
       <section className="card-glass">
         <h4 className="cq-section">In the library (approved)</h4>
         {!queue.approved.length && <p className="intake-muted">None yet.</p>}
-        {queue.approved.map((c) => (
-          <ComponentCard
-            key={c.key}
-            c={c}
-            queue={queue}
-            busy={busy}
-            onDecide={(action, body) => run(() => decideComponentAction(c.key, action, body))}
-            onRedact={(texts) => run(() => redactComponentAction(c.key, texts))}
-          />
-        ))}
+        {added.map(card)}
+        {seeded.length > 0 && (
+          <details className="cq-group">
+            <summary>
+              Seeded from the price book ({seeded.length}) <span className="intake-muted">· never counted as evidence</span>
+            </summary>
+            {seeded.map(card)}
+          </details>
+        )}
       </section>
+
+      <SeedFromPriceBook busy={busy} onSeeded={() => void load()} />
 
       <section className="card-glass">
         <h4 className="cq-section">Other names</h4>
@@ -398,6 +413,14 @@ function ComponentCard({
     <div className="cq-card">
       <div className="cq-card-main">
         <strong>{c.name}</strong> <span className="intake-chip">{STATUS_LABELS[c.status] ?? c.status}</span>
+        {isSeed(c) && (
+          <>
+            {" "}
+            <span className="intake-chip" title="Seeded from the price book by an admin: never counted as evidence that a part is common">
+              seed
+            </span>
+          </>
+        )}
         <span className="intake-muted">
           {" "}
           {c.kind} · {c.side_rule === "sided" ? "LH / RH" : "no side"} · {c.area ?? "no area"} · {zones.length ? zones.map(zoneLabel).join(", ") : "no panel"}
@@ -409,8 +432,8 @@ function ComponentCard({
       </div>
       <div className="intake-muted">
         On {c.uses} case{c.uses === 1 ? "" : "s"} ({c.people} {c.people === 1 ? "person" : "people"}
-        {c.makes.length ? `, ${c.makes.join(", ")}` : ""}) · added by {c.maker ?? "someone"}
-        {c.maker && !c.maker_staff ? " (not staff: a self-signup)" : ""}
+        {c.makes.length ? `, ${c.makes.join(", ")}` : ""}) · {isSeed(c) ? "seeded from the price book by" : "added by"} {c.maker ?? "someone"}
+        {c.maker && !c.maker_staff && !isSeed(c) ? " (not staff: a self-signup)" : ""}
         {c.close ? ` · close to "${c.close.name}"` : ""}
       </div>
       {c.cases.length > 0 && (
