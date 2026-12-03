@@ -40,6 +40,24 @@ The rules:
     user_prices and book_prices (and their stored keys) are only read.
   - A seed belongs to no case: deleting a case never touches one
     (components.forget_case takes pending and rejected ones of that case).
+  - Staff only (review-3d H1): a seed and its other names are the price
+    book's wordings, so they reach the people 2A's price-book wordings do
+    (components.sees_price_book_words): GET /library's "learned" and
+    "aliases" leave them out for a plain account or a self-signup, a
+    self-signup's case never gets one (components.seeds_on_case) nor a
+    merge note pointing at one, and no case read says "seed".
+  - One part, one item (review-3d M4, L1): wordings that differ only by a
+    plural or tidy alike (fold_key) are one item, the others its other
+    names -- never two approved twins 3C can't merge.
+  - A "front or rear" family (more than one main part) is not placed
+    (review-3d L4): the admin places it later.
+  - A text removed for privacy stays removed (review-3d M2): the view and
+    staff's GET /library leave out every wording and other spelling an
+    admin removed (component_queue.removed_prints, fingerprints only), and
+    no seed or other name is made of one.
+  - Removing a seed for privacy clears nothing by itself, in its cases or
+    prices: it is the price book's own wording, so every copy is listed
+    for the admin to tick (review-3d M3, component_queue._candidates).
 """
 
 from __future__ import annotations
@@ -59,6 +77,10 @@ SEEDED = "seeded"
 UNPLACED = "unplaced"
 UNPLACED_NAME = "Not placed yet"
 NEW, DONE, IN_LIBRARY = "new", "seeded", "in_library"
+# Review-3d M2: a wording with a text an admin removed for privacy: shown
+# with no text, never offered.
+GONE = "removed"
+STATES = (NEW, DONE, IN_LIBRARY, GONE)
 
 
 def seed_id(wording_key: str) -> str:
@@ -139,17 +161,23 @@ def _zones(parent: dict | None, side_rule: str, known: set[str]) -> dict:
     return {"plain": zones.get("plain")}
 
 
+def _same(text: str) -> str:
+    """Two texts that save as the same other name (an accent, case,
+    punctuation): one is offered."""
+    return library.norm(C.normalise(text)[0])
+
+
 def _candidates(item: dict, name: str) -> list[dict]:
     """The other names an item may take (step 3D's aliases): the price
-    book's other spellings of it and, when the admin renamed it, the
-    proposed name -- each once (library.norm), never the name itself.
-    [{text, why}]."""
-    seen = {library.norm(name)}
+    book's other spellings of it (and the wordings folded into it,
+    review-3d M4) and, when the admin renamed it, the proposed name -- each
+    once (_same), never the name itself. [{text, why}]."""
+    seen = {_same(name)}
     out = []
-    texts = [(item["name"], "the price book's wording")] if library.norm(item["name"]) != library.norm(name) else []
-    texts += [(t, "another spelling in the price book") for t in item["_variants"]]
+    texts = [(item["name"], "the price book's wording")] if _same(item["name"]) != _same(name) else []
+    texts += [(v["text"], v["why"]) for v in item["_variants"]]
     for text, why in texts:
-        flat = library.norm(text)
+        flat = _same(text)
         if flat and flat not in seen:
             seen.add(flat)
             out.append({"text": text, "why": why})
@@ -158,23 +186,48 @@ def _candidates(item: dict, name: str) -> list[dict]:
 
 def _alias_problem(db, text: str, facts: dict) -> str | None:
     """Why an other name may not be kept, or None: a check refuses it (the
-    scrub, a model name), or the library has it already. What the page
-    shows unticked, and what the API's default leaves out."""
+    scrub, a model name), it was removed for privacy, or the library has
+    it already. What the page shows unticked, and what the API's default
+    leaves out."""
     why = _problem([text, C.normalise(text)[0]], facts["guards"], facts["banned"])
     if why:
         return why
+    if Q.is_removed_text(text, facts["gone"]) or Q.is_removed_text(C.normalise(text)[0], facts["gone"]):
+        return "An admin removed this text for privacy."
     same = Q._duplicate(db, C.normalise(text)[0])
     return f'The library already has "{same["name"]}" by that name.' if same else None
 
 
+def fold_key(name: str) -> str:
+    """Review-3d M4 / L1: what makes two price-book wordings one item -- the
+    wording key with each word's plural stem (library._stem, as the
+    dashboard's search stems): "Rear bumper clip" and "Rear bumper clips",
+    or two spellings that tidy alike (an accent), are one part, the other
+    wording its other name."""
+    return " ".join(library._stem(w) for w in normalise_item(name).split())
+
+
+SAME_PART = "the price book's other wording of the same part (one or many)"
+
+
 def _items(db, admin, core: dict) -> tuple[list[dict], dict]:
     """Every item of the seed view, in the library's order, with its state
-    -- and the facts the checks need ({"banned", "guards", "reports"})."""
+    -- and the facts the checks need ({"banned", "guards", "gone",
+    "reports", "core"}).
+
+    Wordings of one part (fold_key: plural and singular, or tidied alike)
+    are one item (review-3d M4, L1): seeded or in the library if any of
+    them is, else new under the one most reports wrote, the others its
+    other names. A wording with a text an admin removed for privacy
+    (review-3d M2: component_queue.removed_prints) is shown with no text
+    and never offered ("removed"), its other wordings with it; a removed
+    other spelling is left out."""
     from app.reports.models import Component
 
     lines = imported_lines(db)
     banned = library._banned_words(lines)
     guard_sets = Q._guards(db, admin)
+    gone = Q.removed_prints(db)
     comps = {c["key"]: c for c in core["components"]}
     seeded = seeded_map(db)
     rows = {r.key: r for r in db.query(Component).filter(Component.key.in_(set(seeded.values())))} if seeded else {}
@@ -185,65 +238,108 @@ def _items(db, admin, core: dict) -> tuple[list[dict], dict]:
             waiting[row.wording_key] = waiting.get(row.wording_key, 0) + 1
         elif not C.is_removed(row) and row.wording_key:
             retired.setdefault(row.wording_key, row.name)
-    out = []
+
+    members: list[dict] = []
     for fit in library.seed_fittings(lines, core):
         texts, _, name, _, _ = C.name_texts(fit["name"])
         if not name:
             continue
         wording_key = normalise_item(name)
-        sid = seed_id(wording_key)
+        parents = [k for k in fit.get("parent_keys") or [] if k]
+        # One main part only (review-3d L4): a "front or rear" family (a
+        # twin's parts) is not placed -- the admin places it later.
+        parent_key = parents[0] if len(parents) == 1 and parents[0] in comps else None
+        members.append({
+            "fit": fit,
+            "texts": texts,
+            "name": name,
+            "wording_key": wording_key,
+            "id": seed_id(wording_key),
+            "parent_key": parent_key,
+            "fold": fold_key(name),
+            "gone": Q.is_removed_text(fit["name"], gone) or Q.is_removed_text(name, gone),
+            "variants": [a["text"] for a in fit.get("aliases") or [] if not Q.is_removed_text(a["text"], gone)],
+        })
+    clusters: dict[str, list[dict]] = {}
+    for m in members:
+        clusters.setdefault(m["fold"], []).append(m)
+
+    out = []
+    for fold, cluster in clusters.items():
+        done = [m for m in cluster if m["id"] in seeded]
+        same = None
+        if done:
+            primary, state = done[0], DONE
+        elif any(m["gone"] for m in cluster):
+            primary, state = cluster[0], GONE
+        else:
+            found = [(m, C.existing(m["name"], core) or C.existing_learned(db, m["name"])) for m in cluster]
+            hit = next(((m, f) for m, f in found if f), None)
+            if hit:
+                (primary, same), state = hit, IN_LIBRARY
+            else:
+                primary = sorted(cluster, key=lambda m: -int(m["fit"].get("uses") or 0))[0]
+                state = NEW
+        fit, name = primary["fit"], primary["name"]
         kind = fit["kind"] if fit["kind"] in C.KINDS else "part"
-        side_rule = "sided" if fit.get("sided") else "none"
+        side_rule = "sided" if any(m["fit"].get("sided") for m in cluster) else "none"
         wording = C.wording_of(name, kind)
         hatch = C.hatch_wording(wording)
-        parent_key = fit.get("parent_key")
-        group = parent_key if parent_key in comps else UNPLACED
+        variants, seen = [], {_same(name)}
+        for m in [primary] + [m for m in cluster if m is not primary]:
+            texts = ([] if m is primary else [(m["name"], SAME_PART)]) + [
+                (v, "another spelling in the price book") for v in m["variants"]]
+            for text, why in texts:
+                if _same(text) not in seen and not Q.is_removed_text(text, gone):
+                    seen.add(_same(text))
+                    variants.append({"text": text, "why": why})
         item = {
-            "id": sid,
-            "group": group,
+            "id": primary["id"],
+            "group": primary["parent_key"] or UNPLACED,
             "name": name,
             "prints_as": wording,
             "prints_as_hatch": hatch,
             "kind": kind,
             "side_rule": side_rule,
-            "parent_key": parent_key if parent_key in comps else None,
-            "area": (comps.get(parent_key) or {}).get("area"),
+            "parent_key": primary["parent_key"],
+            "area": (comps.get(primary["parent_key"]) or {}).get("area"),
             # How many imported reports wrote it: shown to the admin, and kept
             # on the decision -- never evidence (counts_as_evidence).
             "reports": int(fit.get("uses") or 0),
             "conditions": [list(c) for c in fit.get("conditions") or []],
-            "state": NEW,
+            "state": state,
             "component": None,
             "existing": None,
-            "waiting": waiting.get(wording_key, 0),
+            "waiting": sum(waiting.get(m["wording_key"], 0) for m in cluster),
             "retired": None,
             "problem": None,
-            "_variants": [a["text"] for a in fit.get("aliases") or []],
+            "_variants": variants,
         }
-        key = seeded.get(sid)
-        if key is not None:
+        blank = state == GONE or any(m["gone"] for m in cluster)
+        if state == DONE:
+            key = seeded[primary["id"]]
             row = rows.get(key)
-            item["state"] = DONE
             if row is not None and C.is_removed(row):
-                # Removed for privacy: none of its texts here any more.
-                item.update(name=C.REDACTED, prints_as=C.REDACTED, prints_as_hatch=None, conditions=[], _variants=[])
+                blank = True
                 item["component"] = {"key": key, "name": C.REDACTED, "status": row.status, "removed": True}
             elif row is not None:
                 item["component"] = {"key": key, "name": row.name, "status": row.status, "removed": False}
             else:
                 item["component"] = {"key": key, "name": None, "status": None, "removed": False}
-        else:
-            same = C.existing(name, core) or C.existing_learned(db, name)
-            if same:
-                item["state"] = IN_LIBRARY
-                item["existing"] = {"key": same["key"], "name": same["name"], "status": same.get("status")}
-            else:
-                item["problem"] = _problem(texts + [C.with_side(name, "left") if side_rule == "sided" else None],
-                                           guard_sets, banned) or _problem(
-                    [wording, hatch], guard_sets, banned)
-                item["retired"] = retired.get(wording_key)
+        elif state == IN_LIBRARY:
+            item["existing"] = {"key": same["key"], "name": same["name"], "status": same.get("status")}
+        elif state == NEW:
+            item["problem"] = _problem(
+                primary["texts"] + [C.with_side(name, "left") if side_rule == "sided" else None], guard_sets, banned
+            ) or _problem([wording, hatch], guard_sets, banned)
+            item["retired"] = next((retired[m["wording_key"]] for m in cluster if m["wording_key"] in retired), None)
+        if blank:
+            # Removed for privacy: none of its texts here any more.
+            item.update(name=C.REDACTED, prints_as=C.REDACTED, prints_as_hatch=None, conditions=[], _variants=[])
         out.append(item)
-    return out, {"banned": banned, "guards": guard_sets, "reports": len({ln.case_ref for ln in lines}), "core": core}
+    facts = {"banned": banned, "guards": guard_sets, "gone": gone, "core": core,
+             "reports": len({ln.case_ref for ln in lines})}
+    return out, facts
 
 
 def _public(item: dict) -> dict:
@@ -258,8 +354,9 @@ def _public(item: dict) -> dict:
 def view(db, admin) -> dict:
     """GET /admin/components/seed: the price book's items grouped by main
     part, each with its state -- new (ticked unless a check refuses its
-    name or a retired part has it), seeded (and what became of it), or in
-    the library already (as what) -- and the other spellings it may take."""
+    name or a retired part has it), seeded (and what became of it), in
+    the library already (as what), or removed for privacy earlier (no
+    text) -- and the other spellings a new one may take."""
     core = library.load_core()
     items, facts = _items(db, admin, core)
     comps = {c["key"]: c for c in core["components"]}
@@ -273,7 +370,7 @@ def view(db, admin) -> dict:
                 "name": entry.get("name") or UNPLACED_NAME,
                 "area": entry.get("area"),
                 "items": [],
-                "counts": {NEW: 0, DONE: 0, IN_LIBRARY: 0},
+                "counts": {state: 0 for state in STATES},
             }
         public = _public(item)
         if item["state"] == NEW:
@@ -282,7 +379,7 @@ def view(db, admin) -> dict:
             ]
         g["items"].append(public)
         g["counts"][item["state"]] += 1
-    totals = {NEW: 0, DONE: 0, IN_LIBRARY: 0}
+    totals = {state: 0 for state in STATES}
     for g in groups.values():
         for state, n in g["counts"].items():
             totals[state] += n
@@ -339,14 +436,20 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
     """One seeded component and its other names, and its decision."""
     from app.reports.models import Component, ComponentAlias
 
-    guards, banned, core = facts["guards"], facts["banned"], facts["core"]
+    guards, banned, core, gone = facts["guards"], facts["banned"], facts["core"], facts["gone"]
+
+    def removed(texts) -> str | None:
+        # Review-3d M2: a text an admin removed for privacy never comes back.
+        return "An admin removed this text for privacy." if any(Q.is_removed_text(t, gone) for t in texts if t) else None
+
     label = item["name"]
     typed = pick.get("name") if isinstance(pick.get("name"), str) and pick["name"].strip() else item["name"]
     texts, _, name, _, _ = C.name_texts(typed)
     side_rule = pick.get("side_rule") or item["side_rule"]
     if side_rule not in C.SIDE_RULES:
         raise Refused(f'"{label}": say whether it has an LH and an RH.', "bad_side_rule", 400)
-    why = _problem(texts + [C.with_side(name, "left") if side_rule == "sided" else None], guards, banned)
+    why = _problem(texts + [C.with_side(name, "left") if side_rule == "sided" else None], guards, banned) or removed(
+        texts)
     if why or not name:
         raise Refused(f'"{label}": {why or "type the component name."}', "bad_name", 400)
     kind = pick.get("kind") or item["kind"]
@@ -354,7 +457,7 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
         raise Refused(f'"{label}": choose what kind of component it is.', "bad_kind", 400)
     w_texts, wording, hatch, _ = C.wording_texts(pick.get("prints_as"), pick.get("prints_as_hatch"), name, kind,
                                                  "left" if side_rule == "sided" else None)
-    why = _problem(w_texts, guards, banned)
+    why = _problem(w_texts, guards, banned) or removed(w_texts)
     if why:
         raise Refused(f'"{label}", how it prints: ' + why[0].lower() + why[1:], "bad_wording", 400)
     same = Q._duplicate(db, name)
@@ -403,7 +506,7 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
     made = []
     for text in texts_to_add:
         normalised = C.normalise(text)[0]
-        why = _problem([text, normalised], guards, banned)
+        why = _problem([text, normalised], guards, banned) or removed([text, normalised])
         if why:
             raise Refused(f'"{label}", the other name "{text}": ' + why[0].lower() + why[1:], "bad_name", 400)
         clash = Q._duplicate(db, normalised, except_key=row.key)
@@ -453,20 +556,38 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
 
 def mark_fittings(db, fittings: list[dict]) -> list[dict]:
     """GET /library's seed fittings (2A, made from the price book at request
-    time) with what step 3D made of each: one seeded carries its
-    component's key and status (the picker offers the component, not the
-    bare wording); one removed for privacy is left out."""
+    time, staff only) with what step 3D made of each, read fresh: one
+    seeded -- or a wording of the same part folded into it (fold_key,
+    review-3d M4) -- carries its component's key and status (the picker
+    offers the component, not the bare wording); one whose part was
+    removed for privacy is left out. A wording an admin removed for privacy
+    (review-3d M2) is left out with the other wordings of its part, and a
+    removed other spelling off a fitting's list -- as the seed view does."""
     from app.reports.models import Component
 
+    gone = Q.removed_prints(db)
     seeded = seeded_map(db)
-    if not seeded or not fittings:
+    if not fittings or (not seeded and not gone):
         return fittings
-    rows = {r.key: r for r in db.query(Component).filter(Component.key.in_(set(seeded.values())))}
-    out = []
+    rows = {r.key: r for r in db.query(Component).filter(Component.key.in_(set(seeded.values())))} if seeded else {}
+    named = []
     for fit in fittings:
-        row = rows.get(seeded.get(seed_id(normalise_item(C.name_texts(fit["name"])[2] or fit["name"])), ""))
-        if row is None:
-            out.append(fit)
-        elif not C.is_removed(row):
-            out.append({**fit, "component_key": row.key, "component_status": row.status})
+        name = C.name_texts(fit["name"])[2] or fit["name"]
+        named.append((fit, name, fold_key(name)))
+    parts, dropped = {}, set()
+    for fit, name, fold in named:
+        row = rows.get(seeded.get(seed_id(normalise_item(name)), ""))
+        if row is not None:
+            parts.setdefault(fold, row)
+        if Q.is_removed_text(fit["name"], gone) or Q.is_removed_text(name, gone):
+            dropped.add(fold)
+    out = []
+    for fit, name, fold in named:
+        row = parts.get(fold)
+        if fold in dropped or (row is not None and C.is_removed(row)):
+            continue
+        fit = {**fit, "aliases": [a for a in fit.get("aliases") or [] if not Q.is_removed_text(a.get("text"), gone)]}
+        if row is not None:
+            fit.update(component_key=row.key, component_status=row.status)
+        out.append(fit)
     return out
