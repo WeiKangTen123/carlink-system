@@ -187,6 +187,9 @@ check("the versions say what a seeding was; a seed is told apart from a person's
   assert.equal(Q.decisionLabel(one), "rolled back to 1");
   assert.equal(Q.versionLabel({ version: 5 }), "5", "an older answer without from_version");
   assert.equal(Q.canRollBackTo(run, 10), true, "a run's 'Roll back to here' keeps all of it");
+  const undo = { ...run, version: 160, from_version: 15, count: 146, action: "rolled_back", to_version: 4 };
+  assert.equal(Q.versionLabel(undo), "15–160", "one rollback is one line too (review-3d N3)");
+  assert.equal(Q.decisionLabel(undo), "rolled back to 4: 146 changes");
   assert.equal(Q.isSeed({ source: "seed" }), true);
   assert.equal(Q.isSeed({ source: "person" }), false);
 });
@@ -214,6 +217,24 @@ check("a seeded wording whose part is in the library: the part is offered, not t
   assert.ok(keys.includes("wording:seed-boot-lid-weatherstrip"), "not seeded: as before");
   assert.equal(L.seededInLibrary({ component_key: "k", component_status: "approved" }), true);
   assert.equal(L.seededInLibrary({}), false);
+});
+
+check("a privacy edit names the price-book wordings it hides from the seed page for good (review-3d N1)", () => {
+  assert.equal(Q.bookKey("Wind Deflectors"), "wind deflector");
+  assert.equal(Q.bookKey(" wind-DEFLECTOR "), "wind deflector");
+  const c = {
+    privacy_texts: [
+      { text: "Visor Clip", kind: "name" },
+      { text: "Door visor", kind: "prints as" },
+      { text: "Visor bracket", kind: "other name" },
+    ],
+    book_texts: ["Door visor", "Visor bracket"],
+  };
+  assert.deepEqual(Q.hiddenFromSeeding(c, ["Visor Clip", "Visor bracket clip", null]), ["Door visor"], "the wording changed");
+  assert.deepEqual(Q.hiddenFromSeeding(c, ["Visor Clip", "Door visor", null]), [], "a name-only edit keeps the wording");
+  assert.deepEqual(Q.hiddenFromSeeding(c, ["Visor Clip", "Door visors", null]), [], "its plural is the same wording");
+  assert.deepEqual(Q.hiddenFromSeeding(c, ["Visor Clip", "Visor bracket clip", null], ["Visor bracket"]), ["Door visor", "Visor bracket"], "an other name ticked too");
+  assert.deepEqual(Q.hiddenFromSeeding({ privacy_texts: c.privacy_texts }, ["X", "Y", null]), [], "none is the price book's: no warning");
 });
 
 console.log("-- the wiring (source)");
@@ -248,6 +269,10 @@ check("the page says what a seed is: a library part, never evidence, no price ch
   assert.match(tab, /To take a seed out of the library, Retire it\./, "on a seed's card (review-3d M3)");
   assert.match(tab, /\{isSeed\(c\) && c\.status === "approved" && \(/);
   assert.match(tab, /<td>\{versionLabel\(d\)\}<\/td>\s*<td>\{decisionLabel\(d\)\}<\/td>/, "the versions table (review-3d L6)");
+  assert.match(tab, /One click of the price-book seeding&apos;s Approve, or one rollback, is one line/, "review-3d N3, N4");
+  assert.match(tab, /const hidden = redact\s*\?\s*hiddenFromSeeding\(/, "the privacy edit asks (review-3d N1)");
+  assert.match(tab, /also hides \{hidden\.length === 1 \? "it" : "them"\} from &quot;Seed from the price\s+book&quot; for good/);
+  assert.match(tab, /\(c\.book_texts \?\? \[\]\)\.includes\(t\.text\)/, "and Remove for privacy marks a price-book wording");
   assert.match(tab, /Seeded from the price book \(\{seeded\.length\}\)/, "seeded parts folded away under the approved ones");
   assert.match(libraryTab, /seededInLibrary\(f\) \?/);
 });

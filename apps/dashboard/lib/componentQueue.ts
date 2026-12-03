@@ -5,9 +5,10 @@
  * each button changes. components/ComponentQueueTab.tsx draws the queue;
  * the API (app/parts/component_queue.py) decides.
  *
- * Pure, with type-only imports, so Node loads it:
+ * Pure (type-only imports, and partSearch's pure stem), so Node loads it:
  * scripts/check-admin-queue.mjs. */
 import type { LearnedComponent } from "./addComponent";
+import { stem } from "./partSearch";
 
 export const OTHER_PART = "Other / Not Listed";
 
@@ -48,6 +49,9 @@ export interface QueueComponent extends LearnedComponent {
   /** "Remove for privacy": the texts to tick as personal data (owner, 3 Dec
    * 2026) -- its name, how it prints, earlier texts, other names. */
   privacy_texts?: { text: string; kind: string }[];
+  /** Review-3d N1: those of its texts that are price-book wordings --
+   * removing one for privacy also hides it from the seed page for good. */
+  book_texts?: string[];
   /** Step 3D: false for a part seeded from the price book -- never counted
    * as evidence (the uses above are people's cases only). */
   evidence?: boolean;
@@ -199,11 +203,47 @@ export function versionLabel(row: Pick<QueueDecisionRow, "version" | "from_versi
   return row.from_version != null && row.from_version !== row.version ? `${row.from_version}–${row.version}` : String(row.version);
 }
 
-/** The versions table's "Decision" cell (a run of seedings: how many parts). */
+/** The versions table's "Decision" cell (one seeding click: how many
+ * parts; one rollback: how many changes). */
 export function decisionLabel(row: Pick<QueueDecisionRow, "action" | "count" | "to_version">): string {
   const label = ACTION_LABELS[row.action] ?? row.action;
-  if ((row.count ?? 1) > 1) return `${label}: ${row.count} parts`;
-  return row.to_version != null ? `${label} to ${row.to_version}` : label;
+  const to = row.to_version != null ? `${label} to ${row.to_version}` : label;
+  if ((row.count ?? 1) > 1) return `${to}: ${row.count} ${row.action === "seeded" ? "parts" : "changes"}`;
+  return to;
+}
+
+/** A text as the API compares a removed one with the price book's
+ * wordings (component_queue._book_key): any case, spacing or punctuation,
+ * each word's plural stem (partSearch's stem). */
+export function bookKey(text: string | null | undefined): string {
+  return (String(text ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(stem).join(" ");
+}
+
+/** The part's own texts (not its other names). */
+const OWN_TEXT_KINDS = new Set(["name", "prints as", "prints as on a tail gate", "an earlier text"]);
+
+/** Review-3d N1: what a privacy edit takes away that is a price-book
+ * wording -- the part's own texts it no longer has after the edit (`after`:
+ * its name and wordings as saved), and the other names ticked with it --
+ * so the dialog can say the seed page will hide them for good. */
+export function hiddenFromSeeding(
+  c: Pick<QueueComponent, "privacy_texts" | "book_texts">,
+  after: (string | null | undefined)[],
+  alsoTicked: string[] = []
+): string[] {
+  const book = new Set((c.book_texts ?? []).map(bookKey));
+  const keep = new Set(after.map(bookKey).filter(Boolean));
+  const own = (c.privacy_texts ?? []).filter((t) => OWN_TEXT_KINDS.has(t.kind)).map((t) => t.text);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const text of [...own, ...alsoTicked]) {
+    const key = bookKey(text);
+    if (key && book.has(key) && !keep.has(key) && !seen.has(key)) {
+      seen.add(key);
+      out.push(text);
+    }
+  }
+  return out;
 }
 
 // ---- on a case: the merge note (B.6) ------------------------------------------------

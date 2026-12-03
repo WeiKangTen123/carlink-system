@@ -12,6 +12,7 @@ import {
   caseLine,
   decisionLabel,
   groupedPending,
+  hiddenFromSeeding,
   isSeed,
   mergeTargets,
   versionLabel,
@@ -236,7 +237,8 @@ export function ComponentQueueTab() {
         <h4 className="cq-section">Versions</h4>
         <p className="intake-muted">
           Rolling back puts every component and other name as it was at that version, by new decisions: nothing is deleted, and cases keep what they printed.
-          A run of seedings from the price book is one line (its versions a–b): &quot;Roll back to here&quot; on the line below it undoes the whole run.
+          One click of the price-book seeding&apos;s Approve, or one rollback, is one line (its versions a–b): &quot;Roll back to here&quot; on the line
+          below it undoes it whole.
         </p>
         <table className="cq-versions">
           <thead>
@@ -370,6 +372,9 @@ function RedactButton({ c, busy, onRedact }: { c: QueueComponent; busy: boolean;
             onChange={(e) => setTicked((x) => (e.target.checked ? [...x, t.text] : x.filter((y) => y !== t.text)))}
           />{" "}
           &quot;{t.text}&quot; <span className="intake-muted">({t.kind})</span>
+          {(c.book_texts ?? []).includes(t.text) && (
+            <span className="intake-muted"> · a price-book wording: removing it also hides it from &quot;Seed from the price book&quot; for good</span>
+          )}
         </label>
       ))}
       <p className="intake-muted">
@@ -525,6 +530,18 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
   const [redact, setRedact] = useState(false);
   const [alsoNames, setAlsoNames] = useState<number[]>([]);
   const ownNames = queue.aliases.filter((a) => a.target_key === c.key && a.active && a.text !== "[removed]");
+  // Review-3d N1: a price-book wording the privacy edit takes away is hidden
+  // from the seed page for good -- said before saving.
+  // The tail-gate wording after the save: as typed, else worked out again
+  // from a new wording (unknown here), else as it is.
+  const hatchAfter = hatch !== (c.firm_wording_hatch ?? "") ? hatch : prints !== c.firm_wording ? null : c.firm_wording_hatch;
+  const hidden = redact
+    ? hiddenFromSeeding(
+        c,
+        [name, prints, hatchAfter],
+        ownNames.filter((a) => alsoNames.includes(a.id)).map((a) => a.text)
+      )
+    : [];
   const save = () => {
     const fields: Record<string, unknown> = {};
     if (name !== c.name) fields.name = name;
@@ -600,6 +617,13 @@ function EditForm({ c, queue, busy, onSave }: { c: QueueComponent; queue: Compon
         name and any you tick below (a merged part&apos;s name only when ticked) -- the others stay. {isSeed(c) ? SEED_KEEPS_PRICES : PRIVACY_CLEARED} Cases that saved it keep
         their row until edited.
       </label>
+      {hidden.length > 0 && (
+        <p className="cq-note" role="alert">
+          &quot;{hidden.join('", "')}&quot; {hidden.length === 1 ? "is a wording" : "are wordings"} of the price book: removing{" "}
+          {hidden.length === 1 ? "it" : "them"} for privacy also hides {hidden.length === 1 ? "it" : "them"} from &quot;Seed from the price
+          book&quot; for good (never offered again; a seeded part keeps its own name).
+        </p>
+      )}
       {redact && ownNames.length > 0 && (
         <fieldset className="cq-edit">
           <legend className="intake-muted">Also remove these other names for privacy (none is ticked for you):</legend>
