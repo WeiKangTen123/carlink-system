@@ -509,10 +509,10 @@ check("download names: the API's Content-Disposition first, else <Our Ref> <plat
 // ---- B6b: the duplicate-plate warning ------------------------------------------------------------
 
 check("plate rules (one rule, L1): letters and digits only; under 3 characters isn't asked", () => {
-  assert.equal(P.plateKey(" TST1001A "), "TST1001A");
-  assert.equal(P.plateKey("TST1001A"), "TST1001A", "non-breaking space, en dash");
-  assert.equal(P.plateKey("TST1001A\n"), "TST1001A", "dots, a line break");
-  assert.equal(P.plateKey("TST1001A"), P.plateKey("TST1001A"));
+  assert.equal(P.plateKey(" tst 1001-a "), "TST1001A");
+  assert.equal(P.plateKey("TST\u00a01001\u2013A"), "TST1001A", "non-breaking space, en dash");
+  assert.equal(P.plateKey("tst.1001.a\n"), "TST1001A", "dots, a line break");
+  assert.equal(P.plateKey("TST-1001A"), P.plateKey("TST1001A"));
   assert.equal(P.plateKey(null), "");
   assert.equal(P.MIN_PLATE_CHARS, 3);
   assert.equal(P.samePlateStatus({ status: "intake", signed_off: false }), "Draft, not filed yet");
