@@ -234,6 +234,30 @@ A "Copies found elsewhere" list still open when 3C is rolled back stays in
 `component_copies` (ids only, no text); 3B never reads it, and the list is
 there again after a roll forward. Nothing on it was changed.
 
+### Rolling back from step 3D (seed from the price book) to 3C
+
+3D adds no table or column (the seeds are `components` rows with source
+`seed`, other names of kind `wording`, `queue_decisions` rows "seeded"), so
+deploy.sh says "same" and the code rollback above is enough. What the older
+3C code then does with seeded parts (nothing is lost; a roll forward again
+picks them up as they are):
+
+- **Take seeds out with Retire, not with "Roll back to here".** 3C's
+  rollback doesn't know the "seeded" decision: rolling back to a version
+  before a seeding switches the seeds' other names off but leaves the seeds
+  themselves approved, in search. To take a seed out while 3C runs, press
+  **Retire** on its card under "In the library" (one decision each). After a
+  roll forward to 3D, "Roll back to here" works on seedings again.
+- every account sees the seeds and their other names in search again (3C
+  has no "staff only" rule for them), so after a rollback past 3D tell the
+  owner, and retire the seeds if the rollback is to last;
+- the seed page is gone (the 3C dashboard doesn't have it), and the
+  versions list shows each seeded part as its own line, not reversible.
+
+Rolled back further, to 3B (3C and 3D undone together): the 3C notes above
+apply; the seeds, like every approved component, leave search until 3C is
+back.
+
 ------
 
 ## 2. Restore a backup
