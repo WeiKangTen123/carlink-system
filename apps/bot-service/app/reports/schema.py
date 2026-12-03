@@ -408,6 +408,21 @@ class DamageSummaryItem(BaseModel):
     def _clean_other_name(cls, value):
         return clean_part_name(value)
 
+    @field_validator("fittings", mode="before")
+    @classmethod
+    def _usable_picks(cls, value):
+        """A tick that isn't one (no name, a qty of 0) is left out, never a
+        failed save of the whole draft (the owner's "flexible" rule)."""
+        if not isinstance(value, list):
+            return []
+        kept = []
+        for pick in value:
+            try:
+                kept.append(FittingPick.model_validate(pick))
+            except ValueError:
+                continue
+        return kept
+
     @model_validator(mode="after")
     def _other_name_only_for_other(self):
         if (self.part or "").strip() != OTHER_PART:

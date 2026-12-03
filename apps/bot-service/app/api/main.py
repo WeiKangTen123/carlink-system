@@ -67,7 +67,7 @@ from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
 from app.api.component_queue import router as component_queue_router
 from app.api.components import router as components_router
-from app.api.fittings import router as fittings_router
+from app.api.fittings import router as fittings_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router

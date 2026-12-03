@@ -35,7 +35,6 @@ import re
 from app.parts import components
 from app.parts.history import (
     _BOOT_LID,
-    _TAIL_GATE,
     FITTING_CONDITIONS,
     _swap_word,
     canonical_part,
@@ -79,7 +78,7 @@ GENERIC: dict[str, tuple[tuple[str, float], ...]] = {
     "Rear Door": (("Rear door trim board clips", 10), ("Rear door moulding clips", 4)),
     "Tail Lamp": (("Tail lamp gasket", 1), ("Tail lamp retaining nuts", 3)),
     "Headlamp": (("Headlamp mounting clips", 2),),
-    "Front Fender": (("Front fender clips", 6), ("Front fender liner clips", 6)),
+    "Front Fender": (("Front fender clips", 6), ("Front fender mounting bolts", 4)),
     "Front Grille": (("Front grille clips", 6), ("Front grille emblem", 1)),
     "Bonnet": (("Bonnet insulator clips", 8), ("Bonnet emblem", 1)),
     "Rear Quarter Panel": (("Rear quarter panel sealer", 1), ("Rear quarter panel moulding clips", 4)),
@@ -89,8 +88,8 @@ GENERIC: dict[str, tuple[tuple[str, float], ...]] = {
     "Fog Lamp": (("Fog lamp cover clips", 2),),
 }
 
-_QTY_TAIL = re.compile(r"(?:(?<=\s)[xX]|×)\s*(\d{1,4}(?:\.\d{1,2})?)\s*$")
-_BULLET = re.compile(r"^\s*(?:[-*•·]+|\(?\d{1,2}[.)])\s+")
+_QTY_TAIL = re.compile(r"(?:(?:^|(?<=\s))[xX]|×)\s*(\d{1,4}(?:\.\d{1,2})?)\s*$")
+_BULLET = re.compile(r"^\s*(?:[-*\u2022\u00b7]+|\(?\d{1,2}[.)])\s+")
 
 
 # ------------------------------------------------------------ the scrub
