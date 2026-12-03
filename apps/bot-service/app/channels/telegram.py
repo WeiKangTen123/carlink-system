@@ -155,41 +155,29 @@ from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
+# /start and /new for staff (P2, 4 Dec 2026: was a 20-line "Security
+# Incident Report" guide with the commands in it; /help has those now).
 WELCOME_GUIDE = (
-    "🚨 *Carlink AI Incident Reporting System* 🚨\n\n"
-    "I will assist you in generating an official, structured **Security Incident Report PDF** from your photos & description.\n\n"
-    "📋 *3 Simple Steps to File a Report:*\n\n"
-    "1️⃣ *Send Photos / Documents* 📸\n"
-    "   • Upload 1 or more photos of the scene, damage, log card, or repair estimate.\n\n"
-    "2️⃣ *Provide Incident Particulars* 📝\n"
-    "   • Reply with details or copy the short template.\n"
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n"
-    "3️⃣ *Interactive Review & Buttons* 📄\n"
-    "   • Tap the interactive buttons below the draft to select side, insurer, or confirm.\n\n"
-    "----------------------------------------\n"
-    "💡 *Available Commands:*\n"
-    "• /new or /start — Start a new report session\n"
-    "• /help — Display this step-by-step guide\n"
-    "• /cancel — Reset current session\n"
-    "• /whoami — The Carlink account this Telegram files as\n"
-    "• /unlink — Disconnect this Telegram from Carlink\n\n"
-    "👇 *Please send your first photo (or type /new) to begin!*"
+    "👋 *Carlink car damage report*\n\n"
+    "1️⃣ Send photos of the damage (up to 40).\n"
+    "2️⃣ Fill in the template I send back, or just type what happened"
+    " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n"
+    "3️⃣ Check the draft, then tap ✅ Confirm & save.\n\n"
+    "Send /help for the commands. Send your first photo to start."
 )
 # INTAKE_USER_FIELDS on (app/reports/user_fields.py): the AI never fills the
 # workshop, so a workshop typed in free text would be lost -- the guide sends
 # it to the template's "Workshop:" line, which the bot reads itself
 # (flow.parse_template_reply).
-_FREE_TEXT_LINE = (
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n"
-)
+_FREE_TEXT_LINE = " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n"
 _FREE_TEXT_LINE_USER_FIELDS = (
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine'), "
-    "and put the workshop on the template's 'Workshop:' line.\n\n"
+    " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine'), "
+    "and put the workshop on the template's 'Workshop:' line.\n"
 )
 
 
 def welcome_guide() -> str:
-    """The guide /start and /help send: WELCOME_GUIDE itself while
+    """The guide /start and /new send: WELCOME_GUIDE itself while
     INTAKE_USER_FIELDS is off; on, its free-text example without a
     workshop, which goes on the template's "Workshop:" line instead."""
     from app.reports import user_fields
@@ -199,6 +187,21 @@ def welcome_guide() -> str:
     if WELCOME_GUIDE.count(_FREE_TEXT_LINE) != 1:
         raise ValueError("WELCOME_GUIDE: its free-text line is not there once")
     return WELCOME_GUIDE.replace(_FREE_TEXT_LINE, _FREE_TEXT_LINE_USER_FIELDS)
+
+
+def staff_help() -> str:
+    """/help for staff: what to do, then the commands, plain text (P2).
+    /myreports only while settings.telegram_pdf_in_chat is on."""
+    lines = [
+        "Send photos of the damage, then tell me what happened. I'll draft the report for you to check.",
+        "",
+        "/new – start a new report",
+        "/cancel – stop this report",
+    ]
+    if tg_pdf.on():
+        lines.append(f"/myreports – your last {tg_pdf.MY_REPORTS} reports")
+    lines += ["/whoami – your Carlink account", "/unlink – disconnect this Telegram"]
+    return "\n".join(lines)
 
 
 CONFIRM_WORDS = {"confirm", "yes", "y", "ok", "okay", "looks good"}
@@ -256,6 +259,23 @@ NO_LONGER_CONNECTED = "This Telegram isn't connected to that Carlink account any
 # look-alike signup is how someone would be talked into connecting to it.
 UNVETTED_WARNING = "⚠ This is a self-registered account that Carlink hasn't checked. Only continue if it's yours."
 STILL_DRAFTING = "Your earlier report is still being drafted. Wait for it to finish, then try again."
+# The staff chat's everyday words (P2, 4 Dec 2026: shorter, plain English;
+# the plans' inventory.md has each one before and after).
+CANCELLED = "🔄 Cancelled. Send a photo to start a new report."
+DRAFT_EXPIRED = "⌛ Your last draft expired after 24 hours idle and was discarded. Send your photos to start again."
+PHOTO_FIRST = "Send a photo of the damage first, then tell me what happened."
+DRAFT_FAILED = "Sorry, I couldn't make the draft. Your photos are kept: send your message again to retry."
+NOTHING_TO_CONFIRM = "Nothing to confirm yet. Send photos to start."
+CONFIRM_BUTTON = "✅ Confirm & save"
+SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
+BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
+                ("Hatchback", "body_Hatchback"))
+SIDE_HINT = "👇 Damage on: tap a side below."
+BODY_HINT = "👇 Car type: tap one below."
+# What one quick draft takes, for the progress line: a base and a little
+# per photo (one AI call with every photo), rounded up to whole minutes.
+DRAFT_BASE_SECONDS = 20
+DRAFT_SECONDS_PER_PHOTO = 2
 
 # settings.telegram_pdf_in_chat on (app/channels/tg_pdf.py): the ready
 # report, its buttons and what a tap on [Get PDF here] can answer.
@@ -795,10 +815,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
         session = reset_session(chat_id)
         stale = True
         if update.effective_message:
-            await update.effective_message.reply_text(
-                "⌛ Your previous draft expired after 24 hours without activity and was discarded. "
-                "Please start again: send /new or your photos."
-            )
+            await update.effective_message.reply_text(DRAFT_EXPIRED)
     else:
         _keep_temp_files(session)
     session.carlink_user_id = user.id
@@ -1059,7 +1076,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         if _too_soon(chat_id, user):
             return
-        await update.message.reply_text(welcome_guide(), parse_mode="Markdown")
+        await update.message.reply_text(staff_help())
 
 
 @_private_only
@@ -1070,7 +1087,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await tg_public.on_cancel(update, context)
             return
         _reset(chat_id)
-        await update.message.reply_text("🔄 Current report session cancelled and reset. Send /new or a photo to start a fresh report.")
+        await update.message.reply_text(CANCELLED)
 
 
 @_private_only
@@ -1149,31 +1166,33 @@ async def whoami_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.message.reply_text(f"Connected as {user.label}.\nSend /unlink to disconnect this Telegram.")
 
 
+def _side_row(session) -> bool:
+    """The side buttons: a part whose side the draft couldn't tell."""
+    return bool(session.draft) and any("(side undetermined)" in (item.part or "")
+                                       for item in (session.draft.damage_summary or []))
+
+
+def _body_row(session) -> bool:
+    """The car-type buttons: the draft has a vehicle but no body type."""
+    return bool(session.draft and session.draft.vehicle_info
+                and not getattr(session.draft.vehicle_info, "body_type", None))
+
+
 def _build_inline_keyboard(session) -> InlineKeyboardMarkup:
-    buttons = []
-    # Primary confirmation button
-    buttons.append([InlineKeyboardButton("✅ Confirm & save to my cases", callback_data="confirm")])
-
-    # Side placement options if undetermined
-    if session.draft and any("(side undetermined)" in (item.part or "") for item in (session.draft.damage_summary or [])):
-        buttons.append([
-            InlineKeyboardButton("⬅️ Left Side", callback_data="side_left"),
-            InlineKeyboardButton("➡️ Right Side", callback_data="side_right"),
-            InlineKeyboardButton("⬆️ Front", callback_data="side_front"),
-            InlineKeyboardButton("⬇️ Rear", callback_data="side_rear"),
-        ])
-
-    # Body type selector if undetermined or to override
-    if session.draft and session.draft.vehicle_info and not getattr(session.draft.vehicle_info, "body_type", None):
-        buttons.append([
-            InlineKeyboardButton("🚙 SUV", callback_data="body_SUV"),
-            InlineKeyboardButton("🚗 Sedan", callback_data="body_Sedan"),
-            InlineKeyboardButton("🚐 Van", callback_data="body_Van"),
-            InlineKeyboardButton("🚐 MPV", callback_data="body_MPV"),
-            InlineKeyboardButton("🚗 Hatch", callback_data="body_Hatchback"),
-        ])
-
+    """[✅ Confirm & save], then the side row and the car-type row when the
+    draft needs them (_button_hints labels them in the message)."""
+    buttons = [[InlineKeyboardButton(CONFIRM_BUTTON, callback_data="confirm")]]
+    if _side_row(session):
+        buttons.append([InlineKeyboardButton(label, callback_data=data) for label, data in SIDE_BUTTONS])
+    if _body_row(session):
+        buttons.append([InlineKeyboardButton(label, callback_data=data) for label, data in BODY_BUTTONS])
     return InlineKeyboardMarkup(buttons)
+
+
+def _button_hints(session) -> str:
+    """The lines under the draft that say what its button rows are."""
+    hints = [hint for shown, hint in ((_side_row(session), SIDE_HINT), (_body_row(session), BODY_HINT)) if shown]
+    return "".join(f"\n{hint}" for hint in hints)
 
 
 # ------------------------------------------------------- photos and text
@@ -1233,15 +1252,11 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             session.pending_edits.append(caption)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
-        await update.message.reply_text(
-            f"📸 Additional photo received ({len(session.photo_paths)} total). Updating draft..."
-        )
+        await update.message.reply_text(f"📸 Photo added ({len(session.photo_paths)} in all).")
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return
 
-    await update.message.reply_text(
-        f"Got it -- {len(session.photo_paths)} photo(s) received. Send more or describe what happened."
-    )
+    await update.message.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
     if not session.template_sent:
         session.template_sent = True
         await update.message.reply_text(build_template_prompt(), parse_mode="Markdown")
@@ -1312,9 +1327,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             session.pending_edits.append(caption)
 
         resized = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if shrunk is not None else ""
-        await update.message.reply_text(
-            f"📄 Evidence document received: {doc.file_name or 'file'}. Added to case.{resized}"
-        )
+        await update.message.reply_text(f"📄 Got {doc.file_name or 'your file'}: added to this report as a photo.{resized}")
         if session.stage == Stage.AWAITING_CONFIRMATION:
             await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         elif not session.template_sent:
@@ -1389,9 +1402,7 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             # Words meant for the report being read: it's on the website now.
             await update.message.reply_text(STILL_READING, link_preview_options=NO_PREVIEW)
             return
-        await update.message.reply_text(
-            "Please send at least one incident photo or document first, then describe what happened."
-        )
+        await update.message.reply_text(PHOTO_FIRST)
         return
 
     parsed = parse_template_reply(text)
@@ -1441,6 +1452,19 @@ def _draft_logged(description: str, session, actor: AiActor, report_id: str):
     return result
 
 
+def _photos(n: int) -> str:
+    return f"{n} photo{'' if n == 1 else 's'}"
+
+
+def _progress_line(photos: int, redrafting: bool, queued: float) -> str:
+    """"✍️ Reading 12 photos… about 1 min" (P2): what the draft is doing and
+    about how long it takes, the AI's queue included."""
+    seconds = DRAFT_BASE_SECONDS + DRAFT_SECONDS_PER_PHOTO * photos + max(queued, 0.0)
+    what = f"Updating the draft ({_photos(photos)})" if redrafting else f"Reading {_photos(photos)}"
+    busy = " (the AI is busy right now)" if queued >= 5 else ""
+    return f"✍️ {what}… about {max(1, math.ceil(seconds / 60))} min{busy}"
+
+
 async def draft_and_reply(update: Update, session, description: str, redrafting: bool = False, *, user: Linked) -> None:
     """Step 7: drafts on this person's AI (user.actor: their own key, or the
     company's if they may use it). An unvetted account gets one AI request
@@ -1452,7 +1476,6 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     if settings.telegram_full_detection:
         await _detect_and_reply(update, session, user=user)
         return
-    notice = "Redrafting with your changes..." if redrafting else "Drafting your report..."
     msg_target = _reply_target(update)
     actor = user.actor
     if user.unvetted and not limits.ai_running.claim(user.id):
@@ -1470,10 +1493,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     try:
         queued = await asyncio.to_thread(_queued_seconds)
         if msg_target:
-            if queued >= 5:
-                await msg_target.reply_text(f"{notice} (busy right now -- about {round(queued)}s in queue)")
-            else:
-                await msg_target.reply_text(notice)
+            await msg_target.reply_text(_progress_line(len(session.photo_paths), redrafting, queued))
         result = await asyncio.to_thread(_draft_logged, description, session, actor, _case_id_for(session))
     except AiUnavailable as exc:
         # Their AI went off mid-draft (key removed or failing, tick taken
@@ -1484,9 +1504,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     except Exception:
         logger.exception("AI drafting failed")
         if msg_target:
-            await msg_target.reply_text(
-                "Something went wrong while drafting the report. Please try again."
-            )
+            await msg_target.reply_text(DRAFT_FAILED)
         return
     finally:
         if user.unvetted:
@@ -1496,6 +1514,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     session.ai_draft = result.ai_draft
     session.stage = Stage.AWAITING_CONFIRMATION
     keyboard = _build_inline_keyboard(session)
+    hints = _button_hints(session)
 
     if msg_target:
         # The account is named, and an unchecked one said to be so (M2):
@@ -1504,12 +1523,13 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
         filing_as = user.filing_label or user.label
         try:
             await msg_target.reply_text(
-                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}",
+                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}{hints}",
                 parse_mode="Markdown", reply_markup=keyboard,
             )
         except BadRequest:
             logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
-            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}", reply_markup=keyboard)
+            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}{hints}",
+                                        reply_markup=keyboard)
 
 
 # ------------------------------------------ full detection (contract 10, T)
@@ -1614,7 +1634,7 @@ async def _detect_and_reply(update: Update, session, *, user: Linked) -> None:
             await msg_target.reply_text(text, **kw)
 
     if not session.photo_paths:
-        await say("Please send at least one incident photo or document first, then describe what happened.")
+        await say(PHOTO_FIRST)
         return
     # As at Confirm: _keep_temp_files keeps a live draft's photos from the
     # api's day-old cleanup, but if some are gone anyway, read what's left.
@@ -1989,7 +2009,7 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if session.draft:
             await finalize_report(update, session, chat_id, user)
         else:
-            await query.message.reply_text("No active report draft to confirm. Send photos to begin.")
+            await query.message.reply_text(NOTHING_TO_CONFIRM)
         return
     elif data.startswith("side_"):
         side = data.replace("side_", "")

@@ -7,7 +7,9 @@ replaces decision D8), behind settings.telegram_pdf_in_chat
 
 Off: the chat is byte for byte as the GOLDEN transcript below -- the same
 texts, buttons and parse modes, no file sent, /myreports reaching the
-catch-all handler and a "pdf:" tap doing nothing, as before the switch.
+catch-all handler and a "pdf:" tap doing nothing, as before the switch --
+except P2's re-wording of the staff chat (P2_TEXTS, P2_BUTTONS, P2_HINTS),
+which is the same with the switch on or off and checked on its own too.
 
 Offline: fake Telegram updates and downloads, no AI call (a fake draft), a
 fake PDF, a temporary database and storage folder. Made-up people, plates
@@ -368,15 +370,70 @@ def on():
 
 # --- off: as before --------------------------------------------------------------
 
+# Master 221f33e's chat, taken before this branch changed anything. Keep it:
+# --print-golden prints today's chat (P2's words), which is not this.
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "telegram_off_today.json"
+
+# P2 (4 Dec 2026) re-words the staff chat on purpose, switch or no switch.
+# These are the only changes from 221f33e's transcript: index -> (the text
+# there, P2's text, P2's parse mode). None for the guide: its old text is
+# long; it is checked by its first line, its new one by test_user_fields.
+P2_TEXTS = {
+    0: (None, None, "Markdown"),
+    1: (None, "Send photos of the damage, then tell me what happened. I'll draft the report for you to check.\n\n"
+              "/new – start a new report\n/cancel – stop this report\n/whoami – your Carlink account\n"
+              "/unlink – disconnect this Telegram", None),
+    2: ("Got it -- 1 photo(s) received. Send more or describe what happened.",
+        "📸 Got 1 photo. Send more, or tell me what happened.", None),
+    4: ("📄 Evidence document received: scan.png. Added to case.",
+        "📄 Got scan.png: added to this report as a photo.", None),
+    5: ("Drafting your report...", "✍️ Reading 2 photos… about 1 min", None),
+    7: ("Redrafting with your changes...", "✍️ Updating the draft (2 photos)… about 1 min", None),
+    9: ("Redrafting with your changes...", "✍️ Updating the draft (2 photos)… about 1 min", None),
+    11: ("📸 Additional photo received (3 total). Updating draft...", "📸 Photo added (3 in all).", None),
+    12: ("Redrafting with your changes...", "✍️ Updating the draft (3 photos)… about 1 min", None),
+    15: ("🔄 Current report session cancelled and reset. Send /new or a photo to start a fresh report.",
+         "🔄 Cancelled. Send a photo to start a new report.", None),
+    16: ("Please send at least one incident photo or document first, then describe what happened.",
+         "Send a photo of the damage first, then tell me what happened.", None),
+}
+P2_BUTTONS = {
+    "✅ Confirm & save to my cases": "✅ Confirm & save",
+    "⬅️ Left Side": "⬅ Left", "➡️ Right Side": "➡ Right", "⬆️ Front": "⬆ Front", "⬇️ Rear": "⬇ Rear",
+    "🚙 SUV": "SUV", "🚗 Sedan": "Sedan", "🚐 Van": "Van", "🚐 MPV": "MPV", "🚗 Hatch": "Hatchback",
+}
+# A draft with the side row, or the car-type row, now says what the row is.
+P2_HINTS = (("side_", "\n👇 Damage on: tap a side below."), ("body_", "\n👇 Car type: tap one below."))
+
+
+def p2_worded(today: list) -> list:
+    """221f33e's transcript with exactly P2's changes; every other byte (the
+    draft summaries, the template, the saved message) as it was."""
+    worded = []
+    for i, (text, rows, mode) in enumerate(today):
+        if i in P2_TEXTS:
+            old, new, mode = P2_TEXTS[i]
+            if i == 0:
+                assert text.startswith("🚨 *Carlink AI Incident Reporting System* 🚨"), text[:60]
+                new = tg.welcome_guide()
+            elif i == 1:
+                assert text == today[0][0], "221f33e's /help sent the guide"
+            else:
+                assert text == old, (i, text)
+            text = new
+        rows = [[[P2_BUTTONS.get(label, label), data, url] for label, data, url in row] for row in rows]
+        datas = [data or "" for row in rows for _label, data, _url in row]
+        text += "".join(hint for prefix, hint in P2_HINTS if any(d.startswith(prefix) for d in datas))
+        worded.append([text, rows, mode])
+    return worded
 
 
 async def check_off_is_today() -> None:
-    print("switch off: byte for byte as before")
+    print("switch off: byte for byte as before (with P2's words)")
     check(settings.telegram_pdf_in_chat == "off", "TELEGRAM_PDF_IN_CHAT is off by default")
     import json
 
-    want = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    want = p2_worded(json.loads(GOLDEN.read_text(encoding="utf-8")))
     got = await off_scenario()
     same = got == want
     detail = None
@@ -384,7 +441,7 @@ async def check_off_is_today() -> None:
         first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
         detail = (first, got[first] if first < len(got) else None, want[first] if first < len(want) else None)
     check(same, f"off: Ann's whole report ({len(want)} messages: texts, buttons, parse modes) is the stored "
-                "transcript of master 221f33e; the 'pdf:' tap does nothing", detail)
+                "transcript of master 221f33e with only P2's listed re-wording; the 'pdf:' tap does nothing", detail)
 
     # The full path's answer with the switch off: today's text, no buttons.
     from app.intake import telegram_bridge as bridge
@@ -408,6 +465,63 @@ async def check_off_is_today() -> None:
           "off: the bot's command list as before (no /myreports)", commands)
 
 
+async def check_p2_words() -> None:
+    print("P2: the staff chat's shorter words")
+    line = tg._progress_line
+    check(line(12, False, 0.0) == "✍️ Reading 12 photos… about 1 min"
+          and line(1, False, 0.0) == "✍️ Reading 1 photo… about 1 min"
+          and line(40, False, 0.0) == "✍️ Reading 40 photos… about 2 min"
+          and line(3, True, 0.0) == "✍️ Updating the draft (3 photos)… about 1 min",
+          "the progress line: what's read and about how long (rounded up to whole minutes)",
+          [line(12, False, 0.0), line(40, False, 0.0), line(3, True, 0.0)])
+    check(line(2, False, 4.9) == "✍️ Reading 2 photos… about 1 min"
+          and line(2, False, 90.0) == "✍️ Reading 2 photos… about 2 min (the AI is busy right now)",
+          "a queue of 5 s or more: counted in the minutes and said", line(2, False, 90.0))
+
+    out = Outbox()
+    with on():
+        await command(tg.help_command, ANN_TG, out, "/help")
+    check(out.texts[-1].split("\n")[3:5] == ["/cancel – stop this report", "/myreports – your last 5 reports"]
+          and out.sent[-1]["kw"].get("parse_mode") is None, "/help: plain text; /myreports listed only with the switch on",
+          out.texts[-1])
+
+    chat = CAL_TG
+    state.reset_session(str(chat))
+    out = Outbox()
+    await tap(chat, out, "confirm")
+    check(out.texts == ["Nothing to confirm yet. Send photos to start."], "[Confirm] with no draft: short and plain",
+          out.texts)
+
+    await send_photo(chat, out)
+    session = state.get_session(str(chat))
+    session.last_active -= tg.SESSION_MAX_IDLE_SECONDS + 1
+    await send_text(chat, out, "Scraped at a carpark")
+    check(out.texts[-1] == "⌛ Your last draft expired after 24 hours idle and was discarded. Send your photos to "
+          "start again." and state.get_session(str(chat)).photo_paths == [],
+          "a draft idle 24 hours: the shorter expiry message, the draft gone", out.texts[-2:])
+
+    def failing_draft(*_a, **_kw):
+        raise RuntimeError("made-up drafting failure")
+
+    out = Outbox()
+    with mock.patch.object(tg, "build_draft", failing_draft):
+        await send_photo(chat, out)
+        await send_text(chat, out, "Scraped at a carpark")
+    session = state.get_session(str(chat))
+    check(out.texts[-1] == "Sorry, I couldn't make the draft. Your photos are kept: send your message again to retry."
+          and len(session.photo_paths) == 1, "a failed draft: says the photos are kept, and they are", out.texts[-1])
+    await send_text(chat, out, "Scraped at a carpark")
+    check(out.texts[-1].startswith("👤 Filing as") and state.get_session(str(chat)).draft is not None,
+          "...and sending the message again drafts it", out.texts[-1][:40])
+
+    keyboard = [[b.text for b in row] for row in out.sent[-1]["markup"].inline_keyboard]
+    check(keyboard == [["✅ Confirm & save"], ["⬅ Left", "➡ Right", "⬆ Front", "⬇ Rear"],
+                       ["SUV", "Sedan", "Van", "MPV", "Hatchback"]]
+          and out.texts[-1].endswith("\n👇 Damage on: tap a side below.\n👇 Car type: tap one below."),
+          "the draft's buttons: short labels, each row named in the message", (keyboard, out.texts[-1][-80:]))
+    state.reset_session(str(chat))
+
+
 # --- on: the ready message ----------------------------------------------------------
 
 async def check_ready_quick_path() -> None:
@@ -423,7 +537,7 @@ async def check_ready_quick_path() -> None:
     ref = f"REF-{case.id[:6].upper()}"
     check(out.texts[-1] == f"✅ Your report is ready\n{ref} · saved to your cases.\nSend a photo to start another.",
           "the ready message names the case's reference, no plate", out.texts[-1])
-    check(buttons_of(out) == [("📄 Get PDF here", f"pdf:<ID>", None),
+    check(buttons_of(out) == [("📄 Get PDF here", "pdf:<ID>", None),
                               ("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")],
           "...with [📄 Get PDF here] (pdf:<case id>) and [🔗 Open in Carlink] (the case's address)", buttons_of(out))
     data = out.sent[-1]["markup"].inline_keyboard[0][0].callback_data
@@ -830,6 +944,7 @@ async def run_all(print_golden: bool) -> None:
             print(json.dumps(await off_scenario(), ensure_ascii=False, indent=1))
             return
         await check_off_is_today()
+        await check_p2_words()
         await check_ready_quick_path()
         await check_ready_full_path()
         await check_tap_sends_the_pdf(log)
