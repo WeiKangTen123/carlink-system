@@ -1,0 +1,14 @@
+# The Python linter CI runs as a ratchet (tools/lint/ratchet.py; CI's backend
+# job, .github/workflows/ci.yml). Not an app requirement: it has no
+# dependencies and is never in an image.
+#
+# requirements.txt next to it is the lock CI installs with --require-hashes.
+# Re-make it after changing this file, from tools/lint:
+#
+#   uv pip compile requirements.in -o requirements.txt --generate-hashes \
+#       --python-version 3.11 --python-platform x86_64-manylinux_2_39
+#
+# A new ruff can find more (or fewer) things: re-make the baseline in the
+# same change (python tools/lint/ratchet.py ruff --update) and say why in
+# the PR.
+ruff==0.17.6

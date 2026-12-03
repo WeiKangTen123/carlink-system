@@ -1,0 +1,41 @@
+# eslint findings allowed to stay (tools/lint/ratchet.py): one line per file and rule,
+# `<count> <rule> <path>`. A change may lower a count, never raise one or add a line.
+# Re-made by: python tools/lint/ratchet.py eslint --update
+1 @next/next/no-html-link-for-pages apps/dashboard/app/global-error.tsx
+2 react-hooks/set-state-in-effect apps/dashboard/app/inbox/InboxClient.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/app/inbox/[id]/InboxDetailClient.tsx
+1 react-hooks/purity apps/dashboard/app/inbox/[id]/page.tsx
+1 react-hooks/purity apps/dashboard/app/inbox/page.tsx
+1 react-hooks/refs apps/dashboard/app/invite/InviteForm.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/app/invite/InviteForm.tsx
+2 @typescript-eslint/no-unused-vars apps/dashboard/app/knowledge/KnowledgeClient.tsx
+2 react-hooks/set-state-in-effect apps/dashboard/app/reports/ReportsClient.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/app/settings/CompanyAiKeysCard.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/app/settings/DisableUserDialog.tsx
+2 react-hooks/exhaustive-deps apps/dashboard/app/settings/MyTelegramCard.tsx
+3 react-hooks/set-state-in-effect apps/dashboard/app/settings/MyTelegramCard.tsx
+1 react-hooks/exhaustive-deps apps/dashboard/app/settings/UsersCard.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/AnnexBTab.tsx
+3 react-hooks/set-state-in-effect apps/dashboard/components/AnnexCTab.tsx
+1 react-hooks/exhaustive-deps apps/dashboard/components/AnnexSuggestionsPanel.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/AssignOwnerDialog.tsx
+4 react-hooks/set-state-in-effect apps/dashboard/components/CatalogueSuggestionsPanel.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/DamageDetectionTab.tsx
+1 react-hooks/refs apps/dashboard/components/DamageMapPanel.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/DamageMapPanel.tsx
+1 react-hooks/preserve-manual-memoization apps/dashboard/components/EvidenceViewer.tsx
+1 react-hooks/refs apps/dashboard/components/EvidenceViewer.tsx
+3 react-hooks/set-state-in-effect apps/dashboard/components/EvidenceViewer.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/ThemeToggle.tsx
+3 @typescript-eslint/no-explicit-any apps/dashboard/components/VehicleBlueprint3D.tsx
+2 @typescript-eslint/no-unused-vars apps/dashboard/components/VehicleBlueprint3D.tsx
+6 react-hooks/immutability apps/dashboard/components/VehicleBlueprint3D.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/intake/IntakeWizard.tsx
+1 unused-disable-directive apps/dashboard/components/intake/IntakeWizard.tsx
+5 react-hooks/preserve-manual-memoization apps/dashboard/components/intake/ReviewStep.tsx
+4 react-hooks/refs apps/dashboard/components/intake/ReviewStep.tsx
+1 react-hooks/set-state-in-effect apps/dashboard/components/intake/SortStep.tsx
+3 @typescript-eslint/no-unused-vars apps/dashboard/lib/annexRows.ts
+1 react-hooks/use-memo apps/dashboard/lib/caseState.ts
+1 import/no-anonymous-default-export apps/dashboard/postcss.config.mjs
+1 @typescript-eslint/no-unused-vars apps/dashboard/scripts/check-evidence.mjs
