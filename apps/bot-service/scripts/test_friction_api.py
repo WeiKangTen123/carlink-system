@@ -240,20 +240,20 @@ def plate_check() -> None:
     alice = person("user", "Alice Plain")
     bob = person("user", "Bob Plain")
 
-    mine = add_row(alice.id, "TST1001A", ref="CL 10001", age_days=3)
+    mine = add_row(alice.id, "TST 1001-A", ref="CL 10001", age_days=3)
     draft = add_row(alice.id, "TST1001A", status="intake", age_days=1)
     bobs = add_row(bob.id, "TST1001A", age_days=2)
-    signed = add_row(bob.id, "TST1001A", status="Signed Off", signed=True, age_days=5)
+    signed = add_row(bob.id, "TST-1001A", status="Signed Off", signed=True, age_days=5)
     add_row(alice.id, "SLK3063Y", age_days=0)  # another car
     add_row(alice.id, None, age_days=0)  # no plate recorded
     # A public report nobody has taken yet (the Public Inbox's): never listed.
-    public_row = add_row(None, "TST1001A", status="intake", channel=PUBLIC_CHANNEL, age_days=0.5)
+    public_row = add_row(None, "TST 1001 A", status="intake", channel=PUBLIC_CHANNEL, age_days=0.5)
 
-    r = same_plate(alice, "  TST1001A ")
+    r = same_plate(alice, "  TST 1001 A ")
     check(r.status_code == 200 and r.json()["plate"] == "TST1001A", "the plate is compared upper case, without spaces", r.text[:200])
     check(ids(r) == [draft, mine], "a plain user sees only their own cases, newest first (the draft too)", str(ids(r)))
     match = {m["id"]: m for m in r.json()["matches"]}
-    check(match[mine]["report_id"] == "CL 10001" and match[mine]["plate_number"] == "TST1001A"
+    check(match[mine]["report_id"] == "CL 10001" and match[mine]["plate_number"] == "TST 1001-A"
           and match[mine]["signed_off"] is False and match[mine]["owner"]["id"] == alice.id
           and datetime.fromisoformat(match[mine]["created_at"]).utcoffset() == timedelta(0),
           "each match: id, Our Ref, the plate as typed, status, signed_off, created_at, owner", str(match[mine]))
@@ -263,7 +263,7 @@ def plate_check() -> None:
     check({m["id"]: m["signed_off"] for m in r.json()["matches"]}[signed] is True, "...a signed-off case is flagged")
 
     for who, label in ((admin, "an admin"), (seer, '"see all cases" staff')):
-        r = same_plate(who, "TST1001A")
+        r = same_plate(who, "tst-1001a")
         check(ids(r) == [draft, bobs, mine, signed], f"{label} sees every case with the plate, newest first", str(ids(r)))
         check(public_row not in ids(r), f"...but never the untaken public report ({label})", str(ids(r)))
 
