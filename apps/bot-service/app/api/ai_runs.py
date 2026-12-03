@@ -16,6 +16,12 @@ most, and the cases that sent the most, by id only) and per stage (each
 kind of run: requests, busy, seconds from start to end). Worked out in the
 same pass over the same rows: no extra query, a bounded answer.
 
+C3: "fallbacks", the readings that ended ok with their list from the zone
+reads alone because the main read failed busy (F1; the row's error_code
+runs.MAIN_READ_FALLBACK) -- not failures, but not normal reads either.
+Only in the answer when there was one: with F1 off (the default) the
+answer is as before.
+
 Nothing here comes from what a member of the public sent: plate_or_ref is
 the case's own plate or Our Ref -- and for a report from the public only
 Our Ref, as its plate in the case data is the one the sender typed.
@@ -28,6 +34,7 @@ from app.ai.runs import (
     CHECK_KIND,
     FAILED_STATUSES,
     LINK_CHECK_KIND,
+    MAIN_READ_FALLBACK,
     ZONES_KIND,
     actor_names,
     effective_error_code,
@@ -136,6 +143,8 @@ def ai_usage(days: int = 30, admin: CurrentUser = Depends(require_admin)) -> dic
         tokens_in: int | None = None
         tokens_out: int | None = None
         failed = 0
+        # C3: ok readings whose list came from the zone reads alone (F1).
+        fallbacks = 0
         # A6: requests sent and busy (503) tries, in all, per stage, per case.
         requests = busy = 0
         by_stage: dict[str, dict] = {}
@@ -150,6 +159,8 @@ def ai_usage(days: int = 30, admin: CurrentUser = Depends(require_admin)) -> dic
                 failed_by_code[key] = failed_by_code.get(key, 0) + 1
                 if len(failures) < MAX_FAILURES:
                     failures.append((row, status, code))
+            elif status == "ok" and code == MAIN_READ_FALLBACK:
+                fallbacks += 1
             by_kind[row.kind] = by_kind.get(row.kind, 0) + 1
             key_row = by_key.setdefault(
                 (row.key_source, row.key_last4),
@@ -205,7 +216,7 @@ def ai_usage(days: int = 30, admin: CurrentUser = Depends(require_admin)) -> dic
         wanted = {row.report_id for row, _, _ in failures if row.report_id}
         if wanted:
             reports = {r.id: r for r in db.query(Report).filter(Report.id.in_(wanted)).all()}
-        return {
+        out = {
             "days": days,
             "runs": len(rows),
             "failed": failed,
@@ -242,5 +253,9 @@ def ai_usage(days: int = 30, admin: CurrentUser = Depends(require_admin)) -> dic
                 for row, status, code in failures
             ],
         }
+        if fallbacks:
+            # C3: only when there was one (the answer as before otherwise).
+            out["fallbacks"] = fallbacks
+        return out
     finally:
         db.close()

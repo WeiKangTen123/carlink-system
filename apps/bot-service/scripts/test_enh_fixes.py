@@ -22,7 +22,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      re-read that works clears the notice; (C3) the second try asks each
      model of the chain once, in order; it falls back when every request
      sent was busy or a timeout, a skipped last model too (call_structured's
-     real errors), never on any other failure;
+     real errors), never on any other failure; its run log row is marked
+     (ok, error_code main_read_fallback) and AI usage counts it apart;
   3. F2 + F5 (intake_keep_cut on): what the caps cut -- the suggestions'
      16, the linked parts' per-group and overall caps, a zone read's
      intact -- kept in second_look.cut with its reason and counts, items
@@ -828,6 +829,91 @@ def f1_worthy_real_errors() -> None:
         allowance.forget(fingerprint, limits=True)
 
 
+# ------------------------------------- 2d. C3: the run log marks a fallback
+
+def _read_rows(rid: str) -> list:
+    from app.reports.models import AiRun
+
+    db = SessionLocal()
+    try:
+        return (db.query(AiRun).filter(AiRun.report_id == rid, AiRun.kind.in_(("read", "redraft")))
+                .order_by(AiRun.started_at, AiRun.id).all())
+    finally:
+        db.close()
+
+
+def _usage_counts(client) -> tuple[dict, int, int, int]:
+    """GET /ai-usage, and from the database itself: ok rows with the
+    fallback code, failed rows, all rows."""
+    from app.ai import runs as run_log
+    from app.reports.models import AiRun
+
+    usage = client.get("/ai-usage?days=7").json()
+    db = SessionLocal()
+    try:
+        rows = db.query(AiRun).all()
+        marked = sum(1 for r in rows if r.status == "ok" and r.error_code == run_log.MAIN_READ_FALLBACK)
+        failed = sum(1 for r in rows if run_log.effective_status(r) in run_log.FAILED_STATUSES)
+        return usage, marked, failed, len(rows)
+    finally:
+        db.close()
+
+
+def f1_run_marker() -> None:
+    """C3's fourth finding: a reading whose list came from the zone reads
+    alone was an "ok" run like any other in the run log. Now its row says
+    so (error_code runs.MAIN_READ_FALLBACK on an ok row, no schema change),
+    AI usage counts it apart, and the accuracy page's models and the
+    failures still count as before."""
+    from app.ai import runs as run_log
+    from app.reports import accuracy
+
+    on = dict(ZONES, intake_main_read_fallback="zones")
+    with a_case(dict(on)) as (client, rid, pids, uid, state):
+        clean = _read_rows(rid)
+        usage, marked, failed, total = _usage_counts(client)
+    check(state["stage"] == "ready" and [(r.status, r.error_code) for r in clean] == [("ok", None)],
+          "F1 on, a normal read: an ok row with no code, as always", [(r.status, r.error_code) for r in clean])
+    check(usage.get("fallbacks", 0) == marked and usage["failed"] == failed and usage["runs"] == total,
+          "AI usage: the fallbacks so far counted apart (only sent when there is one), failures as the rows say",
+          (usage.get("fallbacks"), marked, usage["failed"], failed))
+    before = usage.get("fallbacks", 0)
+    with a_case(dict(on), {"draft": busy_draft()}) as (client, rid, pids, uid, state):
+        rows = _read_rows(rid)
+        usage, marked, failed, total = _usage_counts(client)
+        db = SessionLocal()
+        try:
+            # GET /reports/{id}'s ai_runs (the case record's drawer).
+            listed_runs = [r for r in run_log.summaries(db, rid) if r.get("kind") == "read"]
+            models_first = accuracy.reading_models(db, rid)
+        finally:
+            db.close()
+        # A re-read that works: an ok row of its own with no code.
+        with fakes({"draft": lambda kwargs, labels: t._draft_answer(labels)}):
+            r = client.post(f"/intake/{rid}/process", json={"mode": "read"})
+            again = t.wait_done(client, rid) if r.status_code == 200 else {"stage": r.status_code}
+        rows_after = _read_rows(rid)
+        db = SessionLocal()
+        try:
+            models_after = accuracy.reading_models(db, rid)
+        finally:
+            db.close()
+    check(state["stage"] == "ready" and [(r.status, r.error_code, r.model_used) for r in rows]
+          == [("ok", run_log.MAIN_READ_FALLBACK, None)],
+          "a fallback reading: its row is ok, marked main_read_fallback (error_code), no model answered",
+          [(r.status, r.error_code, r.model_used) for r in rows])
+    check(usage.get("fallbacks") == before + 1 == marked and usage["failed"] == failed,
+          "AI usage counts it among the fallbacks, not the failures", (usage.get("fallbacks"), before, usage["failed"]))
+    check(len(listed_runs) == 1 and listed_runs[0].get("status") == "ok"
+          and listed_runs[0].get("error_code") == run_log.MAIN_READ_FALLBACK,
+          "... and the case's run list says so (what the case record's drawer shows)", listed_runs)
+    check(models_first == [] and again["stage"] == "ready" and len(rows_after) == 2
+          and [r.error_code for r in rows_after] == [run_log.MAIN_READ_FALLBACK, None]
+          and models_after == [rows_after[1].model_used] and models_after[0],
+          "the accuracy page's models: none from the fallback reading, the re-read's model once it answers",
+          (models_first, models_after, [r.error_code for r in rows_after]))
+
+
 # ------------------------------------------------------------- 3. F2 + F5
 
 
@@ -1141,6 +1227,7 @@ def main() -> int:
         ("2. F1: a failed main read falls back to the zone reads", f1_main_read_fallback),
         ("2b. C3: F1's second try asks each model of the chain once", f1_second_try_models),
         ("2c. C3: when F1 acts, on call_structured's real errors", f1_worthy_real_errors),
+        ("2d. C3: the run log marks a fallback reading", f1_run_marker),
         ("3a. F2 + F5: the caps' cuts kept (units)", f5_units),
         ("3b. F2 + F5: end to end, decisions, filing, re-link", f5_end_to_end),
         ("4. F3: two of a pair stay two", f3_other_side),

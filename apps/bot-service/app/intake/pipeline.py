@@ -1212,6 +1212,9 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         # The main read read nothing (the review's L1): the run log's
         # reading sent no photo, and read_photo_ids stays as it was.
         run.photos_sent = []
+        # C3: the run log's row says so (error_code on an ok row), so AI
+        # usage counts it apart from a normal read.
+        run.ok_code = runs.MAIN_READ_FALLBACK
     run.parts_found = len(data.get("damage_summary") or [])
 
     vehicle = data.get("vehicle_info")
