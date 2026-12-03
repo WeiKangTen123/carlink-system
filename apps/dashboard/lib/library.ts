@@ -117,7 +117,17 @@ export interface LibraryFitting {
   aliases: LibraryAlias[];
   uses?: number;
   conditions?: [string, number][];
+  /** Step 3D: an admin seeded the library from this wording -- the part it
+   * became and that part's status (staff's GET /library only). */
+  component_key?: string;
+  component_status?: string;
 }
+
+/** Step 3D: a price-book wording the library now answers for -- seeded as
+ * a part that is in the library (approved). Its part retired (by an admin,
+ * or a rollback past the seeding): the wording is offered as before. */
+export const seededInLibrary = (f: Pick<LibraryFitting, "component_key" | "component_status">): boolean =>
+  Boolean(f.component_key) && f.component_status === "approved";
 
 export interface LibraryAssembly {
   key: string;

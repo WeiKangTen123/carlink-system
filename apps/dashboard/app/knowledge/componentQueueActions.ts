@@ -2,9 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
-import { decideComponentQueue, getComponentQueue } from "@/lib/api";
+import { decideComponentQueue, getComponentQueue, getSeedView, seedLibraryGroup } from "@/lib/api";
 import { seg } from "@/lib/apiPath";
 import type { ComponentQueue, QueueAction } from "@/lib/componentQueue";
+import type { SeedPick, SeedView } from "@/lib/seedLibrary";
 
 /** Step 3C, admins only (the API refuses anyone else): the queue of new
  * components and the library's versions. Errors are returned for the tab
@@ -66,4 +67,29 @@ export async function redactAliasAction(aliasId: number) {
 /** texts: the part's texts ticked as personal data (at least one). */
 export async function redactComponentAction(key: string, texts: string[]) {
   return decide(`/${seg(key)}/redact`, { body: { texts } });
+}
+
+/** Step 3D, admins only (the API refuses anyone else): the price book's
+ * wordings to seed the library from. */
+export async function getSeedViewAction(): Promise<SeedView | { error: string }> {
+  try {
+    return await getSeedView();
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Couldn't load the price book's wordings" };
+  }
+}
+
+/** One group's ticked items approved in one click (all or nothing): each a
+ * library part and a library version of its own. */
+export async function seedGroupAction(group: string, items: SeedPick[]): Promise<SeedView | { error: string }> {
+  if (!group || !items.length) return { error: "Tick at least one item to approve." };
+  try {
+    const out = await seedLibraryGroup({ group, items });
+    revalidatePath("/knowledge");
+    return out;
+  } catch (err) {
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "The items weren't added" };
+  }
 }

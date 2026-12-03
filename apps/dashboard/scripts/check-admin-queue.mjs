@@ -222,8 +222,12 @@ check("remove for privacy: one other name too, and the dialogs say what is clear
   assert.match(tab, /the cases of the part it was merged into are only listed, never changed/);
   assert.doesNotMatch(tab, /never touched|holding a word that is no part name/, "no promise the code doesn't keep");
   assert.match(tab, /Not changed: the reports of cases that saved it/);
-  assert.match(tab, /with the other names worded as an old\s+name and any you tick below \(a merged part&apos;s name only when ticked\) -- the others stay\. \{PRIVACY_CLEARED\}/);
+  assert.match(tab, /with the other names worded as an old\s+name and any you tick below \(a merged part&apos;s name only when ticked\) -- the others stay\. \{isSeed\(c\) \? SEED_KEEPS_PRICES : PRIVACY_CLEARED\}/);
   assert.equal((tab.match(/PRIVACY_CLEARED/g) ?? []).length, 4, "one wording, in all three privacy dialogs");
+  // Review-3d M3: a seed's (or its price-book spelling's) removal clears nothing by itself.
+  assert.equal((tab.match(/SEED_KEEPS_PRICES/g) ?? []).length, 4, "the seed's wording, in the same three dialogs");
+  assert.match(tab, /\(a\.kind === "wording"\s+\? SEED_KEEPS_PRICES \+\s+" A part merged into the seed under the same wording goes too; in that part's own cases only what is exactly this text is cleared\."\s+: PRIVACY_CLEARED\)/);
+  assert.match(tab, /\(isSeed\(c\) \? SEED_KEEPS_PRICES : PRIVACY_CLEARED\) \+/);
 });
 check("copies found elsewhere: listed, nothing ticked for the admin, cleared only when ticked (review-3c-collateral-2)", () => {
   assert.match(tab, /<CopiesList key=\{g\.version\} group=\{g\}/);

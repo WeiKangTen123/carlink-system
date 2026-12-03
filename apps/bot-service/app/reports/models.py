@@ -1102,7 +1102,9 @@ class Component(Base):
     parent_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # pending (3B); approved | merged | rejected | retired come with 3C.
     status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
-    # person (3B) | seed (3D: never promotion evidence).
+    # person (3B) | seed (3D: an admin approved a price-book wording,
+    # app/parts/seed.py; no case, APPROVED from the start; never learning or
+    # promotion evidence: components.counts_as_evidence).
     source: Mapped[str] = mapped_column(String, nullable=False, default="person")
     created_case_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -1127,7 +1129,9 @@ class QueueDecision(Base):
     one row per decision on a learned component, its version the next
     library version. The library at version N is every decision up to N.
     3B writes "added" (a person's new pending component); 3C adds
-    approved / merged / edited / rejected / retired / rolled_back.
+    approved / merged / edited / rejected / retired / rolled_back; 3D
+    "seeded" (an admin's seed from the price book: its detail keeps a
+    fingerprint of the wording key, never the wording).
 
     version is SQLite AUTOINCREMENT: a number is never given twice, also
     after the rows of a deleted case's pending component went with it

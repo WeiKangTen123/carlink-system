@@ -26,7 +26,11 @@ Step 3B adds "pending": the pending new components this person added
 only, marked "pending" (decision G3) -- never anyone else's. Step 3C adds,
 for everyone, "learned" (the components an admin approved) and "aliases"
 (the active other names, [{text, target_key, kind}]) -- data people see,
-never the AI's lists.
+never the AI's lists. Step 3D: a seed fitting an admin seeded from the
+price book (app/parts/seed.py) carries its component's key and status
+(the picker offers the component instead of the bare wording); one removed
+for privacy is left out. Worked out per request, after the cache: a seed
+shows at once.
 """
 import threading
 import time
@@ -36,10 +40,10 @@ from sqlalchemy import func
 
 from app.auth.core import CurrentUser
 from app.auth.deps import current_user
-from app.auth.permissions import can_view_all_cases, is_staff
 from app.config import settings
 from app.intake import public
 from app.parts import components, history, library
+from app.parts import seed as seeding
 from app.reports.db import SessionLocal
 from app.reports.models import PastAnnexLine, Report
 
@@ -59,8 +63,9 @@ _cache_lock = threading.Lock()
 
 def sees_library_counts(user) -> bool:
     """Decision G9: usage counts and the price book's fitting names are for
-    staff -- admins, "see all cases" and "may sign off" accounts."""
-    return can_view_all_cases(user) or is_staff(user)
+    staff -- admins, "see all cases" and "may sign off" accounts; the same
+    people as the seeds (components.sees_price_book_words, review-3d H1)."""
+    return components.sees_price_book_words(user)
 
 
 def _case_datas(db):
@@ -114,7 +119,7 @@ def library_for(user) -> dict:
 
         components = [with_counts(c) for c in components]
         twins = [with_counts(t) for t in twins]
-        fittings = [dict(f) for f in seeds]
+        fittings = seeded_marks([dict(f) for f in seeds])
     return {
         "format": core["format"],
         "version": core["version"],
@@ -131,6 +136,16 @@ def library_for(user) -> dict:
     }
 
 
+def seeded_marks(fittings: list[dict]) -> list[dict]:
+    """Step 3D: the seed fittings with what the admin seeded of them
+    (seed.mark_fittings), read fresh -- never cached."""
+    db = SessionLocal()
+    try:
+        return seeding.mark_fittings(db, fittings)
+    finally:
+        db.close()
+
+
 def own_pending(user) -> list[dict]:
     """The pending components this person made (step 3B; G3): theirs alone."""
     db = SessionLocal()
@@ -140,19 +155,21 @@ def own_pending(user) -> list[dict]:
         db.close()
 
 
-def learned_for_all() -> dict:
+def learned_for_all(user) -> dict:
     """Step 3C: the approved learned components and the active other names,
-    for everyone's search (components.library_learned)."""
+    for everyone's search (components.library_learned) -- the parts seeded
+    from the price book and their other names for staff only (review-3d
+    H1), as the price book's wordings are."""
     db = SessionLocal()
     try:
-        return components.library_learned(db)
+        return components.library_learned(db, staff=sees_library_counts(user))
     finally:
         db.close()
 
 
 @router.get("/library")
 def get_library(user: CurrentUser = Depends(current_user)) -> dict:
-    return {**library_for(user), "pending": own_pending(user), **learned_for_all()}
+    return {**library_for(user), "pending": own_pending(user), **learned_for_all(user)}
 
 
 @router.get("/library/tree")

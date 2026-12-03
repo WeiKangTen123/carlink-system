@@ -173,7 +173,9 @@ def add_component(report_id: str, body: ComponentNew, user: CurrentUser = Depend
         secrets_, name_words = components.guards_for(r, user)
         try:
             row, reused, changed = components.create(
-                db, r, user.id, body.model_dump(), secrets_=secrets_, name_words=name_words
+                db, r, user.id, body.model_dump(), secrets_=secrets_, name_words=name_words,
+                # Review-3d H1: a seed is "the library's" only for whom it may go on this case.
+                seeds=components.seeds_on_case(db, r.id, user.id),
             )
         except components.Refused as exc:
             raise ApiError(exc.status, exc.message, exc.code)

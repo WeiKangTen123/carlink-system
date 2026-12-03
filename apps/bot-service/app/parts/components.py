@@ -72,6 +72,78 @@ REDACTED = "[removed]"
 # The history action of an add (api/components.py): the day's limit counts
 # these, which outlive a deleted draft (review L2).
 ADDED_ACTION = "component_added"
+# Where a component came from (models.Component.source): a person's "+ Add
+# new component" (3B), or the price book's wordings, seeded by an admin
+# (step 3D, app/parts/seed.py).
+PERSON = "person"
+SEED = "seed"
+
+
+def counts_as_evidence(row) -> bool:
+    """Whether a component's own row may count toward any learning or
+    promotion threshold (L-library-cycle C.4 P1 -> P4, D.6; K-pricing K3,
+    4B / 4D): only one a person added. A seed never does (decision G8, the
+    C.4 fair-test trap): the price book's imported reports ARE the 4
+    practice cases, so a seed is their wording, not new evidence -- and
+    nor is its price-book count (the seeded decision's "reports"). Only
+    real cases that pick a component later are observations
+    (part_observations), counted by their own rules. Every count of
+    components for learning or promotion must go through this (or leave
+    out seed_keys).
+
+    TODO(4B / 4D, review-3d L5): nothing counts components for learning or
+    promotion yet, so this is a stated requirement, not a guard in use.
+    Those counts must leave out seed_keys() rows AND the seeded decision's
+    "reports" number, and the exclusion list must also cover picks of
+    seeds on staging re-entries of the 4 practice cases (C.4's fair-test
+    trap). scripts/test_seed_3d.py checks seed_keys() returns the seeds."""
+    return getattr(row, "source", None) != SEED
+
+
+def seed_keys(db) -> set[str]:
+    """The keys of every component seeded from the price book (step 3D),
+    whatever its status now: what a learning or promotion count leaves
+    out as a component row of its own (counts_as_evidence)."""
+    from app.reports.models import Component
+
+    return {key for (key,) in db.query(Component.key).filter(Component.source == SEED)}
+
+
+def sees_price_book_words(user) -> bool:
+    """Review-3d H1: a seed is the price book's wording, so it reaches the
+    same people as 2A's price-book wordings (GET /library's fittings,
+    decision G9): admins, "see all cases" and "may sign off" staff. Plain
+    accounts and self-signups never get a seed or its other names."""
+    from app.auth.permissions import can_view_all_cases, is_staff
+
+    return user is not None and (can_view_all_cases(user) or is_staff(user))
+
+
+def seeds_on_case(db, report_id: str | None, user_id: str | None) -> bool:
+    """Review-3d H1: whether a seed may be newly put on this case by this
+    person (or count as "the library has it" when they add a part): they
+    see the price book's wordings, and so does the case's owner, or it has
+    none -- a self-signup's case never gets one, whoever edits it, as
+    api/parts.price_book_for_case keeps the firm's prices off it."""
+    from app.reports.models import Report, User
+
+    user = db.get(User, user_id) if user_id else None
+    if not sees_price_book_words(user):
+        return False
+    report = db.get(Report, report_id) if report_id else None
+    owner_id = getattr(report, "owner_id", None)
+    if owner_id is None or owner_id == user_id:
+        return True
+    return sees_price_book_words(db.get(User, owner_id))
+
+
+def owner_sees_seeds(db, report) -> bool:
+    """A case read's seeds (review-3d H1): the case's owner (or none) sees
+    the price book's wordings -- else no merge note points at a seed."""
+    from app.reports.models import User
+
+    owner_id = getattr(report, "owner_id", None)
+    return owner_id is None or sees_price_book_words(db.get(User, owner_id))
 
 # B.4 rule 4: the words that make a component a small fitting.
 FITTING_WORDS = library.FITTING_WORDS
@@ -468,6 +540,31 @@ def _entries(core: dict) -> list[dict]:
     return list(core["components"]) + list(core["twins"])
 
 
+_CORE_INDEX: dict[str, dict[str, dict]] = {}
+
+
+def core_index(core: dict) -> dict[str, dict]:
+    """{wording key: the first core entry that is it} -- a component's or a
+    twin's name, firm wording or true other name, in the core's order (as
+    existing() reads them). Kept per core fingerprint: the step 3D seed
+    view and the queue ask it once per name."""
+    sha = core.get("core")
+    if sha and sha in _CORE_INDEX:
+        return _CORE_INDEX[sha]
+    index: dict[str, dict] = {}
+    for entry in _entries(core):
+        texts = [entry["name"], entry.get("firm_wording"), entry.get("firm_wording_hatch")]
+        texts += [a["text"] for a in entry.get("aliases") or [] if a.get("kind") != library.FILED_UNDER]
+        for text in texts:
+            key = normalise_item(text) if text else ""
+            if key:
+                index.setdefault(key, {"key": entry["key"], "name": entry["name"], "kind": entry.get("kind"),
+                                       "status": "core"})
+    if sha:
+        _CORE_INDEX[sha] = index
+    return index
+
+
 def existing(name: str, core: dict | None = None) -> dict | None:
     """The library entry that already is this name (B.7): the same wording
     key (history.normalise_item) as a component's or a twin's name, firm
@@ -477,12 +574,8 @@ def existing(name: str, core: dict | None = None) -> dict | None:
     key = normalise_item(name)
     if not key:
         return None
-    for entry in _entries(core):
-        texts = [entry["name"], entry.get("firm_wording"), entry.get("firm_wording_hatch")]
-        texts += [a["text"] for a in entry.get("aliases") or [] if a.get("kind") != library.FILED_UNDER]
-        if any(normalise_item(t) == key for t in texts if t):
-            return {"key": entry["key"], "name": entry["name"], "kind": entry.get("kind"), "status": "core"}
-    return None
+    found = core_index(core).get(key)
+    return dict(found) if found else None
 
 
 def known_zones(core: dict | None = None) -> set[str]:
@@ -806,7 +899,9 @@ def info(row, *, on_case: bool = False) -> dict:
     texts, rev = texts_of(row)
     out["rev"] = rev
     if on_case:
-        del out["created_case_id"]
+        # Nor where it came from (review-3d H1): only the admins' queue
+        # tells a seed apart.
+        del out["created_case_id"], out["source"]
     return out
 
 
@@ -881,7 +976,7 @@ def _utc_now() -> datetime:
 
 
 def create(
-    db, report, user_id: str, fields: dict, *, secrets_=(), name_words=frozenset()
+    db, report, user_id: str, fields: dict, *, secrets_=(), name_words=frozenset(), seeds: bool = True
 ) -> tuple[object, bool, list[str]]:
     """Saves a pending component made on `report` by `user_id` (B.5), with
     its "added" decision (the next library version), in the caller's
@@ -906,7 +1001,9 @@ def create(
         raise Refused(why, "bad_name")
     if not name:
         raise Refused("Type the component's name.", "bad_name")
-    same = existing(name, core) or existing_learned(db, name)
+    # seeds=False (review-3d H1): a seed isn't in this person's search, so
+    # their own part of that name is made (an admin merges it later).
+    same = existing(name, core) or existing_learned(db, name, seeds=seeds)
     if same:
         raise Refused(
             f'The library already has "{same["name"]}": use it from the search instead.',
@@ -979,7 +1076,7 @@ def create(
         zones=zones,
         parent_key=parent_key,
         status=PENDING,
-        source="person",
+        source=PERSON,
         created_case_id=report.id,
         created_by=user_id,
         created_at=_utc_now(),
@@ -1026,13 +1123,16 @@ def keys_on(data: dict | None) -> list[str]:
     return keys
 
 
-def case_components(db, data: dict | None) -> dict[str, dict]:
+def case_components(db, data: dict | None, *, seeds: bool = True) -> dict[str, dict]:
     """{key: info} for the learned components a case uses: what the case
     read adds (B.5: its 3D zone and wording for the map and "prints as"),
     without the case each was made on (review L3). A key whose component
     has gone (its case deleted) is left out. One an admin merged into
     another (step 3C) carries "merged_into": that entry, for the open
-    case's note "An admin merged this into X. [Use X] [Keep mine]" (B.6)."""
+    case's note "An admin merged this into X. [Use X] [Keep mine]" (B.6).
+    seeds=False (review-3d H1: the case's owner never sees a seed,
+    owner_sees_seeds): no note points at a seed -- the row keeps its own
+    name."""
     from app.reports.models import Component
 
     keys = keys_on(data)
@@ -1049,8 +1149,10 @@ def case_components(db, data: dict | None) -> dict[str, dict]:
     if merged:
         from app.parts.component_queue import merged_targets
 
+        hidden = set() if seeds else seed_keys(db)
         for key, target in merged_targets(db, merged).items():
-            out[key]["merged_into"] = target
+            if target.get("key") not in hidden:
+                out[key]["merged_into"] = target
     return out
 
 
@@ -1073,28 +1175,31 @@ def live_alias_query(db):
     )
 
 
-def existing_learned(db, name: str) -> dict | None:
+def existing_learned(db, name: str, *, seeds: bool = True) -> dict | None:
     """The approved learned component, or the live other name, that
     already is this name (the same wording key; step 3C), as existing()
-    gives a core entry; None."""
+    gives a core entry; None. seeds=False (review-3d H1: someone who never
+    sees a seed): a seed and the other names of one are not the library's."""
     from app.reports.models import Component, ComponentAlias
 
     key = normalise_item(name)
     if not key or db is None:
         return None
-    row = (
-        db.query(Component)
-        .filter(
-            Component.status == APPROVED,
-            Component.wording_key == key,
-            Component.name != REDACTED,
-            Component.removed_at.is_(None),
-        )
-        .first()
+    q = db.query(Component).filter(
+        Component.status == APPROVED,
+        Component.wording_key == key,
+        Component.name != REDACTED,
+        Component.removed_at.is_(None),
     )
+    if not seeds:
+        q = q.filter(Component.source != SEED)
+    row = q.first()
     if row is not None:
         return {"key": row.key, "name": row.name, "kind": row.kind, "status": APPROVED}
-    alias = live_alias_query(db).filter(ComponentAlias.wording_key == key).first()
+    aliases = live_alias_query(db).filter(ComponentAlias.wording_key == key)
+    if not seeds:
+        aliases = aliases.filter(ComponentAlias.target_key.notin_(db.query(Component.key).filter(Component.source == SEED)))
+    alias = aliases.first()
     if alias is None:
         return None
     from app.parts.component_queue import target_info
@@ -1108,20 +1213,26 @@ def existing_learned(db, name: str) -> dict | None:
     }
 
 
-def library_learned(db) -> dict:
+def library_learned(db, *, staff: bool = True) -> dict:
     """What GET /library adds for everyone (step 3C): the approved learned
     components (without the case each was made on, none removed for
     privacy) and the live other names [{text, target_key, kind}]. Never the
-    AI's: no prompt or list reads this."""
+    AI's: no prompt or list reads this. staff=False (review-3d H1: a plain
+    account or a self-signup, sees_price_book_words): no seed and no other
+    name of one -- they are the price book's wordings."""
     from app.reports.models import Component, ComponentAlias
 
-    rows = (
-        db.query(Component)
-        .filter(Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None))
-        .order_by(Component.name)
-        .all()
+    q = db.query(Component).filter(
+        Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None)
     )
-    aliases = live_alias_query(db).order_by(ComponentAlias.id).all()
+    aliases_q = live_alias_query(db)
+    if not staff:
+        q = q.filter(Component.source != SEED)
+        aliases_q = aliases_q.filter(
+            ComponentAlias.target_key.notin_(db.query(Component.key).filter(Component.source == SEED))
+        )
+    rows = q.order_by(Component.name).all()
+    aliases = aliases_q.order_by(ComponentAlias.id).all()
     return {
         "learned": [info(row, on_case=True) for row in rows],
         "aliases": [{"text": a.text, "target_key": a.target_key, "kind": a.kind} for a in aliases],
@@ -1136,7 +1247,9 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
     case carries already (someone else keeps editing the case). A merged,
     rejected or retired one only where it is already (or was made): it is
     offered to nobody any more. A key with no component (made up, or its
-    case deleted) is never one."""
+    case deleted) is never one. A seed (step 3D) newly on the case only
+    where the saver and the case's owner see the price book's wordings
+    (seeds_on_case, review-3d H1)."""
     from app.reports.models import Component
 
     keys = {k for k in keys if isinstance(k, str) and k}
@@ -1144,9 +1257,18 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
         return {}
     already = set(keys_on(stored))
     out = {}
+    may_seed: list[bool] = []
+
+    def seeds_here() -> bool:
+        # Review-3d H1: a seed only where the saver and the case's owner see
+        # the price book's wordings (asked once, only when one is new here).
+        if not may_seed:
+            may_seed.append(seeds_on_case(db, report_id, user_id))
+        return may_seed[0]
+
     for row in db.query(Component).filter(Component.key.in_(keys)):
         if (
-            row.status == APPROVED
+            (row.status == APPROVED and (row.source != SEED or row.key in already or seeds_here()))
             or row.created_case_id == report_id
             or row.key in already
             or (row.status == PENDING and row.created_by == user_id)
