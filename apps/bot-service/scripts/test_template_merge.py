@@ -78,7 +78,7 @@ def check(label, got, want):
 
 def main() -> int:
     print("  first draft -- the typed template is stated ground truth")
-    with mock.patch.object(flow, "draft_report", _ai(vehicle_info=VehicleInfo(plate_number="SLJ7948"))):
+    with mock.patch.object(flow, "draft_report", _ai(vehicle_info=VehicleInfo(plate_number="TST4004"))):
         d = flow.build_draft("x", [], _session(), actor=ACTOR).draft
         check("requested_by applied (cover page)", d.cover_page.requested_by, "Tokio Marine Insurance")
         check("claim_type applied", d.insurance_details.claim_type, "Own damage")

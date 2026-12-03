@@ -240,30 +240,30 @@ def plate_check() -> None:
     alice = person("user", "Alice Plain")
     bob = person("user", "Bob Plain")
 
-    mine = add_row(alice.id, "SLK 3063-Z", ref="CL 10001", age_days=3)
-    draft = add_row(alice.id, "slk3063z", status="intake", age_days=1)
-    bobs = add_row(bob.id, "SLK3063Z", age_days=2)
-    signed = add_row(bob.id, "SLK-3063Z", status="Signed Off", signed=True, age_days=5)
+    mine = add_row(alice.id, "TST 1001-A", ref="CL 10001", age_days=3)
+    draft = add_row(alice.id, "TST1001A", status="intake", age_days=1)
+    bobs = add_row(bob.id, "TST1001A", age_days=2)
+    signed = add_row(bob.id, "TST-1001A", status="Signed Off", signed=True, age_days=5)
     add_row(alice.id, "SLK3063Y", age_days=0)  # another car
     add_row(alice.id, None, age_days=0)  # no plate recorded
     # A public report nobody has taken yet (the Public Inbox's): never listed.
-    public_row = add_row(None, "SLK 3063Z", status="intake", channel=PUBLIC_CHANNEL, age_days=0.5)
+    public_row = add_row(None, "TST 1001 A", status="intake", channel=PUBLIC_CHANNEL, age_days=0.5)
 
-    r = same_plate(alice, "  slk 3063 z ")
-    check(r.status_code == 200 and r.json()["plate"] == "SLK3063Z", "the plate is compared upper case, without spaces", r.text[:200])
+    r = same_plate(alice, "  TST 1001 A ")
+    check(r.status_code == 200 and r.json()["plate"] == "TST1001A", "the plate is compared upper case, without spaces", r.text[:200])
     check(ids(r) == [draft, mine], "a plain user sees only their own cases, newest first (the draft too)", str(ids(r)))
     match = {m["id"]: m for m in r.json()["matches"]}
-    check(match[mine]["report_id"] == "CL 10001" and match[mine]["plate_number"] == "SLK 3063-Z"
+    check(match[mine]["report_id"] == "CL 10001" and match[mine]["plate_number"] == "TST 1001-A"
           and match[mine]["signed_off"] is False and match[mine]["owner"]["id"] == alice.id
           and datetime.fromisoformat(match[mine]["created_at"]).utcoffset() == timedelta(0),
           "each match: id, Our Ref, the plate as typed, status, signed_off, created_at, owner", str(match[mine]))
     check(match[draft]["status"] == "intake" and match[draft]["report_id"] is None, "...a draft has status intake, no Our Ref")
-    r = same_plate(bob, "SLK3063Z")
+    r = same_plate(bob, "TST1001A")
     check(set(ids(r)) == {bobs, signed} and not ({mine, draft} & set(ids(r))), "Bob never sees Alice's cases", str(ids(r)))
     check({m["id"]: m["signed_off"] for m in r.json()["matches"]}[signed] is True, "...a signed-off case is flagged")
 
     for who, label in ((admin, "an admin"), (seer, '"see all cases" staff')):
-        r = same_plate(who, "slk-3063z")
+        r = same_plate(who, "tst-1001a")
         check(ids(r) == [draft, bobs, mine, signed], f"{label} sees every case with the plate, newest first", str(ids(r)))
         check(public_row not in ids(r), f"...but never the untaken public report ({label})", str(ids(r)))
 
@@ -273,7 +273,7 @@ def plate_check() -> None:
     r = same_plate(admin, "SNB 77 A")
     check(r.json()["plate"] == "SNB77A" and ids(r) == odd,
           "a non-breaking space, an en dash, dots or a line break in the stored plate still match", str(ids(r)))
-    r = same_plate(admin, "SLK3063Z", exclude=mine)
+    r = same_plate(admin, "TST1001A", exclude=mine)
     check(mine not in ids(r) and len(ids(r)) == 3, "exclude= leaves out the case being edited", str(ids(r)))
 
     for short in ("", "S1", " - a ", "--"):
@@ -288,11 +288,11 @@ def plate_check() -> None:
 
     with mock.patch.object(main_api, "render_pdf", side_effect=AssertionError("rendered")):
         before = {rid: (stored(rid).data, stored(rid).status) for rid in (mine, bobs)}
-        same_plate(admin, "SLK3063Z")
+        same_plate(admin, "TST1001A")
         check(all((stored(rid).data, stored(rid).status) == before[rid] for rid in before), "read only: nothing written")
 
     anon = TestClient(app, base_url=BASE)
-    r = anon.get("/reports/same-plate", params={"plate": "SLK3063Z"})
+    r = anon.get("/reports/same-plate", params={"plate": "TST1001A"})
     check(r.status_code == 401, "signed out: 401", str(r.status_code))
     r = admin.c.get(f"/reports/{mine}")
     check(r.status_code == 200 and r.json()["id"] == mine, "GET /reports/{id} still opens a case (not swallowed by same-plate)")

@@ -609,7 +609,7 @@ SAME_PLATE_LIMIT = 5
 
 def _plate_key(plate: str | None) -> str:
     """A plate as it is compared: its letters and digits only, upper case
-    ("slk 3063-z", "SLK.3063Z", "SLK\u00a03063\u2013Z" and "SLK3063Z" are
+    ("tst 1001-a", "TST.1001A", "TST\u00a01001\u2013A" and "TST1001A" are
     the same car). The one rule, here only (review L1): GET /reports/same-
     plate compares in Python, not SQL; the dashboard's lib/samePlate.ts
     plateKey keeps the same characters before it asks."""

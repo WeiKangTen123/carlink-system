@@ -2,9 +2,9 @@
  * kept apart so scripts/check-friction.mjs can test them. */
 
 /** The plate as compared: its letters and digits only, upper case --
- * the API's one rule (main.py _plate_key, review L1): "slk 3063-z",
- * "SLK.3063Z" and "SLK 3063-Z" with a non-breaking space or an en dash
- * are all SLK3063Z. */
+ * the API's one rule (main.py _plate_key, review L1): "tst 1001-a",
+ * "TST.1001A" and "TST 1001-A" with a non-breaking space or an en dash
+ * are all TST1001A. */
 export function plateKey(plate: string | null | undefined): string {
   return (plate || "").toUpperCase().replace(/[^\p{L}\p{N}]/gu, "");
 }

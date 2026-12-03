@@ -12362,7 +12362,7 @@ html:has(.intake-footer) {
   border-bottom: none;
 }
 
-/* "There's already a case for SLK3063Z" (components/SamePlateWarning.tsx). */
+/* "There's already a case for TST1001A" (components/SamePlateWarning.tsx). */
 .same-plate-warning {
   display: flex;
   align-items: flex-start;

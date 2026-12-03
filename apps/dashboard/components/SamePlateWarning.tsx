@@ -8,7 +8,7 @@ import { MIN_PLATE_CHARS, plateKey, samePlateStatus } from "@/lib/samePlate";
 /** How long typing must pause before the plate is checked. */
 const CHECK_AFTER_MS = 600;
 
-/** "There's already a case for SLK3063Z" (owner, 26 Nov 2026): the same
+/** "There's already a case for TST1001A" (owner, 26 Nov 2026): the same
  * accident can come in through the public bot, a surveyor's Telegram and
  * the website, and a second case for one plate means double work or two
  * different reports. Shown on the New case wizard (before filing) and the
