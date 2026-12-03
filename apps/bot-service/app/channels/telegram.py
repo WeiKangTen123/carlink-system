@@ -1706,11 +1706,15 @@ def _detection_text(result, link: str, user: Linked) -> str:
     """The chat's answer once the run has ended (telegram_bridge.Outcome)."""
     if result.state == "ready" and getattr(result, "read_notice", None):
         # F1: the list came from the area reads -- never "Finished reading".
+        # F1's note already says "Re-read when ready" (C3 review L4): the
+        # closing line then only points to the draft.
+        closing = ("Open the draft to check it:" if getattr(result, "main_read_fallback", False)
+                   else "Open the draft to check it, then Re-read when ready:")
         return (
             f"⚠️ {result.read_notice}\n"
             f"👤 Draft for {user.filing_label or user.label}\n\n"
             f"{summarize_detection(result)}\n\n"
-            f"Open the draft to check it, then Re-read when ready:\n{link}"
+            f"{closing}\n{link}"
         )
     if result.state == "ready":
         return (

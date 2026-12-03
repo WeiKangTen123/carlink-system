@@ -1088,8 +1088,9 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         # inside the zone stage's time box (zones.TIME_BOX from when the
         # zone reads started; with none, from when the reading began), and
         # (the review's M3) it must end inside it: that box as its
-        # deadline, at most one request per model of the chain, no "all
-        # busy" round.
+        # deadline, at most one request per model of the chain -- each
+        # model once, in the chain's order (C3: not the first model twice,
+        # which left the next light model unasked) -- no "all busy" round.
         box_end = (zone_started or read_started) + zones.TIME_BOX
         if time.monotonic() >= box_end:
             if not found_some:
@@ -1098,7 +1099,7 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
                            "reads' finds", report_id)
         else:
             try:
-                draft = read_once(deadline=box_end, max_tries=max(1, len(main_read_chain())))
+                draft = read_once(deadline=box_end, max_tries=max(1, len(main_read_chain())), once_per_model=True)
             except Exception as again:
                 if not found_some:
                     raise
@@ -1211,6 +1212,9 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         # The main read read nothing (the review's L1): the run log's
         # reading sent no photo, and read_photo_ids stays as it was.
         run.photos_sent = []
+        # C3: the run log's row says so (error_code on an ok row), so AI
+        # usage counts it apart from a normal read.
+        run.ok_code = runs.MAIN_READ_FALLBACK_CODE
     run.parts_found = len(data.get("damage_summary") or [])
 
     vehicle = data.get("vehicle_info")
@@ -1293,20 +1297,37 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
 # /intake/{id}'s read_notice is its note). Nothing found by the zone reads:
 # the run fails as before.
 
+# C3: each says too that the overall read's other work wasn't done -- the
+# vehicle facts and the description (fallback_draft: empty on a first
+# read, the last read's on a re-read). The same words reach the review
+# step's banner and the Telegram chat (read_notice).
 MAIN_READ_FAILED_NOTE = ("The overall read failed because Google was busy. This list comes from the area reads "
-                         "only. Press Re-read when ready.")
+                         "only, and the vehicle facts and the description were not read: fill them in, or press "
+                         "Re-read when ready.")
 # A re-read's (the review's H1): the last reading's list is kept.
 MAIN_READ_FAILED_REREAD_NOTE = ("The overall read failed because Google was busy. The list keeps the last read's "
-                                "parts and adds what the area reads found, marked Check. Press Re-read when ready.")
+                                "parts and adds what the area reads found, marked Check. The vehicle facts and the "
+                                "description were not read again: they are as the last read left them. Press "
+                                "Re-read when ready.")
+# A re-read after a reading that left no list but left facts or a
+# description (C3 review L5): the form shows those, so the note says so.
+MAIN_READ_FAILED_KEPT_NOTE = ("The overall read failed because Google was busy. This list comes from the area reads "
+                              "only. The vehicle facts and the description were not read again: they are as the last "
+                              "read left them. Press Re-read when ready.")
 MAIN_READ_FALLBACK = {"status": "failed", "fallback": "zones", "note": MAIN_READ_FAILED_NOTE}
 
 
 def fallback_notice(previous_ai: dict | None) -> dict:
     """ai_draft["main_read"] of an F1 list: MAIN_READ_FALLBACK, its note the
-    re-read's when the last reading left a list."""
+    re-read's when the last reading left a list, and (C3 review L5) the
+    kept-facts one when it left no list but facts or a description the form
+    still shows (fallback_draft keeps them) -- the note says what the form
+    shows."""
     out = dict(MAIN_READ_FALLBACK)
     if previous_list(previous_ai):
         out["note"] = MAIN_READ_FAILED_REREAD_NOTE
+    elif fallback_draft(previous_ai) != fallback_draft(None):
+        out["note"] = MAIN_READ_FAILED_KEPT_NOTE
     return out
 
 
@@ -1353,12 +1374,26 @@ def fallback_worthy(exc: BaseException, tries: list[dict] | None = None) -> bool
     AI being unavailable (AiUnavailable: a refused, invalid or unticked
     key), a spent daily allowance (DayUsedUp, a per-day 429), a request
     Google refused (400, 403) or a bad answer -- the zone reads would fail
-    the same way -- nor for a photo removed mid-run or nothing to read."""
-    if isinstance(exc, AiUnavailable) or allowance.day_spent_error(exc):
+    the same way -- nor for a photo removed mid-run or nothing to read.
+
+    C3 (bug 2): call_structured's error is chained from its LAST try's, so
+    when the chain's last model was skipped -- its free day spent, or the
+    staging lane refusing it (LaneRefused, a DaySpent) -- the cause read as
+    "day used up" and a busy main read never fell back. The tries decide
+    now: a skipped one ("day_spent", never sent) counts neither way, the
+    sent ones must all be busy or a timeout. A day used up on every model
+    (DayUsedUp) or a sent try that failed any other way -- a per-day 429
+    ("429") too -- still never falls back.
+
+    C3 review L3: the same for our TimeoutError -- a request must have been
+    sent and timed out (or been busy); one with nothing sent never falls
+    back."""
+    if isinstance(exc, (AiUnavailable, allowance.DayUsedUp)):
         return False
     if isinstance(exc, TimeoutError):
-        return True
-    if not (isinstance(exc, RuntimeError) and "fallback models" in str(exc)):
+        if allowance.day_spent_error(exc):
+            return False
+    elif not (isinstance(exc, RuntimeError) and "fallback models" in str(exc)):
         return False
     sent = [a for a in tries or [] if isinstance(a, dict) and a.get("outcome") != "day_spent"]
     return bool(sent) and all(a.get("busy") or a.get("outcome") == "timeout" for a in sent)
@@ -1532,14 +1567,20 @@ def unread_line(ai_draft) -> str | None:
     return f"Areas not checked: {', '.join(parts)}. {UNREAD_HINT}"
 
 
+def fell_back(ai_draft) -> bool:
+    """Whether the reading's list came from the zone reads alone (F1: its
+    ai_draft["main_read"] failed)."""
+    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
+    return isinstance(look, dict) and look.get("status") == "failed"
+
+
 def read_notice(ai_draft) -> str | None:
     """GET /intake/{id}'s read_notice: the note of an F1 list and (A5) the
     areas no zone read checked (unread_line), a line each; None when
     neither."""
     lines = []
-    look = ai_draft.get("main_read") if isinstance(ai_draft, dict) else None
-    if isinstance(look, dict) and look.get("status") == "failed":
-        lines.append(str(look.get("note") or MAIN_READ_FAILED_NOTE))
+    if fell_back(ai_draft):
+        lines.append(str(ai_draft["main_read"].get("note") or MAIN_READ_FAILED_NOTE))
     areas = unread_line(ai_draft)
     if areas:
         lines.append(areas)

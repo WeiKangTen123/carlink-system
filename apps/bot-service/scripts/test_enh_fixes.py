@@ -19,7 +19,11 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      list, all "Check", with the notice; answering the second time, the
      list as a clean read's, zone reads not repeated; zone reads finding
      nothing, single mode, or the setting off: the run fails as before; a
-     re-read that works clears the notice;
+     re-read that works clears the notice; (C3) the second try asks each
+     model of the chain once, in order; it falls back when every request
+     sent was busy or a timeout, a skipped last model too (call_structured's
+     real errors), never on any other failure; its run log row is marked
+     (ok, error_code main_read_fallback) and AI usage counts it apart;
   3. F2 + F5 (intake_keep_cut on): what the caps cut -- the suggestions'
      16, the linked parts' per-group and overall caps, a zone read's
      intact -- kept in second_look.cut with its reason and counts, items
@@ -478,8 +482,42 @@ def f1_main_read_fallback() -> None:
               [(it["part"], it.get("ai_confidence"), it.get("found_by")) for it in listed])
         check(state.get("read_notice") == pipeline.MAIN_READ_FAILED_NOTE
               and pipeline.MAIN_READ_FAILED_NOTE == "The overall read failed because Google was busy. This list "
-                                                   "comes from the area reads only. Press Re-read when ready.",
-              "GET /intake/{id} says so (read_notice), in plain words", state.get("read_notice"))
+                                                   "comes from the area reads only, and the vehicle facts and the "
+                                                   "description were not read: fill them in, or press Re-read when "
+                                                   "ready.",
+              "GET /intake/{id} says so (read_notice), in plain words -- (C3) the vehicle facts and the description "
+              "not read too", state.get("read_notice"))
+        from app.ai import runs as run_log
+        from app.channels.telegram import _detection_text
+        from app.intake import telegram_bridge
+
+        db = SessionLocal()
+        try:
+            first_last = run_log.last_read(db, rid, len(pids))
+        finally:
+            db.close()
+        check(first_last and first_last.get("fallback") is True and first_last.get("photos_read") == 0,
+              "C3: tab 1's last read says it was a fallback (ai_last_read.fallback), not a bare 'AI read 0 of N'",
+              first_last)
+        outcome = telegram_bridge.outcome(rid)
+        text = _detection_text(outcome, "https://carlink.test/x", type("U", (), {"filing_label": None,
+                                                                                 "label": "Test User"})())
+        check(outcome.read_notice == pipeline.MAIN_READ_FAILED_NOTE
+              and text.startswith("⚠️ " + pipeline.MAIN_READ_FAILED_NOTE)
+              and "vehicle facts and the description were not read" in text,
+              "C3: the Telegram chat gets the same words as the review step's banner", text[:300])
+        check(outcome.main_read_fallback is True and text.count("Re-read when ready") == 1
+              and text.endswith("Open the draft to check it:\nhttps://carlink.test/x"),
+              "C3 review L4: the chat says \"Re-read when ready\" once (the note's); its closing line points to the "
+              "draft", text[-200:])
+        areas_only = telegram_bridge.Outcome(state="ready", photos=3,
+                                             read_notice="Areas not checked: rear (Google was busy). "
+                                                         + pipeline.UNREAD_HINT)
+        plain = _detection_text(areas_only, "https://carlink.test/x", type("U", (), {"filing_label": None,
+                                                                                     "label": "Test User"})())
+        check(areas_only.main_read_fallback is False
+              and plain.endswith("Open the draft to check it, then Re-read when ready:\nhttps://carlink.test/x"),
+              "... a notice of unread areas alone (no F1): the closing line as before", plain[-200:])
         run_rows = [r for r in t._run_rows(rid) if r["kind"] == "read"]
         check(session.read_photo_ids == [] and run_rows and run_rows[0]["photos_sent"] == [],
               "a first read's fallback: no photo counted as read by the main read (read_photo_ids, run log)",
@@ -567,9 +605,27 @@ def f1_main_read_fallback() -> None:
     check(again.get("read_notice") == pipeline.MAIN_READ_FAILED_REREAD_NOTE
           and "keeps the last read's parts" in pipeline.MAIN_READ_FAILED_REREAD_NOTE,
           "... with the re-read's notice", again.get("read_notice"))
-    check(session.read_photo_ids == read_ids and last and last.get("photos_read") == 0,
-          "... read_photo_ids as the last good read left them; the run log's reading sent no photo (L1)",
-          (len(session.read_photo_ids or []), last))
+    check(session.read_photo_ids == read_ids and last and last.get("photos_read") == 0 and last.get("fallback") is True,
+          "... read_photo_ids as the last good read left them; the run log's reading sent no photo (L1), and says "
+          "it was a fallback (C3)", (len(session.read_photo_ids or []), last))
+    check("The vehicle facts and the description were not read again: they are as the last read left them."
+          in pipeline.MAIN_READ_FAILED_REREAD_NOTE,
+          "... the re-read's notice says the facts and description are the last read's (C3)",
+          pipeline.MAIN_READ_FAILED_REREAD_NOTE)
+    # C3 review L5: the note says what the form shows. A re-read after a
+    # reading that left facts or a description but no list keeps those
+    # (fallback_draft), so its note says so too -- not "fill them in".
+    facts_only = {"description": "Hit at the rear.", "vehicle_info": {"make": "Gammamotors"},
+                  "damage_summary": [], "damaged_parts": []}
+    notes = [pipeline.fallback_notice(prev)["note"] for prev in (
+        None, {}, pipeline.fallback_draft(None), facts_only, dict(facts_only, damage_summary=[{"part": "Boot Lid"}]))]
+    check(notes == [pipeline.MAIN_READ_FAILED_NOTE] * 3 + [pipeline.MAIN_READ_FAILED_KEPT_NOTE,
+                                                           pipeline.MAIN_READ_FAILED_REREAD_NOTE]
+          and "they are as the last read left them" in pipeline.MAIN_READ_FAILED_KEPT_NOTE
+          and "fill them in" not in pipeline.MAIN_READ_FAILED_KEPT_NOTE
+          and pipeline.fallback_draft(facts_only)["description"] == "Hit at the rear.",
+          "C3 review L5: the fallback's note follows what the form keeps -- a first read's (nothing kept), the "
+          "kept facts' (facts or a description, no list), the re-read's (a list)", notes)
 
     # (h) the second try ends inside the zone stage's time box (M3's deadline).
     def slow_after_zone(kwargs, labels):
@@ -616,7 +672,11 @@ def f1_main_read_fallback() -> None:
     # Which failures it is for, and the draft it keeps.
     busy = [{"outcome": "error", "busy": True}, {"outcome": "timeout"}, {"outcome": "day_spent"}]
     chain_failed = RuntimeError("All Gemini fallback models (a, b) failed across 1 key(s).")
-    check(pipeline.fallback_worthy(chain_failed, busy) and pipeline.fallback_worthy(TimeoutError("deadline"))
+    check(pipeline.fallback_worthy(chain_failed, busy)
+          and pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "timeout"}])
+          and not pipeline.fallback_worthy(TimeoutError("deadline"))
+          and not pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "day_spent"}])
+          and not pipeline.fallback_worthy(TimeoutError("deadline"), [{"outcome": "error"}])
           and not pipeline.fallback_worthy(chain_failed, busy + [{"outcome": "error"}])
           and not pipeline.fallback_worthy(chain_failed, [{"outcome": "429", "spent_until": "x"}])
           and not pipeline.fallback_worthy(chain_failed, [{"outcome": "day_spent"}])
@@ -627,8 +687,8 @@ def f1_main_read_fallback() -> None:
           and not pipeline.fallback_worthy(ValueError("there is nothing to read"), busy)
           and not pipeline.fallback_worthy(FileNotFoundError("x"), busy)
           and not pipeline.fallback_worthy(RuntimeError("something else"), busy),
-          "only busy (503) or timeout: never a refused/invalid key, a spent day, a 400, a bad answer, nothing to "
-          "read")
+          "only busy (503) or timeout, with a request sent (C3 review L3: a timeout with nothing sent never): "
+          "never a refused/invalid key, a spent day, a 400, a bad answer, nothing to read")
     prev = {"description": "Hit at the rear.", "vehicle_info": {"make": "Gammamotors", "plate_number": "SZZ1Z"},
             "damage_summary": [{"part": "Boot Lid"}], "damaged_parts": ["Boot Lid"], "zone_reads": ["overall"]}
     kept = pipeline.fallback_draft(prev)
@@ -639,6 +699,293 @@ def f1_main_read_fallback() -> None:
     check(pipeline.read_notice({}) is None and pipeline.read_notice(None) is None
           and pipeline.read_notice({"main_read": {"status": "ok"}}) is None,
           "read_notice: None for any other draft (an old one too)")
+
+
+# ------------------------------------------- 2b. C3: F1's second try's models
+
+def _models_asked(kind: str = "draft") -> list[str]:
+    return [str(r.get("model")) for r in t.REQUESTS if t.kind_of(r) == kind]
+
+
+def f1_second_try_models() -> None:
+    """C3's first bug (plans/2026-11-26-system-check SUMMARY C3): F1's second
+    try asked the chain's first model twice (a busy answer's wait-and-retry
+    on the same model spent its one try per model) and never the next one.
+    Fixed: each model of the chain once, in the chain's order -- WHICH
+    models, not only how many requests."""
+    on = dict(ZONES, intake_main_read_fallback="zones")
+    for chain in (["test-lite-a", "test-lite-b"], ["test-strong", "test-lite-a", "test-lite-b"]):
+        with a_case(dict(on, gemini_model_chain=",".join(chain)), {"draft": busy_draft()}) as (
+                client, rid, pids, uid, state):
+            asked = _models_asked()
+        # The first call as before: each model asked twice (busy, a short
+        # wait, once more), then the whole chain again ("all busy" round).
+        first = [m for m in chain for _ in (1, 2)] * 2
+        check(state["stage"] == "ready" and asked == first + chain,
+              f"{len(chain)}-model chain, every try busy: the second try asks {', '.join(chain)} -- each once, in the "
+              "chain's order (the first call unchanged: each model twice, then the 'all busy' round)", asked)
+
+    # The next light model answers: the second try reaches it (before the
+    # fix it asked the busy first model twice and fell back to the zone list).
+    def busy_first_model(kwargs, labels):
+        if any(t.kind_of(r) == "zone" for r in t.REQUESTS) and kwargs.get("model") == "test-lite-b":
+            return t._draft_answer(labels)
+        raise Busy()
+    with a_case(dict(on, gemini_model_chain="test-lite-a,test-lite-b"), {"draft": busy_first_model}) as (
+            client, rid, pids, uid, state):
+        asked = _models_asked()
+        ai = t.db_row(IntakeSession, rid).ai_draft or {}
+        listed = {it["part"] for it in t.db_row(Report, rid).data.get("damage_summary") or []}
+    check(state["stage"] == "ready" and asked[-2:] == ["test-lite-a", "test-lite-b"] and "main_read" not in ai
+          and state.get("read_notice") is None and {"Rear Bumper", "Boot Lid", "Left Rear Door"} <= listed,
+          "the chain's next model answers the second try: a normal read's list, no notice", (asked[-3:], sorted(listed)))
+
+    # call_structured itself: once_per_model only where asked; a capped call
+    # without it (the linked check's "one retry, then unchanged") as before.
+    from app.ai import structured
+    from app.ai.keys import AiActor
+
+    def ask(**limits) -> list[str]:
+        t.REQUESTS.clear()
+        try:
+            structured.call_structured(purpose="draft", system_instruction="x", input_parts=[{"type": "text", "text": "x"}],
+                                       schema={"type": "object", "properties": {}}, parse=lambda s: s,
+                                       models=["test-lite-a", "test-lite-b"], actor=AiActor.cli(), timeout=5, **limits)
+        except RuntimeError:
+            pass
+        return _models_asked()
+    with fakes({"draft": busy_draft()}):
+        capped, each_once = ask(max_tries=2), ask(max_tries=2, once_per_model=True)
+        alone, plain = ask(once_per_model=True), ask()
+    check(capped == ["test-lite-a", "test-lite-a"] and each_once == ["test-lite-a", "test-lite-b"],
+          "call_structured: max_tries alone retries a busy model as before; once_per_model asks the next one",
+          (capped, each_once))
+    check(alone == ["test-lite-a", "test-lite-b"] and plain == ["test-lite-a"] * 2 + ["test-lite-b"] * 2
+          + ["test-lite-a"] * 2 + ["test-lite-b"] * 2,
+          "... once_per_model without max_tries: no \"all busy\" round either (C3 review L1), each model once; "
+          "without it, as before (twice each, then the busy round)", (alone, plain))
+
+
+# ------------------------------------- 2c. C3: when F1 acts, real error shapes
+
+class GoogleSaid(Exception):
+    """An SDK error with its HTTP status (keys.http_status reads .status_code)."""
+
+    def __init__(self, status: int, text: str):
+        super().__init__(text)
+        self.status_code = status
+
+
+# Each model's answer for real_failure, by what Google does.
+def _answer_of(what: str):
+    if what == "busy":
+        raise Busy()
+    if what == "timeout":
+        raise TimeoutError("no answer within 5s")
+    if what == "400":
+        raise Refused()
+    if what == "key_refused":
+        raise GoogleSaid(400, "400 INVALID_ARGUMENT: API key not valid. Please pass a valid API key.")
+    if what == "429_day":
+        raise GoogleSaid(429, "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, "
+                              "limit: 500. GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    if what == "429_min":
+        # Google's per-minute request limit (no day words): waited out once
+        # (its own short delay), then on to the next model.
+        raise GoogleSaid(429, "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, "
+                              "limit: 10. Please retry in 0.1s.")
+    if what == "bad_answer":
+        return {"bad": True}
+    raise AssertionError(what)
+
+
+def real_failure(answers: dict[str, str], *, spent=(), lane=()) -> tuple[BaseException, list[dict]]:
+    """call_structured itself on a made-up chain (the fake Gemini answering
+    each model as `answers` says), with models skipped the real ways: their
+    free day marked used up on the company key (allowance.mark_spent), or the
+    staging lane refusing them (LaneRefused from the rate-limit slot). The
+    error it raised -- its type and cause chain as the pipeline gets them --
+    and its tries, as the run log collects them."""
+    from app.ai import quota_guard, runs, structured
+    from app.ai.keys import AiActor
+
+    chain = list(answers)
+    key = structured.resolve_keys(AiActor.cli())[0]
+    slot = structured._slot
+
+    def lane_slot(k, model_id):
+        if model_id in lane:
+            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300")
+        return slot(k, model_id)
+
+    def parse(text):
+        if json.loads(text).get("bad"):
+            raise ValueError("the answer didn't match the schema")
+        return text
+    for model in spent:
+        allowance.mark_spent(key.fingerprint, model)
+    structured._slot = lane_slot
+    try:
+        with fakes({"draft": lambda kwargs, labels: _answer_of(answers[kwargs["model"]])}), \
+                runs.collecting() as collected:
+            try:
+                structured.call_structured(purpose="draft", system_instruction="x",
+                                           input_parts=[{"type": "text", "text": "x"}],
+                                           schema={"type": "object", "properties": {}}, parse=parse, models=chain,
+                                           actor=AiActor.cli(), timeout=5)
+            except Exception as exc:
+                return exc, collected.snapshot()
+        raise AssertionError(f"{answers}: answered")
+    finally:
+        structured._slot = slot
+        allowance.forget(key.fingerprint, limits=True)
+
+
+def f1_worthy_real_errors() -> None:
+    """C3's second bug: F1 never acted when the chain's LAST model was skipped
+    (its day spent, or the staging lane refusing it), though every request
+    sent was busy -- call_structured's error is chained from its last try's,
+    a DaySpent, and fallback_worthy read that as "day used up". The errors
+    here are call_structured's own (its type, its cause chain, its tries)."""
+    a, b = "test-lite-a", "test-lite-b"
+    for label, answers, spent, lane, worthy in (
+            ("one sent request busy, the last model skipped for its spent day (the mixed case)",
+             {a: "busy", b: "busy"}, (b,), (), True),
+            ("busy, the last model refused by the staging lane (LaneRefused)", {a: "busy", b: "busy"}, (), (b,), True),
+            ("the first model skipped for its spent day, the last busy", {a: "busy", b: "busy"}, (a,), (), True),
+            ("busy, then a timeout", {a: "busy", b: "timeout"}, (), (), True),
+            ("every model busy", {a: "busy", b: "busy"}, (), (), True),
+            ("busy, then a 400 (Google refused the request)", {a: "busy", b: "400"}, (), (), False),
+            ("busy, then the key refused (API key not valid)", {a: "busy", b: "key_refused"}, (), (), False),
+            ("busy, then a sent 429 for the day's allowance", {a: "busy", b: "429_day"}, (), (), False),
+            ("busy, then a per-minute 429 (C3 review L8)", {a: "busy", b: "429_min"}, (), (), False),
+            ("a sent 429 for the day, the last model skipped", {a: "429_day", b: "busy"}, (b,), (), False),
+            ("busy, then a bad answer", {a: "busy", b: "bad_answer"}, (), (), False),
+            ("busy, the last refused by the lane, a 400 between", {a: "400", b: "busy"}, (), (b,), False),
+            ("every model skipped for its spent day (DayUsedUp)", {a: "busy", b: "busy"}, (a, b), (), False)):
+        exc, tries = real_failure(answers, spent=spent, lane=lane)
+        cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else None
+        check(pipeline.fallback_worthy(exc, tries) is worthy,
+              f"{'falls back' if worthy else 'never falls back'}: {label}",
+              (type(exc).__name__, cause, [(x.get("model"), x.get("outcome"), x.get("busy")) for x in tries]))
+    exc, tries = real_failure({a: "busy", b: "busy"}, spent=(b,))
+    check(type(exc) is RuntimeError and isinstance(exc.__cause__, allowance.DaySpent)
+          and allowance.day_spent_error(exc) and [x["outcome"] for x in tries][-1] == "day_spent",
+          "... the mixed case's real shape: a RuntimeError chained from the skipped model's DaySpent "
+          "(what the old rule read as a used-up day)", (type(exc).__name__, type(exc.__cause__).__name__))
+
+    # End to end: the read's chain's last model spent for the day, the first
+    # busy -- F1 on falls back (before: failed); off, fails as before.
+    from app.ai import structured
+    from app.ai.keys import AiActor
+
+    fingerprint = structured.resolve_keys(AiActor.cli())[0].fingerprint
+    on = dict(ZONES, intake_main_read_fallback="zones", gemini_model_chain=f"{a},{b}")
+    try:
+        for values, want in ((on, "ready"), (dict(on, intake_main_read_fallback="off"), "failed")):
+            allowance.mark_spent(fingerprint, b)
+            with a_case(values, {"draft": busy_draft()}) as (client, rid, pids, uid, state):
+                ai = t.db_row(IntakeSession, rid).ai_draft or {}
+                asked = _models_asked()
+            check(state["stage"] == want and set(asked) == {a}
+                  and (want == "failed" or (ai.get("main_read") or {}).get("fallback") == "zones"),
+                  f"a read whose last model's day is spent, the first busy: F1 "
+                  f"{values['intake_main_read_fallback']} -> {want}" + (" (the zone list)" if want == "ready" else ""),
+                  (state["stage"], sorted(set(asked)), ai.get("main_read")))
+    finally:
+        allowance.forget(fingerprint, limits=True)
+
+
+# ------------------------------------- 2d. C3: the run log marks a fallback
+
+def _read_rows(rid: str) -> list:
+    from app.reports.models import AiRun
+
+    db = SessionLocal()
+    try:
+        return (db.query(AiRun).filter(AiRun.report_id == rid, AiRun.kind.in_(("read", "redraft")))
+                .order_by(AiRun.started_at, AiRun.id).all())
+    finally:
+        db.close()
+
+
+def _usage_counts(client) -> tuple[dict, int, int, int]:
+    """GET /ai-usage, and from the database itself: ok rows with the
+    fallback code, failed rows, all rows."""
+    from app.ai import runs as run_log
+    from app.reports.models import AiRun
+
+    usage = client.get("/ai-usage?days=7").json()
+    db = SessionLocal()
+    try:
+        rows = db.query(AiRun).all()
+        marked = sum(1 for r in rows if r.status == "ok" and r.error_code == run_log.MAIN_READ_FALLBACK_CODE)
+        failed = sum(1 for r in rows if run_log.effective_status(r) in run_log.FAILED_STATUSES)
+        return usage, marked, failed, len(rows)
+    finally:
+        db.close()
+
+
+def f1_run_marker() -> None:
+    """C3's fourth finding: a reading whose list came from the zone reads
+    alone was an "ok" run like any other in the run log. Now its row says
+    so (error_code runs.MAIN_READ_FALLBACK_CODE on an ok row, no schema change),
+    AI usage counts it apart, and the accuracy page's models and the
+    failures still count as before."""
+    from app.ai import runs as run_log
+    from app.reports import accuracy
+
+    on = dict(ZONES, intake_main_read_fallback="zones")
+    with a_case(dict(on)) as (client, rid, pids, uid, state):
+        clean = _read_rows(rid)
+        usage, marked, failed, total = _usage_counts(client)
+        db = SessionLocal()
+        try:
+            clean_last = run_log.last_read(db, rid, len(pids))
+        finally:
+            db.close()
+    check(state["stage"] == "ready" and [(r.status, r.error_code) for r in clean] == [("ok", None)],
+          "F1 on, a normal read: an ok row with no code, as always", [(r.status, r.error_code) for r in clean])
+    check(clean_last and "fallback" not in clean_last and clean_last["photos_read"] > 0,
+          "... and tab 1's last read as before (no fallback key)", clean_last)
+    check(usage.get("fallbacks", 0) == marked and usage["failed"] == failed and usage["runs"] == total,
+          "AI usage: the fallbacks so far counted apart (only sent when there is one), failures as the rows say",
+          (usage.get("fallbacks"), marked, usage["failed"], failed))
+    before = usage.get("fallbacks", 0)
+    with a_case(dict(on), {"draft": busy_draft()}) as (client, rid, pids, uid, state):
+        rows = _read_rows(rid)
+        usage, marked, failed, total = _usage_counts(client)
+        db = SessionLocal()
+        try:
+            # GET /reports/{id}'s ai_runs (the case record's drawer).
+            listed_runs = [r for r in run_log.summaries(db, rid) if r.get("kind") == "read"]
+            models_first = accuracy.reading_models(db, rid)
+        finally:
+            db.close()
+        # A re-read that works: an ok row of its own with no code.
+        with fakes({"draft": lambda kwargs, labels: t._draft_answer(labels)}):
+            r = client.post(f"/intake/{rid}/process", json={"mode": "read"})
+            again = t.wait_done(client, rid) if r.status_code == 200 else {"stage": r.status_code}
+        rows_after = _read_rows(rid)
+        db = SessionLocal()
+        try:
+            models_after = accuracy.reading_models(db, rid)
+        finally:
+            db.close()
+    check(state["stage"] == "ready" and [(r.status, r.error_code, r.model_used) for r in rows]
+          == [("ok", run_log.MAIN_READ_FALLBACK_CODE, None)],
+          "a fallback reading: its row is ok, marked main_read_fallback (error_code), no model answered",
+          [(r.status, r.error_code, r.model_used) for r in rows])
+    check(usage.get("fallbacks") == before + 1 == marked and usage["failed"] == failed,
+          "AI usage counts it among the fallbacks, not the failures", (usage.get("fallbacks"), before, usage["failed"]))
+    check(len(listed_runs) == 1 and listed_runs[0].get("status") == "ok"
+          and listed_runs[0].get("error_code") == run_log.MAIN_READ_FALLBACK_CODE,
+          "... and the case's run list says so (what the case record's drawer shows)", listed_runs)
+    check(models_first == [] and again["stage"] == "ready" and len(rows_after) == 2
+          and [r.error_code for r in rows_after] == [run_log.MAIN_READ_FALLBACK_CODE, None]
+          and models_after == [rows_after[1].model_used] and models_after[0],
+          "the accuracy page's models: none from the fallback reading, the re-read's model once it answers",
+          (models_first, models_after, [r.error_code for r in rows_after]))
 
 
 # ------------------------------------------------------------- 3. F2 + F5
@@ -952,6 +1299,9 @@ def main() -> int:
         ("0. settings: defaults and compose", settings_section),
         (f"1. the defaults: byte for byte as master {MASTER}", master_equal),
         ("2. F1: a failed main read falls back to the zone reads", f1_main_read_fallback),
+        ("2b. C3: F1's second try asks each model of the chain once", f1_second_try_models),
+        ("2c. C3: when F1 acts, on call_structured's real errors", f1_worthy_real_errors),
+        ("2d. C3: the run log marks a fallback reading", f1_run_marker),
         ("3a. F2 + F5: the caps' cuts kept (units)", f5_units),
         ("3b. F2 + F5: end to end, decisions, filing, re-link", f5_end_to_end),
         ("4. F3: two of a pair stay two", f3_other_side),
