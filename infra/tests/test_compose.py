@@ -119,6 +119,10 @@ EXPECTED_PROD_NEW_ENV = {
     # off = nothing of it runs (scripts/test_retention.py checks the default
     # against config.py).
     "RETENTION_CLEANUP": "off",
+    # The Telegram bot's PDF in the chat and /myreports (owner, 4 Dec 2026;
+    # app/channels/tg_pdf.py), off = the chat as before
+    # (scripts/test_telegram_ready.py checks the default against config.py).
+    "TELEGRAM_PDF_IN_CHAT": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
@@ -350,6 +354,13 @@ def staging_stack() -> None:
         got = {k: e.get(k) for k in want}
         check(got == want, f"{svc}: staging lane, shared folder, pace 4/min, staging URL, no bot token", repr(got))
         check(SHARED_MOUNT in st["services"][svc]["volumes"], f"{svc}: the shared AI folder is mounted")
+    check(env.get("TELEGRAM_PDF_IN_CHAT") == "off"
+          and all(st["services"][svc]["environment"].get("TELEGRAM_PDF_IN_CHAT") == "off" for svc in ("api", "telegram-bot")),
+          "the bot's PDF-in-chat switch: off in staging's template and its render")
+    bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
+    check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
+          and bot_store[0] in st["services"]["api"]["volumes"],
+          "staging's bot reads the PDFs staging's api writes (its bot_data volume, never production's)", repr(bot_store))
 
     # Parity: apart from what staging changes on purpose, each service is
     # production's (same build, command, image source, the same flags).

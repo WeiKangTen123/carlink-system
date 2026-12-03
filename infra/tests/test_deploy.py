@@ -552,6 +552,68 @@ def staging_deploy(w: World) -> None:
     check("detection profile 0123456789ab" in out, "... and the output says it", out)
 
 
+def staging_test_bot(w: World) -> None:
+    print("\n3a. staging's test Telegram bot: its token is its switch (4 Dec 2026)")
+    dry = ["--env", "staging", "--ref", "feat/x", "--dry-run"]
+    code, out = w.run("deploy.sh", *dry)
+    check(code == 0 and "staging's Telegram bot: off (no TELEGRAM_BOT_TOKEN" in out
+          and "telegram-bot" not in (w.rendered().get("services") or {}),
+          "no token (staging today): the bot is off, not even rendered", out)
+    bot_env = ("COMPOSE_PROJECT_NAME=carlink-staging\nCARLINK_NAME=carlink_staging\nNGINX_PORT=8081\n"
+               "PUBLIC_BASE_URL=https://carlink-staging.34-16-92-98.sslip.io\n"
+               f"GEMINI_API_KEY={GEMINI}\nTELEGRAM_BOT_TOKEN={STAGING_BOT}\nCOMPOSE_PROFILES=\n"
+               "TELEGRAM_PDF_IN_CHAT=on\n")
+    w.write_env("staging", bot_env)
+    code, out = w.run("deploy.sh", *dry)
+    bot = (w.rendered().get("services") or {}).get("telegram-bot") or {}
+    check(code == 0 and "staging's Telegram bot: on" in out and bot.get("container_name") == "carlink_staging_telegram_bot"
+          and no_secret(out),
+          "a test bot's token and no COMPOSE_PROFILES: the bot is on, in its own container; the token never shown", out)
+    check("> TELEGRAM_PDF_IN_CHAT=on" in out, "... and TELEGRAM_PDF_IN_CHAT is in the flags list (gate D)", out)
+    w.write_env("staging", bot_env.replace(STAGING_BOT, PROD_BOT))
+    code, out = w.run("deploy.sh", *dry)
+    check(code == 1 and "TELEGRAM_BOT_TOKEN is production's" in out and no_secret(out),
+          "production's token there: refused (by hash, without COMPOSE_PROFILES too), neither shown", out)
+
+    w.write_env("staging", bot_env)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x")
+    calls = w.calls()
+    check(code == 0 and "smoke: PASS" in out and "carlink_staging_telegram_bot running, not restarted" in out
+          and no_secret(out), "deployed with the bot: the smoke checks it runs", out)
+    bot = (w.rendered().get("services") or {}).get("telegram-bot") or {}
+    check("up -d --no-build" in calls and bot.get("container_name") == "carlink_staging_telegram_bot",
+          "... every compose call of the deploy (config, build, up) has the bot's profile", calls)
+    check("docker rm" not in calls, "... and nothing removed", calls)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", "--rebuild")
+    calls = w.calls()
+    check(code == 0 and re.search(r"^docker compose -p carlink-staging .* build$", calls, re.M) is not None
+          and f"carlink_staging-telegram-bot:{w.B[:12]}" in images(w),
+          "... --rebuild: built, the bot's image tagged for the release", calls)
+    down = w.tmp / "bot_down"
+    down.write_text("carlink_staging_telegram_bot\n", encoding="utf-8", newline="\n")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_STOPPED=str(down))
+    check(code == 1 and "carlink_staging_telegram_bot: running=false" in out,
+          "token set, bot not running: the staging smoke fails", out)
+
+    w.write_env("staging")
+    down.write_text("carlink_staging_telegram_bot\n", encoding="utf-8", newline="\n")
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_STOPPED=str(down))
+    check(code == 0 and "carlink_staging_telegram_bot running" not in out,
+          "token emptied: the bot isn't expected (the smoke passes without it)", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PS="carlink_staging_telegram_bot")
+    calls = w.calls()
+    check(code == 0 and "docker rm -f carlink_staging_telegram_bot" in calls
+          and calls.index("up -d --no-build") < calls.index("docker rm -f carlink_staging_telegram_bot")
+          and "its container from an earlier deploy removed" in out,
+          "token emptied after a deploy that ran the bot: the next deploy removes that container (by its exact name)",
+          calls)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_PS="carlink_staging_telegram_bot_old")
+    check(code == 0 and "docker rm" not in w.calls(), "... only that name: nothing else is removed", w.calls())
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x")
+    check(code == 0 and "docker rm" not in w.calls() and w.record("staging").get("smoke") == "pass",
+          "no bot container there: nothing removed; staging deployed as before", out)
+
+
 def deploy_profile(w: World) -> None:
     print("\n3b. the detection profile in the deploy record (C1)")
     # A commit from before the profile (a rollback): no module, nothing
@@ -1788,7 +1850,7 @@ BASH = find_bash()
 def main() -> int:
     static_checks()
     w = World()
-    for section in (options, staging_refusals, staging_deploy, deploy_profile, prod_checks, prod_deploy,
+    for section in (options, staging_refusals, staging_deploy, staging_test_bot, deploy_profile, prod_checks, prod_deploy,
                     smoke_failures, compose_wrapper, env_parsing, bench_lane, release_images, health_and_inner_smoke,
                     failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, rehearsal,
                     first_deploy_rollback):

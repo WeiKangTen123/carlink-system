@@ -81,6 +81,10 @@ x-bot-service: &bot-service
     # the bot's own process runs the pipeline (app/intake/telegram_bridge.py)
     # with the bot's settings.
     - TELEGRAM_FULL_DETECTION=${TELEGRAM_FULL_DETECTION:-false}
+    # The bot's "Your report is ready" with [Get PDF here] and /myreports
+    # (app/channels/tg_pdf.py): off | on. Default config.py's off = the chat
+    # as before; the live value goes in infra/.env (staging's first).
+    - TELEGRAM_PDF_IN_CHAT=${TELEGRAM_PDF_IN_CHAT:-off}
     - INTAKE_LINKS=${INTAKE_LINKS:-off}
     - INTAKE_LINK_CHECK=${INTAKE_LINK_CHECK:-off}
     - INTAKE_LINKS_CATALOGUE=${INTAKE_LINKS_CATALOGUE:-false}
