@@ -270,6 +270,10 @@ DECISIONS = {
     ("POST", "/admin/components/copies/clear"): ("admin", "3C (collateral-2): the ticked copies of a removed text "
                                                           "cleared for good; counts only in the logs"),
     ("POST", "/admin/components/rollback"): ("admin", "3C: the library back to a version, by new decisions"),
+    # 3D seed from the price book (app/parts/seed.py; tested in scripts/test_seed_3d.py).
+    ("GET", "/admin/components/seed"): ("admin", "3D: the price book's wordings by main part, each with its state"),
+    ("POST", "/admin/components/seed"): ("admin", "3D: one group's ticked items APPROVED, source seed; a version "
+                                                  "each; idempotent"),
     ("POST", "/users"): ("admin", ""),
     ("PATCH", "/users/{user_id}"): ("admin", "sets the three ticks; each change in the audit log; own role 403 not_allowed, "
                                              "disabling takes open_cases keep|unassign|move (P2, test_disable_reassign.py)"),
@@ -708,6 +712,7 @@ ADMIN_BODIES = {
     ("POST", "/admin/components/{}/edit"): lambda: {"json": {"name": "Rear spoiler cap"}},
     ("POST", "/admin/components/aliases"): lambda: {"json": {"target_key": "bonnet", "text": "Engine lid"}},
     ("POST", "/admin/components/rollback"): lambda: {"json": {"version": 0}},
+    ("POST", "/admin/components/seed"): lambda: {"json": {"group": "rear-bumper", "items": [{"id": "0123456789abcdef"}]}},
 }
 
 

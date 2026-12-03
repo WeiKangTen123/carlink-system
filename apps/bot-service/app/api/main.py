@@ -700,7 +700,7 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
                 "ai_read_photos": {},
                 "review": None,  # and its review
                 **access,
-                **_learned_components(db, r.data),
+                **_learned_components(db, r),
             }
 
         # Opening a case used to "ensure" annexes by synthesizing and saving
@@ -754,7 +754,7 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
             # Step 3B: the learned components the case uses (key -> its
             # wording, 3D zone, status), for "prints as" and the 3D marker;
             # absent when it uses none, as before.
-            **_learned_components(db, r.data),
+            **_learned_components(db, r),
             # For admins while RETENTION_CLEANUP isn't off: the case's hold
             # and when it (and a public reporter's details) is due
             # (reports/retention.case_fields); absent otherwise, as before.
@@ -764,12 +764,16 @@ def get_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
         db.close()
 
 
-def _learned_components(db, data) -> dict:
+def _learned_components(db, r) -> dict:
     """{"components": {key: component}} for a case using learned
     components (step 3B, parts/components.case_components); {} for one
-    using none -- its answer is as before -- or when they can't be read."""
+    using none -- its answer is as before -- or when they can't be read.
+    A self-signup's case gets no merge note pointing at a seed (review-3d
+    H1: owner_sees_seeds)."""
     try:
-        found = learned_components.case_components(db, data)
+        found = learned_components.case_components(
+            db, r.data, seeds=learned_components.owner_sees_seeds(db, r)
+        )
     except Exception:
         logger.exception("Could not read the learned components of a case")
         return {}

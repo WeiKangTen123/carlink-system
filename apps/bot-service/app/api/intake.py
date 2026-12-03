@@ -271,13 +271,16 @@ def _state(db, report: Report, session: IntakeSession, user: CurrentUser) -> dic
         "public_submission": public.submission_info(db, report),
         # Step 3B: the learned components the draft uses (key -> wording, 3D
         # zone, status) for "prints as" and the map; absent when none.
-        **_learned(db, report.data),
+        **_learned(db, report),
     }
 
 
-def _learned(db, data) -> dict:
+def _learned(db, report) -> dict:
     try:
-        found = learned_components.case_components(db, data)
+        # Review-3d H1: no merge note pointing at a seed on a self-signup's draft.
+        found = learned_components.case_components(
+            db, report.data, seeds=learned_components.owner_sees_seeds(db, report)
+        )
     except Exception:
         logger.exception("Could not read the learned components of a draft")
         return {}

@@ -18,12 +18,18 @@ Admins only; the logic is app/parts/component_queue.py's.
     POST /admin/components/aliases/{alias_id}/redact   remove for privacy
     POST /admin/components/copies/clear          {version, ids}: copies elsewhere
     POST /admin/components/rollback              {version}
+    GET  /admin/components/seed                  step 3D: the price book's
+                                                 wordings by main part
+    POST /admin/components/seed                  {group, items: [{id, name,
+                                                 prints_as, kind, side_rule,
+                                                 aliases}]}: one click per
+                                                 group (app/parts/seed.py)
 
 Each decision answers the page as GET does (with "decided": the version
 it made). Refusals: 400 / 404 / 409 with a code and a sentence.
 """
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -31,6 +37,7 @@ from pydantic import BaseModel, Field
 from app.auth.core import CurrentUser
 from app.auth.deps import ApiError, require_admin
 from app.parts import component_queue as Q
+from app.parts import seed as S
 from app.reports.db import SessionLocal
 
 router = APIRouter(tags=["component-queue"])
@@ -80,6 +87,26 @@ class RollbackBody(BaseModel):
     # The latest version the page showed (review-3c L6): refused, 409
     # stale_page, when the library moved since.
     expected_latest: Optional[int] = Field(default=None, ge=0)
+
+
+class SeedItem(BaseModel):
+    # The item's id from GET /admin/components/seed (a fingerprint, no text).
+    id: str = Field(min_length=1, max_length=40)
+    # The admin's edits; left out: as proposed.
+    name: Optional[str] = Field(default=None, max_length=300)
+    prints_as: Optional[str] = Field(default=None, max_length=300)
+    prints_as_hatch: Optional[str] = Field(default=None, max_length=300)
+    kind: Optional[str] = Field(default=None, max_length=20)
+    side_rule: Optional[Literal["sided", "none"]] = None
+    # The other names ticked, from the item's own list; left out: its other
+    # spellings that pass the checks (none when renamed).
+    aliases: Optional[list[Annotated[str, Field(max_length=300)]]] = Field(default=None, max_length=50)
+
+
+class SeedBody(BaseModel):
+    # The main part's key (or "unplaced"), and the items ticked in it.
+    group: str = Field(min_length=1, max_length=80)
+    items: list[SeedItem] = Field(default_factory=list, max_length=400)
 
 
 def _run(admin: CurrentUser, step) -> dict:
@@ -165,3 +192,32 @@ def remove_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> 
 @router.post("/admin/components/rollback")
 def rollback(body: RollbackBody, admin: CurrentUser = Depends(require_admin)) -> dict:
     return _run(admin, lambda db: Q.rollback(db, admin, body.version, body.expected_latest))
+
+
+@router.get("/admin/components/seed")
+def get_seed(admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Step 3D: the price book's wordings by main part, each with its state."""
+    db = SessionLocal()
+    try:
+        return S.view(db, admin)
+    finally:
+        db.close()
+
+
+@router.post("/admin/components/seed")
+def seed(body: SeedBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Step 3D: the ticked items of one group approved in one click (all or
+    nothing); answers the seed view as it now is, with "decided"."""
+    db = SessionLocal()
+    try:
+        try:
+            result = S.seed(db, admin, body.group, [i.model_dump(exclude_unset=True) for i in body.items])
+        except Q.Refused as exc:
+            db.rollback()
+            raise ApiError(exc.status, exc.message, exc.code)
+        db.commit()
+        out = S.view(db, admin)
+        out["decided"] = result
+        return out
+    finally:
+        db.close()
