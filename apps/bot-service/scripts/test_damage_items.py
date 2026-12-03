@@ -144,8 +144,9 @@ def main() -> int:
         assert out["item_index"] == 2 and out["item"]["part"] == "Left Tail Lamp" and out["item"]["human_verified"] is True
         assert out["item"]["damage_type"] == "Crack" and out["item"]["photo_reference"] == "P02" and out["item"]["severity"] is None
         lamp = [i for i in rows_of(out) if i["source_part"] == "Left Tail Lamp"]
-        # Stage 1: one past Vezel case in the real reports -> its line arrives
-        # unpriced with the usual price as a hint (>= 2 cases needed to price).
+        # Stage 1: one past Vezel case with a tail lamp (the real reports, or
+        # test_annexes.VEZEL_B's made-up one) -> its line arrives unpriced
+        # with the usual price as a hint (>= 2 cases needed to price).
         assert lamp and any(i["origin"] == "history" and i["workshop_est"] == 0
                             and (i.get("usual_unit_price") or 0) > 0 for i in lamp), lamp
         assert next(i for i in rows_of(out) if i["part_name"] == typed_name)["workshop_est"] == 777.0
