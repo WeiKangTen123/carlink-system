@@ -45,7 +45,7 @@
  * Pure, with type-only imports from ./api and ./library's types, so Node
  * loads it: scripts/check-picker.mjs. */
 import type { Taxonomy } from "./api";
-import { FILED_UNDER, panelsFor, printsAs as libraryPrintsAs, type BodyClass, type Library, type LibraryKind } from "./library";
+import { FILED_UNDER, panelsFor, printsAs as libraryPrintsAs, seededInLibrary, type BodyClass, type Library, type LibraryKind } from "./library";
 import { liftSide, nearWord, normalize, parseQuery, searchParts, stem, type MatchTier, type SearchEntry, type Side } from "./partSearch";
 import { partsToPick } from "./partsList";
 import { HATCH_BODIES, bodyTypeFor, lineKey, otherWording, partForMapAdd, printsAs as rowPrintsAs, type FirmWording } from "./reviewChecks";
@@ -295,7 +295,9 @@ export function pickerEntries(lib: PickerLibrary | null | undefined, t: PickerTa
     for (const text of [e.name, ...(e.wordings ?? []), ...(e.aliases ?? [])])
       if (text) byKey.set(keyOf(text), (byKey.get(keyOf(text)) ?? new Set<PickerEntry>()).add(e));
   for (const f of lib?.fittings ?? []) {
-    if (f.kind === "fitting") continue;
+    // Seeded (step 3D): the library part it became is offered (below, with
+    // the approved ones), not the bare wording too.
+    if (f.kind === "fitting" || seededInLibrary(f)) continue;
     const texts = [f.name, ...(f.aliases ?? []).map((a) => a.text)];
     const matches = new Set(texts.flatMap((x) => [...(byKey.get(keyOf(x)) ?? [])]));
     const same = matches.size === 1 ? [...matches][0] : null;

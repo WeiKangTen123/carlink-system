@@ -15,6 +15,7 @@ import {
   panelsFor,
   printsAs,
   searchEntries,
+  seededInLibrary,
   type BodyClass,
   type Library,
   type LibraryComponent,
@@ -176,9 +177,15 @@ function FittingLine({ f, staff, selected, onSelect }: { f: LibraryFitting; staf
     >
       <span>– {f.name}</span>
       <Chip cls={f.kind === "fitting" ? "minor" : "unrated"}>{f.kind}</Chip>
-      <Chip cls="moderate" title="From the price book's wordings; an admin has not reviewed it yet">
-        seed
-      </Chip>
+      {seededInLibrary(f) ? (
+        <Chip cls="minor" title="From the price book's wordings; an admin approved it into the library (Knowledge > New components)">
+          seeded
+        </Chip>
+      ) : (
+        <Chip cls="moderate" title="From the price book's wordings; an admin has not reviewed it yet">
+          seed
+        </Chip>
+      )}
       {f.sided && <span style={small}>LH / RH</span>}
       {staff && <span style={small}>{usedText(f.uses)}</span>}
     </button>
@@ -344,7 +351,10 @@ function DetailPanel({ lib, picked, onSelect, onClose }: { lib: Library; picked:
         <DetailRow label="Other spellings">{f.aliases.length ? f.aliases.map((a) => a.text).join(", ") : <span style={muted}>none</span>}</DetailRow>
         <Conditions list={f.conditions} />
         <DetailRow label="Library">
-          seed: from the price book&apos;s wordings, names only; an admin reviews seeds later{f.uses != null && ` · in ${f.uses} past report${f.uses === 1 ? "" : "s"}`}
+          {seededInLibrary(f)
+            ? "seeded: an admin approved it from the price book's wordings; it is a library part now (Knowledge > New components)"
+            : "seed: from the price book's wordings, names only; an admin reviews seeds under Knowledge > New components"}
+          {f.uses != null && ` · in ${f.uses} past report${f.uses === 1 ? "" : "s"}`}
         </DetailRow>
       </>
     );
