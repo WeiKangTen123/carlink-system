@@ -578,20 +578,52 @@ def main_section() -> None:
                 and sealant.parent_key is None and sealant.zones == {"plain": None},
                 "renamed and no other name ticked: none kept (a rename may be for what the wording held)",
             )
-            # Review-3d L6: a run of seedings is one line of the versions list,
-            # so the versions before it stay listed, each a 'roll back to here'.
+            # Review-3d L6 / N4: one click of Approve is one line of the
+            # versions list (three clicks in a row: three lines), so the
+            # versions before them stay listed, each a 'roll back to here'.
             saved = Q.VERSION_ROWS
-            Q.VERSION_ROWS = 3
+            Q.VERSION_ROWS = 5
             try:
                 decs = admin.get("/admin/components").json()["decisions"]
             finally:
                 Q.VERSION_ROWS = saved
             check(
-                [(d["action"], d["count"]) for d in decs] == [("seeded", 3), ("added", 1), ("seeded", 3)]
-                and decs[-1]["from_version"] == v0 + 1 and decs[0]["reversible"] and decs[-1]["reversible"],
-                "3 lines list all 7 versions: each run of seedings one line, the oldest version still there",
+                [(d["action"], d["count"]) for d in decs] == [("seeded", 1)] * 3 + [("added", 1), ("seeded", 3)]
+                and decs[-1]["from_version"] == v0 + 1 and decs[-1]["version"] == v0 + 3
+                and all(d["reversible"] for d in decs if d["action"] == "seeded"),
+                "5 lines list all 7 versions: one line per click (three clicks in a row by one admin: three "
+                "lines), the oldest version still there",
                 [(d["action"], d["from_version"], d["version"]) for d in decs],
             )
+
+            def seed_states() -> dict:
+                return {c.name: c.status for c in rows(Component) if c.source == "seed"}
+
+            def roll_to(version: int):
+                latest = admin.get("/admin/components").json()["admin_version"]
+                return admin.post("/admin/components/rollback", json={"version": version, "expected_latest": latest})
+
+            last_click, before_last, before_that = decs[0]["version"], decs[1]["version"], decs[2]["version"]
+            r = roll_to(before_last)
+            st = seed_states()
+            check(
+                r.status_code == 200 and st.get("Body Panel Joint Sealant") == "retired"
+                and st.get("Boot Lid Badge") == "approved" and st.get("Tail Gate Chrome Strip") == "approved",
+                "the last click undone alone: roll back to the line below it",
+                (r.text[:200], st),
+            )
+            r = roll_to(before_that)
+            st = seed_states()
+            check(
+                r.status_code == 200 and st.get("Boot Lid Badge") == "retired"
+                and st.get("Tail Gate Chrome Strip") == "approved"
+                and st.get("Rear Bumper Clips") == "approved",
+                "and the click before it: its line's own rollback point",
+                (r.text[:200], st),
+            )
+            r = roll_to(last_click)
+            check(r.status_code == 200 and set(seed_states().values()) == {"approved"},
+                  "forward again: every seed back", (r.text[:200], seed_states()))
 
         with _section("5"):
             print("\n5. idempotent")
@@ -676,8 +708,10 @@ def main_section() -> None:
             seeded_versions = sorted(d.version for d in rows(QueueDecision, action="seeded"))
             first = seeded_versions[0]
             n_components = len(rows(Component))
+            n_back = len(rows(QueueDecision, action="rolled_back"))
             latest = admin.get("/admin/components").json()["admin_version"]
             r = admin.post("/admin/components/rollback", json={"version": first - 1, "expected_latest": latest})
+            n_back = len(rows(QueueDecision, action="rolled_back")) - n_back
             seeds = [c for c in rows(Component) if c.source == "seed"]
             wording = [a for a in rows(ComponentAlias) if a.kind == "wording"]
             lib = staff.get("/library").json()
@@ -693,6 +727,13 @@ def main_section() -> None:
                 "out of staff's search too",
             )
             check(any(d.action == "rolled_back" for d in rows(QueueDecision)), "by new decisions (rolled_back)")
+            top = admin.get("/admin/components").json()["decisions"][0]
+            check(
+                n_back > 3 and top["action"] == "rolled_back" and top["count"] == n_back
+                and top["to_version"] == first - 1 and top["version"] - top["from_version"] == n_back - 1,
+                f"the undo of the whole seeding ({n_back} decisions) is ONE line of the versions list (review-3d N3)",
+                (n_back, top),
+            )
             v = admin.get("/admin/components/seed").json()
             it = items_of(v)
             check(
@@ -714,6 +755,21 @@ def main_section() -> None:
                 and set(seeds) <= {c["key"] for c in lib["learned"]},
                 "forward again to the last seed: approved, other names on, in search",
                 r.text[:200],
+            )
+            # Review-3d N3 with a small cap: every rollback one line, so the
+            # oldest version stays listed though far more decisions were made.
+            total = Q.current_version(SessionLocal())
+            saved = Q.VERSION_ROWS
+            Q.VERSION_ROWS = 15
+            try:
+                decs = admin.get("/admin/components").json()["decisions"]
+            finally:
+                Q.VERSION_ROWS = saved
+            check(
+                total >= 30 and decs[-1]["from_version"] == v0 + 1 and decs[0]["action"] == "rolled_back"
+                and decs[0]["count"] > 3 and decs[1]["count"] == n_back,
+                f"{total} versions in at most 15 lines, the oldest still there: each rollback is one line",
+                (total, [(d["action"], d["from_version"], d["version"]) for d in decs]),
             )
             check(price_rows() == prices_before, "prices untouched by the rollbacks")
 
@@ -943,6 +999,38 @@ def main_section() -> None:
             check(r.status_code == 200 and r.json()["decided"]["added"] == 0 and library_rows() == before,
                   "... sent anyway: nothing added", r.text[:200])
             check(not has_text(staff.get("/library").json(), "deflector"), "... and staff's library leaves it out")
+
+            # Review-3d N2: a removal keeps a print only for a wording the
+            # price book holds -- never a hash of a person's own text.
+            def prints_now() -> set:
+                db = SessionLocal()
+                try:
+                    return Q.removed_prints(db)
+                finally:
+                    db.close()
+
+            wd_dec = next(d for d in rows(QueueDecision, component_key=wd) if d.action == "redacted")
+            check(wd_dec.detail.get("removed_prints") == [Q._book_print("Wind deflector")],
+                  "removing a price-book wording keeps its print (a hash of the book's wording, no text)",
+                  wd_dec.detail)
+            kp = owner.post(f"/reports/{rid}/components", json={"name": "Kapow bonnet scoop", "kind": "part",
+                                                                "side_rule": "none"}).json()["component"]["key"]
+            cards = admin.get("/admin/components").json()["pending"]
+            book_texts = {c["name"]: c.get("book_texts") for c in cards}
+            check(
+                book_texts.get("Kapow Bonnet Scoop") == [] and book_texts.get("Rear Bumper Clips") == ["Rear Bumper Clips"],
+                "the queue card says which of a part's texts are price-book wordings (review-3d N1: the dialogs warn)",
+                book_texts,
+            )
+            before = prints_now()
+            r = admin.post(f"/admin/components/{kp}/redact", json={"texts": ["Kapow Bonnet Scoop"]})
+            kp_dec = next(d for d in rows(QueueDecision, component_key=kp) if d.action == "redacted")
+            check(
+                r.status_code == 200 and "removed_prints" not in kp_dec.detail and prints_now() == before
+                and not has_text([d.detail for d in rows(QueueDecision)], "kapow"),
+                "removing a text the price book doesn't hold: no print and no text kept anywhere (review-3d N2)",
+                (r.text[:200], kp_dec.detail),
+            )
             check(price_rows() == prices_before, "the price book's lines and prices stay")
 
         with _section("9"):
