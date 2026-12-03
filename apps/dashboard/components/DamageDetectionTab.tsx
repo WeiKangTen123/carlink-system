@@ -14,6 +14,7 @@ import {
 import { buildFindings, componentZones, withSavedLook, type Finding, type PhotoInfo, type PhotoLookup } from "@/lib/findings";
 import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
 import { indexLabel, labelIndex } from "@/lib/damageLinks";
+import { lastReadText } from "@/lib/lastRead";
 import { useDamageSelection } from "@/lib/useDamageSelection";
 import { suggestionKey, useSuggestionDecisions } from "@/lib/useSuggestionDecisions";
 import { detectBodyType, resolveZones, zoneLabel } from "@/lib/vehicleZones";
@@ -239,9 +240,7 @@ export function DamageDetectionTab({
         <span suppressHydrationWarning>
           {lastRead ? (
             <>
-              AI read {lastRead.photos_read} of {plural(lastRead.photos_total, "photo")} on {formatSgtShort(lastRead.at)}
-              {typeof lastRead.seconds === "number" ? ` (${Math.round(lastRead.seconds)} s)` : ""}. {plural(partsCount, "part")} found,{" "}
-              {verifiedCount} verified.
+              {lastReadText(lastRead, formatSgtShort(lastRead.at))} {plural(partsCount, "part")} found, {verifiedCount} verified.
             </>
           ) : (
             <>

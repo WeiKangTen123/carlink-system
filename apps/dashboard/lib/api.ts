@@ -1906,6 +1906,9 @@ export type AiLastRead = {
   /** Null when the run never finished (no finished_at). */
   seconds: number | null;
   model: string | null;
+  /** C3: the reading's overall read failed (Google busy) and its parts list
+   * came from the area reads alone; absent otherwise (lib/lastRead.ts). */
+  fallback?: boolean;
 };
 
 /** GET /ai-usage?days=N (admins): the run log summed over the last N days.
@@ -1961,6 +1964,9 @@ export type AiUsage = {
     seconds_avg: number | null;
     seconds_max: number | null;
   }>;
+  /** C3: readings that ended ok with their list from the area reads alone
+   * (the overall read failed, Google busy). Only sent when there was one. */
+  fallbacks?: number;
 };
 
 /** A failed run's error code in a few words, for the run log (the Case
@@ -1978,7 +1984,16 @@ const AI_RUN_ERROR_LABELS: Record<string, string> = {
   // Every model left had used up its free daily allowance on the key (tries
   // skipped, "day_spent", or refused for it); comes back at midnight US Pacific.
   day_allowance_used: "Free daily allowance used up",
+  // C3: an ok reading whose overall read failed (Google busy): its list is
+  // the area reads' finds alone (AI_RUN_MAIN_READ_FALLBACK).
+  main_read_fallback: "Overall read busy: list from the area reads only",
 };
+
+/** C3 (bot-service app/ai/runs.py MAIN_READ_FALLBACK_CODE): the error_code of a
+ * reading that ended ok but whose overall read failed because Google was
+ * busy, so its parts list came from the area reads alone (F1,
+ * INTAKE_MAIN_READ_FALLBACK=zones). The only code an "ok" run carries. */
+export const AI_RUN_MAIN_READ_FALLBACK = "main_read_fallback";
 
 export function aiRunErrorLabel(code: string | null | undefined): string | null {
   if (!code) return null;

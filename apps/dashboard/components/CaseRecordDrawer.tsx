@@ -2,7 +2,16 @@
 
 import { useEffect, type ReactNode } from "react";
 import { Bot, Clock, FileText, MapPin, Pencil, Shield, Users, X } from "lucide-react";
-import { aiKeySourceLabel, aiRunErrorLabel, aiRunKindLabel, channelLabel, PUBLIC_CHANNEL, type AiRunSummary, type ReportDetail } from "@/lib/api";
+import {
+  AI_RUN_MAIN_READ_FALLBACK,
+  aiKeySourceLabel,
+  aiRunErrorLabel,
+  aiRunKindLabel,
+  channelLabel,
+  PUBLIC_CHANNEL,
+  type AiRunSummary,
+  type ReportDetail,
+} from "@/lib/api";
 import { formatSgtDateTime } from "@/lib/caseFields";
 import { fieldView, keysInState, PARTY_REVIEW_KEYS, valueAt, type CaseReview, type FieldView } from "@/lib/fieldReview";
 import { PublicSenderCard } from "@/components/inbox/PublicSenderCard";
@@ -51,6 +60,8 @@ function runSeconds(run: AiRunSummary): string | null {
 function runOutcome(run: AiRunSummary): { label: string; tone: "ok" | "danger" | "warn" | ""; error: string | null } {
   switch (run.status) {
     case "ok":
+      // C3: the overall read failed (Google busy); the list is the area reads' alone.
+      if (run.error_code === AI_RUN_MAIN_READ_FALLBACK) return { label: "Area reads only", tone: "warn", error: null };
       return { label: "OK", tone: "ok", error: null };
     case "running":
       return { label: "Running…", tone: "", error: null };

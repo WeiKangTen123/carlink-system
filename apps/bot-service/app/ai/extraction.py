@@ -816,6 +816,7 @@ def draft_report(
     photo_crops: list[str | None] | None = None,
     deadline: float | None = None,
     max_tries: int | None = None,
+    once_per_model: bool = False,
 ) -> SecurityIncidentDraft:
     """photo_labels overrides the default P01, P02... numbering, for callers
     sending a subset of a larger case (dashboard intake). timeout is per
@@ -824,9 +825,10 @@ def draft_report(
     pays (structured.call_structured). photo_hints: what the sorter saw in
     each photo (dashboard intake; photo_hint). photo_crops: a close-up to
     send after each photo, or None (_build_input). deadline (a
-    time.monotonic() time) and max_tries: call_structured's, passed only
-    when given -- F1's second try (intake/pipeline), which must end inside
-    the zone stage's time box and make no "all busy" round."""
+    time.monotonic() time), max_tries and once_per_model: call_structured's,
+    passed only when given -- F1's second try (intake/pipeline), which must
+    end inside the zone stage's time box, make no "all busy" round and ask
+    each model of the chain once (not the first one twice)."""
     # Contract 8 D1: passed only when set, so call_structured is called
     # exactly as before otherwise.
     extra = {"tools_note": ZOOM_NOTE} if settings.gemini_read_zoom_hint else {}
@@ -834,6 +836,8 @@ def draft_report(
         extra["deadline"] = deadline
     if max_tries is not None:
         extra["max_tries"] = max_tries
+    if once_per_model:
+        extra["once_per_model"] = True
     # The light-model switches and intake_user_fields (read once: a setting
     # changed mid-call must not mix two prompts); at their defaults
     # SYSTEM_PROMPT, no tail, no tag. User fields on: the tag says so
