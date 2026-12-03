@@ -55,7 +55,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-import test_annexes  # noqa: E402  (the scratch storage and database, the render stand-ins)
+import test_annexes  # noqa: E402, F401  (the scratch storage and database, the render stand-ins)
 from auth_helpers import sign_in  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -74,7 +74,6 @@ from app.reports.models import (  # noqa: E402
     PartObservation,
     PastAnnexLine,
     QueueDecision,
-    Report,
     User,
     UserPrice,
 )
