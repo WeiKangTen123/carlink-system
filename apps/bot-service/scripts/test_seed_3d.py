@@ -419,7 +419,7 @@ def main_section() -> None:
             before = library_rows()
             bad_edits = [
                 ({"name": "Zentra emblem"}, "bad_name", "a model the price book holds"),
-                ({"name": "Emblem WA1234"}, "bad_name", "a run of digits (a plate)"),
+                ({"name": "Emblem TST1234"}, "bad_name", "a run of digits (a plate)"),
                 ({"name": "Mr Testname emblem"}, "bad_name", "a title and a name"),
                 ({"name": "Emblem a@b.co"}, "bad_name", "an e-mail"),
                 ({"prints_as": "QUORRA emblem"}, "bad_wording", "how it prints with a model"),
