@@ -49,9 +49,12 @@ Runbooks (deploy, backups, restore): [infra/README.md](infra/README.md).
 - Add tests for the new behaviour. Risky changes get a fresh-eyes review
   before staging.
 - CI must be green: `guard` (no private files), `backend` (the Python
-  tests), `dashboard` (type check, build, check scripts).
-- Lint new code (ESLint for the dashboard; ruff for Python is coming).
-  No big-bang reformatting.
+  tests, ruff), `dashboard` (type check, build, check scripts, ESLint).
+- Lint new code: ruff for Python (rules in `ruff.toml`), ESLint for the
+  dashboard. Both are a ratchet (`tools/lint/ratchet.py`): today's findings
+  may stay, a change may not add one to any file. When you fix some, lower
+  the baseline (`--update`, below) in the same change. No big-bang
+  reformatting.
 - Merged branches are deleted automatically. Never delete a branch that a
   test depends on: `fix/lag-heavy-downloads-on-signup` holds commit
   `b64eb7f`, which `test_case_access` reads.
@@ -86,8 +89,18 @@ requirements.in` there.
 Python dependencies: edit `requirements.in` (the ranges), then re-make the
 lock `requirements.txt` with the command at the top of `requirements.in`, and
 commit both. Never edit the lock by hand. The same goes for
-`tools/parts_mcp/requirements-worker.in`. See infra/README.md "Pinned images
-and locked packages" for the base images.
+`tools/parts_mcp/requirements-worker.in` and `tools/lint/requirements.in`.
+See infra/README.md "Pinned images and locked packages" for the base images.
+
+Lint ratchet (from the repo root; the ESLint one needs `npm ci` in
+`apps/dashboard` first):
+
+```bash
+python -m pip install --require-hashes -r tools/lint/requirements.txt   # ruff, CI's version
+python tools/lint/ratchet.py ruff            # fails on a finding the baseline doesn't allow
+python tools/lint/ratchet.py eslint
+python tools/lint/ratchet.py ruff --update   # after fixing some: commit the smaller baseline
+```
 
 Dashboard (`apps/dashboard`; the check scripts need Node 22.18+):
 

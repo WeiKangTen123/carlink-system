@@ -11,7 +11,8 @@ const eslintConfig = defineConfig([
   {
     // Existing code, first run (22 Nov 2026): 54 errors + 15 warnings in 30
     // files, all from these rules. They are warnings for now so the lint
-    // runs clean without a big-bang fix; new code should not add to them.
+    // runs clean without a big-bang fix; new code should not add to them
+    // (CI enforces that per file: tools/lint/ratchet.py, eslint-baseline.txt).
     // Fix the hits a file at a time, then set each rule back to "error".
     rules: {
       "react-hooks/set-state-in-effect": "warn", // 28 hits

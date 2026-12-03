@@ -124,6 +124,11 @@ VEZEL_A = [
 VEZEL_B = [
     ("Tail gate", "Dented/bent", 1, 1450, 1200), ("Tail gate stopper", "Necessary", 2, 50, 40),
     ("Rear bumper fascia", "Deformed/cut", 1, 1000, 800), ("Rear bumper clips", "Necessary", 8, 40, 32),
+    # A tail lamp in ONE of the two Vezel cases: the one-case path of Stage 1
+    # (listed unpriced, its usual price as a hint), which the sided checks
+    # below and scripts/test_damage_items.py exercise. Written for one side;
+    # history._with_side gives the other side's case its own wording.
+    ("Tail lamp LH", "Cracked", 1, 380, 304),
     "NETT", ("Reverse sensor", "Cut/faulty", "1set", 380, 380),
 ]
 LABOUR_A = [
@@ -529,8 +534,9 @@ def main() -> int:
     assert names[0] == "Tail lamp LH" and names.count("Tail lamp LH") == 1
     rh = [r for r in priced_rows if r["source_part"] == "Right Tail Lamp"]
     # Stage 1 (24 Nov 2026): a price is filled in only from >= 2 past cases of the
-    # model. The real reports hold ONE Vezel case, so its tail lamp line comes in
-    # from that case but UNPRICED, with the usual price as a hint
+    # model. The real reports hold ONE Vezel case with a tail lamp line, and so
+    # do the generated ones (VEZEL_B's "Tail lamp LH"), so it comes in from that
+    # case but UNPRICED, with the usual price as a hint
     # (scripts/test_s1_prices.py covers the priced path with two cases).
     assert rh and any(normalise_item(r["part_name"]) == "tail lamp" and r["origin"] == "history"
                       and r["workshop_est"] == 0 and (r.get("usual_unit_price") or 0) > 0 for r in rh), priced_rows
