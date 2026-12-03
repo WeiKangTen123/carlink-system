@@ -39,6 +39,7 @@ person changes them.
 from __future__ import annotations
 
 import copy
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -300,25 +301,45 @@ def _fingerprint(value) -> str:
 _REMOVALS = ("redacted", "alias_redacted", "edited")
 
 
+def _book_key(text) -> str:
+    """A text as a removal's print compares it with the price book's
+    wordings (review-3d M2, N1, N2): _flat (any case, spacing or
+    punctuation), each word's plural stem (library._stem, as the seed view
+    folds one part's wordings) -- "Wind Deflector" is "Wind deflectors"."""
+    return " ".join(library._stem(w) for w in _flat(text).split())
+
+
+def _book_print(text) -> str:
+    return _fingerprint("book:" + _book_key(text))
+
+
 def _remember_removed(db, version: int, texts, kept=()) -> None:
-    """Review-3d M2: a removal's texts as fingerprints (_flat, hashed -- no
-    text) on its decision, so what re-reads the price book (the seed view,
-    staff's GET /library: app/parts/seed.py) leaves them out for good. A
-    text the part still has (`kept`: a privacy edit's unchanged wording)
-    is not one."""
+    """Review-3d M2: a removal's texts that are price-book wordings, as
+    fingerprints (hashed, no text) on its decision, so what re-reads the
+    price book (the seed view, staff's GET /library: app/parts/seed.py)
+    leaves them out for good. Review-3d N2: ONLY a text the imported price
+    book holds (seed.book_keys) -- a generic part wording the database has
+    anyway, and the only kind the seed view could bring back: no hash of
+    any other removed text is kept (it would outlive retention). A text
+    the part still has (`kept`: a privacy edit's unchanged wording) is not
+    one."""
+    from app.parts import seed
     from app.reports.models import QueueDecision
 
-    keep = {_flat(t) for t in kept if t}
-    prints = sorted(
-        {_fingerprint(_flat(t)) for t in texts if t and t != C.REDACTED and _flat(t) and _flat(t) not in keep}
-    )
+    texts = [t for t in texts if t and t != C.REDACTED and _book_key(t)]
+    if not texts:
+        return
+    book = seed.book_keys(db)
+    keep = {_book_key(t) for t in kept if t}
+    prints = sorted({_book_print(t) for t in texts if _book_key(t) in book and _book_key(t) not in keep})
     row = db.query(QueueDecision).filter(QueueDecision.version == version).first() if prints else None
     if row is not None:
         row.detail = {**(row.detail or {}), "removed_prints": prints}
 
 
 def removed_prints(db) -> set[str]:
-    """Every text removed for privacy so far, as _remember_removed keeps it."""
+    """Every price-book wording removed for privacy so far, as
+    _remember_removed keeps it."""
     from app.reports.models import QueueDecision
 
     out: set[str] = set()
@@ -328,9 +349,9 @@ def removed_prints(db) -> set[str]:
 
 
 def is_removed_text(text, prints: set[str]) -> bool:
-    """A text an admin removed for privacy (any case, spacing or punctuation)."""
-    flat = _flat(text)
-    return bool(flat) and _fingerprint(flat) in prints
+    """A price-book wording an admin removed for privacy (any case,
+    spacing, punctuation, singular or plural: _book_key)."""
+    return bool(prints) and bool(_book_key(text)) and _book_print(text) in prints
 
 
 class _Matcher:
@@ -1013,7 +1034,14 @@ def merge(db, admin, key: str, into: str) -> int:
     target = target_info(db, into) if into != key else None
     if target is None:
         raise Refused("Merge it into a library part (a built-in one or an approved one).", "bad_target", 400)
-    same = C.live_alias_query(db).filter(ComponentAlias.wording_key == row.wording_key).first()
+    # Oldest first (review-3d note): a seed's price-book spelling before a
+    # later merge name of the same wording.
+    same = (
+        C.live_alias_query(db)
+        .filter(ComponentAlias.wording_key == row.wording_key)
+        .order_by(ComponentAlias.id.asc())
+        .first()
+    )
     if same is not None and same.target_key != into:
         name = (target_info(db, same.target_key) or {}).get("name", same.target_key)
         raise Refused(
@@ -1434,6 +1462,9 @@ def rollback(db, admin, version: int, expected_latest: int | None = None) -> dic
         for alias_id, was, _ in detail.get("aliases") or []:
             alias_target.setdefault(int(alias_id), bool(was))
     changed = skipped = 0
+    # One rollback is one line of the versions list (review-3d N3): its
+    # decisions share an id (random, no text).
+    batch = uuid.uuid4().hex[:12]
     for key, target in comp_target.items():
         try:
             row = _component(db, key)
@@ -1445,7 +1476,15 @@ def rollback(db, admin, version: int, expected_latest: int | None = None) -> dic
         current = snapshot(row)
         if current != target:
             _restore(row, target)
-            _decide(db, admin, key, "rolled_back", before=current, after=snapshot(row), extra={"to_version": version})
+            _decide(
+                db,
+                admin,
+                key,
+                "rolled_back",
+                before=current,
+                after=snapshot(row),
+                extra={"to_version": version, "batch": batch},
+            )
             changed += 1
             gone = row.created_case_id and db.get(Report, row.created_case_id) is None
             if row.status in (C.PENDING, C.REJECTED) and gone:
@@ -1465,7 +1504,7 @@ def rollback(db, admin, version: int, expected_latest: int | None = None) -> dic
                 alias.target_key,
                 "rolled_back",
                 aliases=[(alias.id, not active, active)],
-                extra={"to_version": version},
+                extra={"to_version": version, "batch": batch},
             )
             changed += 1
     return {"version": current_version(db), "changed": changed, "skipped": skipped}
@@ -1514,11 +1553,13 @@ def overview(db) -> dict:
     component's uses and what it is close to; the library's approved ones
     and the rest; the other names; the versions (newest first); the core
     parts to merge into."""
+    from app.parts import seed
     from app.reports.models import Component, ComponentAlias, User
 
     rows = db.query(Component).order_by(Component.created_at.asc(), Component.id.asc()).all()
     uses = _uses(db, [r.key for r in rows])
     users = {u.id: u for u in db.query(User)}
+    book = seed.book_keys(db) if rows else set()
 
     def staff(user) -> bool:
         return bool(user and (user.role == "admin" or user.sees_all_cases or user.may_sign_off))
@@ -1526,6 +1567,7 @@ def overview(db) -> dict:
     def entry(row) -> dict:
         cases = uses.get(row.key, [])
         maker = users.get(row.created_by)
+        texts = [] if C.is_removed(row) else privacy_texts(db, row)
         return {
             **C.info(row),
             "maker": maker.name if maker else None,
@@ -1540,7 +1582,10 @@ def overview(db) -> dict:
             "evidence": C.counts_as_evidence(row),
             "close": C.existing(row.name) or None,
             # "Remove for privacy": the texts to tick (owner, 3 Dec 2026).
-            "privacy_texts": [] if C.is_removed(row) else privacy_texts(db, row),
+            "privacy_texts": texts,
+            # Review-3d N1: those that are price-book wordings -- removing one
+            # for privacy also hides it from the seed view for good.
+            "book_texts": [t["text"] for t in texts if _book_key(t["text"]) in book],
         }
 
     pending = [entry(r) for r in rows if r.status == C.PENDING]
@@ -1591,15 +1636,19 @@ def overview(db) -> dict:
 
 # The queue's versions list: at most this many lines (review-3d L6).
 VERSION_ROWS = 200
+# Decisions made by one click (review-3d N4: one Approve of the seed page)
+# or one rollback (N3) carry its id: one line of the versions list.
+_BATCHED = ("seeded", "rolled_back")
 
 
 def _version_rows(db, names: dict, users: dict) -> list[dict]:
     """The library's versions, newest first, at most VERSION_ROWS lines --
-    a run of "seeded" decisions by one admin in a row (one seeding from
-    the price book: about 146 versions) is ONE line (count, from_version
-    .. version), whose "roll back to here" keeps all of it (review-3d L6):
-    so the versions before a whole seeding stay listed, each one a "roll
-    back to here", the line just before it undoing the seeding."""
+    the decisions of one click of the seed page's Approve (review-3d N4)
+    or of one rollback (N3), in a row, are ONE line (count, from_version
+    .. version; "batch" on their decisions), whose "roll back to here"
+    keeps all of it (review-3d L6): so a seeding of ~146 parts, or its
+    undo, never pushes the older versions off the list, and each click
+    can be undone alone (roll back to the line below it)."""
     from app.reports.models import QueueDecision
 
     def pages():
@@ -1613,15 +1662,16 @@ def _version_rows(db, names: dict, users: dict) -> list[dict]:
             below = page[-1].version
 
     out: list[dict] = []
-    by_id: list = []
+    batches: list = []
     for d in pages():
+        batch = (d.detail or {}).get("batch") if d.action in _BATCHED else None
         last = out[-1] if out else None
-        if d.action == "seeded" and last and last["action"] == "seeded" and by_id[-1] == d.decided_by:
+        if batch and last and last["action"] == d.action and batches[-1] == batch:
             last.update(from_version=d.version, count=last["count"] + 1, component_key=None, component=None)
             continue
         if len(out) >= VERSION_ROWS:
             break
-        by_id.append(d.decided_by)
+        batches.append(batch)
         out.append({
             "version": d.version,
             "from_version": d.version,

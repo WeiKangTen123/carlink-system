@@ -54,7 +54,9 @@ The rules:
   - A text removed for privacy stays removed (review-3d M2): the view and
     staff's GET /library leave out every wording and other spelling an
     admin removed (component_queue.removed_prints, fingerprints only), and
-    no seed or other name is made of one.
+    no seed or other name is made of one. A removal keeps a print only for
+    a wording the price book holds (book_keys, review-3d N2): no hash of a
+    person's own text is kept.
   - Removing a seed for privacy clears nothing by itself, in its cases or
     prices: it is the price book's own wording, so every copy is listed
     for the admin to tick (review-3d M3, component_queue._candidates).
@@ -64,6 +66,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 
 from app.parts import component_queue as Q
 from app.parts import components as C
@@ -99,6 +102,21 @@ def imported_lines(db) -> list:
         for ln in db.query(PastAnnexLine).order_by(PastAnnexLine.id.asc())
         if not is_learned(ln.case_ref) and getattr(ln, "origin", None) != "carlink"
     ]
+
+
+def book_keys(db, lines=None, core=None) -> set[str]:
+    """Review-3d N1 / N2: every wording the imported price book holds -- its
+    lines as written and tidied, and the seed fittings' names and other
+    spellings the seed view and staff's GET /library read -- as a removal's
+    print compares texts (component_queue._book_key). A removal keeps a
+    print only for one of these."""
+    lines = imported_lines(db) if lines is None else lines
+    texts = []
+    for ln in lines:
+        texts += [ln.item, C.name_texts(ln.item)[2]]
+    for fit in library.seed_fittings(lines, core or library.load_core()):
+        texts += [fit["name"], C.name_texts(fit["name"])[2]] + [a.get("text") for a in fit.get("aliases") or []]
+    return {key for key in (Q._book_key(t) for t in texts if t) if key}
 
 
 def seeded_map(db) -> dict[str, str]:
@@ -420,19 +438,22 @@ def seed(db, admin, group: str, picks: list[dict]) -> dict:
         raise Refused("Tick items of this group only (reload the page).", "unknown_item", 400)
     order = {sid: n for n, sid in enumerate(mine)}
     added, skipped, versions, keys = 0, 0, [], []
+    # One click is one line of the versions list (review-3d N4): its
+    # decisions share an id (random, no text).
+    batch = uuid.uuid4().hex[:12]
     for pick in sorted(picks, key=lambda p: order[p["id"]]):
         item = mine[pick["id"]]
         if item["state"] != NEW:
             skipped += 1
             continue
-        row, version = _create(db, admin, item, pick, facts)
+        row, version = _create(db, admin, item, pick, facts, batch)
         added += 1
         versions.append(version)
         keys.append(row.key)
     return {"added": added, "skipped": skipped, "versions": versions, "keys": keys}
 
 
-def _create(db, admin, item: dict, pick: dict, facts: dict):
+def _create(db, admin, item: dict, pick: dict, facts: dict, batch: str):
     """One seeded component and its other names, and its decision."""
     from app.reports.models import Component, ComponentAlias
 
@@ -542,7 +563,7 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
         before=before,
         after=after,
         aliases=[(a.id, False, True) for a in made],
-        extra={"seed": item["id"], "from": "price_book", "reports": item["reports"]},
+        extra={"seed": item["id"], "from": "price_book", "reports": item["reports"], "batch": batch},
         note=" (seeded from the price book)",
     )
     row.version_added = version
