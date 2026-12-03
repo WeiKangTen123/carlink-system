@@ -97,6 +97,11 @@ def _damaged(data: dict) -> list[dict]:
                 "unsided": side_unconfirmed(it),
                 # Step 3B: a learned component's key (a named Other only).
                 "component_key": (it.get("component_key") or None) if other else None,
+                # Step 3C: the revision of its texts the row prints.
+                # (a row saved before 3C: 0 -- review-3c-fixes L1).
+                "component_rev": (
+                    it["component_rev"] if isinstance(it.get("component_rev"), int) else 0
+                ) if other and it.get("component_key") else None,
             })
     return out
 
@@ -110,7 +115,10 @@ def _learned(db: Session | None, damaged: list[dict]) -> dict[str, dict]:
         return {}
     from app.parts.components import case_components
 
-    return case_components(db, {"damage_summary": [{"component_key": k} for k in keys]})
+    return case_components(db, {"damage_summary": [
+        {"component_key": p["component_key"], "component_rev": p.get("component_rev")} for p in damaged
+        if p.get("component_key")
+    ]})
 
 
 def side_unconfirmed(item: dict) -> bool:
@@ -526,7 +534,7 @@ def _other_rows(db: Session | None, part: dict, vehicle: dict, price_book: bool,
 
         side = side_of(part["other"])
         body = vehicle.get("body_type") or body_type_for(vehicle.get("make"), vehicle.get("model"))
-        wording = prints_as(entry, side.lower() if side else None, body)
+        wording = prints_as(entry, side.lower() if side else None, body, part.get("component_rev"))
         for row in rows:
             if wording:
                 row["part_name"] = wording

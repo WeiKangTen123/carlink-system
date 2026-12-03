@@ -126,6 +126,8 @@ function kindText(entry: PickerEntry): string {
   if (entry.type === "wording") return `past wording${entry.parent ? ` · under ${entry.parent}` : ""}`;
   // Step 3B: the person's own new component, not yet checked by an admin.
   if (entry.type === "pending") return `${entry.kind ?? "part"} · yours, pending${entry.parent ? ` · under ${entry.parent}` : ""}`;
+  // Step 3C: one an admin approved into the library.
+  if (entry.type === "learned") return `${entry.kind ?? "part"} · added to the library${entry.parent ? ` · under ${entry.parent}` : ""}`;
   return entry.kind ?? "part";
 }
 
@@ -405,7 +407,7 @@ function PickerDialog({ title, taxonomy, vehicle, preset, listed, addNew, onPick
           )}
           {note && <span className="pp-note">{note}</span>}
           {ends && <span className="pp-note">{ends}</span>}
-          {!entry.onList && entry.type !== "pending" && <span className="pp-note">Adds as &quot;Other&quot;: {pick?.other_part_name ?? entry.name}</span>}
+          {!entry.onList && entry.type === "wording" && <span className="pp-note">Adds as &quot;Other&quot;: {pick?.other_part_name ?? entry.name}</span>}
           {entry.type === "pending" && <span className="pp-note">Your new component: an admin will check it for the library</span>}
         </span>
       </div>

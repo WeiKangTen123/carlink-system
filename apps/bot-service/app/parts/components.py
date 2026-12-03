@@ -56,8 +56,19 @@ DAILY_LIMIT = 20
 SIDE_RULES = ("sided", "none")
 KINDS = library.KINDS
 PENDING = "pending"
+# Step 3C, an admin's decisions (app/parts/component_queue.py): approved is
+# in everyone's search; merged is another name of a library entry now;
+# rejected stays on its case only; retired (was approved) is offered no more.
+APPROVED = "approved"
+MERGED = "merged"
+REJECTED = "rejected"
+RETIRED = "retired"
 ADDED = "added"
 MOVED = "moved"
+# What a text removed for privacy reads as (review-3c M5): in a
+# component's text_history, its name and wording, an other name. Nothing
+# shows one in search; a case prints its own name instead.
+REDACTED = "[removed]"
 # The history action of an add (api/components.py): the day's limit counts
 # these, which outlive a deleted draft (review L2).
 ADDED_ACTION = "component_added"
@@ -679,11 +690,103 @@ def preview(
 # ------------------------------------------------------------ rows
 
 
+def phrase_pattern(texts) -> "re.Pattern | None":
+    """These texts as whole words or phrases -- any case, spacing or
+    punctuation between the words ("Aminah-Mudflap", review-3c-copies L2),
+    never inside a longer word ("Side cap" is not in "Inside caption");
+    None for none (review-3c-collateral M1)."""
+    phrases = []
+    for text in sorted({t for t in texts if t and t != REDACTED}, key=len, reverse=True):
+        tokens = [re.escape(tok) for tok in re.findall(r"[^\W_]+", str(text))]
+        if tokens:
+            phrases.append(r"[\W_]+".join(tokens))
+    if not phrases:
+        return None
+    return re.compile(r"(?<![^\W_])(?:" + "|".join(phrases) + r")(?![^\W_])", re.I)
+
+
+def redact_in(value, pattern):
+    """A JSON value with every match of `pattern` in its strings made
+    "[removed]" (an AI accuracy row's metrics); unchanged without one."""
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return pattern.sub(REDACTED, value)
+    if isinstance(value, list):
+        return [redact_in(v, pattern) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_in(v, pattern) for k, v in value.items()}
+    return value
+
+
+def is_removed(row) -> bool:
+    """Removed for privacy (step 3C): ticked texts "[removed]", the part
+    out of search, the queue and rollbacks for good."""
+    return getattr(row, "removed_at", None) is not None or row.name == REDACTED
+
+
+def hidden_texts(db, data: dict | None) -> list[str]:
+    """What the case's rows on a hidden component (hidden_keys) say: their
+    typed names and the Annex A lines they print. A sign-off's AI accuracy
+    row leaves them out (review-3c-collateral L2)."""
+    hidden = hidden_keys(db, data)
+    if not hidden:
+        return []
+    items = [it for it in (data or {}).get("damage_summary") or [] if isinstance(it, dict)]
+    lines = [ln for ln in ((data or {}).get("annex_a") or {}).get("items") or [] if isinstance(ln, dict)]
+    texts = [it.get("other_part_name") for it in items if it.get("component_key") in hidden]
+    texts += [ln.get("part_name") for ln in lines if ln.get("component_key") in hidden]
+    return [str(t) for t in texts if t]
+
+
+def hidden_keys(db, data: dict | None) -> set[str]:
+    """Review-3c-privacy M2: the components on a case's rows whose text, as
+    the row saved it, was removed for privacy -- the part removed whole, or
+    the revision the row is on. A sign-off learns no price-book line and no
+    observed name from those rows (the case itself still prints what it
+    saved until someone edits the row)."""
+    from app.reports.models import Component
+
+    items = [it for it in (data or {}).get("damage_summary") or [] if isinstance(it, dict) and it.get("component_key")]
+    if not items:
+        return set()
+    rows = {r.key: r for r in db.query(Component).filter(Component.key.in_({it["component_key"] for it in items}))}
+    out = set()
+    for it in items:
+        row = rows.get(it["component_key"])
+        if row is None:
+            continue
+        texts, _ = texts_of(row)
+        if row.name == REDACTED or texts[min(row_rev(it), len(texts) - 1)].get("name") == REDACTED:
+            out.add(row.key)
+    return out
+
+
+def texts_of(row) -> tuple[list[dict], int]:
+    """(the component's texts per revision -- {name, firm_wording,
+    firm_wording_hatch}, oldest first, as an admin's edits made them --,
+    the revision it has now). Read only: a component never edited has one
+    revision, 0 (step 3C; component_queue keeps text_history)."""
+    history = [dict(t) for t in (row.text_history or [])]
+    current = {
+        "name": row.name,
+        "firm_wording": row.firm_wording,
+        "firm_wording_hatch": row.firm_wording_hatch,
+        "wording_key": row.wording_key,
+    }
+    for i, texts in enumerate(history):
+        if texts == current:
+            return history, i
+    return history + [current], len(history)
+
+
 def info(row, *, on_case: bool = False) -> dict:
     """A component as the API and the dashboard read it: the library
     entry's own fields (library.get's shape, A.4), with its status. On a
     case read (on_case) without the case it was made on: that can be
-    another case (review L3)."""
+    another case (review L3); with its texts per revision instead (rev,
+    texts), so a row keeps printing the wording it was picked with until
+    its person takes an admin's edit (review-3c H1, M2)."""
     out = {
         "key": row.key,
         "name": row.name,
@@ -700,16 +803,47 @@ def info(row, *, on_case: bool = False) -> dict:
         "created_case_id": row.created_case_id,
         "version_added": row.version_added,
     }
+    texts, rev = texts_of(row)
+    out["rev"] = rev
     if on_case:
         del out["created_case_id"]
     return out
 
 
-def prints_as(entry: dict | None, side: str | None = None, body_type: str | None = None) -> str | None:
+def row_rev(item: dict) -> int:
+    """The revision a damage item prints: its component_rev, or 0 for a row
+    saved before 3C, when there were no edits (review-3c-fixes L1: it gets
+    the note instead of following an edit silently)."""
+    rev = item.get("component_rev")
+    return rev if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else 0
+
+
+def _case_texts(row, revs: set[int]) -> list:
+    """The component's texts for a case read: only the revisions this case's
+    rows print and the current one; null in the place of every other
+    (review-3c-fixes M1: an old text goes to nobody who doesn't hold it)."""
+    texts, current = texts_of(row)
+    keep = set(revs) | {current}
+    return [
+        {k: t.get(k) for k in ("name", "firm_wording", "firm_wording_hatch")} if i in keep else None
+        for i, t in enumerate(texts)
+    ]
+
+
+def prints_as(
+    entry: dict | None, side: str | None = None, body_type: str | None = None, rev: int | None = None
+) -> str | None:
     """How a learned component prints on Annex A for this side and body:
     its wording for the body class, LH / RH last (as library.prints_as for
-    the core)."""
+    the core) -- the wording of revision `rev` when the row is pinned to
+    one (step 3C, info's texts). None for a text removed for privacy: the
+    row then prints its own name."""
     if not entry:
+        return None
+    texts = entry.get("texts") or []
+    if isinstance(rev, int) and 0 <= rev < len(texts) and texts[rev]:
+        entry = {**entry, **texts[rev]}
+    if entry.get("firm_wording") == REDACTED or entry.get("name") == REDACTED:
         return None
     hatch = body_class(body_type) == "hatch"
     wording = (entry.get("firm_wording_hatch") if hatch else None) or entry.get("firm_wording")
@@ -772,7 +906,7 @@ def create(
         raise Refused(why, "bad_name")
     if not name:
         raise Refused("Type the component's name.", "bad_name")
-    same = existing(name, core)
+    same = existing(name, core) or existing_learned(db, name)
     if same:
         raise Refused(
             f'The library already has "{same["name"]}": use it from the search instead.',
@@ -872,6 +1006,7 @@ def pick_for(row, side: str | None) -> dict:
         "part": OTHER_PART,
         "other_part_name": with_side(row.name, side if row.side_rule == "sided" else None),
         "component_key": row.key,
+        "component_rev": texts_of(row)[1],
     }
 
 
@@ -895,21 +1030,113 @@ def case_components(db, data: dict | None) -> dict[str, dict]:
     """{key: info} for the learned components a case uses: what the case
     read adds (B.5: its 3D zone and wording for the map and "prints as"),
     without the case each was made on (review L3). A key whose component
-    has gone (its case deleted) is left out."""
+    has gone (its case deleted) is left out. One an admin merged into
+    another (step 3C) carries "merged_into": that entry, for the open
+    case's note "An admin merged this into X. [Use X] [Keep mine]" (B.6)."""
     from app.reports.models import Component
 
     keys = keys_on(data)
     if not keys:
         return {}
-    return {row.key: info(row, on_case=True) for row in db.query(Component).filter(Component.key.in_(keys))}
+    used: dict[str, set[int]] = {}
+    for item in (data or {}).get("damage_summary") or []:
+        if isinstance(item, dict) and item.get("component_key"):
+            used.setdefault(item["component_key"], set()).add(row_rev(item))
+    out = {}
+    for row in db.query(Component).filter(Component.key.in_(keys)):
+        out[row.key] = {**info(row, on_case=True), "texts": _case_texts(row, used.get(row.key, set()))}
+    merged = [k for k, c in out.items() if c["status"] == MERGED]
+    if merged:
+        from app.parts.component_queue import merged_targets
+
+        for key, target in merged_targets(db, merged).items():
+            out[key]["merged_into"] = target
+    return out
 
 
-def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | None = None) -> dict[str, str]:
-    """Which of `keys` a save of this case may carry, with each one's name:
-    a component that is not pending (3C's approved ones), one made on this
-    case, one its saver made (their own search offers it), or one the case
-    carries already (someone else keeps editing the case). A key with no
-    component (made up, or its case deleted) is never one."""
+def live_alias_query(db):
+    """The other names search shows: active, not removed for privacy, and
+    naming a core part or an approved learned one (review-3c M4: a retired
+    part's other names lead nowhere)."""
+    from sqlalchemy import or_
+
+    from app.reports.models import Component, ComponentAlias
+
+    approved = db.query(Component.key).filter(
+        Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None)
+    )
+    core_keys = [c["key"] for c in library.load_core()["components"]]
+    return db.query(ComponentAlias).filter(
+        ComponentAlias.active.is_(True),
+        ComponentAlias.text != REDACTED,
+        or_(ComponentAlias.target_key.in_(core_keys), ComponentAlias.target_key.in_(approved)),
+    )
+
+
+def existing_learned(db, name: str) -> dict | None:
+    """The approved learned component, or the live other name, that
+    already is this name (the same wording key; step 3C), as existing()
+    gives a core entry; None."""
+    from app.reports.models import Component, ComponentAlias
+
+    key = normalise_item(name)
+    if not key or db is None:
+        return None
+    row = (
+        db.query(Component)
+        .filter(
+            Component.status == APPROVED,
+            Component.wording_key == key,
+            Component.name != REDACTED,
+            Component.removed_at.is_(None),
+        )
+        .first()
+    )
+    if row is not None:
+        return {"key": row.key, "name": row.name, "kind": row.kind, "status": APPROVED}
+    alias = live_alias_query(db).filter(ComponentAlias.wording_key == key).first()
+    if alias is None:
+        return None
+    from app.parts.component_queue import target_info
+
+    target = target_info(db, alias.target_key) or {}
+    return {
+        "key": alias.target_key,
+        "name": target.get("name") or alias.text,
+        "kind": target.get("kind"),
+        "status": "alias",
+    }
+
+
+def library_learned(db) -> dict:
+    """What GET /library adds for everyone (step 3C): the approved learned
+    components (without the case each was made on, none removed for
+    privacy) and the live other names [{text, target_key, kind}]. Never the
+    AI's: no prompt or list reads this."""
+    from app.reports.models import Component, ComponentAlias
+
+    rows = (
+        db.query(Component)
+        .filter(Component.status == APPROVED, Component.name != REDACTED, Component.removed_at.is_(None))
+        .order_by(Component.name)
+        .all()
+    )
+    aliases = live_alias_query(db).order_by(ComponentAlias.id).all()
+    return {
+        "learned": [info(row, on_case=True) for row in rows],
+        "aliases": [{"text": a.text, "target_key": a.target_key, "kind": a.kind} for a in aliases],
+    }
+
+
+def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | None = None) -> dict[str, dict]:
+    """Which of `keys` a save of this case may carry, with each one's names
+    per revision and its revision now ({key: {"names", "rev"}}): an
+    approved one (in everyone's search, 3C), one made on this case, a
+    pending one its saver made (their own search offers it), or one the
+    case carries already (someone else keeps editing the case). A merged,
+    rejected or retired one only where it is already (or was made): it is
+    offered to nobody any more. A key with no component (made up, or its
+    case deleted) is never one."""
     from app.reports.models import Component
 
     keys = {k for k in keys if isinstance(k, str) and k}
@@ -918,31 +1145,99 @@ def allowed_keys(db, report_id: str, user_id: str | None, keys, stored: dict | N
     already = set(keys_on(stored))
     out = {}
     for row in db.query(Component).filter(Component.key.in_(keys)):
-        if row.status != PENDING or row.created_case_id == report_id or row.created_by == user_id or row.key in already:
-            out[row.key] = row.name
+        if (
+            row.status == APPROVED
+            or row.created_case_id == report_id
+            or row.key in already
+            or (row.status == PENDING and row.created_by == user_id)
+        ):
+            texts, rev = texts_of(row)
+            out[row.key] = {"names": [t.get("name") for t in texts], "rev": rev, "removed": is_removed(row)}
     return out
 
 
 def same_name(other_part_name: str | None, name: str | None) -> bool:
-    """An Other's name, without its side, is still the component's (review
-    L4): retyped the same way it keeps its key, renamed it doesn't."""
-    return bool(name) and tidy(other_part_name)[0].lower() == str(name).lower()
+    """An Other's name, without its side, is the component's (review L4):
+    retyped the same way it keeps its key, renamed it doesn't. A text
+    removed for privacy is nobody's name."""
+    return bool(name) and name != REDACTED and tidy(other_part_name)[0].lower() == str(name).lower()
+
+
+_ITEM_COMPONENT_FIELDS = ("component_key", "component_kept", "component_rev", "component_seen")
 
 
 def check_keys(db, report_id: str, user_id: str | None, data: dict, stored: dict | None = None) -> None:
     """In place, on every save path: a damage item's or Annex A line's
     component_key that this save may not carry (allowed_keys) is taken off,
-    and so is one on an item that is no longer a named Other or no longer
-    has the component's name -- the key goes with its name (L4)."""
+    and so is one on an item that is no longer a named Other or whose name
+    is none of the component's names -- the key goes with its name (L4).
+
+    Step 3C (review-3c H1): any name the component ever had counts, so an
+    admin's rename (or a rollback) never unlinks a case. The item keeps the
+    revision it prints (component_rev): the one its name matches, the
+    newest such; stamped on an item without one. The person takes an
+    admin's edit with the note's "Use new" (a newer component_rev) or keeps
+    theirs ("Keep mine": component_seen, the revision they saw)."""
     items = [it for it in data.get("damage_summary") or [] if isinstance(it, dict)]
     lines = [it for it in ((data.get("annex_a") or {}).get("items") or []) if isinstance(it, dict)]
     ok = allowed_keys(db, report_id, user_id, keys_on(data), stored)
+    # The revisions the stored case's rows already print, per key (a row
+    # saved before 3C: 0). Only those may stay on an older name
+    # (review-3c-fixes M1): a new row, or one retyped to an old name, takes
+    # the current revision or loses the key.
+    held: dict[str, set[int]] = {}
+    held_names: dict[str, set[str]] = {}
+    for old in (stored or {}).get("damage_summary") or []:
+        if isinstance(old, dict) and old.get("component_key"):
+            held.setdefault(old["component_key"], set()).add(row_rev(old))
+            held_names.setdefault(old["component_key"], set()).add(tidy(old.get("other_part_name"))[0].lower())
     for item in items:
         key = item.get("component_key")
-        if key and (
-            key not in ok or item.get("part") != OTHER_PART or not same_name(item.get("other_part_name"), ok[key])
+        if not key:
+            continue
+        meta = ok.get(key)
+        if (
+            meta
+            and item.get("part") == OTHER_PART
+            and key in held
+            and (meta["removed"] or meta["names"][min(row_rev(item), len(meta["names"]) - 1)] == REDACTED)
         ):
-            del item["component_key"]
+            # Removed for privacy (review-3c-fixes M3): the link stays while the
+            # row still has the name it saved, so the admin finds every case
+            # still printing the old text. Renamed, the row is fixed: it is
+            # checked as any other (review-3c-privacy L1) -- the part's
+            # current name keeps it, on that revision; any other name drops
+            # the key, as on the Review step.
+            if tidy(item.get("other_part_name"))[0].lower() in held_names.get(key, set()):
+                if row_rev(item) not in held[key]:
+                    item["component_rev"] = max(held[key])
+                continue
+        revs = (
+            [
+                i
+                for i, n in enumerate(meta["names"])
+                if same_name(item.get("other_part_name"), n) and (i == meta["rev"] or i in held.get(key, set()))
+            ]
+            if meta and item.get("part") == OTHER_PART
+            else []
+        )
+        if not revs:
+            for field in _ITEM_COMPONENT_FIELDS:
+                item.pop(field, None)
+            continue
+        rev = item.get("component_rev")
+        if not (isinstance(rev, int) and not isinstance(rev, bool) and rev in revs):
+            # No revision yet: the one the stored row has (a row saved before
+            # 3C: 0), else the current one.
+            stored_rev = min(held.get(key, set()) & set(revs), default=None) if rev is None else None
+            item["component_rev"] = (
+                stored_rev if stored_rev is not None else (meta["rev"] if meta["rev"] in revs else revs[-1])
+            )
+        seen = item.get("component_seen")
+        if seen is not None and not (
+            isinstance(seen, int) and not isinstance(seen, bool) and 0 <= seen <= len(meta["names"])
+        ):
+            item.pop("component_seen", None)
     for line in lines:
         if line.get("component_key") and line["component_key"] not in ok:
             del line["component_key"]
@@ -955,61 +1250,89 @@ def own_pending(db, user_id: str) -> list[dict]:
 
     rows = (
         db.query(Component)
-        .filter(Component.created_by == user_id, Component.status == PENDING)
+        .filter(
+            Component.created_by == user_id,
+            Component.status == PENDING,
+            Component.name != REDACTED,
+            Component.removed_at.is_(None),
+        )
         .order_by(Component.created_at.desc(), Component.id.desc())
         .limit(200)
     )
     return [info(row) for row in rows]
 
 
+def _ever_approved(db, key: str) -> bool:
+    from app.reports.models import QueueDecision
+
+    return (
+        db.query(QueueDecision.version)
+        .filter(QueueDecision.component_key == key, QueueDecision.action == "approved")
+        .first()
+        is not None
+    )
+
+
 def _case_using(db, row, report_id: str) -> str | None:
-    """Another case of the component's maker that really uses it -- its key
-    in a damage item's or Annex A line's component_key (keys_on), never a
-    text that merely contains it (review M2) -- or None."""
+    """Another case that really uses the component -- its key in a damage
+    item's or Annex A line's component_key (keys_on), never a text that
+    merely contains it (review M2) -- of the same maker; of anyone, for one
+    that was ever approved (review-3c L1: others picked it then). Or None."""
     from app.reports.models import Report
 
     query = db.query(Report.id, Report.data).filter(
         Report.id != report_id,
-        Report.owner_id == row.created_by,
         cast(Report.data, String).like(f'%"{row.key}"%'),
     )
+    if not _ever_approved(db, row.key):
+        query = query.filter(Report.owner_id == row.created_by)
     for case_id, data in query:
         if row.key in keys_on(data):
             return case_id
     return None
 
 
+def settle(db, row, gone_case: str) -> bool:
+    """A pending or rejected component whose case `gone_case` went: moved
+    to another case that uses it (the log says so), else deleted with its
+    other names (their text is its text; PDPA). Its decisions stay: they
+    hold no text, and a rollback needs every version (review-3c M1); they
+    no longer name the deleted case. True when deleted."""
+    from app.reports.models import ComponentAlias, QueueDecision
+
+    db.query(QueueDecision).filter(QueueDecision.component_key == row.key, QueueDecision.report_id == gone_case).update(
+        {QueueDecision.report_id: None}, synchronize_session=False
+    )
+    target = _case_using(db, row, gone_case)
+    if target is not None:
+        row.created_case_id = target
+        db.add(
+            QueueDecision(
+                component_key=row.key,
+                action=MOVED,
+                decided_by=None,
+                report_id=target,
+                decided_at=_utc_now(),
+                detail={"status": row.status, "why": "its case was deleted"},
+            )
+        )
+        return False
+    db.query(ComponentAlias).filter(ComponentAlias.source_key == row.key).delete(synchronize_session=False)
+    db.delete(row)
+    return True
+
+
 def forget_case(db, report_id: str) -> int:
     """A deleted case's pending components go with it (B.5; PDPA, as
-    agreed), with their decisions -- unless another case of the same maker
-    uses one (picked from their own search there): it then moves to that
-    case, and the log says so (a "moved" decision; the "added" one names
-    the new case). Under the write lock, in the caller's transaction (all
-    delete paths: reports/case_delete.forget_case_rows). The number
-    removed."""
-    from app.reports.models import Component, QueueDecision
+    agreed) -- unless another case uses one (settle): it then moves there.
+    Rejected ones too (step 3C: "stays on its case only"); approved, retired
+    and merged ones are the library's. Under the write lock, in the
+    caller's transaction (all delete paths: reports/case_delete.
+    forget_case_rows). The number removed."""
+    from app.reports.models import Component
 
     _write_lock(db, report_id)
-    removed = 0
-    for row in db.query(Component).filter(Component.created_case_id == report_id, Component.status == PENDING).all():
-        target = _case_using(db, row, report_id)
-        if target is not None:
-            row.created_case_id = target
-            db.query(QueueDecision).filter(
-                QueueDecision.component_key == row.key, QueueDecision.report_id == report_id
-            ).update({QueueDecision.report_id: target}, synchronize_session=False)
-            db.add(
-                QueueDecision(
-                    component_key=row.key,
-                    action=MOVED,
-                    decided_by=None,
-                    report_id=target,
-                    decided_at=_utc_now(),
-                    detail={"status": PENDING, "why": "its case was deleted"},
-                )
-            )
-            continue
-        db.query(QueueDecision).filter(QueueDecision.component_key == row.key).delete(synchronize_session=False)
-        db.delete(row)
-        removed += 1
-    return removed
+    stays = db.query(Component).filter(
+        Component.created_case_id == report_id, Component.status.in_((PENDING, REJECTED))
+    )
+    return sum(1 for row in stays.all() if settle(db, row, report_id))

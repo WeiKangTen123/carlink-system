@@ -8,6 +8,7 @@ import { getPartsHistoryAction } from "./actions";
 import { PartsLibraryTab } from "./PartsLibraryTab";
 import { PartsHistoryTab } from "./PartsHistoryTab";
 import { AllUserPricesTab } from "./AllUserPricesTab";
+import { ComponentQueueTab } from "./ComponentQueueTab";
 
 export interface PartRow {
   part: string;
@@ -20,7 +21,7 @@ export interface PartRow {
 // made-up SKUs, prices and labour/spray rates seeded from a code constant
 // and edited in this browser's localStorage. Prices now come only from the
 // firm's own past reports.
-type Tab = "price_history" | "user_prices" | "parts" | "damage" | "vehicles";
+type Tab = "price_history" | "user_prices" | "parts" | "components" | "damage" | "vehicles";
 
 const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.CSSProperties }>; adminOnly?: boolean }[] = [
   { id: "price_history", label: "Parts price history", icon: History },
@@ -30,6 +31,8 @@ const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.
   // shown to them.
   { id: "user_prices", label: "All users' prices", icon: Users, adminOnly: true },
   { id: "parts", label: "Parts library", icon: Wrench },
+  // Step 3C: the queue of new components and the library's versions.
+  { id: "components", label: "New components", icon: Boxes, adminOnly: true },
   { id: "damage", label: "Damage Types", icon: Zap },
   { id: "vehicles", label: "Vehicle Catalogue", icon: Car },
 ];
@@ -155,6 +158,9 @@ export function KnowledgeClient({
 
       {/* ALL USERS' PRICES (Stage 1, admins only): loaded when opened. */}
       {tab === "user_prices" && admin && <AllUserPricesTab />}
+
+      {/* NEW COMPONENTS (step 3C, admins only): loaded when opened. */}
+      {tab === "components" && admin && <ComponentQueueTab />}
 
       {/* TAB 2: VEHICLE PARTS & 3D */}
       {tab === "parts" && (

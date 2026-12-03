@@ -208,6 +208,32 @@ account's username (or email, as the message says), then
 - [ ] `tail -n 3 ~/carlink-deploy.log`: the rollback is recorded
 - [ ] tell the owner, in simple words: what went wrong, what runs now
 
+### Rolling back from step 3C (the admin queue) to 3B
+
+The 3C release only adds (tables `component_aliases` and
+`component_copies`, column `components.text_history`), so the code rollback
+above is enough. What the
+older 3B code then does with rows an admin decided under 3C (no data is
+lost; a roll forward again picks them up as they are):
+
+- it lets anyone put a merged, rejected or retired component's key on a
+  case (3B only checks "pending"); the admin queue isn't there to decide
+  more until 3C is back;
+- deleting a case no longer deletes its rejected components (3B deletes
+  only pending ones);
+- approved components and other names stop showing in search, and a row's
+  "renamed / merged" notes go (the 3B dashboard doesn't know them).
+
+To undo an admin decision itself, use the queue's own **Roll back to here**
+(a library version, not a release), never a database restore. It never
+brings back a part (or its other names) that went with a deleted case, nor
+a text removed for privacy: the page says how many it couldn't put back
+("went with a deleted case"). That is on purpose (PDPA).
+
+A "Copies found elsewhere" list still open when 3C is rolled back stays in
+`component_copies` (ids only, no text); 3B never reads it, and the list is
+there again after a roll forward. Nothing on it was changed.
+
 ------
 
 ## 2. Restore a backup
