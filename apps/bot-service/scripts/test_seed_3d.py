@@ -75,6 +75,7 @@ from app.reports.models import (  # noqa: E402
     PastAnnexLine,
     QueueDecision,
     Report,
+    User,
     UserPrice,
 )
 
@@ -314,6 +315,19 @@ def main_section() -> None:
                 and garnish.get("prints_as_hatch") is None,
                 "its other spelling in the price book is offered as an other name",
                 garnish,
+            )
+            db = SessionLocal()
+            try:
+                facts = S._items(db, db.get(User, admin_id), C.library.load_core())[1]
+                said = (S._alias_problem(db, "Rear bumper fascia", facts),
+                        S._alias_problem(db, "Quorra chrome strip", facts),
+                        S._alias_problem(db, "Tailgate chrome strip", facts))
+            finally:
+                db.close()
+            check(
+                bool(said[0]) and "already has" in said[0] and bool(said[1]) and said[2] is None,
+                "an other name the library has, or a check refuses, is shown with why (left out by default)",
+                said,
             )
             visor = next((it for n, it in items.items() if "Visor" in n), {})
             check(

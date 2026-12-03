@@ -156,6 +156,17 @@ def _candidates(item: dict, name: str) -> list[dict]:
     return out
 
 
+def _alias_problem(db, text: str, facts: dict) -> str | None:
+    """Why an other name may not be kept, or None: a check refuses it (the
+    scrub, a model name), or the library has it already. What the page
+    shows unticked, and what the API's default leaves out."""
+    why = _problem([text, C.normalise(text)[0]], facts["guards"], facts["banned"])
+    if why:
+        return why
+    same = Q._duplicate(db, C.normalise(text)[0])
+    return f'The library already has "{same["name"]}" by that name.' if same else None
+
+
 def _items(db, admin, core: dict) -> tuple[list[dict], dict]:
     """Every item of the seed view, in the library's order, with its state
     -- and the facts the checks need ({"banned", "guards", "reports"})."""
@@ -267,8 +278,7 @@ def view(db, admin) -> dict:
         public = _public(item)
         if item["state"] == NEW:
             public["aliases"] = [
-                {**c, "problem": _problem([c["text"], C.normalise(c["text"])[0]], facts["guards"], facts["banned"])}
-                for c in _candidates(item, item["name"])
+                {**c, "problem": _alias_problem(db, c["text"], facts)} for c in _candidates(item, item["name"])
             ]
         g["items"].append(public)
         g["counts"][item["state"]] += 1
@@ -361,11 +371,7 @@ def _create(db, admin, item: dict, pick: dict, facts: dict):
     if wanted is None:
         # Not said: the other spellings that pass the checks -- none when the
         # admin renamed it (a rename may be for what the wording held).
-        wanted = [] if renamed else [
-            c["text"] for c in candidates
-            if not _problem([c["text"], C.normalise(c["text"])[0]], guards, banned)
-            and not Q._duplicate(db, C.normalise(c["text"])[0])
-        ]
+        wanted = [] if renamed else [c["text"] for c in candidates if not _alias_problem(db, c["text"], facts)]
     texts_to_add = []
     for text in wanted:
         if not isinstance(text, str) or library.norm(text) not in offered:
