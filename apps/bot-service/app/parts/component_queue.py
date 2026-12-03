@@ -296,6 +296,43 @@ def _fingerprint(value) -> str:
     return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()[:16]
 
 
+# Review-3d M2: the actions whose decision may carry "removed_prints".
+_REMOVALS = ("redacted", "alias_redacted", "edited")
+
+
+def _remember_removed(db, version: int, texts, kept=()) -> None:
+    """Review-3d M2: a removal's texts as fingerprints (_flat, hashed -- no
+    text) on its decision, so what re-reads the price book (the seed view,
+    staff's GET /library: app/parts/seed.py) leaves them out for good. A
+    text the part still has (`kept`: a privacy edit's unchanged wording)
+    is not one."""
+    from app.reports.models import QueueDecision
+
+    keep = {_flat(t) for t in kept if t}
+    prints = sorted(
+        {_fingerprint(_flat(t)) for t in texts if t and t != C.REDACTED and _flat(t) and _flat(t) not in keep}
+    )
+    row = db.query(QueueDecision).filter(QueueDecision.version == version).first() if prints else None
+    if row is not None:
+        row.detail = {**(row.detail or {}), "removed_prints": prints}
+
+
+def removed_prints(db) -> set[str]:
+    """Every text removed for privacy so far, as _remember_removed keeps it."""
+    from app.reports.models import QueueDecision
+
+    out: set[str] = set()
+    for (detail,) in db.query(QueueDecision.detail).filter(QueueDecision.action.in_(_REMOVALS)):
+        out.update((detail or {}).get("removed_prints") or [])
+    return out
+
+
+def is_removed_text(text, prints: set[str]) -> bool:
+    """A text an admin removed for privacy (any case, spacing or punctuation)."""
+    flat = _flat(text)
+    return bool(flat) and _fingerprint(flat) in prints
+
+
 class _Matcher:
     """The removed texts as whole phrases, any case, spacing or punctuation
     (components.phrase_pattern) -- never one inside a kept text ("Spoiler
@@ -528,17 +565,22 @@ def _candidates(db, texts, own_keys) -> dict:
     """The rows that may hold one of these texts, read before the write
     lock: {"own": the removed part's OWN cases -- carrying its key now, or
     observed with it (review-3c-copies H1: never a merged part's or a
-    merge target's) --, kind: row ids}."""
+    merge target's) --, kind: row ids}. A part seeded from the price book
+    has no own cases here (review-3d M3): its texts are the price book's
+    own wordings, so nothing in its cases is cleared by itself -- all of it
+    is listed for the admin to tick."""
     from sqlalchemy import or_
 
     from app.parts.learn import LEARNED_PREFIX
-    from app.reports.models import AuditEntry, BookPrice, PartObservation, PastAnnexLine, UserPrice
+    from app.reports.models import AuditEntry, BookPrice, Component, PartObservation, PastAnnexLine, UserPrice
 
     texts = sorted({t for t in texts if t and t != C.REDACTED and _flat(t)})
     forms = sorted({normalise_item(t) for t in texts} - {""})
     own_keys = list(own_keys)
-    own = {c["id"] for cases in _uses(db, own_keys).values() for c in cases}
-    own |= {r for (r,) in db.query(PartObservation.report_id).filter(PartObservation.component_key.in_(own_keys))}
+    seeds = {k for (k,) in db.query(Component.key).filter(Component.key.in_(own_keys), Component.source == C.SEED)}
+    clearing = [k for k in own_keys if k not in seeds]
+    own = {c["id"] for cases in _uses(db, clearing).values() for c in cases}
+    own |= {r for (r,) in db.query(PartObservation.report_id).filter(PartObservation.component_key.in_(clearing))}
     out = {"own": own, **{kind: set() for kind in COPY_KINDS}}
     if not texts:
         return out
@@ -695,7 +737,12 @@ def _clear_own_and_list(db, searched, version: int, key: str, chosen, pulled, ke
         any case, its own included (a line "Wind deflector clip"), and the
         texts only pulled in from merged parts (`pulled`) -- is listed for
         the admin (component_copies), to clear or keep.
-    Nothing that only shares a word with a removed text is touched."""
+    Nothing that only shares a word with a removed text is touched. A part
+    seeded from the price book has no own cases (_candidates, review-3d
+    M3): in its cases nothing is cleared by itself -- a remembered price, a
+    learned line, an observation or a history entry worded so is listed
+    with the copies, for the admin to tick. The removed texts' fingerprints
+    go on the decision (review-3d M2, _remember_removed)."""
     from app.parts.learn import case_ref
     from app.reports.models import (
         AiAccuracy,
@@ -710,6 +757,7 @@ def _clear_own_and_list(db, searched, version: int, key: str, chosen, pulled, ke
 
     cands, texts0, own0 = searched
     removed = [t for t in list(chosen) + list(pulled) if t and t != C.REDACTED]
+    _remember_removed(db, version, removed, kept)
     if set(removed) - texts0 or set(own_keys) - own0:
         # Something changed between the search and the lock: search again
         # (rare; under the lock).
@@ -971,8 +1019,13 @@ def merge(db, admin, key: str, into: str) -> int:
         raise Refused(
             f'"{row.name}" is already an other name of "{name}": merge it into that.', "component_exists", 409
         )
-    if same is not None:
+    if same is not None and same.kind != "wording":
         # Already an other name of this target: it is merged, no second one.
+        # Not for a seed's price-book spelling (kind "wording", review-3d
+        # M1): that shares the seed's wording key by construction, and the
+        # merged part's own merge name is what gives its open case the note
+        # "An admin merged this into X" and the queue its target (the two
+        # are twins: removing either for privacy removes both, _twins).
         before = snapshot(row)
         row.status = C.MERGED
         return _decide(db, admin, key, "merged", before=before, after=snapshot(row), extra={"into": into})
@@ -1228,33 +1281,41 @@ def redact_alias(db, admin, alias_id: int) -> int:
     """Review-3c-privacy M1: one other name removed for privacy -- its text
     "[removed]" for good (no rollback switches it back on), and, for a
     merge's other name, the merged component's own texts too; out of what
-    was worked out from the cases that printed it."""
+    was worked out from the cases that printed it. The part's other names
+    worded the same go with it (_twins, review-3d M2)."""
     from app.reports.models import Component, ComponentAlias
 
     alias = db.get(ComponentAlias, alias_id)
     if alias is None or alias.text == C.REDACTED:
         raise Refused("That other name isn't in the library (or was removed already).", "unknown_alias", 404)
     # Its own cases (review-3c-copies H1): a merge's other name is the
-    # merged part being removed -- its cases, never the target's.
-    texts, own = {alias.text}, {alias.source_key or alias.target_key}
-    source = db.query(Component).filter(Component.key == alias.source_key).first() if alias.source_key else None
-    if source is not None:
-        texts |= _family(db, source)[0]
+    # merged part being removed -- its cases, never the target's. Its twins
+    # (_twins, review-3d M2) go with it.
+    group = [alias] + _twins(db, alias)
+    texts, own = {a.text for a in group}, {a.source_key or a.target_key for a in group}
+    for a in group:
+        source = db.query(Component).filter(Component.key == a.source_key).first() if a.source_key else None
+        if source is not None:
+            texts |= _family(db, source)[0]
     searched = _search_first(db, texts, own)
     _lock(db)
     alias = db.get(ComponentAlias, alias_id)
     if alias is None or alias.text == C.REDACTED:
         raise Refused("That other name isn't in the library (or was removed already).", "unknown_alias", 404)
-    chosen, pulled, own = [alias.text], [], {alias.source_key or alias.target_key}
-    switched = [(alias.id, alias.active, False)]
-    alias.text, alias.wording_key, alias.active = C.REDACTED, "", False
-    source = db.query(Component).filter(Component.key == alias.source_key).first() if alias.source_key else None
-    if source is not None:
-        # The merged part goes whole; only the other name's own text is
-        # cleared by itself, the rest of its texts are listed.
-        more, more_chosen, more_pulled, _ = _purge(db, source, everything=True)
-        switched += [m for m in more if m[0] not in {x[0] for x in switched}]
-        pulled += [t for t in more_chosen + more_pulled if _flat(t) != _flat(chosen[0])]
+    group = [alias] + _twins(db, alias)
+    chosen, pulled, own = [alias.text], [], {a.source_key or a.target_key for a in group}
+    switched = []
+    for a in group:
+        switched.append((a.id, a.active, False))
+        a.text, a.wording_key, a.active = C.REDACTED, "", False
+    for a in group:
+        source = db.query(Component).filter(Component.key == a.source_key).first() if a.source_key else None
+        if source is not None:
+            # The merged part goes whole; only the other name's own text is
+            # cleared by itself, the rest of its texts are listed.
+            more, more_chosen, more_pulled, _ = _purge(db, source, everything=True)
+            switched += [m for m in more if m[0] not in {x[0] for x in switched}]
+            pulled += [t for t in more_chosen + more_pulled if _flat(t) != _flat(chosen[0])]
     version = _decide(
         db, admin, alias.target_key, "alias_redacted", aliases=switched, note=" (an other name removed for privacy)"
     )
@@ -1263,6 +1324,27 @@ def redact_alias(db, admin, alias_id: int) -> int:
         everything=False,
     )
     return version
+
+
+def _twins(db, alias) -> list:
+    """The part's other names worded as this one (any case, spacing or
+    punctuation; a merge's only while it is still merged, _still_merged).
+    A seed's price-book spelling and the merge name of a waiting part
+    merged into it are such twins (review-3d M1): removing one for privacy
+    removes them all, so the text stays out of search (review-3d M2)."""
+    from app.reports.models import ComponentAlias
+
+    out = []
+    others = db.query(ComponentAlias).filter(
+        ComponentAlias.target_key == alias.target_key, ComponentAlias.id != alias.id
+    )
+    for other in others.order_by(ComponentAlias.id):
+        if other.text == C.REDACTED or _flat(other.text) != _flat(alias.text):
+            continue
+        if other.source_key and _still_merged(db, other.source_key, other.target_key) is None:
+            continue  # a rolled-back merge: it links nothing (review-3c-invariant M2)
+        out.append(other)
+    return out
 
 
 def _kept_after_removal(db, row) -> list[str]:
@@ -1432,7 +1514,7 @@ def overview(db) -> dict:
     component's uses and what it is close to; the library's approved ones
     and the rest; the other names; the versions (newest first); the core
     parts to merge into."""
-    from app.reports.models import Component, ComponentAlias, QueueDecision, User
+    from app.reports.models import Component, ComponentAlias, User
 
     rows = db.query(Component).order_by(Component.created_at.asc(), Component.id.asc()).all()
     uses = _uses(db, [r.key for r in rows])
@@ -1467,7 +1549,6 @@ def overview(db) -> dict:
         groups.setdefault(normalise_item(item["name"]), []).append(item["key"])
     merged = merged_targets(db, [r.key for r in rows if r.status == C.MERGED])
     aliases = db.query(ComponentAlias).order_by(ComponentAlias.id.desc()).all()
-    decisions = db.query(QueueDecision).order_by(QueueDecision.version.desc()).limit(200).all()
     names = {r.key: r.name for r in rows}
     core = library.load_core()
     names.update({c["key"]: c["name"] for c in core["components"]})
@@ -1500,24 +1581,60 @@ def overview(db) -> dict:
             }
             for a in aliases
         ],
-        "decisions": [
-            {
-                "version": d.version,
-                "action": d.action,
-                "component_key": d.component_key,
-                "component": names.get(d.component_key),
-                "by": (users.get(d.decided_by).name if users.get(d.decided_by) else None),
-                "at": d.decided_at.isoformat() if d.decided_at else None,
-                "to_version": (d.detail or {}).get("to_version"),
-                "reversible": d.action in ACTIONS,
-            }
-            for d in decisions
-        ],
+        "decisions": _version_rows(db, names, users),
         "core": [
             {"key": c["key"], "name": c["name"], "kind": c.get("kind"), "area": c.get("area")}
             for c in core["components"]
         ],
     }
+
+
+# The queue's versions list: at most this many lines (review-3d L6).
+VERSION_ROWS = 200
+
+
+def _version_rows(db, names: dict, users: dict) -> list[dict]:
+    """The library's versions, newest first, at most VERSION_ROWS lines --
+    a run of "seeded" decisions by one admin in a row (one seeding from
+    the price book: about 146 versions) is ONE line (count, from_version
+    .. version), whose "roll back to here" keeps all of it (review-3d L6):
+    so the versions before a whole seeding stay listed, each one a "roll
+    back to here", the line just before it undoing the seeding."""
+    from app.reports.models import QueueDecision
+
+    def pages():
+        below = None
+        while True:
+            q = db.query(QueueDecision).order_by(QueueDecision.version.desc())
+            page = (q.filter(QueueDecision.version < below) if below is not None else q).limit(500).all()
+            yield from page
+            if len(page) < 500:
+                return
+            below = page[-1].version
+
+    out: list[dict] = []
+    by_id: list = []
+    for d in pages():
+        last = out[-1] if out else None
+        if d.action == "seeded" and last and last["action"] == "seeded" and by_id[-1] == d.decided_by:
+            last.update(from_version=d.version, count=last["count"] + 1, component_key=None, component=None)
+            continue
+        if len(out) >= VERSION_ROWS:
+            break
+        by_id.append(d.decided_by)
+        out.append({
+            "version": d.version,
+            "from_version": d.version,
+            "count": 1,
+            "action": d.action,
+            "component_key": d.component_key,
+            "component": names.get(d.component_key),
+            "by": (users.get(d.decided_by).name if users.get(d.decided_by) else None),
+            "at": d.decided_at.isoformat() if d.decided_at else None,
+            "to_version": (d.detail or {}).get("to_version"),
+            "reversible": d.action in ACTIONS,
+        })
+    return out
 
 
 def _removed_entry(row, item: dict, cases: list[dict]) -> dict | None:
