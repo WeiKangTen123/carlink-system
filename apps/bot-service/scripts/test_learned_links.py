@@ -63,8 +63,9 @@ Checked:
      lost task or a restart -- purge and rebuild; a purge even when that
      rebuild fails
   10. the rebuild is atomic: a failing write (after some batches) leaves
-     the old build current and no new row; readers see the old build until
-     the pointer switches
+     the old build current and no new row; readers -- the table and the
+     preview -- see the old build until the pointer switches, never a row
+     of another build
   11. the cleanup sweep: first run, not due, a day later, a new version, a
      dirty mark; switch off empties the table and writes nothing more; a
      failure never stops the sweep and logs no value
@@ -1617,6 +1618,19 @@ def atomicity() -> None:
     check(raised and table() == before and meta() == before_meta and all_rows() == len(before),
           "a row the database refuses after some batches went in: nothing changes either")
 
+    # Review-4b R2: the preview reads the current build only -- not a build
+    # being written, nor rows a failed delete left of an older one.
+    top_before = preview()["top"]
+    db = SessionLocal()
+    try:
+        stray = {**{k: v for k, v in table()[-1].items()}, "build_id": "0" * 16, "passes": True, "chosen": True,
+                 "kind": L.PART, "companion": "Roof", "companion_cases": 9, "wilson_low": 0.99}
+        db.add(LearnedLink(**stray))
+        db.commit()
+    finally:
+        db.close()
+    check(preview()["top"] == top_before and meta()["passing"] == before_meta["passing"],
+          "a row of another build (left by a failed delete): not in the preview")
     seen: list = []
     real_purge = L.purge
 
@@ -1629,8 +1643,10 @@ def atomicity() -> None:
         after = rebuild()
     finally:
         L.purge = real_purge
-    check(seen and seen[0][0] == before and all_rows() == len(table()),
-          "while the new build is written, readers see the old one; after the switch only the new one is left")
+    check(seen and seen[0][0] == before and seen[0][1] == top_before,
+          "while the new build is written, readers -- the table and the preview -- see the old one",
+          seen and (len(seen[0][1]), len(top_before)))
+    check(all_rows() == len(table()), "after the switch only the new build is left (the stray rows too gone)")
     check(after["fingerprint"] != before_meta["fingerprint"] and after["cases"]["counted"] == 7,
           "the next good rebuild replaces it whole")
     check({r["fingerprint"] for r in table()} == {after["fingerprint"]}, "every row carries the one build's fingerprint")
