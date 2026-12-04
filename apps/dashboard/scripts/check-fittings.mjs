@@ -163,6 +163,10 @@ check("a filed part's fitting lines: kind fitting or a fitting condition; never 
     { name: "Rear bumper side retainer", qty: 1, condition: "Serviceable", nett: false, component_key: null, line_id: "a2", priced: true },
   ]);
 });
+check("review-4a H1: 3B's fitting line from before 4A (no kind, a component's key) is a fitting; a component's main line isn't", () => {
+  assert.equal(F.isFittingLine(row({ part_name: "Side bracket", component_key: "side-bracket", main: false, condition: "" }), "Rear Bumper"), true);
+  assert.equal(F.isFittingLine(row({ part_name: "Rear spoiler", component_key: "rear-spoiler", main: true }), "Rear Bumper"), false);
+});
 check("a damage item's source_part and what is asked (an Other by its name; an unconfirmed side)", () => {
   assert.equal(F.sourceOf({ part: "Other / Not Listed", other_part_name: "  Rear  air vent " }), "Other / Not Listed: Rear air vent");
   assert.equal(F.sourceOf({ part: "Rear Bumper", other_part_name: "ignored" }), "Rear Bumper");

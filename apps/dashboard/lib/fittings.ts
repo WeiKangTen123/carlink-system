@@ -197,7 +197,9 @@ export function isFittingLine(row: AnnexAPartItem, source: string): boolean {
   if (!row.source_part || row.stale || !samePart(row.source_part, source)) return false;
   if (row.main) return false;
   const condition = (row.condition || "").trim().toLowerCase();
-  return row.kind === "fitting" || condition === "necessary" || condition === "serviceable";
+  // A 3B fitting line from before 4A has no kind: its component's key on a
+  // line that isn't the part's own (prefill.is_fitting_row).
+  return row.kind === "fitting" || Boolean(row.component_key) || condition === "necessary" || condition === "serviceable";
 }
 
 /** The ticked lines of a filed case's part, from its Annex A. */

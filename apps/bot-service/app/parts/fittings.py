@@ -35,7 +35,6 @@ import re
 from app.parts import components
 from app.parts.history import (
     _BOOT_LID,
-    FITTING_CONDITIONS,
     _swap_word,
     canonical_part,
     family_and_side,
@@ -44,7 +43,7 @@ from app.parts.history import (
     restricted,
     suggest,
 )
-from app.parts.prefill import _part_key, item_key, item_source, line_key
+from app.parts.prefill import _part_key, is_fitting_row, item_key, item_source, line_key
 from app.reports.schema import FITTING_NAME_MAX
 from app.reports.synthesize_annexes import DEFAULT_DISCOUNT, synthesize_annexes_for_report
 from app.reports.taxonomy import OTHER_PART, unsided_part
@@ -436,12 +435,10 @@ def add_pick_lines(data: dict, taken: list[tuple[str, list[dict]]]) -> dict:
 
 def managed(row: dict, parent_key: str | None) -> bool:
     """A line the part's checklist shows ticked: under the part (not
-    stale), not its own main line, and a fitting -- kind "fitting", or the
-    firm's fitting condition (Necessary / Serviceable) on a past-case kit
-    line."""
-    if not _under(row, parent_key) or row.get("main"):
-        return False
-    return row.get("kind") == FITTING or str(row.get("condition") or "").strip().lower() in FITTING_CONDITIONS
+    stale) and a fitting (prefill.is_fitting_row: kind "fitting", a 3B
+    fitting line, or the firm's fitting condition on a past-case kit line
+    -- never the part's own main line)."""
+    return _under(row, parent_key) and is_fitting_row(row)
 
 
 class Refused(Exception):

@@ -225,6 +225,20 @@ def _covered(name: str, kept_keys: set) -> bool:
     return (norm, side) in kept_keys or (norm, None) in kept_keys
 
 
+def is_fitting_row(row: dict) -> bool:
+    """A small fitting's line under its part, never the part's own line
+    (review-4a H1): kind "fitting" (step 4A, and 3B's add-component line
+    since 4A); a 3B fitting line written before 4A (a learned component's
+    key on a row that isn't the part's main row: a main row made from a
+    component carries main); or a past kit's line with the firm's fitting
+    condition (Necessary / Serviceable) that isn't the main row."""
+    if row.get("main"):
+        return False
+    if row.get("kind") == "fitting" or row.get("component_key"):
+        return True
+    return str(row.get("condition") or "").strip().lower() in FITTING_CONDITIONS
+
+
 def _held_family(family: str) -> str:
     """The family an end-less past line is held under: a rim or tyre line
     with no front/rear ("Sport rim") is drawn from "Wheel"/"Tyre"
@@ -680,7 +694,12 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # filed before 2026-11-06 whose row says "Boot Lid" where the
         # firm's wording now says "Tail gate assy" -- stands for it: no
         # second, unpriced row (review, 2026-11-08).
-        has_own_row = any(r.get("source_part") and _part_key(r["source_part"]) == key for r in kept)
+        # A fitting under the part (ticked on the checklist, 3B's "Add new
+        # component", a kit's clips) is never the part's own line: with
+        # only fittings kept, the part's own row is made again (review-4a
+        # H1 -- before, the bumper's line went and only its clips printed).
+        has_own_row = any(r.get("source_part") and _part_key(r["source_part"]) == key and not is_fitting_row(r)
+                          for r in kept)
         if part["other"]:
             if not has_own_row:
                 every_line = {line_key(r.get("part_name", "")) for r in kept + new_rows}
