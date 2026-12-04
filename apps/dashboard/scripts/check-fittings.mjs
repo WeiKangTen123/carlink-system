@@ -255,6 +255,16 @@ check("wiring: the checklist under each part (Review step, tab 1), Paste lines o
   const annex = read("../components/AnnexATab.tsx");
   assert.ok(annex.includes("<PasteLinesPanel") && annex.includes("handleAddPastedLines"));
 });
+check("review-4a L1: ticks filing couldn't place are shown on Annex A, ready in Paste lines", () => {
+  assert.equal(F.notAddedPaste([{ part: "Rear Bumper", name: "Rear bumper clips", qty: 8 }, { part: "Rear Bumper", name: " Retainer ", qty: 1 }]), "Rear bumper clips x8\nRetainer");
+  assert.equal(F.notAddedPaste(null), "");
+  const parsed = F.parsePaste(F.notAddedPaste([{ part: "x", name: "Rear bumper clips", qty: 8 }]));
+  assert.deepEqual(parsed.map((p) => [p.name, p.qty]), [["Rear bumper clips", 8]]);
+  const annex = read("../components/AnnexATab.tsx");
+  assert.ok(annex.includes("fittings_not_added") && annex.includes("initialText={notAddedPaste(notAdded)"));
+  const panel = read("../components/PasteLinesPanel.tsx");
+  assert.ok(panel.includes('useState(initialText ?? "")') && panel.includes("useState(Boolean(initialText))"));
+});
 check("the checklist and the paste box never show a price (D3)", () => {
   for (const file of ["../components/FittingsChecklist.tsx", "../components/PasteLinesPanel.tsx"]) {
     const src = read(file);

@@ -353,3 +353,12 @@ export function searchFittings(entries: FittingEntry[], query: string, ticked: T
     .filter((e) => !have.has(fittingKey(e.name)))
     .slice(0, limit);
 }
+
+/** Review-4a L1: the ticks filing couldn't place, as Paste lines text --
+ * one line each, "x6" for a qty other than 1. */
+export function notAddedPaste(list: { name: string; qty: number }[] | null | undefined): string {
+  return (list ?? [])
+    .filter((f) => f && typeof f.name === "string" && f.name.trim())
+    .map((f) => (Number.isFinite(f.qty) && f.qty !== 1 ? `${f.name.trim()} x${f.qty}` : f.name.trim()))
+    .join("\n");
+}

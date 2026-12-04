@@ -1740,7 +1740,12 @@ export type ReportData = {
   second_look?: SecondLook | null;
   /** What each photo is, from filing (absent on a draft and on older cases). */
   photo_index?: PhotoIndexEntry[] | null;
+  /** Step 4A (review-4a L1): fittings ticked at intake that filing couldn't
+   * put on Annex A -- shown there, ready to paste, until its next save. */
+  fittings_not_added?: FittingNotAdded[] | null;
 };
+
+export type FittingNotAdded = { part: string; name: string; qty: number };
 
 export type ReportDetail = {
   id: string;

@@ -346,6 +346,26 @@ def take_picks(data: dict) -> list[tuple[str, list[dict]]]:
     return taken
 
 
+# The ticks filing couldn't put on Annex A (review-4a L1): on the case until
+# its next Annex A save, which the page shows them for.
+NOT_ADDED = "fittings_not_added"
+
+
+def not_added(taken: list[tuple[str, list[dict]]]) -> list[dict]:
+    """[{part, name, qty}] of take_picks' picks (names already scrubbed)."""
+    out = []
+    for source, picks in taken:
+        for pick in picks:
+            name = str(pick.get("name") or "").strip()
+            if name and len(out) < MAX_PICKS * 4:
+                try:
+                    qty = float(pick.get("qty") or 1)
+                except (TypeError, ValueError):
+                    qty = 1.0
+                out.append({"part": source, "name": name, "qty": qty})
+    return out
+
+
 def _is_priced(row: dict) -> bool:
     return float(row.get("workshop_est") or 0) > 0
 

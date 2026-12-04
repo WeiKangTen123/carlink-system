@@ -1004,8 +1004,13 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
         data = fittings.add_pick_lines(data, picks)
     except Exception:
         # As filing's own sync: the case is filed, without the ticked
-        # fittings, rather than not at all.
+        # fittings, rather than not at all -- but never unseen (review-4a
+        # L1): they wait on the case (fittings_not_added), shown on Annex A
+        # ready to paste, until its next save there; counted in the record.
         logger.exception("Could not put the ticked fittings of case %s on Annex A", report_id)
+        data = {**data, fittings.NOT_ADDED: fittings.not_added(picks)}
+        audit(db, user, "fittings_not_added", report_id,
+              detail=f"{len(data[fittings.NOT_ADDED])} ticked fitting(s) to add on Annex A")
     label_of = {p.id: photo_label(i) for i, p in enumerate(photos)}
     run_log.relabel_last_read(db, report_id, read_ids, label_of)
     # Contract 8 D2: the zone calls' photos, kept as "@<photo id>" until now;

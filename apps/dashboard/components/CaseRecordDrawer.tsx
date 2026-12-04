@@ -147,6 +147,7 @@ const HISTORY_LABELS: Record<string, string> = {
   damage_item_removed: "Damaged part removed",
   // Step 4A: the fittings ticked under a part (detail: counts only).
   fittings_saved: "Fittings under a part saved",
+  fittings_not_added: "Ticked fittings to add on Annex A (filing couldn't)",
   // The AI's suggestions (contract 9): detail is the part's name.
   suggestion_added: "AI suggestion added",
   suggestion_dismissed: "AI suggestion marked not damaged",

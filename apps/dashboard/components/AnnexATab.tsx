@@ -25,6 +25,7 @@ import {
 } from "@/lib/annexRows";
 import { AnnexSuggestionsPanel } from "./AnnexSuggestionsPanel";
 import { PasteLinesPanel } from "./PasteLinesPanel";
+import { notAddedPaste } from "@/lib/fittings";
 import { CatalogueSuggestionsPanel, useCatalogue } from "./CatalogueSuggestionsPanel";
 import {
   applyCataloguePicks,
@@ -270,6 +271,8 @@ export function AnnexATab({
   // Step 4A (P-S2): "Paste lines" -- checked by the name scrub, each the
   // person's line (typed, no part of its own), appended, not saved; a
   // wording already on the table is skipped.
+  // Review-4a L1: the ticks filing couldn't place, until the next save here.
+  const notAdded = store.data.fittings_not_added ?? [];
   const handleAddPastedLines = (items: AnnexAPartItem[]) => {
     if (annexALocked) return;
     store.setAnnexA((prev) => {
@@ -939,8 +942,21 @@ export function AnnexATab({
 
       {!readOnly && <AnnexSuggestionsPanel reportId={report.id} existingNames={annexAItems.map((r) => r.part_name)} onAdd={handleAddSuggestedLines} />}
 
+      {!readOnly && notAdded.length > 0 && (
+        <div className="fit-error paste-not-added" role="alert">
+          {notAdded.length} fitting{notAdded.length === 1 ? "" : "s"} ticked at intake couldn&apos;t be put on Annex A when the case was filed:{" "}
+          {notAdded.map((f) => f.name).join(", ")}. They are in Paste lines below: check them, add them, then save Annex A.
+        </div>
+      )}
+
       {!readOnly && (
-        <PasteLinesPanel reportId={report.id} tableNames={annexAItems.map((r) => r.part_name)} locked={annexALocked} onAdd={handleAddPastedLines} />
+        <PasteLinesPanel
+          reportId={report.id}
+          tableNames={annexAItems.map((r) => r.part_name)}
+          locked={annexALocked}
+          onAdd={handleAddPastedLines}
+          initialText={notAddedPaste(notAdded) || undefined}
+        />
       )}
 
       {/* Ticked rows go into the draft ([Use N ticked]); a reference only:

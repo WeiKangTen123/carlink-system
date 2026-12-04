@@ -28,15 +28,18 @@ export function PasteLinesPanel({
   tableNames,
   locked,
   onAdd,
+  initialText,
 }: {
   reportId: string;
   /** The wordings on the table now: a pasted line already there is skipped. */
   tableNames: string[];
   locked: boolean;
   onAdd: (lines: AnnexAPartItem[]) => void;
+  /** Lines to start with (open): the ticks filing couldn't place (L1). */
+  initialText?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
+  const [open, setOpen] = useState(Boolean(initialText));
+  const [text, setText] = useState(initialText ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [choices, setChoices] = useState<PasteChoice[] | null>(null);

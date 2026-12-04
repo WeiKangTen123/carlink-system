@@ -731,6 +731,9 @@ def save_annex_a(report_id: str, body: AnnexASave, user: CurrentUser = Depends(e
             learned_components.check_keys(db, r.id, user.id, {"annex_a": {"items": items}}, r.data)
         data = dict(r.data or {})
         data["annex_a"] = {"items": items}
+        # The ticks filing couldn't place (review-4a L1) were shown on this
+        # page: saved, they're the person's to have added.
+        data.pop("fittings_not_added", None)
         data = synthesize_annexes_for_report(data)
         r.data = data
         # Rendered again on the next download (GET /reports/{id}/download):

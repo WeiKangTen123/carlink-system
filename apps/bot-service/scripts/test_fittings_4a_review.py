@@ -15,6 +15,8 @@ AI call. Each check here failed on the code the review read (c7a4069).
   M3  an AI re-read during intake keeps the ticks on a part nobody checked
       (the same part, or the same part without its inferred side); a part
       the new reading drops stays listed with its ticks.
+  L1  ticks filing couldn't place wait on the case (shown on Annex A, in
+      the case record) until the next Annex A save.
 
     python scripts/test_fittings_4a_review.py
 
@@ -241,6 +243,47 @@ def section_m3(clients: dict) -> None:
           "no ticks: the re-read exactly as before", plain["damage_summary"])
 
 
+# ============================================================ L1
+
+
+def section_l1(clients: dict) -> None:
+    from app.parts import fittings as F
+    from app.reports.db import SessionLocal
+    from app.reports.models import AuditEntry
+
+    print(chr(10) + "L1. ticks filing can't place are never lost unseen")
+    staff = clients["staff"]
+    real = F.add_pick_lines
+
+    def broken(data, taken):
+        raise RuntimeError("made-up failure")
+
+    F.add_pick_lines = broken
+    try:
+        rid = filed(staff, "Honda", "Zentra", [{**BUMPER, "fittings": [{"name": "Rear bumper clips", "qty": 8},
+                                                                       {"name": "Rear bumper side retainer"}]}])
+    finally:
+        F.add_pick_lines = real
+    data = staff.get(f"/reports/{rid}").json()["data"]
+    check(data.get("fittings_not_added") == [{"part": "Rear Bumper", "name": "Rear bumper clips", "qty": 8.0},
+                                             {"part": "Rear Bumper", "name": "Rear bumper side retainer", "qty": 1.0}]
+          and mains(data["annex_a"]["items"]),
+          "filed anyway; the ticks wait on the case for Annex A (names and qty), the bumper's line there",
+          data.get("fittings_not_added"))
+    db = SessionLocal()
+    try:
+        entry = db.query(AuditEntry).filter(AuditEntry.report_id == rid, AuditEntry.action == "fittings_not_added").one_or_none()
+    finally:
+        db.close()
+    check(entry is not None and entry.detail.startswith("2 ticked"), "the case record says so (a count, no names)",
+          entry.detail if entry else None)
+    items = data["annex_a"]["items"]
+    r = staff.put(f"/reports/{rid}/annex-a", json={"items": items, "base": items})
+    data = staff.get(f"/reports/{rid}").json()["data"]
+    check(r.status_code == 200 and "fittings_not_added" not in data, "the next Annex A save clears it (the page showed it)",
+          (r.status_code, r.text[:200]))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -251,7 +294,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
