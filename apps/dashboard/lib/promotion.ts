@@ -57,8 +57,9 @@ export type ComponentCandidate = {
   P4: {
     status: RungStatus;
     missing: Missing[];
-    /** What it waits on with the counts met: about 30 real sign-offs; an
-     * admin confirming a new component is seen without taking a panel off. */
+    /** What it waits on with the counts met: about 30 real sign-offs;
+     * whether a new component is seen without taking a panel off, which
+     * can't be recorded yet (a later step adds the mark). */
     waiting: Missing[];
     cases: number;
     weight: number;
@@ -312,6 +313,17 @@ export function emptyComponentsText(view: Promotion): string {
 export const FIRST_RELEASE_NOTE =
   "“First release” marks P4 evidence only: a part marked may still be only P1 today (approved, not yet a learned suggestion or in the link table), and it still climbs through P2 and P3 first unless the owner decides otherwise.";
 
+/** The "first release" note, only when a row is marked (re-review N1):
+ * today nothing can be, so it would promise what nothing reaches. */
+export function firstReleaseNote(view: Promotion): string | null {
+  return view.summary.P4.first_release > 0 || view.components.some((c) => c.P4.first_release) ? FIRST_RELEASE_NOTE : null;
+}
+
+/** Why P4 parts with the counts met still wait (re-review R-L1): said
+ * plainly -- there is nothing to confirm visibility with yet. */
+export const P4_WAITING_NOTE =
+  "on the sign-offs, or on whether the part is seen without taking a panel off \u2013 that can't be recorded yet (a later step adds the mark), so check it by eye when choosing a P4 release";
+
 /** Where the P2 counts come from (step 4B), in words. */
 export function learnedText(view: Promotion): string {
   if (view.learned_links.state === "off") {
@@ -374,6 +386,6 @@ export function barsText(th: Promotion["thresholds"]): Record<Rung, string> {
   return {
     P2: `a learned link with ${th.P2.min_trigger_cases} cases with the first part, ${th.P2.min_companion_cases} with both, ${th.P2.min_signers} different people and a 95% lower bound of ${pct(th.P2.min_wilson)}; about ${th.P2.min_sign_offs} real sign-offs overall`,
     P3: `${th.P3.min_cases} cases where people added it next to its main part, ${th.P3.min_signers} people, dismissed under ${pct(th.P3.max_dismiss_rate)} of the time in shadow; about ${th.P2.min_sign_offs} real sign-offs overall first${proposed(th.P3.proposed)}`,
-    P4: `a panel or part seen without taking a panel off (never a fitting or a hidden part; a new part waits until an admin confirms that, and one with no main part can't be checked), ${th.P4.min_cases} cases where people added it and the AI read its area (on the car's side, that same side), ${th.P4.min_signers} people, ${th.P4.min_makes} makes; about ${th.P2.min_sign_offs} real sign-offs overall first; about ${th.P4.per_release} names a release${proposed(th.P4.proposed)}`,
+    P4: `a panel or part seen without taking a panel off (never a fitting or a hidden part; for a new part that can't be recorded yet \u2013 a later step adds the mark, until then check it by eye when choosing a P4 release \u2013 and one with no main part can't be checked), ${th.P4.min_cases} cases where people added it and the AI read its area (on the car's side, that same side; a part with no LH / RH needs both sides read, and its Sides set to "LH and RH"), ${th.P4.min_signers} people, ${th.P4.min_makes} makes; about ${th.P2.min_sign_offs} real sign-offs overall first; about ${th.P4.per_release} names a release${proposed(th.P4.proposed)}`,
   };
 }

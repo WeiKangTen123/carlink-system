@@ -12,9 +12,10 @@
  *     that anything was promoted or is used;
  *   - 4B's switch off: "learned-link counts aren't built yet";
  *   - the status words, chips (green only for "qualifies"), notes and bars;
- *   - review-4d: P4's "waiting" (an admin confirms it is visible, the ~30
- *     sign-offs) read and shown; "first release" said to be P4 evidence
- *     only (a part may be only P1 today); the empty state says "not enough
+ *   - review-4d: P4's "waiting" (the ~30 sign-offs; a visible / hidden
+ *     mark that can't be recorded yet, so checked by eye) read and shown;
+ *     "first release" said to be P4 evidence only (a part may be only P1
+ *     today), and only when a row is marked; the empty state says "not enough
  *     signed-off cases" only when that is the reason; 4B's rate, last seen
  *     and prompted / dismissed counts not read;
  * and, from the source, that the tab is admin only in the Knowledge tabs
@@ -87,7 +88,7 @@ const COMPONENT = {
   P3: { status: "waiting", missing: [], waiting: [{ code: "dismiss_rate", need: null, text: "can only be measured once learned suggestions run in shadow (step 5A)" }], cases: 12, weight: 11.5, signers: 4 },
   P4: { status: "qualifies", missing: [], waiting: [], cases: 15, weight: 15, signers: 4, makes: 3, first_release: true },
 };
-const VISIBLE = { code: "visible", need: null, text: "an admin confirms it is seen without taking a panel off" };
+const VISIBLE = { code: "visible", need: null, text: "whether it is seen without taking a panel off can't be recorded yet" };
 const LINKROW = { ...LINK, companion: "Other / Not Listed: Rear Bumper Retainer Plate", kind: "part", status: "qualifies", missing: [] };
 const ANSWER = {
   read_only: true,
@@ -232,7 +233,9 @@ check("the bars in words, P3 and P4 marked proposed", () => {
   assert.doesNotMatch(b.P2, /proposed/);
   assert.match(b.P3, /^10 cases .*; about 30 real sign-offs overall first \(proposed\)$/);
   assert.match(b.P4, /never a fitting or a hidden part.*15 cases.*2 makes; about 30 real sign-offs overall first; about 5 names a release \(proposed\)$/);
-  assert.match(b.P4, /a new part waits until an admin confirms/, "review-4d M1: visibility");
+  assert.match(b.P4, /for a new part that can't be recorded yet \u2013 a later step adds the mark, until then check it by eye/, "R-L1");
+  assert.doesNotMatch(b.P4, /admin confirms/, "R-L1: no action that doesn't exist");
+  assert.match(b.P4, /no LH \/ RH needs both sides read, and its Sides set to "LH and RH"/, "R-L2");
   assert.match(b.P4, /that same side/, "review-4d M2: the same side");
 });
 
@@ -256,8 +259,23 @@ check("review-4d L2: 'first release' is P4 evidence only -- the part may be only
   assert.match(P.FIRST_RELEASE_NOTE, /P4 evidence only/);
   assert.match(P.FIRST_RELEASE_NOTE, /only P1 today/);
   assert.doesNotMatch(P.FIRST_RELEASE_NOTE, /\b(is|are|was|were|been) (now )?(used|applied|suggested|promoted)\b|\blive\b|turned on/i);
+  // Re-review N1: shown only when a row is marked (nothing can be today).
+  assert.equal(P.firstReleaseNote(P.normalizePromotion(ANSWER)), P.FIRST_RELEASE_NOTE);
+  const none = P.normalizePromotion({ ...ANSWER, summary: { ...ANSWER.summary, P4: { qualify: 0, waiting: 3, first_release: 0 } },
+    components: [{ ...COMPONENT, P4: { ...COMPONENT.P4, status: "waiting", first_release: false } }] });
+  assert.equal(P.firstReleaseNote(none), null);
   const tab = readFileSync(new URL("../app/knowledge/PromotionTab.tsx", import.meta.url), "utf8");
-  assert.match(tab, /\{FIRST_RELEASE_NOTE\}/);
+  assert.match(tab, /firstReleaseNote\(view\)/);
+  assert.doesNotMatch(tab, /\{FIRST_RELEASE_NOTE\}/, "never shown unconditionally");
+});
+
+check("re-review R-L1: P4's wait says plainly the visibility can't be recorded yet, never an action that doesn't exist", () => {
+  assert.match(P.P4_WAITING_NOTE, /can't be recorded yet \(a later step adds the mark\)/);
+  assert.match(P.P4_WAITING_NOTE, /check it by eye when choosing a P4 release/);
+  assert.doesNotMatch(P.P4_WAITING_NOTE, /admin confirm/);
+  const tab = readFileSync(new URL("../app/knowledge/PromotionTab.tsx", import.meta.url), "utf8");
+  assert.match(tab, /waiting \(\{P4_WAITING_NOTE\}\)/);
+  assert.doesNotMatch(tab, /admin confirm/);
 });
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");

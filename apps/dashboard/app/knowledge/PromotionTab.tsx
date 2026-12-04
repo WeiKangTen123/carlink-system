@@ -6,8 +6,9 @@ import { contextLabel, hitLabel, percent, plural, weight } from "@/lib/learnedLi
 import {
   barsText,
   emptyComponentsText,
-  FIRST_RELEASE_NOTE,
+  firstReleaseNote,
   kindText,
+  P4_WAITING_NOTE,
   learnedText,
   rungNotes,
   stateText,
@@ -153,8 +154,7 @@ export function PromotionTab() {
               <strong>P3</strong> {view.summary.P3.waiting} meet the counts, waiting on the dismiss rate ·{" "}
               <strong>P4</strong> {view.summary.P4.qualify} qualify
               {view.summary.P4.qualify ? ` (${view.summary.P4.first_release} marked for a first release)` : ""},{" "}
-              {view.summary.P4.waiting} meet the counts, waiting (on the sign-offs, or an admin confirming the part is seen
-              without taking a panel off)
+              {view.summary.P4.waiting} meet the counts, waiting ({P4_WAITING_NOTE})
             </div>
             <ul style={{ margin: "4px 0 0", paddingLeft: 18, color: "var(--text-muted)" }}>
               <li>P2 needs {bars.P2}.</li>
@@ -162,8 +162,8 @@ export function PromotionTab() {
               <li>P4 needs {bars.P4}.</li>
             </ul>
             <div style={{ color: "var(--text-muted)" }}>
-              A part climbs one step at a time: P2 is the owner&apos;s switch; P3 and P4 are code releases, each tested first.{" "}
-              {FIRST_RELEASE_NOTE}
+              A part climbs one step at a time: P2 is the owner&apos;s switch; P3 and P4 are code releases, each tested first.
+              {firstReleaseNote(view) ? ` ${firstReleaseNote(view)}` : ""}
             </div>
           </div>
         )}
