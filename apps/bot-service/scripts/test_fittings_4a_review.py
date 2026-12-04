@@ -8,6 +8,8 @@ AI call. Each check here failed on the code the review read (c7a4069).
       own Annex A line: the main line is there after filing, a damage edit,
       Prefill and a tick on the filed case -- for staff without the price
       book, a plain owner, a make with no history, and a named Other.
+  M1  a past kit's fitting unticked on a filed case stays off -- through
+      the save's own sync, a damage edit and Prefill -- until ticked again.
 
     python scripts/test_fittings_4a_review.py
 
@@ -110,6 +112,54 @@ def section_h1(clients: dict) -> None:
           "Necessary line doesn't")
 
 
+def sent_lines(rows, source="Rear Bumper", leave_out=()) -> list[dict]:
+    """What the checklist sends: the fitting lines it shows ticked under the
+    part, as tickedFromAnnex reads them."""
+    return [{"name": r["part_name"], "qty": r.get("qty") or 1,
+             "condition": r.get("condition") if r.get("condition") in ("Necessary", "Serviceable") else "Necessary",
+             "nett": bool(r.get("is_net_item")), "line_id": r.get("line_id")}
+            for r in rows if r.get("source_part") == source and prefill.is_fitting_row(r)
+            and r["part_name"] not in leave_out]
+
+
+# ============================================================ M1
+
+
+def section_m1(clients: dict) -> None:
+    print(chr(10) + "M1. an unticked kit fitting stays off")
+    admin = clients["admin"]
+    rid = filed(admin, "Honda", "Zentra", [BUMPER])
+    rows = T.annex(admin, rid)
+    # Two of the past kit's fittings: the clips priced from the book (two
+    # cases), the retainer unpriced (one case: rebuilt by every sync).
+    clips, kit = "Rear bumper clips", "Rear bumper side retainer"
+    check(T.count_of(rows, kit) == 1 and any(r["part_name"] == clips and r.get("workshop_est") for r in rows),
+          "price book: filing put the past kit's fittings under the bumper, the clips priced",
+          [(r["part_name"], r.get("workshop_est")) for r in rows])
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": sent_lines(rows, leave_out=(kit, clips))})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    check(r.status_code == 200 and r.json()["removed"] == 2 and T.count_of(rows, kit) == 0 and T.count_of(rows, clips) == 0,
+          "both unticked: gone in the same answer (the save's own sync doesn't put them back)",
+          (r.status_code, [x["part_name"] for x in rows]))
+    admin.patch(f"/reports/{rid}/damage-items/0", json={"remarks": "Replace"})
+    admin.post(f"/reports/{rid}/annex-a/prefill")
+    rows = T.annex(admin, rid)
+    check(T.count_of(rows, kit) == 0 and T.count_of(rows, clips) == 0 and mains(rows),
+          "... and after a damage edit and Prefill (the bumper's own line still there)", [x["part_name"] for x in rows])
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": [*sent_lines(rows), {"name": kit, "qty": 2}]})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    data = admin.get(f"/reports/{rid}").json()["data"]
+    left = [e[1] for e in data.get("dismissed_lines") or []]
+    check(r.status_code == 200 and T.count_of(rows, kit) == 1 and T.count_of(rows, clips) == 0
+          and left == ["rear bumper clips"],
+          "the retainer ticked again: back, no longer remembered as unticked; the clips still off",
+          (r.status_code, data.get("dismissed_lines")))
+    admin.patch(f"/reports/{rid}/damage-items/0", json={"remarks": "Repair"})
+    rows = T.annex(admin, rid)
+    check(T.count_of(rows, kit) == 1 and T.count_of(rows, clips) == 0, "... and so through the next re-sync",
+          [x["part_name"] for x in rows])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -120,7 +170,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1),):
+        for name, fn in (("H1", section_h1), ("M1", section_m1)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

@@ -43,7 +43,15 @@ from app.parts.history import (
     restricted,
     suggest,
 )
-from app.parts.prefill import _part_key, is_fitting_row, item_key, item_source, line_key
+from app.parts.prefill import (
+    DISMISSED_LINES,
+    _part_key,
+    dismissed_lines_of,
+    is_fitting_row,
+    item_key,
+    item_source,
+    line_key,
+)
 from app.reports.schema import FITTING_NAME_MAX
 from app.reports.synthesize_annexes import DEFAULT_DISCOUNT, synthesize_annexes_for_report
 from app.reports.taxonomy import OTHER_PART, unsided_part
@@ -55,6 +63,8 @@ NECESSARY, SERVICEABLE = "Necessary", "Serviceable"
 CONDITIONS = (NECESSARY, SERVICEABLE)
 # Lines offered under one part, past ones first.
 MAX_PER_PART = 10
+# Kit lines remembered as unticked (data["dismissed_lines"]), newest kept.
+MAX_DISMISSED = 300
 # Fittings one part may carry (ticked during intake, or sent for it).
 MAX_PICKS = 30
 # Paste lines (P-S2): non-blank lines per paste, and characters in all.
@@ -499,12 +509,20 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
         used.add(id(new))
         _insert(rows, new)
         counts["added"] += 1
-    kept = []
+    kept, gone = [], []
     for r in rows:
         if managed(r, parent_key) and id(r) not in used:
             counts["removed"] += 1
+            gone.append((parent_key, *line_key(r.get("part_name") or "")))
             continue
         kept.append(r)
     data = dict(data)
     data["annex_a"] = {**(data.get("annex_a") or {}), "items": kept}
+    # An unticked line stays off (review-4a M1): a past kit's line would
+    # come straight back with the sync. Ticked again, it is wanted again.
+    ticked = {(parent_key, *line_key(tidy_name(line["name"]))) for line in lines}
+    after = [e for e in dismissed_lines_of(data) if e not in ticked and e not in gone]
+    after += [e for e in dict.fromkeys(gone) if e not in ticked]
+    if after or DISMISSED_LINES in data:
+        data[DISMISSED_LINES] = [list(e) for e in after[-MAX_DISMISSED:]]
     return data, counts

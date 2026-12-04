@@ -239,6 +239,21 @@ def is_fitting_row(row: dict) -> bool:
     return str(row.get("condition") or "").strip().lower() in FITTING_CONDITIONS
 
 
+# data["dismissed_lines"]: [part key, wording key, side] per kit line a
+# person unticked under its part (app/parts/fittings.set_part_lines).
+DISMISSED_LINES = "dismissed_lines"
+
+
+def dismissed_lines_of(data: dict) -> list[tuple]:
+    """The well-formed entries, in order (oldest first)."""
+    return [tuple(e) for e in data.get(DISMISSED_LINES) or []
+            if isinstance(e, (list, tuple)) and len(e) == 3 and all(v is None or isinstance(v, str) for v in e)]
+
+
+def dismissed_line_keys(data: dict) -> set[tuple]:
+    return set(dismissed_lines_of(data))
+
+
 def _held_family(family: str) -> str:
     """The family an end-less past line is held under: a rim or tyre line
     with no front/rear ("Sport rim") is drawn from "Wheel"/"Tyre"
@@ -619,6 +634,9 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     damaged_names = {p["part"] for p in damaged}
     damaged_keys = {p["key"] for p in damaged}
     dismissed = {_part_key(p) for p in (data.get("dismissed_parts") or []) if p}
+    # Kit lines a person unticked under a part (step 4A's checklist,
+    # review-4a M1): never put back by a sync.
+    dismissed_lines = dismissed_line_keys(data)
 
     # A row made for an unnamed "Other / Not Listed" (before other_part_name,
     # or before the surveyor named it) goes with the one named Other on the
@@ -747,6 +765,8 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         floor = row_name(None, part["part"], vehicle, unsided=part["unsided"])
         for ln, row in zip(found["lines"], _rows_for(part, suggestion, found, floor)):
             if _covered(row["part_name"], own_keys) or _covered(row["part_name"], car_map_held):
+                continue
+            if (key, *line_key(row["part_name"])) in dismissed_lines:
                 continue
             if ln.get("sided"):
                 # A past case wrote it for one side: this side's own row (a
