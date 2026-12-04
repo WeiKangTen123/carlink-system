@@ -74,11 +74,11 @@ const asCondition = (value: string | null | undefined): FittingCondition => (val
 
 // ---------------------------------------------------------------- paste
 
-export type PastedLine = { line: number; name: string; qty: number; error?: "qty" | "over_limit" | "empty" };
+export type PastedLine = { line: number; name: string; qty: number; error?: "qty" | "over_limit" | "empty" | "short" };
 
 // A trailing qty: " x6", " x 6", " X6", "×6" (also right after a word, or
 // alone on the line); the server reads it the same (fittings._QTY_TAIL).
-const QTY_TAIL = /(?:(?:^|(?<=\s))[xX]|×)\s*(\d{1,4}(?:\.\d{1,2})?)\s*$/;
+const QTY_TAIL = /(?:(?:^|(?<=\s))[xX]|×)\s*(\d{1,4}(?:\.\d+)?)\s*$/;
 // A leading bullet or "1." / "2)" numbering (fittings._BULLET).
 const BULLET = /^\s*(?:[-*\u2022\u00b7]+|\(?\d{1,2}[.)])\s+/;
 
@@ -100,14 +100,18 @@ export function parsePaste(text: string): PastedLine[] {
       }
       line = line.replace(BULLET, "").trim() || line;
       let qty = 1;
+      let decimals = 0;
       const m = QTY_TAIL.exec(line);
       if (m) {
         qty = Number(m[1]);
+        decimals = (m[1].split(".")[1] ?? "").length;
         line = line.slice(0, m.index).trim();
       }
       const entry: PastedLine = { line: number, name: line, qty };
       if (!line) entry.error = "empty";
-      else if (!(qty > 0 && qty <= FITTING_MAX_QTY)) entry.error = "qty";
+      // A lone "x" is no part (review-4a L9); letters as Python's isalpha.
+      else if ((line.match(/\p{L}/gu) ?? []).length < 2) entry.error = "short";
+      else if (!(qty > 0 && qty <= FITTING_MAX_QTY) || decimals > 2) entry.error = "qty";
       out.push(entry);
     });
   return out;
@@ -115,8 +119,9 @@ export function parsePaste(text: string): PastedLine[] {
 
 export const PASTE_REASONS: Record<NonNullable<PastedLine["error"]>, string> = {
   over_limit: `Only the first ${MAX_PASTE_LINES} lines are taken at a time: paste the rest separately.`,
-  qty: `The qty must be more than 0 and at most ${FITTING_MAX_QTY}.`,
+  qty: `The qty must be more than 0 and at most ${FITTING_MAX_QTY}, with at most 2 decimals.`,
   empty: "There is a qty but no part's name.",
+  short: "A part's name needs at least 2 letters.",
 };
 
 /** A pasted line the server took, with what the person chose for it before

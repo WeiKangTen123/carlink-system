@@ -88,6 +88,14 @@ check("paste: the first 50 non-blank lines, the rest over the cap", () => {
   assert.ok(got.slice(0, 50).every((p) => !p.error));
   assert.equal(got[1].line, 3, "blank lines counted in the numbering");
 });
+check("review-4a L9: a qty with 3 decimals is a qty problem; a lone x is no part (as the server)", () => {
+  const got = F.parsePaste("Rear bumper clips x 2.555\nx\nTail lamp clips x 2.25\nO2 sensor clip");
+  assert.deepEqual(got.map((p) => [p.name, p.qty, p.error ?? null]), [
+    ["Rear bumper clips", 2.555, "qty"], ["x", 1, "short"], ["Tail lamp clips", 2.25, null], ["O2 sensor clip", 1, null],
+  ]);
+  assert.ok(F.PASTE_REASONS.qty.includes("2 decimals") && F.PASTE_REASONS.short.includes("2 letters"));
+  assert.ok(PY.includes(F.PASTE_REASONS.short));
+});
 check("paste: the same patterns and limits as the server's (app/parts/fittings.py)", () => {
   const src = (name) => {
     const m = new RegExp(`^${name} = re\\.compile\\(r"(.*)"\\)$`, "m").exec(PY);

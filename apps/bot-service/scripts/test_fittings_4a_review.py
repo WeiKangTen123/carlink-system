@@ -21,6 +21,7 @@ AI call. Each check here failed on the code the review read (c7a4069).
   L3  PUT /reports/{id} never stores ticks on a filed case's items.
   L7  a plate or a driver's name typed in the same save as a tick is
       scrubbed at once (autosave, finalize).
+  L9  paste: "x 2.555" is a qty problem, a lone "x" is no part.
 
     python scripts/test_fittings_4a_review.py
 
@@ -345,6 +346,23 @@ def section_l7(clients: dict) -> None:
           "a plate only in the finalize body: its tick never reaches Annex A", [x["part_name"] for x in rows])
 
 
+# ============================================================ L9
+
+
+def section_l9(clients: dict) -> None:
+    from app.parts import fittings as F
+
+    print(chr(10) + "L9. the two paste oddities")
+    out = F.check_paste("Rear bumper clips x 2.555" + chr(10) + "x" + chr(10) + "Tail lamp clips x 2.25"
+                        + chr(10) + "O2 sensor clip", [], set())
+    refused = {r["line"]: r["reason"] for r in out["refused"]}
+    check(sorted(refused) == [1, 2] and "2 decimals" in refused[1] and "digits" not in refused[1]
+          and "2 letters" in refused[2],
+          "a qty with 3 decimals is a qty problem (not \"3 or more digits\"); a lone \"x\" is no part", refused)
+    check([(x["name"], x["qty"]) for x in out["lines"]] == [("Tail lamp clips", 2.25), ("O2 sensor clip", 1.0)],
+          "2 decimals and a short word with a digit still taken", out["lines"])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -355,7 +373,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

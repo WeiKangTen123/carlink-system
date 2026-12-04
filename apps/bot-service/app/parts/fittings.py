@@ -98,7 +98,7 @@ GENERIC: dict[str, tuple[tuple[str, float], ...]] = {
     "Fog Lamp": (("Fog lamp cover clips", 2),),
 }
 
-_QTY_TAIL = re.compile(r"(?:(?:^|(?<=\s))[xX]|×)\s*(\d{1,4}(?:\.\d{1,2})?)\s*$")
+_QTY_TAIL = re.compile(r"(?:(?:^|(?<=\s))[xX]|×)\s*(\d{1,4}(?:\.\d+)?)\s*$")
 _BULLET = re.compile(r"^\s*(?:[-*\u2022\u00b7]+|\(?\d{1,2}[.)])\s+")
 
 
@@ -146,8 +146,10 @@ def parse_paste(text: str) -> list[dict]:
     """Each non-blank line of a paste: {"line": its number (1-based, blank
     lines counted), "name", "qty", "error"?}. A trailing "x6", "x 6",
     "×6" is the qty (default 1); a leading bullet or "1." numbering goes.
-    error: "qty" (0, or over MAX_QTY), "over_limit" (past MAX_PASTE_LINES
-    non-blank lines), "empty" (a qty with no name)."""
+    error: "qty" (0, over MAX_QTY, or more than 2 decimals), "over_limit"
+    (past MAX_PASTE_LINES non-blank lines), "empty" (a qty with no name),
+    "short" (a name of fewer than 2 letters: a lone "x" is no part --
+    review-4a L9)."""
     out: list[dict] = []
     for number, raw in enumerate(str(text or "").splitlines(), start=1):
         line = " ".join(raw.split())
@@ -158,15 +160,20 @@ def parse_paste(text: str) -> list[dict]:
             out.append({**entry, "name": "", "qty": 1.0, "error": "over_limit"})
             continue
         line = _BULLET.sub("", line, count=1).strip() or line
-        qty = 1.0
+        qty, decimals = 1.0, 0
         m = _QTY_TAIL.search(line)
         if m:
             qty = float(m.group(1))
+            decimals = len(m.group(1).partition(".")[2])
             line = line[: m.start()].strip()
         entry.update(name=line, qty=qty)
         if not line:
             entry["error"] = "empty"
-        elif not 0 < qty <= MAX_QTY:
+        elif sum(ch.isalpha() for ch in line) < 2:
+            entry["error"] = "short"
+        elif not 0 < qty <= MAX_QTY or decimals > 2:
+            # "x 2.555": a qty with too many decimals, said so -- never read
+            # as part of the name (review-4a L9).
             entry["error"] = "qty"
         out.append(entry)
     return out
@@ -174,8 +181,9 @@ def parse_paste(text: str) -> list[dict]:
 
 _PASTE_REASONS = {
     "over_limit": f"Only the first {MAX_PASTE_LINES} lines are taken at a time: paste the rest separately.",
-    "qty": f"The qty must be more than 0 and at most {MAX_QTY}.",
+    "qty": f"The qty must be more than 0 and at most {MAX_QTY}, with at most 2 decimals.",
     "empty": "There is a qty but no part's name.",
+    "short": "A part's name needs at least 2 letters.",
 }
 
 
