@@ -31,7 +31,10 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import datetime, timezone
 from types import SimpleNamespace
+
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.parts import components
 from app.parts.history import (
@@ -53,6 +56,8 @@ from app.parts.prefill import (
     item_source,
     line_key,
 )
+from app.reports.db import SessionLocal
+from app.reports.models import AppSetting
 from app.reports.schema import FITTING_NAME_MAX
 from app.reports.synthesize_annexes import DEFAULT_DISCOUNT, synthesize_annexes_for_report
 from app.reports.taxonomy import OTHER_PART, unsided_part
@@ -382,6 +387,56 @@ def not_added(taken: list[tuple[str, list[dict]]]) -> list[dict]:
                     qty = 1.0
                 out.append({"part": source, "name": name, "qty": qty})
     return out
+
+
+# ------------------------------------------------------------ the used mark
+# deploy.sh's guard against a rollback past 4A once people have used it
+# (review-4a M4): the first save that stores 4A's own data writes this
+# app_settings mark. deploy.sh refuses to go back to a release whose code
+# doesn't name it (3D and older lose ticks, a line's kind, the unticked
+# list: the runbook's "Rolling back from step 4A"); a release that names
+# it goes on as before. NEVER rename or remove this line: every later
+# release must name the mark too, or deploy.sh refuses to start it.
+USED_MARK = "upgrade:4a-fittings-used"
+
+
+def saves_4a_data(data: dict | None) -> bool:
+    """Whether a case's data holds what only 4A writes and older code
+    loses: a tick on a damage item, an Annex A line of kind "fitting", a
+    kit line unticked (dismissed_lines), ticks filing couldn't place."""
+    if not isinstance(data, dict):
+        return False
+    if any(isinstance(it, dict) and it.get("fittings") for it in data.get("damage_summary") or []):
+        return True
+    annex = data.get("annex_a")
+    rows = annex.get("items") if isinstance(annex, dict) else None
+    if any(isinstance(r, dict) and r.get("kind") == FITTING for r in rows or []):
+        return True
+    return bool(data.get(DISMISSED_LINES) or data.get(NOT_ADDED))
+
+
+def mark_used() -> None:
+    """Writes USED_MARK once, in a session of its own, AFTER the person's
+    save is committed: it never fails or holds up that save. Already there
+    (a read, no write lock): nothing. Two processes at once: insert-or-
+    ignore, one row. A failure (the database busy past busy_timeout, ...)
+    is logged; the next save with 4A data tries again."""
+    try:
+        db = SessionLocal()
+        try:
+            if db.get(AppSetting, USED_MARK) is not None:
+                return
+            now = datetime.now(timezone.utc)
+            db.execute(sqlite_insert(AppSetting)
+                       .values(key=USED_MARK, value=now.isoformat(timespec="seconds"), updated_at=now)
+                       .on_conflict_do_nothing(index_elements=["key"]))
+            db.commit()
+            logger.info("Step 4A in use: %s written (deploy.sh now refuses a rollback past 4A)", USED_MARK)
+        finally:
+            db.close()
+    except Exception:
+        logger.exception("Couldn't write %s; the save went on, the next one with a fitting tries again",
+                         USED_MARK)
 
 
 def _is_priced(row: dict) -> bool:

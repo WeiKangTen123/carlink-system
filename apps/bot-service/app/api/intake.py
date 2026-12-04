@@ -638,7 +638,12 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         report.data = catalogue.without_bad_refs(db, report_id, data)
         if body.reporter_notes is not None:
             session.reporter_notes = body.reporter_notes
+        ticked = fittings.saves_4a_data(data)
         db.commit()
+        # deploy.sh's guard (review-4a M4): the first tick saved marks 4A as
+        # used, after the commit; it never fails this save.
+        if ticked:
+            fittings.mark_used()
         if relinked is None:
             return {"ok": True}
         # second_look is as stored at this commit (read under the write
@@ -888,7 +893,7 @@ def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = D
         if not _claim_stage(db, report_id, "finalizing", seen_owner):
             raise _claim_refused(db, report_id, "This intake is already being turned into a case.")
         try:
-            _finalize_claimed(db, report_id, body, user)
+            ticked = _finalize_claimed(db, report_id, body, user)
         except Exception:
             db.rollback()
             db.execute(
@@ -901,6 +906,10 @@ def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = D
     finally:
         db.close()
 
+    # deploy.sh's guard (review-4a M4): ticks filed mark 4A as used (once;
+    # after the filing's commit, never failing it).
+    if ticked:
+        fittings.mark_used()
     remove_intake_dir(report_id)
     _render_case_pdf(report_id, user)
     return {"id": report_id}
@@ -945,7 +954,8 @@ def _with_final_labels(ai_draft: dict | None, index_of: dict) -> dict | None:
     return relabel_ai_draft(ai_draft, index_of)
 
 
-def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: CurrentUser) -> None:
+def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: CurrentUser) -> bool:
+    """Files the claimed draft; True when it carried ticked fittings."""
     report = db.get(Report, report_id)
     session = db.get(IntakeSession, report_id)
     photos = [p for p in ordered_photos(db, report_id) if Path(p.path).exists()]
@@ -1037,3 +1047,4 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     reference = public.on_finalize(db, report_id)
     audit(db, user, "finalized", report_id, detail=reference or "")
     db.commit()
+    return bool(picks)

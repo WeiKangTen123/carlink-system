@@ -23,12 +23,16 @@ AI call. Each check here failed on the code the review read (c7a4069).
       scrubbed at once (autosave, finalize).
   L9  paste: "x 2.555" is a qty problem, a lone "x" is no part.
   L10 a per-part save leaves the lines sent back unchanged as they were.
+  M4  (the coordinator's follow-up) the first saved tick writes the
+      app_settings mark upgrade:4a-fittings-used, once (insert-or-ignore);
+      nothing without a fitting; a failure to write it never fails the save.
 
     python scripts/test_fittings_4a_review.py
 
 Makes, models, plates and names are made up.
 """
 
+import logging
 import sys
 from pathlib import Path
 
@@ -268,6 +272,155 @@ def section_m3(clients: dict) -> None:
     check(not clashes, "no module 4A touched defines a function or class twice (one would hide the other)", clashes)
 
 
+# ============================================================ M4: the used mark
+
+
+def mark_rows() -> list[tuple[str, str, str]]:
+    from app.parts import fittings as F
+    from app.reports.db import SessionLocal
+    from app.reports.models import AppSetting
+
+    db = SessionLocal()
+    try:
+        # updated_at to the microsecond: a rewrite would show.
+        return [(row.key, row.value, str(row.updated_at))
+                for row in db.query(AppSetting).filter(AppSetting.key == F.USED_MARK)]
+    finally:
+        db.close()
+
+
+def drop_mark() -> None:
+    from app.parts import fittings as F
+    from app.reports.db import SessionLocal
+    from app.reports.models import AppSetting
+
+    db = SessionLocal()
+    try:
+        db.query(AppSetting).filter(AppSetting.key == F.USED_MARK).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
+class Logged(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+def section_mark(clients: dict) -> None:
+    from app.parts import fittings as F
+    from app.reports.db import SessionLocal
+
+    print(chr(10) + "M4. the first saved tick marks 4A as used (deploy.sh's rollback guard)")
+    staff = clients["staff"]
+    drop_mark()
+    check(F.USED_MARK == "upgrade:4a-fittings-used", "the mark is the one deploy.sh's check reads (upgrade:*)")
+
+    # Nothing of 4A's saved: an autosave and a filing without ticks, the
+    # per-part save with no line (a make with no history: no kit to
+    # untick), an Annex A save -- no mark.
+    rid, data = T.new_draft(staff, make="Mazda", model="Testa", items=[BUMPER])
+    r1 = staff.put(f"/intake/{rid}/data", json={"data": data})
+    r2 = staff.post(f"/intake/{rid}/finalize", json={"data": data})
+    r3 = staff.put(f"/reports/{rid}/fittings/0", json={"lines": []})
+    items = T.annex(staff, rid)
+    r4 = staff.put(f"/reports/{rid}/annex-a", json={"items": items, "base": items})
+    check([r.status_code for r in (r1, r2, r3, r4)] == [200] * 4 and not mark_rows(),
+          "no fitting saved (autosave, filing, an empty per-part save, an Annex A save): no mark",
+          ([r.status_code for r in (r1, r2, r3, r4)], mark_rows()))
+
+    # The first tick: an intake autosave with one.
+    rid, data = T.new_draft(staff, make="Mazda", model="Testa", items=[BUMPER])
+    data["damage_summary"][0]["fittings"] = CLIPS
+    r = staff.put(f"/intake/{rid}/data", json={"data": data})
+    first = mark_rows()
+    check(r.status_code == 200 and len(first) == 1, "the first saved tick (an intake autosave) writes the mark",
+          (r.status_code, first))
+
+    # Never twice: more ticks (autosave, filing, the per-part save) leave it as written.
+    r1 = staff.put(f"/intake/{rid}/data", json={"data": data})
+    r2 = staff.post(f"/intake/{rid}/finalize", json={"data": staff.get(f"/intake/{rid}").json()["data"]})
+    r3 = staff.put(f"/reports/{rid}/fittings/0", json={"lines": CLIPS + [{"name": "Rear bumper side retainer"}]})
+    check([r.status_code for r in (r1, r2, r3)] == [200] * 3 and mark_rows() == first,
+          "more ticks (autosave, filing, the per-part save): the mark as first written, never again", mark_rows())
+
+    # Each way in writes it on its own: filing with ticks, the per-part save.
+    drop_mark()
+    filed(staff, "Mazda", "Testa", [{**BUMPER, "fittings": CLIPS}])
+    by_filing = mark_rows()
+    drop_mark()
+    rid = filed(staff, "Mazda", "Testa", [BUMPER])
+    check(not mark_rows(), "(a filing without ticks: still none)")
+    r = staff.put(f"/reports/{rid}/fittings/0", json={"lines": CLIPS})
+    check(len(by_filing) == 1 and r.status_code == 200 and len(mark_rows()) == 1,
+          "filing with ticks writes it; so does a filed case's first tick (the per-part save)", (by_filing, mark_rows()))
+
+    # Insert-or-ignore: two processes that both found it missing -- one row, no error.
+    real = F.SessionLocal
+
+    class Missed:
+        def __init__(self) -> None:
+            self._db = real()
+
+        def get(self, *a, **k):
+            return None  # read before another process wrote it
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+    log = Logged()
+    logging.getLogger("app.parts.fittings").addHandler(log)
+    before = mark_rows()
+    F.SessionLocal = Missed
+    try:
+        F.mark_used()
+    finally:
+        F.SessionLocal = real
+    check(mark_rows() == before and not log.lines, "a race (both found it missing): insert-or-ignore, one row, no error",
+          (mark_rows(), log.lines))
+
+    # A failure to write it never fails the save: logged, the next save tries again.
+    drop_mark()
+
+    class Busy:
+        def __init__(self) -> None:
+            self._db = real()
+
+        def execute(self, *a, **k):
+            from sqlalchemy.exc import OperationalError
+
+            raise OperationalError("insert", {}, Exception("database is locked"))
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+    rid, data = T.new_draft(staff, make="Mazda", model="Testa", items=[BUMPER])
+    data["damage_summary"][0]["fittings"] = CLIPS
+    F.SessionLocal = Busy
+    try:
+        r = staff.put(f"/intake/{rid}/data", json={"data": data})
+        db = SessionLocal()
+        try:
+            from app.reports.models import Report
+
+            stored = (db.get(Report, rid).data or {}).get("damage_summary") or []
+        finally:
+            db.close()
+    finally:
+        F.SessionLocal = real
+        logging.getLogger("app.parts.fittings").removeHandler(log)
+    check(r.status_code == 200 and stored and stored[0].get("fittings") and not mark_rows()
+          and any(F.USED_MARK in line for line in log.lines),
+          "the mark can't be written (database busy): the save still goes through, the error is logged",
+          (r.status_code, mark_rows(), log.lines))
+    r = staff.put(f"/intake/{rid}/data", json={"data": data})
+    check(r.status_code == 200 and len(mark_rows()) == 1, "... and the next save with a tick writes it", mark_rows())
+
+
 # ============================================================ L1
 
 
@@ -420,7 +573,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

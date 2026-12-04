@@ -161,7 +161,12 @@ def save_part_fittings(report_id: str, item_index: int, body: PartLinesRequest,
         audit(db, user, "fittings_saved", r.id,
               detail=f"item {item_index + 1}: {counts['added']} added, {counts['changed']} changed, "
                      f"{counts['removed']} removed")
+        used = fittings.saves_4a_data(data)
         db.commit()
+        # deploy.sh's guard (review-4a M4): once, after the commit; it never
+        # fails this save.
+        if used:
+            fittings.mark_used()
         return {"id": r.id, "item_index": item_index, "damage_summary": data["damage_summary"],
                 "damaged_parts": data.get("damaged_parts") or [], "annex_a": data["annex_a"],
                 "annex_c": data["annex_c"], **counts}
