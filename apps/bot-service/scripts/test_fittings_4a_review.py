@@ -23,6 +23,11 @@ AI call. Each check here failed on the code the review read (c7a4069).
       scrubbed at once (autosave, finalize).
   L9  paste: "x 2.555" is a qty problem, a lone "x" is no part.
   L10 a per-part save leaves the lines sent back unchanged as they were.
+  R1  (re-review) a kit line no case gave a side, held once per family:
+      unticked under the left lamp, it isn't moved under the right one.
+  R2  (re-review) a fitting line under an older name of the part ("Tail
+      Gate" before "Boot Lid") isn't on the checklist, so a save there never
+      removes it unseen; ticked by its wording, it moves under the part.
   M4  (the coordinator's follow-up) the first saved tick writes the
       app_settings mark upgrade:4a-fittings-used, once (insert-or-ignore);
       nothing without a fitting; a failure to write it never fails the save.
@@ -421,6 +426,93 @@ def section_mark(clients: dict) -> None:
     check(r.status_code == 200 and len(mark_rows()) == 1, "... and the next save with a tick writes it", mark_rows())
 
 
+# ============================================================ R1, R2 (the re-review)
+
+
+def add_lamp_book() -> None:
+    """A made-up Kiaro Vela book, 2 past cases: both tail lamps and one
+    clips line no case gave a side (held once per family)."""
+    from app.parts.history import family_of, normalise_item
+    from app.reports.db import SessionLocal
+    from app.reports.models import PastAnnexLine
+
+    db = SessionLocal()
+    try:
+        for ref in ("CL 97101", "CL 97102"):
+            for item, cond, qty, sec in (("Tail lamp LH", "Cracked", 1, "list"), ("Tail lamp RH", "Cracked", 1, "list"),
+                                         ("Taillamp clips", "Necessary", 4, "nett")):
+                db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make="Kiaro", model="Vela",
+                                     make_model_raw="Kiaro Vela", item=item, item_key=normalise_item(item),
+                                     family=family_of(item), condition=cond, qty=qty, section=sec,
+                                     workshop_est=30.0 * qty, adjusted_cost=30.0 * qty, origin="import", confirmed=True))
+        db.commit()
+    finally:
+        db.close()
+
+
+def section_r1(clients: dict) -> None:
+    print(chr(10) + "R1. an unticked family line (no side) stays off under the other side too")
+    admin = clients["admin"]
+    add_lamp_book()
+    lamps = [{"part": side + " Tail Lamp", "condition": "Cracked", "condition_tokens": ["Cracked"], "human_verified": True}
+             for side in ("Left", "Right")]
+    rid = filed(admin, "Kiaro", "Vela", lamps)
+    rows = T.annex(admin, rid)
+    holders = [r["source_part"] for r in rows if r["part_name"] == "Taillamp clips"]
+    check(len(holders) == 1, "(filed: the family's clips once, under one lamp)", holders)
+    holder = holders[0] if holders else "Left Tail Lamp"
+    other = "Right Tail Lamp" if holder == "Left Tail Lamp" else "Left Tail Lamp"
+    at, other_at = (0, 1) if holder == "Left Tail Lamp" else (1, 0)
+    r = admin.put(f"/reports/{rid}/fittings/{at}", json={"lines": sent_lines(rows, holder, leave_out=("Taillamp clips",))})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    check(r.status_code == 200 and T.count_of(rows, "Taillamp clips") == 0,
+          "unticked under one lamp: gone, and not moved under the other lamp (same answer)",
+          [(x["part_name"], x.get("source_part")) for x in rows])
+    admin.patch(f"/reports/{rid}/damage-items/{other_at}", json={"remarks": "Replace"})
+    admin.post(f"/reports/{rid}/annex-a/prefill")
+    rows = T.annex(admin, rid)
+    check(T.count_of(rows, "Taillamp clips") == 0, "... nor after a damage edit on the other lamp and Prefill",
+          [(x["part_name"], x.get("source_part")) for x in rows])
+    r = admin.put(f"/reports/{rid}/fittings/{other_at}",
+                  json={"lines": sent_lines(rows, other) + [{"name": "Taillamp clips", "qty": 4}]})
+    admin.patch(f"/reports/{rid}/damage-items/{at}", json={"remarks": "Replace"})
+    rows = T.annex(admin, rid)
+    clips = [x.get("source_part") for x in rows if x["part_name"] == "Taillamp clips"]
+    check(r.status_code == 200 and clips == [other],
+          "ticked again under the other lamp: there, once, and it stays through a re-sync", clips)
+
+
+def section_r2(clients: dict) -> None:
+    print(chr(10) + "R2. a line under an older name of the part is never removed unseen")
+    staff = clients["staff"]
+    rid = filed(staff, "Mazda", "Testa", [{"part": "Tail Gate", "condition": "Dented", "condition_tokens": ["Dented"],
+                                           "human_verified": True, "fittings": [{"name": "Tail gate clips", "qty": 6}]}])
+    r = staff.patch(f"/reports/{rid}/damage-items/0", json={"part": "Boot Lid"})
+    rows = T.annex(staff, rid)
+    shown = sent_lines(rows, "Boot Lid")
+    check(r.status_code == 200 and not shown and T.count_of(rows, "Tail gate clips") == 1,
+          "(renamed Tail Gate -> Boot Lid: the clips stay under the old name; the Boot Lid checklist shows none)",
+          [(x["part_name"], x.get("source_part")) for x in rows])
+    r = staff.put(f"/reports/{rid}/fittings/0", json={"lines": shown + [{"name": "Boot lid hinge clip", "qty": 2}]})
+    body = r.json() if r.status_code == 200 else {}
+    rows = body.get("annex_a", {}).get("items", [])
+    data = staff.get(f"/reports/{rid}").json()["data"]
+    check(r.status_code == 200 and body.get("removed") == 0 and T.count_of(rows, "Tail gate clips") == 1
+          and not data.get("dismissed_lines"),
+          "a tick under the new name: the unseen clips line is neither removed nor recorded as unticked",
+          (body.get("removed"), [(x["part_name"], x.get("source_part")) for x in rows], data.get("dismissed_lines")))
+    r = staff.put(f"/reports/{rid}/fittings/0",
+                  json={"lines": sent_lines(rows, "Boot Lid") + [{"name": "Tail gate clips", "qty": 6}]})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    clips = [x.get("source_part") for x in rows if x["part_name"] == "Tail gate clips"]
+    check(r.status_code == 200 and clips == ["Boot Lid"],
+          "its wording ticked under Boot Lid: the same line (no second one), now shown under Boot Lid", clips)
+    r = staff.put(f"/reports/{rid}/fittings/0", json={"lines": sent_lines(rows, "Boot Lid", leave_out=("Tail gate clips",))})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    check(r.status_code == 200 and r.json()["removed"] == 1 and T.count_of(rows, "Tail gate clips") == 0,
+          "... and, shown now, unticking it removes it", [(x["part_name"], x.get("source_part")) for x in rows])
+
+
 # ============================================================ L1
 
 
@@ -589,7 +681,7 @@ def main() -> int:
         check(emails and all(re.fullmatch(r"(admin|user)-[0-9]{6}@example[.]com", e) for e in emails)
               and len(set(emails)) == len(emails),
               "test sign-ins: unique emails with no random letters (no flaky name words)", emails)
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark), ("R1", section_r1), ("R2", section_r2)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

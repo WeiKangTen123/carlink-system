@@ -553,6 +553,13 @@ def managed(row: dict, parent_key: str | None) -> bool:
     return _under(row, parent_key) and is_fitting_row(row)
 
 
+def _same_text(a: str | None, b: str | None) -> bool:
+    """The page's own test of a line's part (lib/fittings.ts samePart):
+    the same text but for letter case and spaces -- no aliases."""
+    ka, kb = (" ".join(str(v or "").lower().split()) for v in (a, b))
+    return bool(ka) and ka == kb
+
+
 class Refused(Exception):
     def __init__(self, message: str, code: str, line: int | None = None):
         super().__init__(message)
@@ -608,6 +615,11 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
                 raise Refused(why, "bad_name", n)
         if row is not None:
             used.add(id(row))
+            # Ticked under this part, it shows under it from now on: a line
+            # under an older name of the part ("Tail Gate" before "Boot Lid")
+            # the page didn't show (re-review R2).
+            if not _same_text(row.get("source_part"), source):
+                row["source_part"] = source
             # A line the checklist showed ticked and sends back as it was
             # (a past kit's) is left alone: no kind, no new origin -- the
             # machine still rebuilds it (review-4a L10).
@@ -622,7 +634,10 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
         counts["added"] += 1
     kept, gone = [], []
     for r in rows:
-        if managed(r, parent_key) and id(r) not in used:
+        # Only a line the page showed under this part goes (re-review R2): one
+        # under another name of it ("Tail Gate", an alias of "Boot Lid") was
+        # never on the checklist, so leaving it out unticks nothing.
+        if managed(r, parent_key) and id(r) not in used and _same_text(r.get("source_part"), source):
             counts["removed"] += 1
             gone.append((parent_key, *line_key(r.get("part_name") or "")))
             continue

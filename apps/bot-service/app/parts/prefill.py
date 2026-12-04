@@ -637,6 +637,11 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # Kit lines a person unticked under a part (step 4A's checklist,
     # review-4a M1): never put back by a sync.
     dismissed_lines = dismissed_line_keys(data)
+    # A line no past case gave a side is held once per FAMILY (below): one
+    # unticked under the left lamp stays off under the right lamp too, not
+    # moved there (re-review R1).
+    dismissed_family = {(_held_family(_family(part_key)), (norm, side))
+                        for part_key, norm, side in dismissed_lines if part_key}
 
     # A row made for an unnamed "Other / Not Listed" (before other_part_name,
     # or before the surveyor named it) goes with the one named Other on the
@@ -778,7 +783,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 # lamps (live check, 2026-11-09). Once per family -- also
                 # when another side's kept row already has it.
                 fam_line = (_held_family(ln.get("family") or _family(part["part"])), line_key(row["part_name"]))
-                if fam_line in family_held:
+                if fam_line in family_held or fam_line in dismissed_family:
                     continue
                 owner = ("family",) + fam_line
             if owner in seen:
