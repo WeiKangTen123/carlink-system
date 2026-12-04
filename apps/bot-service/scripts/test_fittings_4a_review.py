@@ -10,6 +10,8 @@ AI call. Each check here failed on the code the review read (c7a4069).
       book, a plain owner, a make with no history, and a named Other.
   M1  a past kit's fitting unticked on a filed case stays off -- through
       the save's own sync, a damage edit and Prefill -- until ticked again.
+  M2  a kit line with a part number, sent back as it stands, never blocks
+      the part's checklist; new or reworded text is still scrubbed.
 
     python scripts/test_fittings_4a_review.py
 
@@ -160,6 +162,37 @@ def section_m1(clients: dict) -> None:
           [x["part_name"] for x in rows])
 
 
+# ============================================================ M2
+
+
+def section_m2(clients: dict) -> None:
+    print(chr(10) + "M2. a kit line with a part number never blocks its part's checklist")
+    admin = clients["admin"]
+    rid = filed(admin, "Toyota", "Quorra", [BUMPER])
+    rows = T.annex(admin, rid)
+    numbered = "Rear bumper bracket 12345"
+    check(T.count_of(rows, numbered) == 1 and numbered in [x["name"] for x in sent_lines(rows)],
+          "price book: filing put the kit's numbered line under the bumper, and the checklist shows it ticked",
+          [r["part_name"] for r in rows])
+    r = admin.put(f"/reports/{rid}/fittings/0",
+                  json={"lines": [*sent_lines(rows), {"name": "Rear bumper upper retainer", "qty": 2}]})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    check(r.status_code == 200 and T.count_of(rows, "Rear bumper upper retainer") == 1 and T.count_of(rows, numbered) == 1,
+          "ticking another fitting: saved, the numbered kit line sent back as it stands is no 400",
+          (r.status_code, r.text[:200]))
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": [*sent_lines(rows), {"name": "Clip 90467", "qty": 1}]})
+    check(r.status_code == 400 and r.json().get("code") == "bad_name" and "line 4" in r.text,
+          "a new line a person typed with a number: still refused, by its place", (r.status_code, r.text[:200]))
+    renamed = [dict(x, name="Rear bumper bracket 67890") if x["name"] == numbered else x for x in sent_lines(rows)]
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": renamed})
+    check(r.status_code == 400 and r.json().get("code") == "bad_name",
+          "a line sent back under its id with a new wording is scrubbed as new text", (r.status_code, r.text[:200]))
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": sent_lines(rows, leave_out=(numbered,))})
+    rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+    check(r.status_code == 200 and T.count_of(rows, numbered) == 0, "unticking the numbered line: it goes (M1: and stays)",
+          (r.status_code, [x["part_name"] for x in rows]))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -170,7 +203,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

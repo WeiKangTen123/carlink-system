@@ -474,9 +474,6 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
         raise Refused(f"At most {MAX_PICKS} fittings under one part.", "too_many")
     seen = set()
     for n, line in enumerate(lines, start=1):
-        why = name_problem(line.get("name"), secrets_, name_words)
-        if why:
-            raise Refused(why, "bad_name", n)
         key = line_key(tidy_name(line["name"]))
         if key in seen:
             raise Refused("The same fitting is ticked twice under this part.", "duplicate", n)
@@ -487,7 +484,7 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
     by_id = {r.get("line_id"): r for r in mine if r.get("line_id")}
     used: set[int] = set()
     counts = {"added": 0, "changed": 0, "removed": 0}
-    for line in lines:
+    for n, line in enumerate(lines, start=1):
         name = tidy_name(line["name"])
         values = {"qty": float(line.get("qty") or 1), "condition": line.get("condition") or NECESSARY,
                   "nett": bool(line.get("nett", True)), "component_key": line.get("component_key")}
@@ -500,6 +497,13 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
             # same line, not a second one.
             row = next((r for r in rows if id(r) not in used and _under(r, parent_key) and not r.get("main")
                         and line_key(r.get("part_name") or "") == line_key(name)), None)
+        # Only what a person typed or pasted is scrubbed (review-4a M2): a
+        # line already on Annex A under the part, sent back as it stands --
+        # a past kit's "Rear bumper clip 90467" -- never blocks the part.
+        if row is None or tidy_name(row.get("part_name") or "") != name:
+            why = name_problem(line.get("name"), secrets_, name_words)
+            if why:
+                raise Refused(why, "bad_name", n)
         if row is not None:
             used.add(id(row))
             if _apply(row, **values):
