@@ -372,6 +372,9 @@ def take_picks(data: dict) -> list[tuple[str, list[dict]]]:
 # The ticks filing couldn't put on Annex A (review-4a L1): on the case until
 # its next Annex A save, which the page shows them for.
 NOT_ADDED = "fittings_not_added"
+# set_part_lines' count of unticked kit lines ticked again (re-review 2,
+# N2): the caller syncs, then calls it again (again=True).
+RESTORING = "restoring"
 
 
 def not_added(taken: list[tuple[str, list[dict]]]) -> list[dict]:
@@ -566,7 +569,8 @@ class Refused(Exception):
         self.message, self.code, self.line = message, code, line
 
 
-def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, name_words) -> tuple[dict, dict]:
+def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, name_words, *,
+                   again: bool = False) -> tuple[dict, dict]:
     """The fittings under damage item `item_index` of a filed case as the
     checklist sends them -- the whole list (ticked lines): a line it names
     (by line_id, else by wording and side) takes its values (_apply), a
@@ -574,7 +578,15 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
     part it leaves out goes. Returns (data with the new Annex A lines, not
     yet synced; counts {"added", "changed", "removed"}). Refused: a name
     the scrub refuses (bad_name, with the line's place), two lines of one
-    wording (duplicate), more than MAX_PICKS (too_many)."""
+    wording (duplicate), more than MAX_PICKS (too_many).
+
+    A kit line this part's checklist unticked and now ticks again isn't
+    added as the person's unpriced line (re-review 2, N2): its untick is
+    forgotten, counts[RESTORING] says how many, and the caller's sync
+    brings the kit's line back -- priced from the book where the person
+    may see it. `again`: the pass after that sync, with the same lines --
+    their values on the lines it brought back, the person's line only for
+    one it didn't (exactly one line either way), nothing removed."""
     items = [it for it in data.get("damage_summary") or [] if isinstance(it, dict)]
     item = items[item_index]
     parent_key = item_key(item)
@@ -593,6 +605,8 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
     by_id = {r.get("line_id"): r for r in mine if r.get("line_id")}
     used: set[int] = set()
     counts = {"added": 0, "changed": 0, "removed": 0}
+    unticked = set(dismissed_lines_of(data))
+    restoring = 0
     for n, line in enumerate(lines, start=1):
         name = tidy_name(line["name"])
         values = {"qty": float(line.get("qty") or 1), "condition": line.get("condition") or NECESSARY,
@@ -628,6 +642,10 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
             if _apply(row, **values):
                 counts["changed"] += 1
             continue
+        if not again and (parent_key, *line_key(name)) in unticked:
+            counts["added"] += 1
+            restoring += 1
+            continue
         new = fitting_row(name, source_part=source, **values)
         used.add(id(new))
         _insert(rows, new)
@@ -637,7 +655,7 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
         # Only a line the page showed under this part goes (re-review R2): one
         # under another name of it ("Tail Gate", an alias of "Boot Lid") was
         # never on the checklist, so leaving it out unticks nothing.
-        if managed(r, parent_key) and id(r) not in used and _same_text(r.get("source_part"), source):
+        if not again and managed(r, parent_key) and id(r) not in used and _same_text(r.get("source_part"), source):
             counts["removed"] += 1
             gone.append((parent_key, *line_key(r.get("part_name") or "")))
             continue
@@ -651,4 +669,6 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
     after += [e for e in dict.fromkeys(gone) if e not in ticked]
     if after or DISMISSED_LINES in data:
         data[DISMISSED_LINES] = [list(e) for e in after[-MAX_DISMISSED:]]
+    if not again:
+        counts[RESTORING] = restoring
     return data, counts

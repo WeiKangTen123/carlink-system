@@ -144,17 +144,30 @@ def save_part_fittings(report_id: str, item_index: int, body: PartLinesRequest,
         if not 0 <= item_index < len(damage) or not damage[item_index].get("part"):
             raise HTTPException(status_code=404, detail=f"Damage item {item_index} not found (report has {len(damage)})")
         secrets_, name_words = fittings.guards(r, user)
+        lines = [ln.model_dump() for ln in body.lines]
+        book = price_book_for_case(db, r, user)
+        own = user.id if own_prices_for_case(db, r, user) else None
+
+        def synced(d: dict) -> dict:
+            # Only a learned component this case may carry stays on a line.
+            if components.keys_on({"annex_a": d.get("annex_a")}):
+                components.check_keys(db, r.id, user.id, {"annex_a": d["annex_a"]}, r.data)
+            return sync_annex_a(db, d, price_book=book, user_id=own)
+
         try:
-            data, counts = fittings.set_part_lines(data, item_index, [ln.model_dump() for ln in body.lines],
-                                                   secrets_, name_words)
+            data, counts = fittings.set_part_lines(data, item_index, lines, secrets_, name_words)
+            data = synced(data)
+            if counts.pop(fittings.RESTORING, 0):
+                # Unticked kit lines ticked again: the sync just brought them
+                # back, priced from the book where this person may see it --
+                # the person's values on them, their own line only for one it
+                # didn't (re-review 2, N2).
+                data, again = fittings.set_part_lines(data, item_index, lines, secrets_, name_words, again=True)
+                counts["changed"] += again["changed"]
+                data = synced(data)
         except fittings.Refused as exc:
             where = f" (line {exc.line})" if exc.line else ""
             raise ApiError(400, exc.message + where, exc.code)
-        # Only a learned component this case may carry stays on a line.
-        if components.keys_on({"annex_a": data.get("annex_a")}):
-            components.check_keys(db, r.id, user.id, {"annex_a": data["annex_a"]}, r.data)
-        data = sync_annex_a(db, data, price_book=price_book_for_case(db, r, user),
-                            user_id=user.id if own_prices_for_case(db, r, user) else None)
         r.data = data
         r.pdf_path = None
         # Counts only: the history outlives the case's own words.

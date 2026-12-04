@@ -28,6 +28,9 @@ AI call. Each check here failed on the code the review read (c7a4069).
   R2  (re-review) a fitting line under an older name of the part ("Tail
       Gate" before "Boot Lid") isn't on the checklist, so a save there never
       removes it unseen; ticked by its wording, it moves under the part.
+  N2  (re-review 2) a kit line unticked and ticked again comes back as the
+      kit's line -- priced from the book where the person sees it -- once,
+      under its part, the untick forgotten.
   M4  (the coordinator's follow-up) the first saved tick writes the
       app_settings mark upgrade:4a-fittings-used, once (insert-or-ignore);
       nothing without a fitting; a failure to write it never fails the save.
@@ -438,6 +441,8 @@ def add_lamp_book() -> None:
 
     db = SessionLocal()
     try:
+        if db.query(PastAnnexLine).filter(PastAnnexLine.make == "Kiaro").first() is not None:
+            return  # added already
         for ref in ("CL 97101", "CL 97102"):
             for item, cond, qty, sec in (("Tail lamp LH", "Cracked", 1, "list"), ("Tail lamp RH", "Cracked", 1, "list"),
                                          ("Taillamp clips", "Necessary", 4, "nett")):
@@ -480,6 +485,47 @@ def section_r1(clients: dict) -> None:
     clips = [x.get("source_part") for x in rows if x["part_name"] == "Taillamp clips"]
     check(r.status_code == 200 and clips == [other],
           "ticked again under the other lamp: there, once, and it stays through a re-sync", clips)
+
+
+def section_n2(clients: dict) -> None:
+    print(chr(10) + "N2. a kit line unticked, then ticked again: the kit's line comes back, priced from the book")
+    add_lamp_book()
+    lamp = [{"part": "Left Tail Lamp", "condition": "Cracked", "condition_tokens": ["Cracked"], "human_verified": True}]
+
+    def clips(rows):
+        return [(x.get("source_part"), x.get("workshop_est")) for x in rows if x["part_name"] == "Taillamp clips"]
+
+    for who, client in (("admin (the price book)", clients["admin"]), ("staff without the price book", clients["staff"])):
+        rid = filed(client, "Kiaro", "Vela", lamp)
+        rows = T.annex(client, rid)
+        if "staff" in who:
+            # No kit line for them (D3: the book's wordings aren't put on their
+            # case): they tick it themselves first -- the re-tick then has no
+            # kit line to bring back, and must still give exactly one line.
+            check(not clips(rows), "(staff without the book: no kit clips put on their case)", clips(rows))
+            r = client.put(f"/reports/{rid}/fittings/0", json={"lines": sent_lines(rows, "Left Tail Lamp")
+                                                               + [{"name": "Taillamp clips", "qty": 4}]})
+            rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+        before = clips(rows)
+        kit = next((x for x in rows if x["part_name"] == "Taillamp clips"), {})
+        r = client.put(f"/reports/{rid}/fittings/0",
+                       json={"lines": sent_lines(rows, "Left Tail Lamp", leave_out=("Taillamp clips",))})
+        rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+        gone = r.status_code == 200 and not clips(rows)
+        again = sent_lines(rows, "Left Tail Lamp") + [{"name": "Taillamp clips", "qty": kit.get("qty") or 4,
+                                                        "condition": "Necessary", "nett": bool(kit.get("is_net_item"))}]
+        r = client.put(f"/reports/{rid}/fittings/0", json={"lines": again})
+        rows = r.json()["annex_a"]["items"] if r.status_code == 200 else []
+        answer = clips(rows)
+        client.patch(f"/reports/{rid}/damage-items/0", json={"remarks": "Replace"})
+        data = client.get(f"/reports/{rid}").json()["data"]
+        check(gone and r.status_code == 200 and len(before) == 1 and answer == before
+              and clips(data["annex_a"]["items"]) == before and not data.get("dismissed_lines"),
+              f"{who}: unticked, then ticked again -- one line, under the lamp, as it was"
+              + (" (the kit's, priced from the book)" if "admin" in who else " (their own: no kit line to bring back)"),
+              (before, answer, clips(data["annex_a"]["items"]), data.get("dismissed_lines")))
+        if "admin" in who:
+            check(before and before[0][1] and before[0][1] > 0, "(the book priced the kit's clips at filing)", before)
 
 
 def section_r2(clients: dict) -> None:
@@ -681,7 +727,7 @@ def main() -> int:
         check(emails and all(re.fullmatch(r"(admin|user)-[0-9]{6}@example[.]com", e) for e in emails)
               and len(set(emails)) == len(emails),
               "test sign-ins: unique emails with no random letters (no flaky name words)", emails)
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark), ("R1", section_r1), ("R2", section_r2)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark), ("R1", section_r1), ("R2", section_r2), ("N2", section_n2)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
