@@ -642,17 +642,33 @@ def has_observations(db: Session, report_id: str) -> bool:
 
 def after_case_left(now: datetime | None = None) -> dict | None:
     """A case left the counts -- deleted, reopened, or deleted by the
-    retention clean-up: rebuild now (run_due(force=True); the switch off,
-    the table is emptied instead), so nothing of it stays in the table until
-    the next daily build -- the owner's rule: knowledge rows are deleted with
-    the case, a scrubbed Other name typed in it included. DELETE
-    /reports/{id} and its reopen add it as a background task after their
-    commit; the cleanup sweep calls it after the retention clean-up's
-    deletes. Returns the build's facts, or None.
+    retention clean-up: rebuild now, so nothing of it stays in the table
+    until the next daily build -- the owner's rule: knowledge rows are
+    deleted with the case, a scrubbed Other name typed in it included.
+    DELETE /reports/{id} and its reopen add it as a background task after
+    their commit; the cleanup sweep calls it after the retention clean-up's
+    deletes. See rebuild_now."""
+    return rebuild_now(now)
 
-    Never raises, so it never fails the delete or the reopen: a failure is
-    logged by its kind only, and the table is then emptied rather than left
-    holding the case -- with no build facts the next sweep rebuilds it."""
+
+def after_knowledge_redacted() -> dict | None:
+    """Step 3C's "remove for privacy" (a part's texts, one other name, an
+    edit with the privacy tick, the copies cleared: api/component_queue.py)
+    turned Other names in the observations into "[removed]": rebuild now, so
+    the old "other:<name>" key leaves the raw table at once, not at the next
+    daily build. Added as a background task after the decision's commit,
+    when it changed an observation. See rebuild_now."""
+    return rebuild_now()
+
+
+def rebuild_now(now: datetime | None = None) -> dict | None:
+    """A rebuild now (run_due(force=True), under _LOCK; the switch off, the
+    table emptied instead). Returns the build's facts, or None.
+
+    Never raises, so it never fails the request that asked for it: a
+    failure is logged by its kind only, and the table is then emptied rather
+    than left holding what should have gone -- with no build facts the next
+    sweep rebuilds it."""
     try:
         return run_due(now, force=True)
     except Exception as exc:

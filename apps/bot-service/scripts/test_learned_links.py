@@ -40,6 +40,11 @@ Checked:
      running when a case is deleted writes first, the delete's last; the
      sweep rebuilds at once after the retention clean-up's deletes or
      swept observations
+  9c. 3C's "remove for privacy" -- a part's texts, one other name, an edit
+     with the privacy tick, the copies cleared: the old other:<name> key
+     leaves the table at once, no sweep; a failing rebuild still gives the
+     decision's answer (the table emptied); a decision that changes no
+     observation rebuilds nothing
   10. the rebuild is atomic: a failing write leaves the old table and facts
   11. the daily step in the cleanup sweep: first run, not due, a day later,
       a new version; switch off empties the table and writes nothing more;
@@ -132,12 +137,14 @@ from app.auth.core import SESSION_COOKIE, create_session  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.intake import cleanup  # noqa: E402
 from app.parts import learned_links as L  # noqa: E402
-from app.parts.history import family_and_side, model_key  # noqa: E402
+from app.parts.history import family_and_side, model_key, normalise_item  # noqa: E402
 from app.reports import observations  # noqa: E402
 from app.reports.db import SessionLocal, engine, init_db  # noqa: E402
 from app.reports.models import (  # noqa: E402
     AppSetting,
     Component,
+    ComponentAlias,
+    ComponentCopy,
     LearnedLink,
     PartObservation,
     PastAnnexLine,
@@ -230,7 +237,7 @@ def wipe() -> None:
     """The rows these checks make, and the build: each section starts clean."""
     db = SessionLocal()
     try:
-        for model in (PartObservation, LearnedLink, PastAnnexLine, Component, QueueDecision):
+        for model in (PartObservation, LearnedLink, PastAnnexLine, Component, ComponentAlias, ComponentCopy, QueueDecision):
             db.query(model).delete()
         db.query(Report).delete()
         db.query(AppSetting).filter(AppSetting.key == L.BUILD_KEY).delete()
@@ -997,6 +1004,135 @@ def case_leaves() -> None:
           "('on', not a dry run)")
 
 
+# ================================= 9c. 3C: remove for privacy
+# Made-up part names a person typed; each removed for privacy below.
+PRIVATE = ("rear spoiler blade trim", "rear diffuser vane", "rear bumper corner moulding", "tailgate garnish strip",
+           "rear valance finisher")
+
+
+def _component(key: str, name: str, *, status: str = "approved") -> None:
+    db = SessionLocal()
+    try:
+        db.add(Component(key=key, name=name, wording_key=normalise_item(name), firm_wording=name, status=status,
+                         source="person"))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _privacy_texts(key: str) -> list[str]:
+    queue = W.admin.get("/admin/components").json()
+    for group in ("pending", "approved", "others"):
+        for c in queue.get(group) or []:
+            if c["key"] == key:
+                return [t["text"] for t in c.get("privacy_texts") or []]
+    return []
+
+
+def _own_case(key: str, typed: str) -> str:
+    """A signed-off case of the component (an observation with its key), in
+    which the same name was also typed as a plain Other."""
+    return add_case([part("Rear Bumper", hit="heavy"), part("Right Tail Lamp", "added"),
+                     part(OTHER_PART, "added", other_name=typed, component_key=key),
+                     part(OTHER_PART, "added", other_name=typed)])
+
+
+def _holds(name: str) -> bool:
+    return name in json.dumps([table(), meta()], default=str).lower()
+
+
+def _fresh() -> bool:
+    m = meta()
+    return bool(m) and m["fingerprint"] == build().fingerprint
+
+
+def privacy_actions() -> None:
+    wipe()
+    base = [part("Rear Bumper", hit="heavy"), part("Right Tail Lamp", "added")]
+    for i in range(5):
+        add_case(base, signer=f"acct-{i % 2}")
+    _component("c-priv-1", "Rear spoiler blade trim")
+    _own_case("c-priv-1", PRIVATE[0])
+    _component("c-priv-2", "Rear diffuser blade")
+    _own_case("c-priv-2", PRIVATE[1])
+    _component("c-priv-3", "Rear bumper corner moulding")
+    _own_case("c-priv-3", PRIVATE[2])
+    _component("c-priv-4", "Tailgate garnish strip")
+    add_case([*base, part(OTHER_PART, "added", other_name=PRIVATE[3], component_key="c-priv-4")])
+    elsewhere = add_case([*base, part(OTHER_PART, "added", other_name=PRIVATE[3])])
+    _component("c-priv-5", "Rear valance finisher")
+    _own_case("c-priv-5", PRIVATE[4])
+    _component("c-pending", "Rear wheel arch flare", status="pending")
+    rebuild()
+    check(all(link(table(), "Rear Bumper", f"other:{n}") for n in PRIVATE), "(a build holding the five typed names)")
+
+    # A decision that changes no observation: nothing rebuilt.
+    before = meta()
+    r = W.admin.post("/admin/components/c-pending/approve")
+    check(r.status_code == 200 and meta() == before, "approving a part changes no observation: nothing rebuilt",
+          brief(r))
+
+    r = W.admin.post("/admin/components/c-priv-1/redact", json={"texts": _privacy_texts("c-priv-1")})
+    check(r.status_code == 200 and "decided" in r.json() and not _holds(PRIVATE[0]) and _fresh(),
+          "remove for privacy (a part's texts): its name typed as an Other gone from the table at once, no sweep",
+          brief(r))
+
+    r = W.admin.post("/admin/components/aliases", json={"target_key": "c-priv-2", "text": "Rear diffuser vane"})
+    check(r.status_code == 200, "(an other name added)", brief(r))
+    db = SessionLocal()
+    try:
+        alias = db.query(ComponentAlias).filter(ComponentAlias.target_key == "c-priv-2").one().id
+    finally:
+        db.close()
+    check(_holds(PRIVATE[1]), "(still there before its removal)")
+    r = W.admin.post(f"/admin/components/aliases/{alias}/redact")
+    check(r.status_code == 200 and "decided" in r.json() and not _holds(PRIVATE[1]) and _fresh(),
+          "remove one other name for privacy: gone from the table at once", brief(r))
+
+    r = W.admin.post("/admin/components/c-priv-3/edit",
+                     json={"name": "Rear bumper corner trim", "prints_as": "Rear bumper corner trim", "redact_old": True})
+    check(r.status_code == 200 and "decided" in r.json() and not _holds(PRIVATE[2]) and _fresh(),
+          "an edit with the privacy tick: the old name gone from the table at once", brief(r))
+
+    r = W.admin.post("/admin/components/c-priv-4/redact", json={"texts": _privacy_texts("c-priv-4")})
+    check(r.status_code == 200 and _holds(PRIVATE[3]) and _fresh(),
+          "a removal whose name is also typed in another case: that copy waits for the admin (still counted)", brief(r))
+    groups = W.admin.get("/admin/components").json().get("copies") or []
+    group = next((g for g in groups if any(i["kind"] == "observation" for i in g["items"])), None)
+    ids = [i["id"] for i in group["items"] if i["kind"] == "observation"] if group else []
+    check(group and ids, "(the copy is listed)", groups)
+    r = W.admin.post("/admin/components/copies/clear", json={"version": group["version"] if group else 0, "ids": ids})
+    check(r.status_code == 200 and "decided" in r.json() and not _holds(PRIVATE[3]) and _fresh(),
+          "the copies cleared: the name gone from the table at once", brief(r))
+    db = SessionLocal()
+    try:
+        names = {n for (n,) in db.query(PartObservation.other_name).filter(PartObservation.report_id == elsewhere)}
+    finally:
+        db.close()
+    check("[removed]" in names, "(the copy in the other case is '[removed]' in its observation)", names)
+
+    # A failing rebuild: the decision's own answer; the table emptied.
+    saved = L.build
+
+    def broken(*_a, **_kw):
+        raise RuntimeError(f"broken with {PRIVATE[4]}")
+
+    L.build = broken
+    cap = _Capture()
+    logging.getLogger("app.parts.learned_links").addHandler(cap)
+    try:
+        texts = _privacy_texts("c-priv-5")
+        r = W.admin.post("/admin/components/c-priv-5/redact", json={"texts": texts})
+    finally:
+        L.build = saved
+        logging.getLogger("app.parts.learned_links").removeHandler(cap)
+    check(r.status_code == 200 and "decided" in r.json() and "approved" in r.json(),
+          "a failing rebuild: the removal still gives its normal answer", brief(r))
+    check(table() == [] and meta() is None, "and the table and its facts are emptied rather than keep the name")
+    check(any("rebuild failed (RuntimeError)" in line for line in cap.lines)
+          and not any(PRIVATE[4] in line for line in cap.lines), "logged by its kind only", cap.lines)
+
+
 # ========================================================= 10. atomicity
 def atomicity() -> None:
     wipe()
@@ -1176,7 +1312,8 @@ def admin_api() -> None:
 # ================================================ 13. nothing else reads it
 def only_the_preview() -> None:
     allowed = {"app/parts/learned_links.py", "app/api/learned_links.py", "app/api/main.py", "app/intake/cleanup.py",
-               "app/reports/models.py", "app/reports/db.py", "app/config.py", "app/ai/profile.py"}
+               "app/reports/models.py", "app/reports/db.py", "app/config.py", "app/ai/profile.py",
+               "app/api/component_queue.py"}
     users = set()
     for path in (ROOT / "app").rglob("*.py"):
         body = path.read_text(encoding="utf-8")
@@ -1196,6 +1333,12 @@ def only_the_preview() -> None:
     check(all(any(x.startswith(a) for a in allowed_lines) for x in used)
           and sum("add_task(learned_links.after_case_left)" in x for x in used) == 2,
           "main.py: the router, and the delete and the reopen asking for a rebuild -- nothing reads the table", used)
+    queue_src = (ROOT / "app" / "api" / "component_queue.py").read_text(encoding="utf-8")
+    used = [x.strip() for x in queue_src.splitlines() if "learned_links" in x]
+    check(all(x == "from app.parts import learned_links" or "learned_links.after_knowledge_redacted" in x for x in used)
+          and sum(x == "background_tasks.add_task(learned_links.after_knowledge_redacted)" for x in used) == 1
+          and len(re.findall(r", background_tasks\)$", queue_src, re.M)) == 5,
+          "component_queue.py: only asks for a rebuild, from merge, edit, redact, redact_alias and clear_copies", used)
     sweep_src = (ROOT / "app" / "intake" / "cleanup.py").read_text(encoding="utf-8")
     check("learned_links.run_due(now)" in sweep_src and "learned_links.after_case_left(now)" in sweep_src
           and "learned_links.log_failure(exc)" in sweep_src, "the sweep calls the daily step in its own try")
@@ -1236,6 +1379,7 @@ def main_() -> int:
         ("8. as of a date, without these cases, the fingerprint", fair_test),
         ("9. end to end: delete and reopen leave no trace", end_to_end),
         ("9b. a case leaving: rebuilt at once, never failing the delete", case_leaves),
+        ("9c. 3C remove for privacy: rebuilt at once", privacy_actions),
         ("10. the rebuild is atomic", atomicity),
         ("11. the daily step in the cleanup sweep", the_sweep),
         ("12. GET /admin/learned-links", admin_api),
