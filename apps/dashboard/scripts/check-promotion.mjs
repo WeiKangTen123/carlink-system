@@ -12,6 +12,11 @@
  *     that anything was promoted or is used;
  *   - 4B's switch off: "learned-link counts aren't built yet";
  *   - the status words, chips (green only for "qualifies"), notes and bars;
+ *   - review-4d: P4's "waiting" (an admin confirms it is visible, the ~30
+ *     sign-offs) read and shown; "first release" said to be P4 evidence
+ *     only (a part may be only P1 today); the empty state says "not enough
+ *     signed-off cases" only when that is the reason; 4B's rate, last seen
+ *     and prompted / dismissed counts not read;
  * and, from the source, that the tab is admin only in the Knowledge tabs
  * and rendered only for admins, loads through the server action (never the
  * browser to the API), has an honest empty state, and shows no case link,
@@ -66,7 +71,6 @@ const LINK = {
   trigger_weight: 6,
   companion_weight: 5.5,
   signers: 2,
-  rate: 0.9167,
   wilson_low: 0.6461,
   passes: true,
 };
@@ -81,8 +85,9 @@ const COMPONENT = {
   added: { cases: 16, weight: 15.5, signers: 4 },
   P2: { status: "qualifies", missing: [], link: LINK },
   P3: { status: "waiting", missing: [], waiting: [{ code: "dismiss_rate", need: null, text: "can only be measured once learned suggestions run in shadow (step 5A)" }], cases: 12, weight: 11.5, signers: 4 },
-  P4: { status: "qualifies", missing: [], cases: 15, weight: 15, signers: 4, makes: 3, first_release: true },
+  P4: { status: "qualifies", missing: [], waiting: [], cases: 15, weight: 15, signers: 4, makes: 3, first_release: true },
 };
+const VISIBLE = { code: "visible", need: null, text: "an admin confirms it is seen without taking a panel off" };
 const LINKROW = { ...LINK, companion: "Other / Not Listed: Rear Bumper Retainer Plate", kind: "part", status: "qualifies", missing: [] };
 const ANSWER = {
   read_only: true,
@@ -94,7 +99,7 @@ const ANSWER = {
     P3: { min_cases: 10, min_signers: 3, max_dismiss_rate: 0.5, decay_after_months: 18, decay_weight: 0.5, proposed: true },
     P4: { min_cases: 15, min_signers: 3, min_makes: 2, per_release: 5, kinds: ["panel", "part"], decay_after_months: 18, decay_weight: 0.5, proposed: true },
   },
-  summary: { P2: { links: 1, components: 1 }, P3: { qualify: 0, waiting: 1 }, P4: { qualify: 1, first_release: 1 } },
+  summary: { P2: { links: 1, components: 1 }, P3: { qualify: 0, waiting: 1 }, P4: { qualify: 1, waiting: 2, first_release: 1 } },
   approved_unused: 3,
   components: [COMPONENT],
   components_total: 1,
@@ -167,7 +172,7 @@ check("odd fields: unknown status is 'not yet', only a real true passes or marks
   const l = v.links[0];
   assert.equal(l.passes, false);
   assert.equal(l.status, "not_yet");
-  assert.equal(l.rate, 1);
+  assert.equal("rate" in l, false, "4B's rate isn't read");
   assert.equal(l.wilson_low, 0);
   assert.equal(l.kind, "part");
 });
@@ -225,8 +230,34 @@ check("the bars in words, P3 and P4 marked proposed", () => {
   const b = P.barsText(P.BAR_DEFAULTS);
   assert.match(b.P2, /5 cases with the first part, 3 with both, 2 different people and a 95% lower bound of 40%; about 30 real sign-offs/);
   assert.doesNotMatch(b.P2, /proposed/);
-  assert.match(b.P3, /^10 cases .* \(proposed\)$/);
-  assert.match(b.P4, /never a fitting or a hidden part.*15 cases.*2 makes; about 5 names a release \(proposed\)$/);
+  assert.match(b.P3, /^10 cases .*; about 30 real sign-offs overall first \(proposed\)$/);
+  assert.match(b.P4, /never a fitting or a hidden part.*15 cases.*2 makes; about 30 real sign-offs overall first; about 5 names a release \(proposed\)$/);
+  assert.match(b.P4, /a new part waits until an admin confirms/, "review-4d M1: visibility");
+  assert.match(b.P4, /that same side/, "review-4d M2: the same side");
+});
+
+check("review-4d: P4 'waiting' is read and said; an older server's P4 without it reads as none", () => {
+  const v = P.normalizePromotion({
+    ...ANSWER,
+    components: [{ ...COMPONENT, P4: { ...COMPONENT.P4, status: "waiting", waiting: [VISIBLE, "x"], first_release: false } }],
+  });
+  const p4 = v.components[0].P4;
+  assert.equal(p4.status, "waiting");
+  assert.deepEqual(p4.waiting, [VISIBLE]);
+  assert.deepEqual(P.rungNotes(p4), [VISIBLE.text]);
+  assert.equal(P.statusChip(p4.status), "moderate", "not green");
+  assert.equal(v.summary.P4.waiting, 2);
+  const old = P.normalizePromotion({ ...ANSWER, summary: { P4: { qualify: 0 } }, components: [{ ...COMPONENT, P4: { status: "not_yet", missing: [] } }] });
+  assert.deepEqual(old.components[0].P4.waiting, []);
+  assert.equal(old.summary.P4.waiting, 0);
+});
+
+check("review-4d L2: 'first release' is P4 evidence only -- the part may be only P1 today", () => {
+  assert.match(P.FIRST_RELEASE_NOTE, /P4 evidence only/);
+  assert.match(P.FIRST_RELEASE_NOTE, /only P1 today/);
+  assert.doesNotMatch(P.FIRST_RELEASE_NOTE, /\b(is|are|was|were|been) (now )?(used|applied|suggested|promoted)\b|\blive\b|turned on/i);
+  const tab = readFileSync(new URL("../app/knowledge/PromotionTab.tsx", import.meta.url), "utf8");
+  assert.match(tab, /\{FIRST_RELEASE_NOTE\}/);
 });
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -261,9 +292,13 @@ check("read only and counts only: no button that changes anything, no case link,
   assert.match(tab, /Nothing here promotes anything/);
 });
 
-check("an honest empty state", () => {
+check("an honest empty state: 'not enough signed-off cases' only when that is the reason (review-4d L7)", () => {
+  const few = P.emptyComponentsText(view({ state: "not_enough_cases", components: [], approved_unused: 0 }));
+  assert.equal(few, "Not enough signed-off cases yet: no approved new component has been added on a counted case yet.");
+  const many = P.emptyComponentsText(view({ state: "none_qualify", components: [], approved_unused: 2 }));
+  assert.equal(many, "No approved new component has been added on a counted case yet. 2 approved components not used yet.");
   const tab = read("../app/knowledge/PromotionTab.tsx");
-  assert.match(tab, /Not enough signed-off cases yet: no approved new component has been added on a counted case\./);
+  assert.match(tab, /\{emptyComponentsText\(view\)\}/);
 });
 
 if (failed) {

@@ -5,6 +5,8 @@ import { AlertTriangle, Loader2, RefreshCw, TrendingUp } from "lucide-react";
 import { contextLabel, hitLabel, percent, plural, weight } from "@/lib/learnedLinks";
 import {
   barsText,
+  emptyComponentsText,
+  FIRST_RELEASE_NOTE,
   kindText,
   learnedText,
   rungNotes,
@@ -150,7 +152,9 @@ export function PromotionTab() {
               <strong>P2</strong> {view.summary.P2.links} links and {view.summary.P2.components} components qualify ·{" "}
               <strong>P3</strong> {view.summary.P3.waiting} meet the counts, waiting on the dismiss rate ·{" "}
               <strong>P4</strong> {view.summary.P4.qualify} qualify
-              {view.summary.P4.qualify ? ` (${view.summary.P4.first_release} marked for a first release)` : ""}
+              {view.summary.P4.qualify ? ` (${view.summary.P4.first_release} marked for a first release)` : ""},{" "}
+              {view.summary.P4.waiting} meet the counts, waiting (on the sign-offs, or an admin confirming the part is seen
+              without taking a panel off)
             </div>
             <ul style={{ margin: "4px 0 0", paddingLeft: 18, color: "var(--text-muted)" }}>
               <li>P2 needs {bars.P2}.</li>
@@ -158,7 +162,8 @@ export function PromotionTab() {
               <li>P4 needs {bars.P4}.</li>
             </ul>
             <div style={{ color: "var(--text-muted)" }}>
-              A part climbs one step at a time: P2 is the owner&apos;s switch; P3 and P4 are code releases, each tested first.
+              A part climbs one step at a time: P2 is the owner&apos;s switch; P3 and P4 are code releases, each tested first.{" "}
+              {FIRST_RELEASE_NOTE}
             </div>
           </div>
         )}
@@ -170,10 +175,7 @@ export function PromotionTab() {
             New components people used ({view.components_total})
           </div>
           {view.components.length === 0 ? (
-            <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-              Not enough signed-off cases yet: no approved new component has been added on a counted case.
-              {view.approved_unused ? ` ${plural(view.approved_unused, "approved component")} not used yet.` : ""}
-            </div>
+            <div style={{ fontSize: 13, color: "var(--text-muted)" }}>{emptyComponentsText(view)}</div>
           ) : (
             <div className="ai-usage-table-wrap">
               <table className="users-table">

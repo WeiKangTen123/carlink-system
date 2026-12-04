@@ -36,7 +36,6 @@ export type BestLink = {
   trigger_weight: number;
   companion_weight: number;
   signers: number;
-  rate: number;
   wilson_low: number;
   passes: boolean;
 };
@@ -58,11 +57,15 @@ export type ComponentCandidate = {
   P4: {
     status: RungStatus;
     missing: Missing[];
+    /** What it waits on with the counts met: about 30 real sign-offs; an
+     * admin confirming a new component is seen without taking a panel off. */
+    waiting: Missing[];
     cases: number;
     weight: number;
     signers: number;
     makes: number;
-    /** One of the first (about 5) names a release would take. */
+    /** One of the first (about 5) names a release would take: P4 evidence
+     * only -- the part may be only P1 today. */
     first_release: boolean;
   };
 };
@@ -86,7 +89,7 @@ export type Promotion = {
   summary: {
     P2: { links: number; components: number };
     P3: { qualify: number; waiting: number };
-    P4: { qualify: number; first_release: number };
+    P4: { qualify: number; waiting: number; first_release: number };
   };
   approved_unused: number;
   components: ComponentCandidate[];
@@ -152,7 +155,6 @@ function readBest(raw: unknown): BestLink | null {
     trigger_weight: amount(raw.trigger_weight),
     companion_weight: amount(raw.companion_weight),
     signers: count(raw.signers),
-    rate: Math.min(amount(raw.rate), 1),
     wilson_low: Math.min(amount(raw.wilson_low), 1),
     // Only a real true passes.
     passes: raw.passes === true,
@@ -190,6 +192,7 @@ function readComponent(raw: unknown): ComponentCandidate[] {
       P4: {
         status: status(p4.status),
         missing: missingList(p4.missing),
+        waiting: missingList(p4.waiting),
         cases: count(p4.cases),
         weight: amount(p4.weight),
         signers: count(p4.signers),
@@ -262,7 +265,7 @@ export function normalizePromotion(body: unknown): Promotion {
     summary: {
       P2: { links: count(s2.links), components: count(s2.components) },
       P3: { qualify: count(s3.qualify), waiting: count(s3.waiting) },
-      P4: { qualify: count(s4.qualify), first_release: count(s4.first_release) },
+      P4: { qualify: count(s4.qualify), waiting: count(s4.waiting), first_release: count(s4.first_release) },
     },
     approved_unused: count(raw.approved_unused),
     components,
@@ -296,6 +299,18 @@ export function stateText(view: Promotion): { title: string; body: string } {
     }
   }
 }
+
+/** The components list when it is empty (review-4d L7): "not enough
+ * signed-off cases" only when that is the reason. */
+export function emptyComponentsText(view: Promotion): string {
+  const unused = view.approved_unused ? ` ${plural(view.approved_unused, "approved component")} not used yet.` : "";
+  const lead = view.state === "not_enough_cases" ? "Not enough signed-off cases yet: no" : "No";
+  return `${lead} approved new component has been added on a counted case yet.${unused}`;
+}
+
+/** What "first release" means (review-4d L2): P4 evidence only. */
+export const FIRST_RELEASE_NOTE =
+  "“First release” marks P4 evidence only: a part marked may still be only P1 today (approved, not yet a learned suggestion or in the link table), and it still climbs through P2 and P3 first unless the owner decides otherwise.";
 
 /** Where the P2 counts come from (step 4B), in words. */
 export function learnedText(view: Promotion): string {
@@ -358,7 +373,7 @@ export function barsText(th: Promotion["thresholds"]): Record<Rung, string> {
   const proposed = (p: boolean) => (p ? " (proposed)" : "");
   return {
     P2: `a learned link with ${th.P2.min_trigger_cases} cases with the first part, ${th.P2.min_companion_cases} with both, ${th.P2.min_signers} different people and a 95% lower bound of ${pct(th.P2.min_wilson)}; about ${th.P2.min_sign_offs} real sign-offs overall`,
-    P3: `${th.P3.min_cases} cases where people added it next to its main part, ${th.P3.min_signers} people, dismissed under ${pct(th.P3.max_dismiss_rate)} of the time in shadow${proposed(th.P3.proposed)}`,
-    P4: `a panel or part (never a fitting or a hidden part), ${th.P4.min_cases} cases where people added it and the AI read its area, ${th.P4.min_signers} people, ${th.P4.min_makes} makes; about ${th.P4.per_release} names a release${proposed(th.P4.proposed)}`,
+    P3: `${th.P3.min_cases} cases where people added it next to its main part, ${th.P3.min_signers} people, dismissed under ${pct(th.P3.max_dismiss_rate)} of the time in shadow; about ${th.P2.min_sign_offs} real sign-offs overall first${proposed(th.P3.proposed)}`,
+    P4: `a panel or part seen without taking a panel off (never a fitting or a hidden part; a new part waits until an admin confirms that, and one with no main part can't be checked), ${th.P4.min_cases} cases where people added it and the AI read its area (on the car's side, that same side), ${th.P4.min_signers} people, ${th.P4.min_makes} makes; about ${th.P2.min_sign_offs} real sign-offs overall first; about ${th.P4.per_release} names a release${proposed(th.P4.proposed)}`,
   };
 }
