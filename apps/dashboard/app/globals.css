@@ -392,7 +392,12 @@ a:hover {
 }
 
 /* CASE DETAIL TABS */
+/* position: relative keeps the tabs' hidden screen-reader text (.review-sr,
+   position: absolute) inside this scroll box. Without it, the tabs past the
+   right edge pushed the whole page to ~690 px on a 390 px phone, so every
+   case page scrolled sideways (4 Dec 2026). scripts/check-tab-bar-width.mjs. */
 .case-tab-bar {
+  position: relative;
   display: flex;
   gap: 4px;
   border-bottom: 1px solid var(--border-color);
