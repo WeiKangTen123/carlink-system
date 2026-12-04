@@ -96,12 +96,17 @@ def _summed(metrics: list[dict]) -> dict:
     cases it was compared on (an Annex A rebuilt from the AI's draft)."""
     damage, annex, fields = Counter(), Counter(), Counter()
     compared = 0
+    # Step 4A (D5): the small fittings people added, kept out of the misses;
+    # only once some case has them (a case without stores none).
+    fittings: int | None = None
     for m in metrics:
         d = m.get("damage") if isinstance(m.get("damage"), dict) else {}
         a = m.get("annex_a") if isinstance(m.get("annex_a"), dict) else {}
         f = m.get("fields") if isinstance(m.get("fields"), dict) else {}
         for key in DAMAGE_COUNTS:
             damage[key] += _int(d.get(key))
+        if "fittings" in d:
+            fittings = (fittings or 0) + _int(d.get("fittings"))
         for key in ("final", "final_machine", "final_typed"):
             annex[key] += _int(a.get(key))
         if a.get("machine") is not None:
@@ -128,7 +133,8 @@ def _summed(metrics: list[dict]) -> dict:
     }
     return {
         "cases": len(metrics),
-        "damage": {key: damage[key] for key in DAMAGE_COUNTS},
+        "damage": {**{key: damage[key] for key in DAMAGE_COUNTS},
+                   **({"fittings": fittings} if fittings is not None else {})},
         "annex_a": {"cases_compared": compared, **{key: annex[key] for key in ANNEX_COUNTS + ("final", "final_machine", "final_typed")}},
         "fields": {key: fields[key] for key in FIELD_COUNTS},
         "rates": rates,

@@ -27,7 +27,10 @@ import { ComponentNote } from "./MergedNote";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
-import { addDamageItemAction, getTaxonomyAction, patchDamageItemAction, removeDamageItemAction } from "@/app/reports/actions";
+import { addDamageItemAction, getTaxonomyAction, patchDamageItemAction, removeDamageItemAction, saveFittingLinesAction } from "@/app/reports/actions";
+import { FittingsChecklist } from "./FittingsChecklist";
+import { askedOf, checklistKeys, linesOf, tickedFromAnnex, type TickedLine } from "@/lib/fittings";
+import { useFittingSuggestions } from "@/lib/useFittingSuggestions";
 import { annexLinesByPart } from "@/lib/annexRows";
 import { isCarMapPart, partsToPick } from "@/lib/partsList";
 import { addRowGap, nextAddRow, type PartPick, type PickerPreset } from "@/lib/partPicker";
@@ -247,6 +250,26 @@ export function DetectedPartsTable({
     [annexAItems, damageEntries]
   );
   const verifiedCount = damageEntries.filter((item) => item.human_verified).length;
+
+  // Step 4A (P-S1): "Fittings to renew" under each part. On a filed case
+  // the ticked lines ARE the part's fitting lines on Annex A (D4): each
+  // change is saved at once (PUT .../fittings/{i}) and Annex A follows.
+  const askedParts = useMemo(() => damageEntries.map(askedOf), [damageEntries]);
+  const fittingOffers = useFittingSuggestions(reportId, askedParts, !readOnly && damageEntries.length > 0);
+  // Review-4a L5: each checklist keyed by its part, not its row number.
+  const fitKeys = checklistKeys(damageEntries);
+  const tickedByPart = useMemo(
+    () => damageEntries.map((item) => tickedFromAnnex(annexAItems, damageItemSource(item))),
+    [annexAItems, damageEntries]
+  );
+  const saveFittings = async (idx: number, next: TickedLine[]): Promise<string | null> => {
+    if (readOnly) return null;
+    const res = await saveFittingLinesAction(reportId, idx, linesOf(next));
+    if ("error" in res) return res.error;
+    onApplied(res);
+    if (review) router.refresh();
+    return null;
+  };
 
   /** Runs one damage-items call and hands its answer to the store. An API
    * from before the widened endpoints answers without the parts: then the
@@ -705,6 +728,25 @@ export function DetectedPartsTable({
                     )}
                   </tr>,
                 ];
+                if (item.part && (!readOnly || tickedByPart[idx].length > 0)) {
+                  rows.push(
+                    <tr key={fitKeys[idx]} className="fit-tr">
+                      <td colSpan={readOnly ? 7 : 8}>
+                        <FittingsChecklist
+                          reportId={reportId}
+                          partLabel={damagePartLabel(item)}
+                          ticked={tickedByPart[idx]}
+                          offers={readOnly ? { lines: [], scope: null } : fittingOffers.byIndex[idx] ?? null}
+                          loadError={readOnly ? null : fittingOffers.error}
+                          onRetry={fittingOffers.retry}
+                          intake={false}
+                          readOnly={readOnly}
+                          onSave={(next) => saveFittings(idx, next)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                }
                 if (pickerFor === idx && !readOnly) rows.push(photoPicker(idx, item.photo_reference, (p) => linkPhoto(idx, item, p)));
                 return rows;
               })}

@@ -1,9 +1,19 @@
 """Signs a TestClient in, for the API tests: every route needs a signed-in
 user (app/auth/middleware.py). Import after the test has pointed
 DATABASE_URL / STORAGE_DIR at its temp folder."""
+from itertools import count
+
 from app.auth.core import SESSION_COOKIE, create_session
 from app.reports.db import SessionLocal, init_db
-from app.reports.models import User, gen_id
+from app.reports.models import User
+
+# Each test user's email: its role and the next number not yet used in the
+# database (a database that outlives the run, or one another process signs
+# into, keeps its users: their numbers are skipped). Never random letters:
+# start-up makes the username from the email, and the name scrub reads a
+# username's letter runs as the person's name -- a random id holding
+# "caf" once refused "Weatherstrip - Rear Cafe" (test_add_component on CI).
+_EMAIL_NUMBERS = count(1)
 
 
 def sign_in(client, *, role: str = "admin", name: str = "Test Surveyor", **profile) -> str:
@@ -12,7 +22,10 @@ def sign_in(client, *, role: str = "admin", name: str = "Test Surveyor", **profi
     init_db()
     db = SessionLocal()
     try:
-        user = User(email=f"{role}-{gen_id()}@example.com", name=name, role=role, password_hash="!", **profile)
+        email = f"{role}-{next(_EMAIL_NUMBERS):06d}@example.com"
+        while db.query(User.id).filter(User.email == email).first() is not None:
+            email = f"{role}-{next(_EMAIL_NUMBERS):06d}@example.com"
+        user = User(email=email, name=name, role=role, password_hash="!", **profile)
         db.add(user)
         db.flush()
         token = create_session(db, user)

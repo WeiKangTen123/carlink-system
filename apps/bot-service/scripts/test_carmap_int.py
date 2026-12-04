@@ -618,11 +618,12 @@ def _end_to_end_on() -> None:
         check(t.sign_off(client, rid).status_code == 200, "signed off")
         row = t.db_row(AiAccuracy, rid)
         s = (row.metrics or {}).get("suggestions") if row else {}
-        check(row is not None and row.version == 3 and "rear-bumper" in (s.get("by_assembly") or {})
+        check(row is not None and row.version == accuracy.VERSION >= 3 and "rear-bumper" in (s.get("by_assembly") or {})
               and (s.get("by_hop") or {}).get("2", {}).get("shown", 0) >= 1
               and (s.get("folded") or {}).get("shown", 0) >= 1 and (s.get("sign_lifted") or {}).get("shown", 0) >= 2
               and s.get("links_table") == "K1.0",
-              "the AI-accuracy row (still VERSION 3): by assembly, by hop, the folded block, the sign-lifted parts, "
+              "the AI-accuracy row (today's VERSION, 3 or later): by assembly, by hop, the folded block, the "
+              "sign-lifted parts, "
               "table K1.0", {k: s.get(k) for k in ("by_hop", "folded", "sign_lifted", "links_table")} if s else row)
 
 
@@ -902,7 +903,7 @@ def accuracy_section() -> None:
           and s["folded"] == {"shown": 1, "added": 0, "dismissed": 0, "left": 1}
           and s["sign_lifted"] == {"shown": 2, "added": 1, "dismissed": 0, "left": 1}
           and s["car_map_shadow"]["predicted"] == 1 and s["car_map_shadow"]["on_final_list"] == 1
-          and s["links_table"] == "K1.0" and new["version"] == accuracy.VERSION == 3,
+          and s["links_table"] == "K1.0" and new["version"] == accuracy.VERSION >= 3,
           "a car map case: by assembly (the side cut off), by hop, folded, sign-lifted, the car map's shadow; "
           "VERSION 3", {k: s.get(k) for k in ("by_assembly", "by_hop", "folded", "sign_lifted", "car_map_shadow")})
     before = accuracy.sum_suggestions([old])

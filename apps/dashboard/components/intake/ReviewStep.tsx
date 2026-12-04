@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Box as BoxIcon, ChevronDown, ChevronRight, ImagePlus, Plus, Search, Trash2 } from "lucide-react";
 import {
   DAMAGE_REMARKS,
@@ -40,6 +40,9 @@ import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
 import { withComponent, type AddComponentResult, type ComponentsMap } from "@/lib/addComponent";
 import { componentNote } from "@/lib/componentQueue";
 import { ComponentNote } from "@/components/MergedNote";
+import { FittingsChecklist } from "@/components/FittingsChecklist";
+import { askedOf, picksOf, tickedFromPicks, type TickedLine } from "@/lib/fittings";
+import { useFittingSuggestions } from "@/lib/useFittingSuggestions";
 import { CoverPageFields } from "@/components/CoverPageFields";
 import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
@@ -311,7 +314,7 @@ export function ReviewStep({
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   useEffect(() => {
     if (!reveal || revealed.current === reveal.nonce) return;
-    const key = tbodyRef.current?.querySelectorAll<HTMLTableRowElement>(":scope > tr")[reveal.index]?.dataset.rowKey;
+    const key = tbodyRef.current?.querySelectorAll<HTMLTableRowElement>(":scope > tr[data-row-key]")[reveal.index]?.dataset.rowKey;
     // A row not drawn yet: after the next render. One gone: nothing to show.
     if (key && !revealRow({ key, block: "center", focus: reveal.focus })) return;
     revealed.current = reveal.nonce;
@@ -354,7 +357,7 @@ export function ReviewStep({
         // Step 3B: a learned component's key goes with its name (as the
         // API's PATCH does): another part or another name is another part.
         const renamed = partChanged || (patch.other_part_name !== undefined && patch.other_part_name !== it.other_part_name);
-        return carryKey(it, {
+        const next: DamageSummaryItem = {
           ...it,
           ...patch,
           // The name is an Other's alone, as the API keeps it.
@@ -362,7 +365,12 @@ export function ReviewStep({
           ...(renamed && it.component_key && patch.component_key === undefined ? { component_key: null } : {}),
           human_verified: sidePending ? it.human_verified : true,
           side_inferred: sidePending ? it.side_inferred : false,
-        });
+        };
+        // Step 4A (review-4a L4): the fittings ticked were the old part's
+        // ("Rear bumper clips" never files under a Front Bumper); a spelling
+        // fix of an Other's name keeps them.
+        if (partChanged) delete next.fittings;
+        return carryKey(it, next);
       }),
     }));
   /** The Verified tick itself: the one edit that may also untick. Ticking
@@ -639,6 +647,25 @@ export function ReviewStep({
   // cases' lines and prices for a make that has them (prefill.sync_annex_a).
   const needYou = filingProblems(damage).length;
   const priceBook = canViewAllCases(user);
+  // Step 4A (P-S1): "Fittings to renew" under each part -- the lines offered
+  // (asked once per part), and the ticks, which ride on the item until
+  // filing puts them on Annex A (D4). A tick is no check of the part itself:
+  // it leaves human_verified alone.
+  // A new array each render is fine: the hook keys on the parts' text.
+  const askedParts = damage.map(askedOf);
+  const fittingOffers = useFittingSuggestions(draftId, askedParts, damage.length > 0);
+  const setFittings = (index: number, next: TickedLine[]) => {
+    onChange((d) => ({
+      ...d,
+      damage_summary: (d.damage_summary || []).map((it, i) => {
+        if (i !== index) return it;
+        const rest = { ...it };
+        delete rest.fittings;
+        return next.length ? { ...rest, fittings: picksOf(next) } : rest;
+      }),
+    }));
+    return null;
+  };
   const removedLast = removedRows?.entries[removedRows.entries.length - 1]?.item;
 
   return (
@@ -797,8 +824,8 @@ export function ReviewStep({
                     const picked = selectedKey === findingKey || flashKey === key;
                     const hovered = hoverKey === findingKey;
                     return (
+                      <Fragment key={key}>
                       <tr
-                        key={key}
                         data-row-key={key}
                         ref={(el) => {
                           if (el) rowEls.current.set(key, el);
@@ -1013,6 +1040,24 @@ export function ReviewStep({
                           </button>
                         </td>
                       </tr>
+                      {item.part && (
+                        <tr className="fit-tr">
+                          <td colSpan={8}>
+                            <FittingsChecklist
+                              reportId={draftId}
+                              partLabel={partName}
+                              ticked={tickedFromPicks(item.fittings)}
+                              offers={fittingOffers.byIndex[i] ?? null}
+                              loadError={fittingOffers.error}
+                              onRetry={fittingOffers.retry}
+                              intake
+                              readOnly={false}
+                              onSave={(next) => setFittings(i, next)}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

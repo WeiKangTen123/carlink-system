@@ -15,7 +15,11 @@ surveyor kept, removed, added or changed before signing:
            and a person placed is kept with side_set. On the kept parts:
            Repair / Replace (the item's remarks) and the Annex A condition
            (taxonomy.annex_condition) changed by people, or filled where the
-           AI left them blank.
+           AI left them blank. VERSION 4 (step 4A, D5): a named "Other /
+           Not Listed" part people added with the condition "Necessary" is
+           a small fitting, counted as "fittings" (with "fitting_parts";
+           both only on a case that has some) -- never added (missed), nor
+           in "final".
   annex_a  the lines the machine writes from the AI's damage list
            (machine_annex, from machine_annex_a: what filing writes, with the
            history as it was when the case was filed) against the
@@ -99,8 +103,13 @@ logger = logging.getLogger(__name__)
 
 # Bump when a definition below changes, so rows made under the old ones can
 # be told apart (and made again: scripts/backfill_ai_accuracy.py). 2: the
-# suggestions section (contract 9). 3: its linked parts (contract 10).
-VERSION = 3
+# suggestions section (contract 9). 3: its linked parts (contract 10). 4:
+# step 4A, decision D5 -- small fittings are no AI misses: an "Other / Not
+# Listed" part a person added with the condition "Necessary" is counted as
+# a fitting (damage "fittings"), not as added (nor in "final"); a fitting's
+# own Annex A line (kind "fitting", a person's) is a person's line, never
+# one "the machine wrote for a part a person added".
+VERSION = 4
 
 # The fields the AI can write: the cover page's own section is the
 # surveyor's (schema.CoverPageInfo is left out of the AI's schema) and Our
@@ -136,6 +145,8 @@ MAX_NAMES = 60
 
 DAMAGE_COUNTS = ("ai_found", "final", "kept", "removed", "added", "side_changed", "side_set",
                  "remarks_changed", "remarks_filled", "condition_changed", "condition_filled")
+# D5 (VERSION 4): the condition that makes an added Other a small fitting.
+FITTING_CONDITION = "Necessary"
 ANNEX_COUNTS = ("machine", "kept", "removed", "added", "added_machine", "added_suggested", "added_typed",
                 "priced_kept", "price_changed", "price_filled")
 FIELD_COUNTS = ("ai_filled", "kept", "changed", "emptied", "filled", "template")
@@ -255,11 +266,23 @@ def _pair_parts(ai: dict, final: dict) -> tuple[list[tuple[str, str, str]], list
     return pairs, left_ai, left_final
 
 
+def is_fitting_item(item: dict) -> bool:
+    """D5: an "Other / Not Listed" part with the condition "Necessary" is a
+    small fitting a person put on the list (clips, a sealant), not a
+    damaged part the AI missed."""
+    return str(item.get("part") or "").strip() == OTHER_PART and _condition(item).strip().lower() == FITTING_CONDITION.lower()
+
+
 def _damage(ai_draft: dict, final_data: dict) -> dict:
     ai, final = _parts(ai_draft), _parts(final_data)
     pairs, removed, added = _pair_parts(ai, final)
+    # D5 (VERSION 4): the fittings people added are counted apart, out of
+    # the misses and out of the signed-off list's size.
+    fittings = [k for k in added if is_fitting_item(final[k])]
+    added = [k for k in added if k not in fittings]
     out = {key: 0 for key in DAMAGE_COUNTS}
-    out.update(ai_found=len(ai), final=len(final), kept=len(pairs), removed=len(removed), added=len(added))
+    out.update(ai_found=len(ai), final=len(final) - len(fittings), kept=len(pairs), removed=len(removed),
+               added=len(added))
     side_changed, remarks_changed = [], []
     for a, f, how in pairs:
         if how != "same":
@@ -276,6 +299,11 @@ def _damage(ai_draft: dict, final_data: dict) -> dict:
                 out[f"{name}_filled"] += 1
     out["removed_parts"] = [part_label(k, ai[k]) for k in removed][:MAX_NAMES]
     out["added_parts"] = [part_label(k, final[k]) for k in added][:MAX_NAMES]
+    if fittings:
+        # Only on a case that has some (as B5's regroups): a case without
+        # is stored as before.
+        out["fittings"] = len(fittings)
+        out["fitting_parts"] = [part_label(k, final[k]) for k in fittings][:MAX_NAMES]
     out["side_changed_parts"] = side_changed[:MAX_NAMES]
     out["remarks_changed_parts"] = remarks_changed[:MAX_NAMES]
 
@@ -315,7 +343,11 @@ def machine_made(row: dict, damaged_parts=()) -> bool:
     origins existed). A line a person picked from the suggestions panel is
     theirs, as prefill._machine_owned reads it: it says where it came from
     (suggested_from, saved with origin "history") but was never prefilled
-    nor made for a part."""
+    nor made for a part. A small fitting's line (kind "fitting", D5) that a
+    person put under its part -- ticked on the checklist, pasted, added as
+    a component -- is theirs too, though it carries the part."""
+    if row.get("kind") == "fitting" and row.get("origin") == "typed":
+        return False
     if row.get("source_part"):
         return True
     if row.get("suggested_from") and not row.get("prefilled"):

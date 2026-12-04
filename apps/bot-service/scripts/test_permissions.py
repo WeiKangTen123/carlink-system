@@ -331,6 +331,13 @@ DECISIONS = {
                                                                        "and wording; no AI, writes nothing; 409 signed_off"),
     ("POST", "/reports/{report_id}/components"): ("case-edit", "3B (G1 a): a PENDING component on this case, its "
                                                                "maker's search only; 409 signed_off, 429 component_limit"),
+    # 4A "Fittings to renew" and "Paste lines" (app/api/fittings.py; tested in scripts/test_fittings_4a.py).
+    ("POST", "/reports/{report_id}/fittings/suggestions"): ("case-edit", "4A: the lines offered under each part; past cases' "
+                                                                        "names and qty only to staff (D3), never a price; no AI"),
+    ("POST", "/reports/{report_id}/fittings/check"): ("case-edit", "4A: pasted or typed lines through the name scrub; no AI, "
+                                                                  "writes nothing"),
+    ("PUT", "/reports/{report_id}/fittings/{item_index}"): ("case-edit", "4A: a part's fitting lines on Annex A; 409 intake_draft / "
+                                                                        "signed_off, 404 no such item"),
     ("POST", "/reports/{report_id}/suggestions"): ("case-edit", "contract 9: add / dismiss / undo an AI suggestion; 409 intake / "
                                                                 "signed_off; tested in scripts/test_suggestion_decisions.py"),
     ("POST", "/reports/{report_id}/ai-enrich"): ("case-edit", "not a Gemini call"),

@@ -52,6 +52,7 @@ from app.intake.photos import (
 )
 from app.parts import catalogue
 from app.parts import components as learned_components
+from app.parts import fittings
 from app.reports import owners, suggestions
 # Moved to reports/case_delete.py (the retention clean-up deletes cases the
 # same way); still importable from here.
@@ -612,6 +613,9 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         # damage item (parts/components.check_keys).
         if learned_components.keys_on(data):
             learned_components.check_keys(db, report_id, user.id, data, report.data)
+        # Step 4A: the fittings ticked under each part, as they may be kept
+        # (the name scrub, no repeats, the cap; parts/fittings.clean_picks).
+        fittings.clean_picks(db, report, user, data)
         data["report_id"] = limits.checked_our_ref(user, data.get("report_id"), (report.data or {}).get("report_id"))
         keep_review_marks(data, report.data, user)
         # Contract 9: the suggestions and the decisions on them are the
@@ -634,7 +638,12 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         report.data = catalogue.without_bad_refs(db, report_id, data)
         if body.reporter_notes is not None:
             session.reporter_notes = body.reporter_notes
+        ticked = fittings.saves_4a_data(data)
         db.commit()
+        # deploy.sh's guard (review-4a M4): the first tick saved marks 4A as
+        # used, after the commit; it never fails this save.
+        if ticked:
+            fittings.mark_used()
         if relinked is None:
             return {"ok": True}
         # second_look is as stored at this commit (read under the write
@@ -884,7 +893,7 @@ def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = D
         if not _claim_stage(db, report_id, "finalizing", seen_owner):
             raise _claim_refused(db, report_id, "This intake is already being turned into a case.")
         try:
-            _finalize_claimed(db, report_id, body, user)
+            ticked = _finalize_claimed(db, report_id, body, user)
         except Exception:
             db.rollback()
             db.execute(
@@ -897,6 +906,10 @@ def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = D
     finally:
         db.close()
 
+    # deploy.sh's guard (review-4a M4): ticks filed mark 4A as used (once;
+    # after the filing's commit, never failing it).
+    if ticked:
+        fittings.mark_used()
     remove_intake_dir(report_id)
     _render_case_pdf(report_id, user)
     return {"id": report_id}
@@ -941,7 +954,8 @@ def _with_final_labels(ai_draft: dict | None, index_of: dict) -> dict | None:
     return relabel_ai_draft(ai_draft, index_of)
 
 
-def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: CurrentUser) -> None:
+def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: CurrentUser) -> bool:
+    """Files the claimed draft; True when it carried ticked fittings."""
     report = db.get(Report, report_id)
     session = db.get(IntakeSession, report_id)
     photos = [p for p in ordered_photos(db, report_id) if Path(p.path).exists()]
@@ -957,6 +971,8 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     # carry stay on its damage items.
     if learned_components.keys_on(data):
         learned_components.check_keys(db, report_id, user.id, data, report.data)
+    # Step 4A: the ticked fittings as autosave keeps them.
+    fittings.clean_picks(db, report, user, data)
     # Contract 10: "Confirm at strip-down" as stored (the server's), against
     # the browser's copy, as on autosave.
     suggestions.kept_strip_down(data["damage_summary"], (report.data or {}).get("damage_summary"))
@@ -985,12 +1001,26 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     # the session row below, so the case keeps it as photo_index[i].read,
     # and the run log names that reading's photos by their final P-numbers.
     read_ids = list(session.read_photo_ids or [])
+    # Step 4A (D4): the ticked fittings come off the damage items, and go
+    # on Annex A under their parts once filing has rebuilt it.
+    picks = fittings.take_picks(data)
     data = file_case_data(
         db, data, user, ai_draft=ai_draft,
         photo_kinds=[{"id": p.id, **{key: getattr(p, key) for key in PHOTO_INDEX_KEYS},
                       **({"ai_kind": p.ai_kind} if getattr(p, "ai_kind", None) else {})} for p in photos],
         owner=owner, report_id=report_id, read_ids=set(read_ids),
     )
+    try:
+        data = fittings.add_pick_lines(data, picks)
+    except Exception:
+        # As filing's own sync: the case is filed, without the ticked
+        # fittings, rather than not at all -- but never unseen (review-4a
+        # L1): they wait on the case (fittings_not_added), shown on Annex A
+        # ready to paste, until its next save there; counted in the record.
+        logger.exception("Could not put the ticked fittings of case %s on Annex A", report_id)
+        data = {**data, fittings.NOT_ADDED: fittings.not_added(picks)}
+        audit(db, user, "fittings_not_added", report_id,
+              detail=f"{len(data[fittings.NOT_ADDED])} ticked fitting(s) to add on Annex A")
     label_of = {p.id: photo_label(i) for i, p in enumerate(photos)}
     run_log.relabel_last_read(db, report_id, read_ids, label_of)
     # Contract 8 D2: the zone calls' photos, kept as "@<photo id>" until now;
@@ -1017,3 +1047,4 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
     reference = public.on_finalize(db, report_id)
     audit(db, user, "finalized", report_id, detail=reference or "")
     db.commit()
+    return bool(picks)

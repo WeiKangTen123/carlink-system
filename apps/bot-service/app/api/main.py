@@ -67,6 +67,7 @@ from app.api.annexes import router as annexes_router
 from app.api.catalogue import router as catalogue_router
 from app.api.component_queue import router as component_queue_router
 from app.api.components import router as components_router
+from app.api.fittings import router as fittings_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
@@ -252,6 +253,7 @@ app.include_router(parts_router)
 app.include_router(annexes_router)
 app.include_router(library_router)
 app.include_router(components_router)
+app.include_router(fittings_router)
 app.include_router(component_queue_router)
 app.include_router(intake_router)
 app.include_router(ai_keys_router)
@@ -1321,6 +1323,12 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
         sent.pop("checked", None)
         sent.pop("template_fields", None)
         sent.pop("second_look", None)
+        # Step 4A: ticks ride on a draft's items until filing; a filed
+        # case's fittings are Annex A lines (PUT .../fittings, scrubbed
+        # there) -- never stored on its items unchecked (review-4a L3).
+        for item in sent.get("damage_summary") or []:
+            if isinstance(item, dict):
+                item.pop("fittings", None)
         # Contract 10: "Confirm at strip-down" is the server's, kept until a
         # person edits the item's condition (as PATCH .../damage-items).
         if isinstance(sent.get("damage_summary"), list):

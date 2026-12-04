@@ -12622,6 +12622,192 @@ html:has(.save-all-bar) {
   font-size: 12px;
   color: var(--badge-amber-text);
 }
+/* ---- Step 4A: "Fittings to renew" under a part, "Paste lines" on Annex A ---- */
+/* The checklist sits in a row of its own under the part (a cell across the
+   table). The tables scroll sideways on a narrow screen: the box keeps to
+   the visible width and stays at the left edge, so it never needs it. */
+.fit-tr > td {
+  padding-top: 0 !important;
+  border-top: none !important;
+}
+.fit-box {
+  position: sticky;
+  left: 0;
+  /* A wide screen keeps the controls near the names. */
+  max-width: min(760px, 100%, calc(100vw - 56px));
+  font-size: 12px;
+}
+.fit-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px 3px 2px;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.fit-head:hover {
+  color: var(--text-primary);
+}
+.fit-count {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.fit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 8px 18px;
+  min-width: 0;
+}
+.fit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  min-width: 0;
+}
+.fit-row.on {
+  background: var(--surface-hover);
+}
+.fit-name {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+.fit-name > span:first-of-type {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fit-name input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.fit-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  color: var(--accent-cyan);
+  white-space: nowrap;
+}
+.fit-tag.muted {
+  color: var(--text-muted);
+}
+.fit-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.fit-qty,
+.fit-nett {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.fit-qty input {
+  width: 48px;
+  font: inherit;
+  font-family: var(--font-mono);
+  text-align: right;
+  padding: 2px 4px;
+}
+.fit-controls select {
+  font: inherit;
+  padding: 2px 4px;
+}
+.fit-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px 0;
+}
+.fit-type {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.fit-type input {
+  flex: 1 1 200px;
+  min-width: 0;
+  font: inherit;
+  padding: 4px 8px;
+}
+.fit-add-btn {
+  font-size: 11px !important;
+  padding: 4px 10px !important;
+}
+.fit-matches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fit-match {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.fit-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.fit-error {
+  font-size: 11px;
+  color: var(--danger, #ef4444);
+  overflow-wrap: anywhere;
+}
+.paste-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 14px;
+  min-width: 0;
+}
+.paste-box textarea {
+  width: 100%;
+  min-height: 110px;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  resize: vertical;
+}
+.paste-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.paste-refused {
+  font-size: 11px;
+  color: var(--badge-amber-text, #b45309);
+  overflow-wrap: anywhere;
+}
+/* ---- end Step 4A ---- */
+
 /* ---- Stage 1: prices ---- */
 /* "My prices" and price safety (plans S1-contract.md): the source tag under
    an Annex A price and its "old" / "check" marks (components/PriceSource.tsx),

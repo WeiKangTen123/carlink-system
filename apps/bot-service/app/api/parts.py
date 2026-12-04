@@ -722,11 +722,18 @@ def save_annex_a(report_id: str, body: AnnexASave, user: CurrentUser = Depends(e
             # before it leaves the key out).
             if "component_key" not in item.model_fields_set and before is not None and before.get("component_key"):
                 row["component_key"] = before["component_key"]
+            # Step 4A: a small fitting's line stays one (kind "fitting") when
+            # a page from before it leaves the field out.
+            if "kind" not in item.model_fields_set and before is not None and before.get("kind"):
+                row["kind"] = before["kind"]
         # Only a learned component this case may carry stays on a line.
         if learned_components.keys_on({"annex_a": {"items": items}}):
             learned_components.check_keys(db, r.id, user.id, {"annex_a": {"items": items}}, r.data)
         data = dict(r.data or {})
         data["annex_a"] = {"items": items}
+        # The ticks filing couldn't place (review-4a L1) were shown on this
+        # page: saved, they're the person's to have added.
+        data.pop("fittings_not_added", None)
         data = synthesize_annexes_for_report(data)
         r.data = data
         # Rendered again on the next download (GET /reports/{id}/download):

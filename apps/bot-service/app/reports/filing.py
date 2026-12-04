@@ -173,6 +173,14 @@ def file_case_data(db, data: dict, user, *, ai_draft: dict | None, photo_kinds: 
     # counts them then. The wizard's caller has turned its photo links into
     # P-numbers (api/intake._finalize_claimed); the bots have none.
     data["sign_off"] = SignOffInfo().model_dump()
+    # Step 4A: a filed case's damage items never carry ticked fittings (the
+    # wizard has taken them off for Annex A, api/intake._finalize_claimed;
+    # from anywhere else they are dropped).
+    if isinstance(data.get("damage_summary"), list):
+        data["damage_summary"] = [
+            {k: v for k, v in it.items() if k != "fittings"} if isinstance(it, dict) else it
+            for it in data["damage_summary"]
+        ]
     # Only the fields still empty, and none a person marked (data.checked).
     data = apply_template_defaults(data)
     data["annex_a"] = {}
