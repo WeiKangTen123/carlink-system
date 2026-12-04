@@ -1252,7 +1252,20 @@ async def check_strangers_link_commands() -> None:
 
     with mock.patch.object(tp.replies, "try_take", counted):
         crowd = [Person(f"Whoami {i}", f"+65877700{i:02d}") for i in range(3)]
-        await asyncio.gather(*(c.command(tg.whoami_command, "/whoami") for c in crowd for _ in range(tg.BURST)))
+        # This checks the commands' own throttle and the reply budget, so the
+        # gate has room for all three at once, and the throttle's clock stands
+        # still for the burst. The gate's public cap (PUBLIC_IN_FLIGHT, 24) is
+        # two strangers' full shares (PUBLIC_CHAT_IN_FLIGHT, 12; check_gate
+        # has the caps): when two of them got their lookups back first, they
+        # held every public slot while the third's came back, and all of its
+        # /whoami were dropped -- "Please slow down" and no "Not connected".
+        # That hung on the order the executor's threads finished, so a small
+        # runner failed most (as on 2 cores, 6 threads: 14 runs in 20). A
+        # slow run could also have opened a second 5 s throttle window.
+        frozen = time.monotonic()
+        with mock.patch.object(tg, "PUBLIC_IN_FLIGHT", len(crowd) * tg.PUBLIC_CHAT_IN_FLIGHT), \
+                mock.patch.object(tg_common, "time", SimpleNamespace(monotonic=lambda: frozen)):
+            await asyncio.gather(*(c.command(tg.whoami_command, "/whoami") for c in crowd for _ in range(tg.BURST)))
         sent = sum(len(c.out.texts) for c in crowd)
         assert all(sum(t.startswith("Not connected") for t in c.out.texts) == 1 for c in crowd), \
             [c.out.texts for c in crowd]
