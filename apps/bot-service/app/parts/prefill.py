@@ -158,35 +158,23 @@ def _follow_main(row: dict, part: dict) -> None:
         row["discount_pct"] = DEFAULT_DISCOUNT
 
 
-def _move_row(row: dict, part: dict, line: dict) -> None:
-    """A stale row moved under `part` to stand for its line `line` (the row
-    a sync would make for it): live again, its line id, price, qty and
-    wording kept. As the part's own row (line main) it takes the part's
-    condition, remarks and Repair rule (_follow_main, review-sb1 M1). Any
-    other line keeps its own terms (as stale_family's move): a removed
-    part's own row that becomes a line of this part's kit only stops being
-    an own row -- still marked main, it would take this part's condition
-    and Repair (_refresh_kept), as in review-sb1 P2. Its condition, remarks
-    and discount stay what a person last saw, so the move itself never
-    changes what the line costs."""
-    row["source_part"], row["stale"] = part.get("source") or part["part"], False
-    if line.get("main"):
-        row["main"] = True
-        _follow_main(row, part)
-    elif row.get("main"):
-        row["main"] = False
+def _take_as_own(row: dict, part: dict) -> None:
+    """A stale row moved under `part` as the part's own row (main): live
+    again, its line id, price, qty and wording kept; it takes the part's
+    condition, remarks and Repair rule (_follow_main, as review-sb1 M1)."""
+    row["source_part"], row["stale"], row["main"] = part.get("source") or part["part"], False, True
+    _follow_main(row, part)
 
 
-def _take_stale(rows: list[dict], name: str, only=None) -> dict | None:
+def _take_stale(rows: list[dict], name: str) -> dict | None:
     """The first of `rows` still stale that is the line `name` -- the same
     wording on the same side (line_key, as stale_family keys it: a row with
     no side, of a part whose side nobody confirmed, never becomes one
-    side's line) -- and passes `only`, taken out of the list; None when
-    there is none. Still stale: a row moved once this sync never moves
-    again."""
+    side's line) -- taken out of the list; None when there is none. Still
+    stale: a row moved once this sync never moves again."""
     key = line_key(name)
     for i, row in enumerate(rows):
-        if row.get("stale") and line_key(row.get("part_name") or "") == key and (only is None or only(row)):
+        if row.get("stale") and line_key(row.get("part_name") or "") == key:
             return rows.pop(i)
     return None
 
@@ -753,18 +741,24 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # absorber" is a front bumper line). The lines its own kept rows hold
     # are not printed again from that kit, and it goes after the canonical
     # parts (below) so its one unpriced row isn't added beside the kit's.
+    # Its rows hold their lines stale too (its part removed): the row waits
+    # for a person (Keep or Remove) and is the part's own again when the part
+    # is added back. A fresh copy from the kit beside it printed the line
+    # twice once the part came back (review-sb1 P1); moved into the kit, it
+    # kept the removed part's condition (a Repair 0.00 under a panel on
+    # Replace) and never followed the part again (review-sb2 M1). A row with
+    # no side (the part's side never confirmed) holds the sided kit line as
+    # a live one does (_covered; review-sb2 M2).
     car_map = set(CAR_MAP_PARTS)
-    car_map_held = {line_key(r.get("part_name", "")) for r in kept
-                    if r.get("source_part") in car_map and not r["stale"]}
-    # A line kept under a part no longer damaged (stale) on that path moves
-    # too, instead of a fresh copy (_move_row): a car map part's row, under
-    # the listed part whose kit asks for its line (the absorber removed, the
-    # bumper's kit has "Front bumper absorber"); and a removed part's row,
+    car_map_held = {line_key(r.get("part_name", "")) for r in kept if r.get("source_part") in car_map}
+    # The other way, a line kept under a part no longer damaged (stale) moves
     # under the listed car map part with no row of its own whose line it is
-    # (the bumper removed, the absorber listed). Left stale, adding the part
-    # back un-staled the row beside the copy: the line printed twice, priced
-    # twice (review-sb1 P1). The first such row in the table.
-    stale_rows = [r for r in kept if r.get("source_part") and r["stale"]]
+    # (the bumper removed, the absorber listed), as that part's own row
+    # (_take_as_own), instead of the part getting a fresh one beside it.
+    # The first such row in the table; another car map part's row never
+    # (review-sb2 L1: two brackets whose sides nobody confirmed are worded
+    # alike, and one's price is no answer for the other: it stays stale).
+    stale_rows = [r for r in kept if r.get("source_part") and r["stale"] and r["source_part"] not in car_map]
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
     # printed twice; car map parts just before them (above).
@@ -830,10 +824,11 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 covered = _covered(row_part_name, {line_key(r.get("part_name", "")) for r in kept + new_rows
                                                    if not r.get("stale")})
                 # Or kept under a part no longer damaged: that row, as this
-                # part's own (stale_rows above).
+                # part's own (stale_rows above). Also in a sync without the
+                # price book: the row and its price are on the case already.
                 moved = None if covered else _take_stale(stale_rows, row_part_name)
                 if moved is not None:
-                    _move_row(moved, part, _unpriced_row(part, row_part_name))
+                    _take_as_own(moved, part)
                     if part["part"] not in namers:
                         namers[part["part"]] = _sided_namer(db, part, vehicle)
                     _refresh_kept(moved, part, namers[part["part"]])
@@ -883,17 +878,6 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             if owner in seen:
                 continue
             seen.add(owner)
-            # A car map part's row of this line, its part gone from the list:
-            # it moves under this part (stale_rows above).
-            moved = _take_stale(stale_rows, row["part_name"], only=lambda r: r["source_part"] in car_map)
-            if moved is not None:
-                _move_row(moved, part, row)
-                if part["part"] not in namers:
-                    namers[part["part"]] = _sided_namer(db, part, vehicle)
-                _refresh_kept(moved, part, namers[part["part"]])
-                if owner[0] == "family":
-                    family_held.add(owner[1:])
-                continue
             new_rows.append(row)
 
     # The new rows' prices: the person's own first, then an approved one

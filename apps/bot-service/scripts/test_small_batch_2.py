@@ -8,8 +8,17 @@ in the bumper's). Before: a person priced the absorber's row (95), the
 bumper was added, the absorber removed -- its row went stale and the
 bumper's kit added a fresh copy (90) -- and the absorber added back:
 two live absorber lines, 95 + 90. The other way round too (the bumper
-removed while the absorber stays). Now the stale row moves, as #86 moves
-a lamp family's line (prefill.sync_annex_a, stale_rows / _move_row).
+removed while the absorber stays). Now (prefill.sync_annex_a):
+  - a removed car map part's row holds its line, stale: the panel's kit
+    prints no copy beside it, a person sees "check" (Keep or Remove), and
+    the row is the part's own again, following its condition, when the
+    part is added back. (A first try moved it into the panel's kit; it
+    kept the removed part's condition there -- a Repair 0.00 under a panel
+    on Replace, marked "you" -- and never followed the part again:
+    review-sb2 M1, sections 1, 3 and 8.)
+  - a removed panel's row of a listed car map part's line, that part with
+    no row of its own, becomes that part's own row (stale_rows /
+    _take_as_own), in any sync.
 
 P2. A part's extra line taken for the part's own row. suggest() leaves out
 the lines already in Annex A, the part's own line among them, and the
@@ -18,32 +27,38 @@ main row was picked from the rest: the bumper on Repair made a fresh
 part's own line is chosen from the whole kit (suggest(held=True)).
 
   1. P1, the review's order: the absorber priced alone, the bumper added,
-     the absorber removed (its row moves under the bumper: one line, the
-     person's price, line id and terms kept, no longer anyone's own row,
-     so the bumper's condition never reaches it) and added back (still
-     one line); a Repair absorber's line moves still disallowed, the total
-     unchanged by the move; a person's own 10% stays; a looked-up price
-     moves the same way;
+     the absorber removed (its row waits, stale, "check", the bumper's kit
+     printing no copy) and added back (its own row again: one line);
+     [Remove] on the waiting row: the kit's line comes, once; a Repair
+     absorber's row waits as it was; a person's own 10% stays;
   2. P1 the other way: the bumper removed while the absorber stays (the
-     bumper's line moves under the absorber as its own row, taking its
-     condition, remarks and Repair rule), priced, the bumper added back:
-     one line; and without a price in between;
+     bumper's line becomes the absorber's own row, taking its condition,
+     remarks and Repair rule), priced, the bumper added back: one line;
+     and without a price in between;
   3. P1 in more orders: both removed and added back one at a time, in
      each order; back and forth twice: never more than one line;
   4. a sided car map part ("Left Front Bumper Bracket", the kit's
-     "Front bumper side bracket LH"): moved both ways; the right bracket
-     never takes the left one's line, nor the left bracket a row with no
-     side (a bracket whose side was never confirmed);
-  5. the rules kept: a line unticked under the bumper is never moved in;
-     a sync without the price book leaves the row stale, the next one
-     moves it; a row a person pressed Keep on never moves;
+     "Front bumper side bracket LH"): held stale by the left bracket's
+     row, taken over from the bumper; the right bracket never takes the
+     left one's line, nor the left bracket a row with no side;
+  5. the rules kept: a line unticked under the bumper; a sync without
+     the price book, then with it; a row a person pressed Keep on;
   6. P2: an extra line rebuilt beside the part's kept own row is not the
-     part's own (no Repair); a line deleted in Annex A comes back not as
-     the part's own; the review's case; H1 (only fittings kept: the part's
-     own row is made again, and is its own); a hand line with the part's
-     wording; suggest(held=True) and suggest() as before;
+     part's own (no Repair); a line deleted in Annex A, or [Remove]d off a
+     removed absorber, comes back not as the part's own (the review's
+     case); H1 (only fittings kept: the part's own row is made again, and
+     is its own); a hand line with the part's wording; suggest(held=True)
+     and suggest() as before;
   7. end to end through the case page: the review's order and the other
-     way, one line at every step.
+     way, one line at every step;
+  8. review-sb2: G2 (no Annex A edit by anyone: the absorber's Repair line
+     never ends up disallowed under the bumper as "you"); E and F (a
+     looked-up price: the absorber's condition reaches its line again
+     after a remove and re-add, the same total as with no cycle); M2 (a
+     bracket whose side was never confirmed: one line, not 40 + 48); L1
+     (two brackets whose sides nobody confirmed: one's price is never
+     taken as the other's own row); L2 (the bumper removed in a sync
+     without the price book: the same as with it).
 
     python scripts/test_small_batch_2.py
 
@@ -66,6 +81,7 @@ from app.parts import prefill  # noqa: E402
 from app.parts.history import family_of, normalise_item, suggest  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import PastAnnexLine  # noqa: E402
+from app.reports.review import annex_a_state  # noqa: E402
 
 check = T.check
 MAKE, TARSA, LUMO = "Zentoro", "Tarsa", "Lumo"
@@ -187,7 +203,19 @@ def mains(items, source=BUMPER) -> list[str]:
 
 def terms(row) -> dict:
     return {k: row.get(k) for k in ("source_part", "main", "condition", "action", "discount_pct", "is_net_item",
-                                    "workshop_est", "adjusted_cost", "origin")}
+                                    "workshop_est", "adjusted_cost", "origin", "stale")}
+
+
+def waiting(items, wording=ABS_LINE) -> dict:
+    """The one stale row worded so, else {}."""
+    found = [r for r in rows_of(items, wording) if r.get("stale")]
+    return found[0] if len(found) == 1 else {}
+
+
+def state(case: "Case", row: dict) -> str:
+    """The row's state on the Annex A tab (review.annex_a_state): "check"
+    asks a person, "you" doesn't."""
+    return annex_a_state(row, {d["part"] for d in case.damage}, False)[0]
 
 
 # ============================================================ 1
@@ -203,74 +231,73 @@ def priced_absorber_then_bumper(condition: str = "Cracked", remarks: str = "Repl
     return case, line_id
 
 
-def section_forward() -> None:
+def lookup_absorber_then_bumper(condition: str = "Cracked", remarks: str = "Replace") -> tuple[Case, str]:
+    """As priced_absorber_then_bumper, the 95.00 a looked-up price (origin
+    "lookup": a person's, but not typed, so it follows tab 1)."""
+    case, line_id = priced_absorber_then_bumper(condition, remarks)
+    for r in case.items:
+        if r.get("line_id") == line_id:
+            r["origin"] = "lookup"
+    case.sync()
+    return case, line_id
+
+
+def section_review_order() -> None:
     print("\n1. P1, the review's order: the absorber priced alone, the bumper added, the absorber removed and added back")
     case, line_id = priced_absorber_then_bumper()
     check(held(case.items) == [(ABSORBER, 95.0, False)],
           "(the bumper added: the absorber's own row stands, the bumper's kit doesn't print it again)", held(case.items))
+    total = case.annex.get("total_adjusted_cost")
 
     rows = case.remove(ABSORBER)
-    row = one(rows)
-    check(held(rows) == [(BUMPER, 95.0, False)],
-          "absorber removed: its line once, under the bumper, live, the person's 95.00 (was: stale 95 + a fresh 90)",
-          held(rows))
-    check(row.get("line_id") == line_id and row.get("origin") == "typed" and row.get("qty") == 1.0,
-          "... the same line (its id), still the person's (origin typed, qty kept): moved, not made again",
-          (line_id, row.get("line_id"), row.get("origin")))
-    check(not row.get("main") and row.get("condition") == "Cracked" and row.get("action") == "Replace"
-          and row.get("discount_pct") == 0.2,
-          "... no longer anyone's own row (so the bumper's condition never reaches it); its own terms as the person saw "
-          "them", terms(row))
-    check(mains(rows) == [OWN_LINE], "... the bumper keeps exactly one own row, its 'Front bumper'", mains(rows))
+    row = waiting(rows)
+    check(held(rows) == [(ABSORBER, 95.0, True)],
+          "absorber removed: its line once -- its own row, stale, 95.00; the bumper's kit prints no copy beside it "
+          "(was: stale 95 + a fresh 90)", held(rows))
+    check(row.get("line_id") == line_id and row.get("origin") == "typed" and row.get("main")
+          and (row.get("condition"), row.get("action"), row.get("discount_pct")) == ("Cracked", "Replace", 0.2)
+          and state(case, row) == "check",
+          "... untouched, and shown as 'check' for a person (Keep or Remove)", terms(row))
+    check(mains(rows) == [OWN_LINE] and case.annex.get("total_adjusted_cost") == total,
+          "... the bumper keeps exactly one own row; the Annex A total counts the line once, as before", mains(rows))
 
     rows = case.add(item(ABSORBER))
-    check(held(rows) == [(BUMPER, 95.0, False)] and one(rows).get("line_id") == line_id,
-          "absorber added back: still one line, 95.00, priced once (was two live lines, 95 + 90)", held(rows))
+    check(held(rows) == [(ABSORBER, 95.0, False)] and one(rows).get("line_id") == line_id and one(rows).get("main"),
+          "absorber added back: its own row again, once, 95.00 (was two live lines, 95 + 90)", held(rows))
     rows = case.sync()
     total = sum(r["workshop_est"] for r in rows_of(rows, ABS_LINE))
-    check(held(rows) == [(BUMPER, 95.0, False)] and total == 95.0, "... and on the next sync (Prefill): once, counted once",
-          (held(rows), total))
+    check(held(rows) == [(ABSORBER, 95.0, False)] and total == 95.0,
+          "... and on the next sync (Prefill): once, counted once", (held(rows), total))
 
-    # The absorber on Repair (disallowed in full) when it is removed: the
-    # move itself never changes what the line costs.
+    # A person's answer to the "check": [Remove].
+    case, line_id = priced_absorber_then_bumper()
+    case.remove(ABSORBER)
+    case.items = [r for r in case.items if r.get("line_id") != line_id]
+    rows = case.sync()
+    check(held(rows) == [(BUMPER, 90.0, False)] and not one(rows).get("main"),
+          "[Remove] on the waiting row: the bumper's kit line comes from the book, once (90.00), not its own row",
+          held(rows))
+    rows = case.add(item(ABSORBER))
+    check(held(rows) == [(BUMPER, 90.0, False)],
+          "... the absorber added back then: still once (the kit's line stands for it)", held(rows))
+
+    # The absorber on Repair (disallowed in full) when it is removed.
     case, _ = priced_absorber_then_bumper(condition="Repair", remarks="Repair")
-    before = one(case.items)
-    check(before.get("discount_pct") == 1.0 and before.get("adjusted_cost") == 0.0,
-          "(the absorber on Repair: its own row disallowed at 100%)", terms(before))
     total = case.annex.get("total_adjusted_cost")
     rows = case.remove(ABSORBER)
-    row = one(rows)
-    check(len(held(rows)) == 1 and row.get("source_part") == BUMPER and not row.get("main")
-          and row.get("condition") == "Repair" and row.get("discount_pct") == 1.0 and row.get("adjusted_cost") == 0.0
-          and case.annex.get("total_adjusted_cost") == total,
-          "a Repair absorber removed: its line moves under the bumper as the person left it, still disallowed (0.00); "
-          "the Annex A total unchanged (was: the bumper's fresh copy charged 72.00 beside it)", terms(row))
-    rows = case.sync()
-    check(one(rows).get("discount_pct") == 1.0 and not one(rows).get("main"),
-          "... and the next sync leaves it so (no part's condition reaches it)", terms(one(rows)))
+    row = waiting(rows)
+    check(held(rows) == [(ABSORBER, 95.0, True)] and row.get("condition") == "Repair" and row.get("adjusted_cost") == 0.0
+          and state(case, row) == "check" and case.annex.get("total_adjusted_cost") == total,
+          "a Repair absorber removed: its row waits as it was (Repair, 0.00), 'check' -- never put under the bumper",
+          terms(row))
 
     # A person's own discount stays.
     case, _ = priced_absorber_then_bumper(discount_pct=0.1)
     rows = case.remove(ABSORBER)
-    row = one(rows)
-    check(len(held(rows)) == 1 and row.get("discount_pct") == 0.1 and row.get("adjusted_cost") == 85.5,
-          "a person's own 10% stays on the moved line (85.50)", terms(row))
-
-    # A line that isn't the absorber's own row (non-typed origin): the same.
-    case, line_id = priced_absorber_then_bumper()
-    for r in case.items:
-        if r.get("line_id") == line_id:
-            r["origin"] = "lookup"  # a looked-up price: a person's, not typed
-    case.sync()
-    rows = case.remove(ABSORBER)
-    row = one(rows)
-    check(held(rows) == [(BUMPER, 95.0, False)] and not row.get("main") and row.get("condition") == "Cracked"
-          and row.get("origin") == "lookup",
-          "a looked-up price moves the same way, its origin kept", terms(row))
-    rows = case.patch_part(BUMPER, condition="Repair", remarks="Repair")
-    check(one(rows).get("discount_pct") == 0.2 and one(rows, OWN_LINE).get("discount_pct") == 1.0,
-          "... the bumper then put on Repair: its own line is disallowed, the moved absorber line is not (P2)",
-          (terms(one(rows)), terms(one(rows, OWN_LINE))))
+    check(waiting(rows).get("discount_pct") == 0.1 and waiting(rows).get("adjusted_cost") == 85.5,
+          "a person's own 10% stays on the waiting row (85.50)", terms(waiting(rows)))
+    rows = case.add(item(ABSORBER))
+    check(one(rows).get("discount_pct") == 0.1 and len(held(rows)) == 1, "... and when the absorber is back", held(rows))
 
 
 # ============================================================ 2
@@ -342,9 +369,11 @@ def section_orders() -> None:
             h = held(rows)
             steps.append((act, part, h))
             ids = [r.get("line_id") for r in rows_of(rows, ABS_LINE)]
-            # One line at every step, the person's: live while either part
-            # is listed, stale (Keep or Remove) when neither is.
-            ok = ok and len(h) == 1 and h[0][1] == 95.0 and h[0][2] == (not listed) and ids == [line_id]
+            # One line at every step, the person's, always the absorber's
+            # own row: live while the absorber is listed, stale (Keep or
+            # Remove) while it isn't -- the bumper's kit never copies it.
+            ok = (ok and len(h) == 1 and h[0][0] == ABSORBER and h[0][1] == 95.0 and h[0][2] == (ABSORBER not in listed)
+                  and ids == [line_id])
         check(ok, " -> ".join(f"{a} {p.split()[-1].lower()}" for a, p in order) + ": one line, 95.00, at every step",
               steps)
 
@@ -363,13 +392,13 @@ def section_sided() -> None:
           "(the left bracket's own priced row; the right bracket its own RH row)",
           (held(case.items, LH_LINE), held(case.items, RH_LINE)))
     rows = case.remove(LBRACKET)
-    row = one(rows, LH_LINE)
-    check(held(rows, LH_LINE) == [(BUMPER, 55.0, False)] and row.get("line_id") == line_id and not row.get("main")
-          and row.get("condition") == "Cracked",
-          "left bracket removed: its line moves under the bumper, once, its own terms kept", terms(row))
+    row = waiting(rows, LH_LINE)
+    check(held(rows, LH_LINE) == [(LBRACKET, 55.0, True)] and row.get("line_id") == line_id and row.get("main"),
+          "left bracket removed: its LH row waits, stale, once; the bumper's kit prints no LH copy (60.00)", terms(row))
     check(live(rows, RH_LINE) == [(RBRACKET, 0.0, False)], "... the right bracket's RH row untouched", held(rows, RH_LINE))
     rows = case.add(item(LBRACKET))
-    check(held(rows, LH_LINE) == [(BUMPER, 55.0, False)], "left bracket added back: one LH line", held(rows, LH_LINE))
+    check(held(rows, LH_LINE) == [(LBRACKET, 55.0, False)], "left bracket added back: its own LH row, once",
+          held(rows, LH_LINE))
 
     case = Case(TARSA, [item(BUMPER, "Torn", "Replace"), item(LBRACKET), item(RBRACKET)])
     check(held(case.items, LH_LINE) == [(BUMPER, 60.0, False)], "(filed together: the LH line is the bumper's kit's)",
@@ -413,21 +442,24 @@ def section_rules() -> None:
     case, line_id = priced_absorber_then_bumper()
     rows = case.remove(ABSORBER, price_book=False)
     check(held(rows) == [(ABSORBER, 95.0, True)],
-          "a sync without the price book (staff): no kit asked for, the row stays stale, once", held(rows))
+          "a sync without the price book (staff): the row stays stale, once", held(rows))
     rows = case.sync()
-    check(held(rows) == [(BUMPER, 95.0, False)] and one(rows).get("line_id") == line_id,
-          "... the next sync with it: the row moves under the bumper, once", held(rows))
+    check(held(rows) == [(ABSORBER, 95.0, True)],
+          "... the next sync with it: still the one waiting row, the kit prints no copy", held(rows))
     rows = case.add(item(ABSORBER), price_book=False)
-    check(held(rows) == [(BUMPER, 95.0, False)], "... the absorber added back (staff): once", held(rows))
+    check(held(rows) == [(ABSORBER, 95.0, False)] and one(rows).get("line_id") == line_id,
+          "... the absorber added back (staff): its own row, once", held(rows))
 
     case, line_id = priced_absorber_then_bumper()
-    case.remove(ABSORBER, price_book=False)
+    case.remove(ABSORBER)
     for r in case.items:
         if r.get("line_id") == line_id:
             r["source_part"], r["stale"] = None, False  # [Keep]: a hand line now
     rows = case.sync()
     check(held(rows) == [(None, 95.0, False)],
-          "a row a person pressed Keep on (a hand line) never moves, and the kit doesn't print it again", held(rows))
+          "[Keep] on the waiting row (a hand line now): it stands for the kit's line, no copy", held(rows))
+    rows = case.add(item(ABSORBER))
+    check(held(rows) == [(None, 95.0, False)], "... the absorber added back: still the one hand line", held(rows))
 
 
 # ============================================================ 6
@@ -461,13 +493,20 @@ def section_p2() -> None:
 
     case = Case(TARSA, [item(ABSORBER)])
     case.type_price(ABS_LINE, 95.0)
+    line_id = one(case.items).get("line_id")
     case.add(item(BUMPER, "Repair", "Repair"))
     rows = case.remove(ABSORBER)
-    row = one(rows)
-    check(not row.get("main") and row.get("adjusted_cost") == 76.0 and mains(rows) == [OWN_LINE]
+    check(waiting(rows).get("adjusted_cost") == 76.0 and mains(rows) == [OWN_LINE]
           and one(rows, OWN_LINE).get("adjusted_cost") == 0.0,
-          "the review's case (the bumper on Repair, the absorber removed): the absorber line charged 76.00, the bumper's "
-          "own line alone disallowed (was: the absorber line disallowed, 0.00)", (terms(row), mains(rows)))
+          "the review's case (the bumper on Repair, the absorber removed): the absorber's row waits at 76.00, the "
+          "bumper's own line alone disallowed", (terms(waiting(rows)), mains(rows)))
+    case.items = [r for r in case.items if r.get("line_id") != line_id]  # [Remove]
+    rows = case.sync()
+    row = one(rows)
+    check(not row.get("main") and row.get("discount_pct") == 0.2 and row.get("adjusted_cost") == 72.0
+          and mains(rows) == [OWN_LINE],
+          "... [Remove]d: the kit's absorber line comes beside the kept 'Front bumper' -- not the bumper's own row, "
+          "charged 72.00 (was main, Repair, 0.00)", terms(row))
 
     case = Case(TARSA, [item(BUMPER, "Repair", "Repair")])
     case.items = [r for r in case.items if r["part_name"] == CLIPS_LINE]  # only the fitting kept
@@ -550,8 +589,10 @@ def section_api(admin) -> None:
     steps.append(("absorber added back", held(api_add(admin, rid, ABSORBER))))
     admin.post(f"/reports/{rid}/annex-a/prefill")
     steps.append(("Prefill", held(T.annex(admin, rid))))
-    check(all(len(s[1]) == 1 and s[1][0][1] == 95.0 and not s[1][0][2] for s in steps),
-          "the review's order: one absorber line, the person's 95.00, at every step", steps)
+    check(all(len(s[1]) == 1 and s[1][0][:2] == (ABSORBER, 95.0) and s[1][0][2] == (s[0] == "absorber removed")
+              for s in steps),
+          "the review's order: one absorber line, the person's 95.00, at every step -- stale only while the absorber "
+          "is off the list", steps)
 
     rid = filed(admin, TARSA, [item(BUMPER, "Torn"), item(ABSORBER)])
     steps = [("filed", held(T.annex(admin, rid)))]
@@ -562,6 +603,95 @@ def section_api(admin) -> None:
           "the other way (the bumper removed, the absorber priced, the bumper back): one line at every step", steps)
 
 
+# ============================================================ 8 (review-sb2)
+
+
+def section_sb2() -> None:
+    print("\n8. review-sb2")
+    # G2: no Annex A edit by anyone (prices confirmed once, at filing).
+    case = Case(TARSA, [item(BUMPER, "Torn", "Replace"), item(ABSORBER, "Repair", "Repair")])
+    for r in case.items:
+        if r.get("price_source") == "book":
+            r["price_confirmed"] = True
+    case.sync()
+    steps = [held(case.remove(BUMPER)), held(case.add(item(BUMPER, "Torn", "Replace")))]
+    check(steps == [[(ABSORBER, 90.0, False)]] * 2 and one(case.items).get("adjusted_cost") == 0.0,
+          "G2: the bumper removed and added back: the line is the absorber's own row (Repair, 0.00), once", steps)
+    rows = case.remove(ABSORBER)
+    row = waiting(rows)
+    check(held(rows) == [(ABSORBER, 90.0, True)] and state(case, row) == "check" and not live(rows),
+          "G2: the absorber removed: its row waits, stale, 'check' -- never the bumper's line disallowed as 'you' "
+          "(was: 'Repair', 0.00, 'you', under a bumper on Replace)", (terms(row), state(case, row)))
+    case.items = [r for r in case.items if r.get("line_id") != row.get("line_id")]  # [Remove]
+    rows = case.sync()
+    check(held(rows) == [(BUMPER, 90.0, False)] and one(rows).get("adjusted_cost") == 72.0
+          and one(rows).get("condition") == "",
+          "G2: ... [Remove]d: the bumper's plain kit line, 72.00 (as production charges it)", terms(one(rows)))
+
+    # E: a looked-up price, the absorber removed and added back on Repair.
+    control, _ = lookup_absorber_then_bumper()
+    control.patch_part(ABSORBER, "Repair", "Repair")
+    case, _ = lookup_absorber_then_bumper()
+    case.remove(ABSORBER)
+    rows = case.add(item(ABSORBER, "Repair", "Repair"))
+    row = one(rows)
+    check(held(rows) == [(ABSORBER, 95.0, False)] and row.get("condition") == "Repair" and row.get("adjusted_cost") == 0.0
+          and case.annex.get("total_adjusted_cost") == control.annex.get("total_adjusted_cost"),
+          "E: a looked-up price, the absorber removed and back on Repair: its own row disallowed (0.00), the same "
+          "total as with no remove (was 76.00 under the bumper)", (terms(row), case.annex.get("total_adjusted_cost"),
+                                                                    control.annex.get("total_adjusted_cost")))
+
+    # F: on Repair when removed, back on Replace.
+    control, _ = lookup_absorber_then_bumper()
+    case, _ = lookup_absorber_then_bumper("Repair", "Repair")
+    rows = case.remove(ABSORBER)
+    check(waiting(rows).get("adjusted_cost") == 0.0, "(F: on Repair when removed: its row waits at 0.00)",
+          terms(waiting(rows)))
+    rows = case.add(item(ABSORBER, "Cracked", "Replace"))
+    row = one(rows)
+    check(held(rows) == [(ABSORBER, 95.0, False)] and row.get("condition") == "Cracked" and row.get("adjusted_cost") == 76.0
+          and case.annex.get("total_adjusted_cost") == control.annex.get("total_adjusted_cost"),
+          "F: ... back on Replace: its own row charged again (76.00), the same total as with no remove (was 0.00)",
+          terms(row))
+
+    # M2: a bracket whose side was never confirmed.
+    unconfirmed = {**item(LBRACKET), "side_inferred": True, "human_verified": False}
+    case = Case(TARSA, [dict(unconfirmed)])
+    case.type_price(UNSIDED_LINE, 50.0)
+    case.add(item(BUMPER, "Torn", "Replace"))
+    steps = [("bumper added", held(case.items, UNSIDED_LINE), held(case.items, LH_LINE))]
+    case.remove(LBRACKET)
+    steps.append(("bracket removed", held(case.items, UNSIDED_LINE), held(case.items, LH_LINE)))
+    case.add(dict(unconfirmed))
+    steps.append(("bracket back", held(case.items, UNSIDED_LINE), held(case.items, LH_LINE)))
+    check([s[1:] for s in steps] == [([(LBRACKET, 50.0, False)], []), ([(LBRACKET, 50.0, True)], []),
+                                     ([(LBRACKET, 50.0, False)], [])],
+          "M2: the side never confirmed -- its row with no side holds the kit's LH line while removed: one bracket "
+          "line at every step (was 40.00 + 48.00)", steps)
+
+    # L1: two brackets whose sides nobody confirmed.
+    right = {**item(RBRACKET), "side_inferred": True, "human_verified": False}
+    left = {**item(LBRACKET, "Scratched"), "side_inferred": True, "human_verified": False}
+    case = Case(TARSA, [right])
+    case.type_price(UNSIDED_LINE, 50.0)
+    case.remove(RBRACKET)
+    rows = case.add(left)
+    mine = [r for r in rows_of(rows, UNSIDED_LINE) if r.get("source_part") == LBRACKET]
+    check(held(rows, UNSIDED_LINE) == [(RBRACKET, 50.0, True), (LBRACKET, 0.0, False)]
+          and state(case, waiting(rows, UNSIDED_LINE)) == "check" and mine and mine[0].get("condition") == "Scratched",
+          "L1: the right bracket's 50.00 is never taken as the left bracket's own row: it waits, 'check'; the left "
+          "bracket gets its own (unpriced) row", held(rows, UNSIDED_LINE))
+
+    # L2: the other way runs in a sync without the price book too.
+    staff = Case(TARSA, [item(BUMPER, "Torn", "Replace"), item(ABSORBER, "Repair", "Repair")])
+    admin = Case(TARSA, [item(BUMPER, "Torn", "Replace"), item(ABSORBER, "Repair", "Repair")])
+    s_rows, a_rows = staff.remove(BUMPER, price_book=False), admin.remove(BUMPER)
+    check(held(s_rows) == held(a_rows) == [(ABSORBER, 90.0, False)] and terms(one(s_rows)) == terms(one(a_rows))
+          and one(s_rows).get("adjusted_cost") == 0.0,
+          "L2: the bumper removed in a sync without the price book: the line becomes the absorber's own row as in "
+          "one with it (Repair, 0.00)", (terms(one(s_rows)), terms(one(a_rows))))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -570,8 +700,9 @@ def main() -> int:
     add_books()
     with TestClient(app) as admin:
         sign_in(admin, role="admin", name="Ada Admin")
-        for name, fn in (("1", section_forward), ("2", section_reverse), ("3", section_orders), ("4", section_sided),
-                         ("5", section_rules), ("6", section_p2), ("7", lambda: section_api(admin))):
+        for name, fn in (("1", section_review_order), ("2", section_reverse), ("3", section_orders), ("4", section_sided),
+                         ("5", section_rules), ("6", section_p2), ("7", lambda: section_api(admin)),
+                         ("8", section_sb2)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
