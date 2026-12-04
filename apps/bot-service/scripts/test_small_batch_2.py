@@ -58,7 +58,11 @@ part's own line is chosen from the whole kit (suggest(held=True)).
      bracket whose side was never confirmed: one line, not 40 + 48); L1
      (two brackets whose sides nobody confirmed: one's price is never
      taken as the other's own row); L2 (the bumper removed in a sync
-     without the price book: the same as with it).
+     without the price book: the same as with it);
+  9. review-sb2 N1, through the case page: the bumper's fittings
+     checklist never offers a line a car map part's row holds, waiting
+     (stale) or with no side (fittings.suggestions, prefill.car_map_holds):
+     ticked, it printed the line twice once the bracket was back.
 
     python scripts/test_small_batch_2.py
 
@@ -78,6 +82,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.api.main import app  # noqa: E402
 from app.parts import prefill  # noqa: E402
+from app.parts.fittings import managed  # noqa: E402
 from app.parts.history import family_of, normalise_item, suggest  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import PastAnnexLine  # noqa: E402
@@ -691,6 +696,59 @@ def section_sb2() -> None:
           "L2: the bumper removed in a sync without the price book: the line becomes the absorber's own row as in "
           "one with it (Repair, 0.00)", (terms(one(s_rows)), terms(one(a_rows))))
 
+# ============================================================ 9 (review-sb2 N1)
+
+
+def offered(client, rid, part=BUMPER) -> list[str]:
+    """The part's fittings checklist on the case page: the lines it offers."""
+    r = T.ask(client, rid, [{"part": part}])
+    assert r.status_code == 200, r.text[:300]
+    return [ln["name"] for ln in r.json()["parts"][0]["lines"]]
+
+
+def tick_all(client, rid, names, part=BUMPER) -> None:
+    """A person ticks every line the checklist offers under `part` and saves
+    (PUT .../fittings/{i}): the lines shown ticked, as they stand, and those."""
+    shown = [{"name": x["part_name"], "qty": x.get("qty") or 1, "condition": x.get("condition") or "Necessary",
+              "nett": bool(x.get("is_net_item")), "line_id": x.get("line_id")}
+             for x in T.annex(client, rid) if managed(x, prefill._part_key(part))]
+    r = client.put(f"/reports/{rid}/fittings/{index_of(client, rid, part)}",
+                   json={"lines": shown + [{"name": n, "qty": 1, "condition": "Necessary"} for n in names]})
+    assert r.status_code == 200, r.text[:300]
+
+
+def section_n1(admin) -> None:
+    print("\n9. review-sb2 N1: the bumper's checklist and a removed bracket's waiting row (the case page)")
+    rid = filed(admin, TARSA, [item(LBRACKET)])
+    api_price(admin, rid, LH_LINE, 55.0)
+    api_add(admin, rid, BUMPER, "Torn")
+    rows = api_remove(admin, rid, LBRACKET)
+    names = offered(admin, rid)
+    check(held(rows, LH_LINE) == [(LBRACKET, 55.0, True)] and LH_LINE not in names and len(names) > 0,
+          "N1: the bracket removed: the bumper's checklist doesn't offer the LH line its waiting row holds; its "
+          "other lines still are (was: 'Front bumper side bracket LH' offered)", (held(rows, LH_LINE), names))
+    tick_all(admin, rid, names)
+    rows = api_add(admin, rid, LBRACKET)
+    check(held(rows, LH_LINE) == [(LBRACKET, 55.0, False)] and all(rows_of(rows, n) for n in names),
+          "N1: every offered line ticked, the bracket added back: one LH line, the person's 55.00 (was 55.00 and an "
+          "unpriced one under the bumper); the ticked lines are on Annex A", held(rows, LH_LINE))
+
+    # A bracket whose side was never confirmed: its row with no side holds
+    # the LH line too, as in the sync's kit (M2) -- listed or removed.
+    rid = filed(admin, TARSA, [{**item(LBRACKET), "side_inferred": True, "human_verified": False}])
+    api_price(admin, rid, UNSIDED_LINE, 50.0)
+    api_add(admin, rid, BUMPER, "Torn")
+    steps = [("bracket listed", offered(admin, rid))]
+    api_remove(admin, rid, LBRACKET)
+    steps.append(("bracket removed", offered(admin, rid)))
+    tick_all(admin, rid, steps[-1][1])
+    rows = api_add(admin, rid, LBRACKET)
+    lines = held(rows, UNSIDED_LINE) + held(rows, LH_LINE)
+    check(all(LH_LINE not in s[1] and len(s[1]) > 0 for s in steps) and lines == [(LBRACKET, 50.0, False)],
+          "N1: the side never confirmed: the bumper's checklist offers the LH line neither while the bracket is "
+          "listed nor while it is removed; the bracket back, one bracket line, 50.00 (was 50.00 and an unpriced LH)",
+          (steps, lines))
+
 
 def main() -> int:
     from app.api import limits
@@ -702,7 +760,7 @@ def main() -> int:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_review_order), ("2", section_reverse), ("3", section_orders), ("4", section_sided),
                          ("5", section_rules), ("6", section_p2), ("7", lambda: section_api(admin)),
-                         ("8", section_sb2)):
+                         ("8", section_sb2), ("9", lambda: section_n1(admin))):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

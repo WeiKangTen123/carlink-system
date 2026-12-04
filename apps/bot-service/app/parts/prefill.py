@@ -253,6 +253,19 @@ def _covered(name: str, kept_keys: set) -> bool:
     return (norm, side) in kept_keys or (norm, None) in kept_keys
 
 
+def car_map_holds(rows: list[dict]) -> set:
+    """The lines (line_key) a car map part's rows hold (taxonomy.
+    CAR_MAP_PARTS: "Front Bumper Absorber", its line in the bumper's kit),
+    live or stale -- its part removed, the row waits for a person (Keep or
+    Remove) and is the part's own again when the part is back. The panel's
+    kit prints none of them again (sync_annex_a) and the panel's fittings
+    checklist offers none (fittings.suggestions, review-sb2 N1). Test a line
+    with _covered: a row with no side (its side never confirmed) holds both
+    sides' line."""
+    car_map = set(CAR_MAP_PARTS)
+    return {line_key(r.get("part_name") or "") for r in rows if r.get("source_part") in car_map}
+
+
 def is_fitting_row(row: dict) -> bool:
     """A small fitting's line under its part, never the part's own line
     (review-4a H1): kind "fitting" (step 4A, and 3B's add-component line
@@ -750,7 +763,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # no side (the part's side never confirmed) holds the sided kit line as
     # a live one does (_covered; review-sb2 M2).
     car_map = set(CAR_MAP_PARTS)
-    car_map_held = {line_key(r.get("part_name", "")) for r in kept if r.get("source_part") in car_map}
+    car_map_held = car_map_holds(kept)
     # The other way, a line kept under a part no longer damaged (stale) moves
     # under the listed car map part with no row of its own whose line it is
     # (the bumper removed, the absorber listed), as that part's own row
