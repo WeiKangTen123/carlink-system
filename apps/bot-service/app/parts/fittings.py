@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import re
+from types import SimpleNamespace
 
 from app.parts import components
 from app.parts.history import (
@@ -104,8 +105,17 @@ _BULLET = re.compile(r"^\s*(?:[-*\u2022\u00b7]+|\(?\d{1,2}[.)])\s+")
 # ------------------------------------------------------------ the scrub
 
 
-def guards(report, user) -> tuple[list[str], set[str]]:
-    return components.guards_for(report, user)
+def guards(report, user, data: dict | None = None) -> tuple[list[str], set[str]]:
+    """(identifiers, name words) a line is checked against: the case's own
+    and the person's (components.guards_for) -- and on a save, those of the
+    data being saved too (review-4a L7): a plate or a driver's name typed in
+    the same save as a tick counts at once, not from the next save."""
+    secrets_, names = components.guards_for(report, user)
+    if isinstance(data, dict) and data is not getattr(report, "data", None):
+        more, more_names = components.guards_for(SimpleNamespace(id=report.id, data=data), user)
+        secrets_ = secrets_ + [s for s in more if s not in secrets_]
+        names = set(names) | set(more_names)
+    return secrets_, names
 
 
 def name_problem(name: str | None, secrets_, name_words) -> str | None:
@@ -301,7 +311,7 @@ def clean_picks(db, report, user, data: dict) -> int:
     items = [it for it in data.get("damage_summary") or [] if isinstance(it, dict)]
     if not any(it.get("fittings") for it in items):
         return 0
-    secrets_, name_words = guards(report, user)
+    secrets_, name_words = guards(report, user, data)
     keys = {p.get("component_key") for it in items for p in it.get("fittings") or [] if isinstance(p, dict)}
     allowed = components.allowed_keys(db, report.id, getattr(user, "id", None), keys - {None},
                                       report.data if isinstance(report.data, dict) else None)

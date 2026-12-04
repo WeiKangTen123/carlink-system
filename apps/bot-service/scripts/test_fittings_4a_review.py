@@ -19,6 +19,8 @@ AI call. Each check here failed on the code the review read (c7a4069).
       the case record) until the next Annex A save.
   L2  an AI reply's "fittings" never survive the parse (_parse_draft).
   L3  PUT /reports/{id} never stores ticks on a filed case's items.
+  L7  a plate or a driver's name typed in the same save as a tick is
+      scrubbed at once (autosave, finalize).
 
     python scripts/test_fittings_4a_review.py
 
@@ -320,6 +322,29 @@ def section_l3(clients: dict) -> None:
           "sent with a draft's items: dropped, the rest saved", (r.status_code, r.text[:400]))
 
 
+# ============================================================ L7
+
+
+def section_l7(clients: dict) -> None:
+    print(chr(10) + "L7. the scrub knows the plate and names typed in the same save")
+    staff = clients["staff"]
+    rid, data = T.new_draft(staff)
+    data["vehicle_info"] = {**data["vehicle_info"], "plate_number": "QQ77", "driver_name": "Zainal Abidin"}
+    data["damage_summary"] = [{**BUMPER, "fittings": [{"name": "Clip QQ77"}, {"name": "Zainal clip"},
+                                                      {"name": "Rear bumper clips", "qty": 8}]}]
+    r = staff.put(f"/intake/{rid}/data", json={"data": data})
+    kept = (staff.get(f"/intake/{rid}").json()["data"]["damage_summary"][0].get("fittings") or [])
+    check(r.status_code == 200 and T.names(kept) == ["Rear bumper clips"],
+          "autosave with a new plate (2 digits) and driver: ticks naming them dropped at once", T.names(kept))
+    rid, data = T.new_draft(staff)
+    data["vehicle_info"] = {**data["vehicle_info"], "plate_number": "QQ78"}
+    data["damage_summary"] = [{**BUMPER, "fittings": [{"name": "Clip QQ78"}, {"name": "Rear bumper clips", "qty": 8}]}]
+    r = staff.post(f"/intake/{rid}/finalize", json={"data": data})
+    rows = T.annex(staff, rid)
+    check(r.status_code == 200 and T.count_of(rows, "Clip QQ78") == 0 and T.count_of(rows, "Rear bumper clips") == 1,
+          "a plate only in the finalize body: its tick never reaches Annex A", [x["part_name"] for x in rows])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -330,7 +355,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
