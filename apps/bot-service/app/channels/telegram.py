@@ -70,6 +70,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from sqlalchemy.exc import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
@@ -1896,18 +1897,18 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
             raise ValueError("not a whole PDF under the size limit")
         await target.reply_document(document=io.BytesIO(pdf), filename=tg_pdf.file_name(found.ref),
                                     write_timeout=120, read_timeout=60)
-    except TimedOut:
-        # Telegram's answer didn't come in time: the file most likely
-        # arrived (review M2). Recorded and counted as sent, and the chat
-        # says where it is if it didn't.
-        logger.warning("A report PDF's send wasn't confirmed in Telegram (TimedOut): recorded as sent")
-        await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id, tg_pdf.UNCONFIRMED_DETAIL)
-        try:
-            await _say_with_buttons(target, PDF_UNCONFIRMED, _open_keyboard(report_id), report_id)
-        except Exception as again:
-            logger.warning("...nor its link (%s)", type(again).__name__)
-        return
     except Exception as exc:
+        if _answer_timed_out(exc):
+            # The file went up; Telegram's answer didn't come in time: it
+            # most likely arrived (review M2). Recorded and counted as sent,
+            # and the chat says where it is if it didn't.
+            logger.warning("A report PDF's send wasn't confirmed in Telegram (read timeout): recorded as sent")
+            await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id, tg_pdf.UNCONFIRMED_DETAIL)
+            try:
+                await _say_with_buttons(target, PDF_UNCONFIRMED, _open_keyboard(report_id), report_id)
+            except Exception as again:
+                logger.warning("...nor its link (%s)", type(again).__name__)
+            return
         tg_pdf.sends.refund(user.id)
         tg_pdf.release_send(user.id, report_id)
         # Only the error's type: a request's text can name the bot's token.
@@ -1918,6 +1919,14 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
             logger.warning("...nor its link (%s)", type(again).__name__)
         return
     await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id)
+
+
+def _answer_timed_out(exc: BaseException) -> bool:
+    """Only a READ timeout means the file reached Telegram: python-telegram-
+    bot 22.8 raises TimedOut from httpx's timeout (request/_httpxrequest.py,
+    `raise TimedOut from err`); a connect, pool or write timeout means
+    nothing, or not all of it, was sent (re-review of review M2)."""
+    return isinstance(exc, TimedOut) and isinstance(exc.__cause__, httpx.ReadTimeout)
 
 
 def _own_private_chat(update: Update) -> bool:

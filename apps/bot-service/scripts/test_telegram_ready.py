@@ -912,17 +912,31 @@ async def check_m1_staging_bot() -> None:
     tg._told_at.clear()
 
 
+def timed_out_by(cause: Exception):
+    """A reply_document that fails as python-telegram-bot 22.8 does on an
+    httpx timeout (request/_httpxrequest.py: `raise TimedOut from err`)."""
+    from telegram.error import TimedOut
+
+    seen: dict = {}
+
+    async def reply_document(self, document=None, filename=None, **kw):
+        seen.update(kw)
+        try:
+            raise cause
+        except Exception as err:
+            raise TimedOut() from err
+
+    return reply_document, seen
+
+
 async def check_m2_send_timeout() -> None:
     print("review M2: a send whose answer timed out")
-    from telegram.error import TimedOut
+    import httpx
 
     rid = add_case(P.ann, model="City")
     tg_pdf.sends.reset()
-    seen = {}
-
-    async def slow_answer(self, document=None, filename=None, **kw):
-        seen.update(kw)
-        raise TimedOut("Timed out")  # the file went; Telegram's answer didn't come back in time
+    # Telegram's answer didn't come back in time: the file went.
+    slow_answer, seen = timed_out_by(httpx.ReadTimeout("read"))
 
     out = Outbox()
     with on(), mock.patch.object(FakeMessage, "reply_document", slow_answer):
@@ -936,6 +950,53 @@ async def check_m2_send_timeout() -> None:
           "...recorded as sent (no confirmation)", history(rid))
     check(not tg_pdf.sends.take(P.ann, tg_pdf.PDFS_PER_HOUR) and tg_pdf.sends.take(P.ann, tg_pdf.PDFS_PER_HOUR - 1),
           "...and counted toward the hour's 10")
+    tg_pdf.sends.reset()
+
+    # Any other timeout (re-review): nothing, or not all of it, reached
+    # Telegram -- as any send error: refunded, the repeat claim freed,
+    # "couldn't send" with the button, no history entry.
+    for cause in (httpx.ConnectTimeout("connect"), httpx.PoolTimeout("pool"), httpx.WriteTimeout("write")):
+        tg_pdf.sends.reset()
+        rid = add_case(P.ann, model="Jazz")
+        failing, _ = timed_out_by(cause)
+        out = Outbox()
+        with on(), mock.patch.object(FakeMessage, "reply_document", failing):
+            await tap(ANN_TG, out, f"pdf:{rid}")
+        name = type(cause).__name__
+        check(out.texts == ["I couldn't send the PDF here. Open it in Carlink:"]
+              and buttons_of(out) == [("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")]
+              and history(rid) == [] and tg_pdf.sends.take(P.ann, tg_pdf.PDFS_PER_HOUR),
+              f"TimedOut from {name}: 'couldn't send', the button, no history entry, not counted",
+              (out.texts, history(rid)))
+        tg_pdf.sends.reset()
+        out = Outbox()
+        with on():
+            await tap(ANN_TG, out, f"pdf:{rid}")
+        check(len(out.documents) == 1 and out.texts == [], f"...tapping again at once sends it ({name})", out.texts)
+    # A TimedOut with no httpx cause (raised some other way): not "probably sent".
+    async def bare_timeout(self, document=None, filename=None, **kw):
+        from telegram.error import TimedOut
+
+        raise TimedOut()
+
+    rid = add_case(P.ann, model="Brio")
+    out = Outbox()
+    with on(), mock.patch.object(FakeMessage, "reply_document", bare_timeout):
+        await tap(ANN_TG, out, f"pdf:{rid}")
+    check(out.texts == [tg.PDF_NOT_SENT] and history(rid) == [], "a TimedOut with no read timeout behind it: 'couldn't send'",
+          out.texts)
+    tg_pdf.sends.reset()
+
+    # Read timeouts count toward the hour like sends: the 11th tap is refused.
+    slow_answer, _ = timed_out_by(httpx.ReadTimeout("read"))
+    out = Outbox()
+    with on(), mock.patch.object(FakeMessage, "reply_document", slow_answer):
+        for _ in range(tg_pdf.PDFS_PER_HOUR):
+            await tap(ANN_TG, out, f"pdf:{add_case(P.ann, model='Jazz')}")
+    with on():
+        await tap(ANN_TG, out, f"pdf:{add_case(P.ann, model='Jazz')}")
+    check(out.texts[-1] == tg.PDF_RATE and out.documents == [],
+          f"{tg_pdf.PDFS_PER_HOUR} read timeouts: the hour's limit holds (the next tap gets the link)", out.texts[-1:])
     tg_pdf.sends.reset()
 
 
