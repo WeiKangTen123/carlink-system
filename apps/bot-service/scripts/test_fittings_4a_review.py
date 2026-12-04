@@ -18,6 +18,7 @@ AI call. Each check here failed on the code the review read (c7a4069).
   L1  ticks filing couldn't place wait on the case (shown on Annex A, in
       the case record) until the next Annex A save.
   L2  an AI reply's "fittings" never survive the parse (_parse_draft).
+  L3  PUT /reports/{id} never stores ticks on a filed case's items.
 
     python scripts/test_fittings_4a_review.py
 
@@ -303,6 +304,22 @@ def section_l2(clients: dict) -> None:
           [p.model_dump() for p in item.fittings])
 
 
+# ============================================================ L3
+
+
+def section_l3(clients: dict) -> None:
+    print(chr(10) + "L3. PUT /reports/{id} never stores ticks on a filed case's items")
+    staff = clients["staff"]
+    rid = filed(staff, "Honda", "Zentra", [BUMPER])
+    damage = staff.get(f"/reports/{rid}").json()["data"]["damage_summary"]
+    sent = [{**damage[0], "fittings": [{"name": "Clip Mr Lim 12345", "qty": 2}]}]
+    r = staff.put(f"/reports/{rid}", json={"draft": {"category": ["Other"], "description": "Made-up edit.",
+                                                     "damage_summary": sent}})
+    stored = staff.get(f"/reports/{rid}").json()["data"]["damage_summary"]
+    check(r.status_code == 200 and not any("fittings" in it for it in stored) and stored[0]["part"] == "Rear Bumper",
+          "sent with a draft's items: dropped, the rest saved", (r.status_code, r.text[:400]))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -313,7 +330,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

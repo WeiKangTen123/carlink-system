@@ -1323,6 +1323,12 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
         sent.pop("checked", None)
         sent.pop("template_fields", None)
         sent.pop("second_look", None)
+        # Step 4A: ticks ride on a draft's items until filing; a filed
+        # case's fittings are Annex A lines (PUT .../fittings, scrubbed
+        # there) -- never stored on its items unchecked (review-4a L3).
+        for item in sent.get("damage_summary") or []:
+            if isinstance(item, dict):
+                item.pop("fittings", None)
         # Contract 10: "Confirm at strip-down" is the server's, kept until a
         # person edits the item's condition (as PATCH .../damage-items).
         if isinstance(sent.get("damage_summary"), list):
