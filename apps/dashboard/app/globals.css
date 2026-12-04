@@ -12638,8 +12638,13 @@ html:has(.save-all-bar) {
 .fit-box {
   position: sticky;
   left: 0;
-  /* A wide screen keeps the controls near the names. */
-  max-width: min(760px, 100%, calc(100vw - 56px));
+  /* A wide screen keeps the controls near the names (760px). A narrow one:
+     the visible width of the table's scroll box less the cell's padding,
+     measured (--fit-visible, FittingsChecklist), so every control and the
+     "Add" button are in view with no sideways swipe. 100vw minus a guess
+     missed the case page's own padding: Add sat past the right edge at
+     390 px. The guess stays only until the width is measured. */
+  max-width: min(760px, 100%, var(--fit-visible, calc(100vw - 56px)));
   font-size: 12px;
 }
 .fit-head {

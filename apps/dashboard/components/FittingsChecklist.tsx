@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import type { FittingCondition } from "@/lib/api";
 import { checkFittingLinesAction } from "@/app/reports/actions";
@@ -44,6 +44,43 @@ type Props = {
   onRetry?: () => void;
 };
 
+/** The width the checklist may take inside a table that scrolls sideways
+ * (a phone): the scroll box's visible width (clientWidth), less the cell's
+ * own padding. The box is sticky at the visible left edge (.fit-box), so at
+ * this width its rows and the "Add" button are in view with no sideways
+ * swipe. CSS can't read that width from inside the table (a cell's 100% is
+ * the table's whole scroll width; 100vw minus a guess missed the page's
+ * padding), so it is measured, and again on every resize. null where no
+ * ancestor scrolls sideways: the CSS fallback stands. */
+function useScrollBoxWidth(box: HTMLElement | null): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    if (!box || typeof ResizeObserver === "undefined") return;
+    let scroller: HTMLElement | null = null;
+    for (let el = box.parentElement; el; el = el.parentElement) {
+      const overflow = getComputedStyle(el).overflowX;
+      if (overflow === "auto" || overflow === "scroll") {
+        scroller = el;
+        break;
+      }
+    }
+    if (!scroller) return;
+    const scrollBox = scroller;
+    const cell = box.parentElement;
+    const measure = () => {
+      const style = cell ? getComputedStyle(cell) : null;
+      const pad = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+      const next = Math.floor(scrollBox.clientWidth - pad);
+      setWidth(next > 0 ? next : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scrollBox);
+    return () => observer.disconnect();
+  }, [box]);
+  return width;
+}
+
 /** "Fittings to renew" under a listed part (step 4A, P-S1; decision D4):
  * a collapsed checklist of the small fittings usually renewed with it --
  * past cases' first (names and qty only, never a price: D3), then a small
@@ -62,6 +99,8 @@ export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake,
   const [extra, setExtra] = useState<TickedLine[]>([]);
   const listId = useId();
   const { library } = usePartsLibrary();
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null);
+  const visibleWidth = useScrollBoxWidth(boxEl);
 
   const rows = useMemo(() => checklistRows(ticked, offers?.lines, extra), [ticked, offers, extra]);
   const entries = useMemo(() => {
@@ -145,7 +184,11 @@ export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake,
   if (readOnly && ticked.length === 0) return null;
 
   return (
-    <div className="fit-box">
+    <div
+      className="fit-box"
+      ref={setBoxEl}
+      style={visibleWidth ? ({ "--fit-visible": `${visibleWidth}px` } as CSSProperties) : undefined}
+    >
       <button type="button" className="fit-head" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={listId}>
         {open ? <ChevronDown style={{ width: 13, height: 13 }} aria-hidden="true" /> : <ChevronRight style={{ width: 13, height: 13 }} aria-hidden="true" />}
         <span>Fittings to renew</span>
