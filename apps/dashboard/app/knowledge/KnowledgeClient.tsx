@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Wrench, Zap, Car, Boxes, History, Users, Waypoints } from "lucide-react";
+import { Wrench, Zap, Car, Boxes, History, Users, Waypoints, TrendingUp } from "lucide-react";
 import type { PartsHistory, Taxonomy } from "@/lib/api";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
 import { getPartsHistoryAction } from "./actions";
@@ -10,6 +10,7 @@ import { PartsHistoryTab } from "./PartsHistoryTab";
 import { AllUserPricesTab } from "./AllUserPricesTab";
 import { ComponentQueueTab } from "./ComponentQueueTab";
 import { LearnedLinksTab } from "./LearnedLinksTab";
+import { PromotionTab } from "./PromotionTab";
 
 export interface PartRow {
   part: string;
@@ -22,7 +23,7 @@ export interface PartRow {
 // made-up SKUs, prices and labour/spray rates seeded from a code constant
 // and edited in this browser's localStorage. Prices now come only from the
 // firm's own past reports.
-type Tab = "price_history" | "user_prices" | "parts" | "components" | "learned" | "damage" | "vehicles";
+type Tab = "price_history" | "user_prices" | "parts" | "components" | "learned" | "promotion" | "damage" | "vehicles";
 
 const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.CSSProperties }>; adminOnly?: boolean }[] = [
   { id: "price_history", label: "Parts price history", icon: History },
@@ -37,6 +38,9 @@ const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.
   // Step 4B, in shadow: which parts went together on signed-off cases.
   // Admins only, as the API; nothing uses these links yet.
   { id: "learned", label: "Learned links", icon: Waypoints, adminOnly: true },
+  // Step 4D, read only: which learned links and new components have the
+  // evidence for P2 / P3 / P4. Admins only, as the API; it promotes nothing.
+  { id: "promotion", label: "Promotion candidates", icon: TrendingUp, adminOnly: true },
   { id: "damage", label: "Damage Types", icon: Zap },
   { id: "vehicles", label: "Vehicle Catalogue", icon: Car },
 ];
@@ -168,6 +172,9 @@ export function KnowledgeClient({
 
       {/* LEARNED LINKS (step 4B, shadow, admins only): loaded when opened. */}
       {tab === "learned" && admin && <LearnedLinksTab />}
+
+      {/* PROMOTION CANDIDATES (step 4D, read only, admins only): loaded when opened. */}
+      {tab === "promotion" && admin && <PromotionTab />}
 
       {/* TAB 2: VEHICLE PARTS & 3D */}
       {tab === "parts" && (
