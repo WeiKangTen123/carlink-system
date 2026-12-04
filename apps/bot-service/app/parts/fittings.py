@@ -435,6 +435,15 @@ def _apply(row: dict, *, qty: float, condition: str, nett: bool, component_key: 
     return changed
 
 
+def _unchanged(row: dict, *, qty: float, condition: str, nett: bool, component_key: str | None) -> bool:
+    """Whether a pick's values are the line's already (a priced line's qty
+    is never the checklist's to change, so it isn't compared)."""
+    return (str(row.get("condition") or "") == (condition if condition in CONDITIONS else NECESSARY)
+            and bool(row.get("is_net_item")) == bool(nett)
+            and (_is_priced(row) or float(row.get("qty") or 1) == float(qty))
+            and (not component_key or row.get("component_key") == component_key))
+
+
 def _insert(items: list[dict], row: dict) -> None:
     """A new line in its section: a list item after the last list item, a
     S/Nett item at the end (the order the sync writes, List then S/Nett)."""
@@ -544,6 +553,11 @@ def set_part_lines(data: dict, item_index: int, lines: list[dict], secrets_, nam
                 raise Refused(why, "bad_name", n)
         if row is not None:
             used.add(id(row))
+            # A line the checklist showed ticked and sends back as it was
+            # (a past kit's) is left alone: no kind, no new origin -- the
+            # machine still rebuilds it (review-4a L10).
+            if managed(row, parent_key) and _unchanged(row, **values):
+                continue
             if _apply(row, **values):
                 counts["changed"] += 1
             continue

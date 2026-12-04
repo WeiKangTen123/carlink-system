@@ -22,6 +22,7 @@ AI call. Each check here failed on the code the review read (c7a4069).
   L7  a plate or a driver's name typed in the same save as a tick is
       scrubbed at once (autosave, finalize).
   L9  paste: "x 2.555" is a qty problem, a lone "x" is no part.
+  L10 a per-part save leaves the lines sent back unchanged as they were.
 
     python scripts/test_fittings_4a_review.py
 
@@ -363,6 +364,33 @@ def section_l9(clients: dict) -> None:
           "2 decimals and a short word with a digit still taken", out["lines"])
 
 
+# ============================================================ L10
+
+
+def section_l10(clients: dict) -> None:
+    print(chr(10) + "L10. a save leaves the lines nobody touched alone")
+    admin = clients["admin"]
+    rid = filed(admin, "Honda", "Zentra", [BUMPER])
+    rows = T.annex(admin, rid)
+    kit = {r["part_name"]: r for r in rows if r.get("source_part") == "Rear Bumper" and prefill.is_fitting_row(r)}
+    r = admin.put(f"/reports/{rid}/fittings/0",
+                  json={"lines": [*sent_lines(rows), {"name": "Rear bumper upper retainer", "qty": 2}]})
+    body = r.json() if r.status_code == 200 else {}
+    after = {x["part_name"]: x for x in body.get("annex_a", {}).get("items", [])}
+    untouched = all(after.get(n, {}).get("kind") == k.get("kind") and after.get(n, {}).get("origin") == k.get("origin")
+                    for n, k in kit.items())
+    check(r.status_code == 200 and body.get("added") == 1 and body.get("changed") == 0 and untouched and len(kit) >= 2,
+          "one tick added: the kit's lines sent back as they were keep their kind and origin, nothing counted changed",
+          (body.get("added"), body.get("changed"),
+           [(n, after.get(n, {}).get("kind"), after.get(n, {}).get("origin")) for n in kit]))
+    lines = [dict(x, condition="Serviceable") if x["name"] == "Rear bumper clips" else x for x in sent_lines(T.annex(admin, rid))]
+    r = admin.put(f"/reports/{rid}/fittings/0", json={"lines": lines})
+    clips = next((x for x in r.json()["annex_a"]["items"] if x["part_name"] == "Rear bumper clips"), {})
+    check(r.status_code == 200 and r.json()["changed"] == 1 and clips.get("condition") == "Serviceable"
+          and clips.get("kind") == "fitting",
+          "a value the person changed: that line alone, marked theirs", (r.json().get("changed"), clips.get("kind")))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -373,7 +401,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
