@@ -23,6 +23,10 @@
   day, in its own try: signed-off cases after 7 years, a public reporter's
   details a year after the case closed, disabled accounts after a year, old
   history entries.
+- The learned links (step 4B, parts/learned_links.py; shadow: nothing reads
+  them but an admin preview), rebuilt from the part observations at most
+  once a day while LEARNED_LINKS_REBUILD is on (the default), in its own
+  try; off, a table built before is emptied.
 
 Runs in the api process (started from main.py's lifespan), every
 SWEEP_EVERY. The telegram-bot process doesn't run it.
@@ -43,6 +47,7 @@ from app.auth.permissions import in_inbox, is_public
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.photos import remove_intake_dir
+from app.parts import learned_links
 from app.reports import observations, retention
 from app.reports.case_delete import forget_case_rows
 from app.reports.db import SessionLocal
@@ -309,6 +314,19 @@ def sweep(now: datetime | None = None) -> dict:
     if settings.retention_cleanup != "off":
         # The run's counts, or None: not due yet, or it failed.
         result["retention"] = retention_report
+
+    # Step 4B: the learned links (shadow; parts/learned_links.py), rebuilt at
+    # most once a day while LEARNED_LINKS_REBUILD is on (the default); off,
+    # a table built before is emptied. Its own try, after everything above:
+    # a failure never undoes nor stops the sweeps. It logs its own counts.
+    learned = None
+    try:
+        learned = learned_links.run_due(now)
+    except Exception as exc:
+        learned_links.log_failure(exc)
+    if settings.learned_links_rebuild == "on":
+        # The build's facts (counts only), or None: not due yet, or it failed.
+        result["learned_links"] = learned
     return result
 
 

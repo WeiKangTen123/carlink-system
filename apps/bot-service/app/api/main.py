@@ -72,6 +72,7 @@ from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
 from app.api.inbox import clear_stale_run, router as inbox_router
+from app.api.learned_links import router as learned_links_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.observations import router as observations_router
 from app.api.parts import own_prices_for_case, price_book_for_case, router as parts_router, settle_sent_lines
 from app.api.prices import router as prices_router
@@ -264,6 +265,8 @@ app.include_router(ai_allowance_router)
 app.include_router(catalogue_router)
 app.include_router(ai_accuracy_router)
 app.include_router(observations_router)
+# Step 4B: the learned links' admin preview (shadow).
+app.include_router(learned_links_router)
 app.include_router(prices_router)
 # Browsers' CSP Report-Only reports (infra/nginx.conf): public, log-only.
 app.include_router(csp_report_router)
