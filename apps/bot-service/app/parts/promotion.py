@@ -33,12 +33,25 @@ The bars:
                  suggestions run in shadow (step 5A), so the best a
                  component gets today is "waiting".
   P4 (proposed)  main visible parts only (kind panel or part: a lamp or a
-                 glass is a "part"); never a fitting, never a hidden part
-                 (its main part is one the car map marks hidden); >= 15
-                 signed-off cases where people added it, unprompted, AND the
-                 AI read a photo of its area (it had a chance and missed
-                 it); >= 3 signers; >= 2 makes; at most about 5 new names
-                 per release (the first 5, by evidence, are marked).
+                 glass is a "part"); never a fitting, never a hidden part;
+                 >= 15 signed-off cases where people added it, unprompted,
+                 AND the AI read a photo of its area (it had a chance and
+                 missed it); >= 3 signers; >= 2 makes; at most about 5 new
+                 names per release (the first 5 that qualify, by evidence,
+                 are marked -- P4 evidence only: such a part may be only P1
+                 today).
+                 Hidden (review-4d M1): a new component has no hidden mark
+                 of its own. Its main part's mark is the only one known:
+                 main part hidden = never; no main part = "not yet" (whether
+                 it is hidden isn't known); main part visible = at best
+                 "waiting" until an admin confirms the part itself is seen
+                 without taking a panel off (clips and brackets under a
+                 visible bumper usually aren't). So no new component shows
+                 P4 "qualifies" (or "first release") until the library can
+                 record that it is visible.
+  P3, P4 also    about MIN_SIGN_OFFS (30) real sign-offs overall first
+                 (Stage 5 starts after them, review-4d L1): below that, at
+                 most "waiting".
 
 "Signed-off cases" are 4B's sources, by 4B's own rules and helpers: cases
 still signed off whose observations say a person confirmed the car and the
@@ -53,7 +66,10 @@ was merged into (P3 / P4; 4B's P2 counts keep it apart).
 case had an AI draft, and an AI read found a part in that area (kept or
 taken off), or a zone read of that area ran (found_by "zone:rear"). A case
 the AI read without finding anything there is not counted: stricter, never
-looser.
+looser. On the car's side and its wheels (review-4d M2) the read must be of
+the SAME side as the part people added: a find on that side ("Left Front
+Door") or a zone read of it ("zone:left"); a part, or a find, whose side
+isn't known doesn't count there.
 
 Fittings: a fitting ticked from 4A's checklist is stored as a person's
 typed line (4B's FLAG), so the echo guard can't tell them apart. A fitting
@@ -99,8 +115,12 @@ SIGNED_OFF = LL.SIGNED_OFF
 # (observations.AREAS).
 _AREA = {"front": "front", "rear": "rear", "side": "side", "roof": "roof", "under": "underbody",
          "wheels": "wheel", "inside": "cabin"}
-# A zone read's name ("zone:rear", "zone:left") -> the observations' area.
-_ZONE_AREA = {"front": "front", "rear": "rear", "left": "side", "right": "side"}
+# A zone read's name ("zone:rear", "zone:left") -> (the observations' area,
+# the side it saw: None at an end, which shows both corners).
+_ZONE_AREA = {"front": ("front", None), "rear": ("rear", None), "left": ("side", "left"), "right": ("side", "right")}
+# Areas where a read sees one side of the car only (review-4d M2): there the
+# AI had a chance only when it read the same side as the part.
+SIDED_AREAS = ("side", "wheel")
 
 # Statuses of a rung, for a link or a component:
 QUALIFIES = "qualifies"      # every bar met
@@ -178,6 +198,16 @@ def _sign_offs_missing(sign_offs: int, bars: Bars) -> list[dict]:
                                   "before any learned suggestion)")]
 
 
+def _sign_offs_waiting(sign_offs: int, bars: Bars) -> list[dict]:
+    """P3 / P4 (review-4d L1): Stage 5 starts after about 30 real
+    sign-offs; below that a rung is at most "waiting"."""
+    n = need(sign_offs, bars.min_sign_offs)
+    if not n:
+        return []
+    return [_miss("sign_offs", n, f"needs {plural(n, 'more real sign-off')} overall first (about "
+                                  f"{bars.min_sign_offs} before anything moves up a step)")]
+
+
 def p2_link(row: dict, *, sign_offs: int, bars: Bars = BARS) -> dict:
     """A learned link (4B's counts: trigger_weight, companion_weight,
     signers, kind, passes) against P2: {status, missing}. 4B's own pass /
@@ -204,12 +234,14 @@ def p2_link(row: dict, *, sign_offs: int, bars: Bars = BARS) -> dict:
     return {"status": QUALIFIES if passes and not missing else NOT_YET, "missing": missing}
 
 
-def p3_check(weight: float, signers: int, *, kind: str, parent: str | None, bar: P3Bar = BARS.p3) -> dict:
+def p3_check(weight: float, signers: int, *, kind: str, parent: str | None, sign_offs: int,
+             bars: Bars = BARS) -> dict:
     """A component's P3 evidence -- weighted cases where people added it
     unprompted next to its main part, and their different signers -- against
     the proposed bar: {status, missing, waiting}. The dismiss rate can't be
-    measured before learned suggestions run in shadow (5A): at best
-    "waiting"."""
+    measured before learned suggestions run in shadow (5A), and under about
+    30 real sign-offs nothing moves up: at best "waiting"."""
+    bar = bars.p3
     if kind == "fitting":
         return {"status": NOT_COUNTED, "missing": [], "waiting": [_miss(
             "fitting_unguarded", None, "fittings aren't counted yet: one ticked from the checklist isn't recorded "
@@ -228,35 +260,48 @@ def p3_check(weight: float, signers: int, *, kind: str, parent: str | None, bar:
         if s:
             missing.append(_miss("signers", s, f"needs {plural(s, 'more person', 'more people')} signing off those "
                                                "cases"))
-    waiting =[_miss("dismiss_rate", None, f"how often people dismiss it when suggested (under "
-                                           f"{round(bar.max_dismiss_rate * 100)}%) can only be measured once "
-                                           "learned suggestions run in shadow (step 5A)")]
+    waiting = _sign_offs_waiting(sign_offs, bars) + [_miss(
+        "dismiss_rate", None, f"how often people dismiss it when suggested (under "
+                              f"{round(bar.max_dismiss_rate * 100)}%) can only be measured once learned suggestions "
+                              "run in shadow (step 5A)")]
     return {"status": NOT_YET if missing else WAITING, "missing": missing, "waiting": waiting}
 
 
-def p4_check(weight: float, signers: int, makes: int, *, kind: str, hidden: bool, area: str | None,
-             bar: P4Bar = BARS.p4) -> dict:
+def p4_check(weight: float, signers: int, makes: int, *, kind: str, parent: str | None, hidden: bool | None,
+             area: str | None, sign_offs: int, bars: Bars = BARS) -> dict:
     """A component's P4 evidence -- weighted cases where people added it
-    unprompted and the AI read a photo of its area, their signers and makes
-    -- against the proposed bar: {status, missing}."""
+    unprompted and the AI read a photo of its area (the same side, on the
+    side of the car), their signers and makes -- against the proposed bar:
+    {status, missing, waiting}. hidden: True (never), False (known to be
+    seen without strip-down) or None (not known: at best "waiting", and
+    "not yet" with no main part -- review-4d M1). Under about 30 real
+    sign-offs, at most "waiting" (L1)."""
+    bar = bars.p4
     if kind == "fitting":
-        return {"status": NEVER, "missing": [_miss("kind", None, "fittings never go into the AI's lists")]}
+        return {"status": NEVER, "missing": [_miss("kind", None, "fittings never go into the AI's lists")],
+                "waiting": []}
     if kind not in MAIN_KINDS:
         return {"status": NEVER, "missing": [_miss("kind", None, f"only main visible parts (a panel or a part) go "
-                                                                 f"into the AI's lists; this is {kind}")]}
-    if hidden:
+                                                                 f"into the AI's lists; this is {kind}")],
+                "waiting": []}
+    if hidden is True:
         return {"status": NEVER, "missing": [_miss("hidden", None, "its main part is hidden (seen only with a "
                                                                    "panel off): hidden parts never go into the AI's "
-                                                                   "lists")]}
-    missing: list[dict] = []
+                                                                   "lists")], "waiting": []}
+    # One blocker at a time where nothing else can be counted (L5).
+    if hidden is None and not parent:
+        return {"status": NOT_YET, "missing": [_miss(
+            "no_parent", None, "its main part isn't set, so whether it is hidden isn't known: an admin sets one in "
+                               "the queue (Edit)")], "waiting": []}
     if not area:
-        missing.append(_miss("area", None, "its area isn't known: an admin gives it a 3D panel or a main part in "
-                                           "the queue (Edit)"))
-    else:
-        n = need(weight, bar.min_cases)
-        if n:
-            missing.append(_miss("cases", n, f"needs {plural(n, 'more signed-off case')} where people added it and "
-                                             "the AI read a photo of its area"))
+        return {"status": NOT_YET, "missing": [_miss(
+            "area", None, "its area isn't known, so the AI's reads of it can't be counted: an admin gives it a 3D "
+                          "panel or a main part in the queue (Edit)")], "waiting": []}
+    missing: list[dict] = []
+    n = need(weight, bar.min_cases)
+    if n:
+        missing.append(_miss("cases", n, f"needs {plural(n, 'more signed-off case')} where people added it and "
+                                         "the AI read a photo of its area"))
     s = need(signers, bar.min_signers)
     if s:
         missing.append(_miss("signers", s, f"needs {plural(s, 'more person', 'more people')} signing off those "
@@ -264,7 +309,13 @@ def p4_check(weight: float, signers: int, makes: int, *, kind: str, hidden: bool
     k = need(makes, bar.min_makes)
     if k:
         missing.append(_miss("makes", k, f"needs {plural(k, 'more make')} of car among those cases"))
-    return {"status": NOT_YET if missing else QUALIFIES, "missing": missing}
+    waiting = _sign_offs_waiting(sign_offs, bars)
+    if hidden is None:
+        waiting.append(_miss("visible", None, f"an admin confirms it is seen without taking a panel off: a new "
+                                              f"component has no hidden mark of its own (its main part, {parent}, "
+                                              "is visible)"))
+    status = NOT_YET if missing else (WAITING if waiting else QUALIFIES)
+    return {"status": status, "missing": missing, "waiting": waiting}
 
 
 # ---------------------------------------------------------------- the sources
@@ -324,7 +375,8 @@ _COLUMNS = (
     PartObservation.report_id, PartObservation.signed_off_at, PartObservation.signed_by, PartObservation.make,
     PartObservation.vehicle_confirmed, PartObservation.impact_confirmed, PartObservation.ai_drafted,
     PartObservation.part, PartObservation.family, PartObservation.other_name, PartObservation.component_key,
-    PartObservation.outcome, PartObservation.prompted, PartObservation.area, PartObservation.found_by,
+    PartObservation.outcome, PartObservation.prompted, PartObservation.area, PartObservation.side,
+    PartObservation.found_by,
 )
 
 
@@ -346,13 +398,21 @@ def _cases_with(db: Session, keys: list[str]):
         yield rows
 
 
-def areas_read(rows) -> set[str]:
-    """The areas the AI read a photo of, as far as the case's rows tell:
-    none without an AI draft; else the areas of what its reads found (kept
-    or taken off) and of the zone reads named in found_by."""
+def side_key(value) -> str | None:
+    """The observations' side ("Left" / "Right") as "left" / "right"; None
+    for anything else (no side, not known)."""
+    v = str(value or "").strip().lower()
+    return v if v in ("left", "right") else None
+
+
+def areas_read(rows) -> set[tuple[str, str | None]]:
+    """(area, side) the AI read a photo of, as far as the case's rows tell:
+    none without an AI draft; else the area and side of what its reads
+    found (kept or taken off) and of the zone reads named in found_by. side
+    None: not known, or an end read (it shows both corners)."""
     if not rows or not all(r.ai_drafted for r in rows):
         return set()
-    out = {r.area for r in rows if r.outcome in ("kept", "removed") and r.area}
+    out = {(r.area, side_key(r.side)) for r in rows if r.outcome in ("kept", "removed") and r.area}
     for r in rows:
         for read in r.found_by or []:
             if isinstance(read, str) and read.startswith("zone:"):
@@ -362,15 +422,30 @@ def areas_read(rows) -> set[str]:
     return out
 
 
-def _parent_label(key: str | None, core: dict) -> tuple[str | None, bool]:
+def area_was_read(read: set, area: str | None, sides) -> bool:
+    """Whether the AI had a chance at a part in `area` added on `sides`
+    (side_key values): on the side of the car or a wheel only a read of the
+    same, known side counts (review-4d M2); elsewhere any read of the
+    area."""
+    if not area:
+        return False
+    if area in SIDED_AREAS:
+        return any(s is not None and (area, s) in read for s in sides)
+    return any(a == area for a, _ in read)
+
+
+def _parent_label(key: str | None, core: dict) -> tuple[str | None, bool | None]:
     """(the main part as the observations name its family -- "Tail Lamp",
-    both sides together --, hidden) of a core key; (None, False) for none
-    or one the core doesn't hold."""
+    both sides together --, hidden) of a core key. hidden: True when the
+    car map marks the main part hidden (its parts are too); else None, not
+    known -- a new component has no hidden mark of its own, and a clip under
+    a visible bumper is usually hidden (review-4d M1). (None, None) for no
+    main part, or one the core doesn't hold."""
     entry = library.get(key, core) if key else None
     if not entry or "names" not in entry:
-        return None, False
+        return None, None
     name = next(iter(entry["names"].values()), None) or entry.get("name")
-    return (family_and_side(name)[0] if name else None), bool(entry.get("hidden"))
+    return (family_and_side(name)[0] if name else None), (True if entry.get("hidden") else None)
 
 
 def evidence(db: Session, comps: dict[str, dict], fold: dict[str, str], *, excluded: set[str], now: datetime,
@@ -396,7 +471,8 @@ def evidence(db: Session, comps: dict[str, dict], fold: dict[str, str], *, exclu
         signed_at = LL._naive(first.signed_off_at)
         weight = th.decay_weight if signed_at < cutoff else 1.0
         present: set[str] = set()
-        added: set[str] = set()
+        # target key -> the sides it was added on (side_key; None: not known).
+        added: dict[str, set] = {}
         for r in rows:
             if not (r.outcome == "kept" or (r.outcome == "added" and not r.prompted)):
                 continue
@@ -406,16 +482,16 @@ def evidence(db: Session, comps: dict[str, dict], fold: dict[str, str], *, exclu
             if r.outcome == "added" and r.component_key and r.component_key not in seeds:
                 target = fold.get(r.component_key, r.component_key)
                 if target in comps:
-                    added.add(target)
+                    added.setdefault(target, set()).add(side_key(r.side))
         if not added:
             continue
         read = areas_read(rows)
-        for key in added:
+        for key, sides in added.items():
             tallies, comp = out[key], comps[key]
             tallies["all"].add(weight, first.signed_by, first.make)
             if comp["parent"] and comp["parent"] in present:
                 tallies["p3"].add(weight, first.signed_by, first.make)
-            if comp["area"] and comp["area"] in read:
+            if area_was_read(read, comp["area"], sides):
                 tallies["p4"].add(weight, first.signed_by, first.make)
     return out
 
@@ -423,17 +499,31 @@ def evidence(db: Session, comps: dict[str, dict], fold: dict[str, str], *, exclu
 # ---------------------------------------------------------------- 4B's links
 
 
-def learned_state(db: Session) -> dict:
-    """4B's build as this report uses it: off (the switch) / not_built /
-    built, with its date and fingerprint. Off: its counts are not used,
-    whatever is left in the table."""
+# What the report passes on of a learned link (review-4d L6: only what the
+# tab shows -- not 4B's last seen, prompted / dismissed counts or reasons).
+LINK_FIELDS = ("level", "context", "trigger", "hit", "trigger_weight", "companion_weight", "signers", "wilson_low",
+               "passes")
+
+
+def public_link(row: dict, *, companion: bool = False) -> dict:
+    keys = LINK_FIELDS + (("companion", "kind") if companion else ())
+    return {k: row[k] for k in keys if k in row}
+
+
+def learned(db: Session, top: int = TOP_LINKS) -> tuple[dict, list, str | None]:
+    """4B's build as this report uses it, its facts read ONCE (review-4d
+    L4): (state -- off (the switch) / not_built / built, with its date and
+    fingerprint --, 4B's own preview rows, the build_id). Off: its counts
+    are not used, whatever is left in the table."""
     if settings.learned_links_rebuild != "on":
-        return {"switch": "off", "state": "off", "built_at": None, "fingerprint": None, "counted": None}
-    meta = LL.last_build(db)
+        return {"switch": "off", "state": "off", "built_at": None, "fingerprint": None, "counted": None}, [], None
+    pv = LL.preview(db, top=top)
+    meta = pv.get("build")
     if not meta or not meta.get("build_id"):
-        return {"switch": "on", "state": "not_built", "built_at": None, "fingerprint": None, "counted": None}
-    return {"switch": "on", "state": "built", "built_at": meta.get("built_at"), "fingerprint": meta.get("fingerprint"),
-            "counted": (meta.get("cases") or {}).get("counted")}
+        return {"switch": "on", "state": "not_built", "built_at": None, "fingerprint": None, "counted": None}, [], None
+    state = {"switch": "on", "state": "built", "built_at": meta.get("built_at"), "fingerprint": meta.get("fingerprint"),
+             "counted": (meta.get("cases") or {}).get("counted")}
+    return state, list(pv.get("top") or []), str(meta["build_id"])
 
 
 def _not_built_text(state: dict) -> str:
@@ -442,24 +532,20 @@ def _not_built_text(state: dict) -> str:
     return "learned-link counts aren't built yet: they are built at start-up, then once a day"
 
 
-def p2_links(db: Session, state: dict, *, sign_offs_counted: int, bars: Bars = BARS, top: int = TOP_LINKS) -> list:
-    """4B's own preview (labels, "[removed]", the level the back-off uses,
-    passing first), each with its P2 status and what is missing."""
-    if state["state"] != "built":
-        return []
-    out = []
-    for row in LL.preview(db, top=top)["top"]:
-        out.append({**row, **p2_link(row, sign_offs=sign_offs_counted, bars=bars)})
-    return out
+def p2_links(rows: list, *, sign_offs_counted: int, bars: Bars = BARS) -> list:
+    """4B's own preview rows (labels, "[removed]", the level the back-off
+    uses, passing first), each with its P2 status and what is missing --
+    only the fields the tab shows."""
+    return [{**public_link(row, companion=True), **p2_link(row, sign_offs=sign_offs_counted, bars=bars)}
+            for row in rows]
 
 
-def component_links(db: Session, state: dict, keys) -> dict[str, dict]:
+def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
     """For each component key: its best learned link as the companion (4B's
-    current build, at the level the back-off uses; passing first, then the
-    Wilson bound), the trigger labelled by 4B's own rules."""
-    if state["state"] != "built" or not keys:
+    build `build_id`, at the level the back-off uses; passing first, then
+    the Wilson bound), the trigger labelled by 4B's own rules."""
+    if not build_id or not keys:
         return {}
-    build_id = LL.last_build(db)["build_id"]
     by_key = {f"component:{k}": k for k in keys}
     rows = (db.query(LearnedLink)
             .filter(LearnedLink.build_id == build_id, LearnedLink.kind == LL.PART, LearnedLink.chosen.is_(True),
@@ -478,15 +564,13 @@ def component_links(db: Session, state: dict, keys) -> dict[str, dict]:
         "context": {"make": r.make, "model_key": r.model_key, "body_type": r.body_type, "impact_end": r.impact_end},
         "trigger": LL.label(r.trigger, names, wordings, comps, prints),
         "hit": r.hit,
-        "trigger_cases": r.trigger_cases,
-        "companion_cases": r.companion_cases,
         "trigger_weight": round(r.trigger_weight, 2),
         "companion_weight": round(r.companion_weight, 2),
         "signers": r.signers,
-        "rate": round(r.rate, 4),
         "wilson_low": round(r.wilson_low, 4),
         "passes": bool(r.passes),
         "kind": r.kind,
+        "why_not": list(r.why_not or []),
     } for key, r in best.items()}
 
 
@@ -502,7 +586,7 @@ def p2_component(kind: str, state: dict, link: dict | None, *, sign_offs_counted
         return {"status": NOT_YET, "missing": [_miss(
             "no_link", None, "no learned link near the bar yet: it needs more signed-off cases on the list with the "
                              "same part")] + _sign_offs_missing(sign_offs_counted, bars), "link": None}
-    return {**p2_link(link, sign_offs=sign_offs_counted, bars=bars), "link": link}
+    return {**p2_link(link, sign_offs=sign_offs_counted, bars=bars), "link": public_link(link)}
 
 
 # ---------------------------------------------------------------- the report
@@ -535,6 +619,20 @@ def _folds(db: Session, keys: set[str]) -> dict[str, str]:
 _RANK = {QUALIFIES: 0, WAITING: 1, NOT_YET: 2, NOT_COUNTED: 3, NEVER: 4}
 
 
+def mark_first_release(components: list[dict], per_release: int) -> list[dict]:
+    """At most about per_release new names a release: of the components
+    whose P4 "qualifies", the first by evidence (weight, signers, makes)
+    get first_release. Only "qualifies": never one waiting on its
+    visibility or the sign-offs (review-4d M1, L1). P4 evidence only -- the
+    part may be only P1 today (L2). Returns the ones that qualify, in
+    order."""
+    ready = sorted((c for c in components if c["P4"]["status"] == QUALIFIES),
+                   key=lambda c: (-c["P4"]["weight"], -c["P4"]["signers"], -c["P4"]["makes"], c["name"], c["key"]))
+    for c in ready[:per_release]:
+        c["P4"]["first_release"] = True
+    return ready
+
+
 def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, top_links: int = TOP_LINKS,
                top_components: int = TOP_COMPONENTS) -> dict:
     """GET /admin/promotion-candidates (see the module's docstring). Reads
@@ -542,7 +640,7 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
     now = LL._naive(now) or LL._utc_now()
     excluded = _excluded(db)
     counts = sign_offs(db, excluded)
-    state = learned_state(db)
+    state, link_rows, build_id = learned(db, top_links)
     core = library.load_core()
 
     rows = _candidates_rows(db)
@@ -555,15 +653,17 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
     fold = _folds(db, set(comps))
     tallies = evidence(db, comps, fold, excluded=excluded, now=now, bars=bars)
     used = [k for k in comps if tallies[k]["all"].cases]
-    links_of = component_links(db, state, used)
+    links_of = component_links(db, build_id, used)
 
     components = []
     for key in used:
         meta, t = info[key], tallies[key]
         p2 = p2_component(meta["kind"], state, links_of.get(key), sign_offs_counted=counts["counted"], bars=bars)
-        p3 = p3_check(t["p3"].weight, len(t["p3"].signers), kind=meta["kind"], parent=meta["parent"], bar=bars.p3)
+        p3 = p3_check(t["p3"].weight, len(t["p3"].signers), kind=meta["kind"], parent=meta["parent"],
+                      sign_offs=counts["counted"], bars=bars)
         p4 = p4_check(t["p4"].weight, len(t["p4"].signers), len(t["p4"].makes), kind=meta["kind"],
-                      hidden=meta["hidden"], area=comps[key]["area"], bar=bars.p4)
+                      parent=meta["parent"], hidden=meta["hidden"], area=comps[key]["area"],
+                      sign_offs=counts["counted"], bars=bars)
         components.append({
             "key": key,
             "name": meta["name"],
@@ -577,22 +677,18 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
             "P3": {**p3, **t["p3"].out()},
             "P4": {**p4, **t["p4"].out(makes=True), "first_release": False},
         })
-    # At most about per_release new names per release: the first by
-    # evidence are marked.
-    ready = sorted((c for c in components if c["P4"]["status"] == QUALIFIES),
-                   key=lambda c: (-c["P4"]["weight"], -c["P4"]["signers"], -c["P4"]["makes"], c["name"], c["key"]))
-    for c in ready[:bars.p4.per_release]:
-        c["P4"]["first_release"] = True
+    ready = mark_first_release(components, bars.p4.per_release)
     components.sort(key=lambda c: (min(_RANK[c[level]["status"]] for level in ("P2", "P3", "P4")),
                                    -c["added"]["weight"], c["name"], c["key"]))
-    links = p2_links(db, state, sign_offs_counted=counts["counted"], bars=bars, top=top_links)
+    links = p2_links(link_rows, sign_offs_counted=counts["counted"], bars=bars)
 
     summary = {
         "P2": {"links": sum(1 for r in links if r["status"] == QUALIFIES),
                "components": sum(1 for c in components if c["P2"]["status"] == QUALIFIES)},
         "P3": {"qualify": sum(1 for c in components if c["P3"]["status"] == QUALIFIES),
                "waiting": sum(1 for c in components if c["P3"]["status"] == WAITING)},
-        "P4": {"qualify": len(ready), "first_release": min(len(ready), bars.p4.per_release)},
+        "P4": {"qualify": len(ready), "waiting": sum(1 for c in components if c["P4"]["status"] == WAITING),
+               "first_release": min(len(ready), bars.p4.per_release)},
     }
     anything = summary["P2"]["links"] or summary["P2"]["components"] or summary["P3"]["qualify"] or len(ready)
     if counts["counted"] < bars.min_sign_offs:
