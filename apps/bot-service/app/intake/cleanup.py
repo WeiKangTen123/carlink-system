@@ -328,6 +328,12 @@ def sweep(now: datetime | None = None) -> dict:
     # for privacy), however long ago. This is also the start-up pass. Off, a
     # table built before is emptied. Its own try, after everything above: a
     # failure never undoes nor stops the sweeps. It logs its own counts.
+    try:
+        # Whatever the switch (review-4b R1): the imported reports' CL
+        # numbers on the lasting practice list (numbers only, only added to).
+        learned_links.record_practice_refs()
+    except Exception as exc:
+        logger.error("Cleanup: couldn't record the learned links' practice list (%s)", type(exc).__name__)
     learned = None
     try:
         learned = learned_links.run_due(now)

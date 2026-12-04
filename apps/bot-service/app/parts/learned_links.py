@@ -287,19 +287,37 @@ def practice_refs(db: Session) -> set[str]:
     return stored_practice_refs(db) | imported_refs(db)
 
 
-def remember_practice_refs(db: Session) -> set[str]:
-    """Adds the imports now to the lasting list (never removes one), in its
-    own short transaction; returns the list."""
+def remember_practice_refs(db: Session, *, commit: bool = True) -> set[str]:
+    """Adds the imports now to the lasting list (never removes one), CL
+    numbers only, whatever the switch; returns the list. commit: in its own
+    short transaction; False: in the caller's (DELETE /parts-history/{ref}
+    writes it with the delete)."""
     have = stored_practice_refs(db)
     refs = have | imported_refs(db)
     if refs != have:
         try:
             _put(db, PRACTICE_KEY, json.dumps(sorted(refs, key=lambda r: (len(r), r))))
-            db.commit()
+            if commit:
+                db.commit()
         except Exception:
-            db.rollback()
+            if commit:
+                db.rollback()
             raise
     return refs
+
+
+def record_practice_refs() -> set[str]:
+    """The cleanup sweep's (and so the start-up pass's) first 4B step,
+    whatever the switch: the imports' CL numbers added to the lasting list,
+    so a practice report deleted while learning is off is still known when
+    it is turned on (review-4b R1). Own session."""
+    from app.reports.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return remember_practice_refs(db)
+    finally:
+        db.close()
 
 
 def practice_case_ids(db: Session, refs: set[str] | None = None) -> set[str]:

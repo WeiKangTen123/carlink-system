@@ -33,6 +33,9 @@ Checked:
      import is deleted (a lasting list of numbers, only added to);
      LEARNED_LINKS_EXCLUDE's ids; only confirmed cases count; the switch
      ships OFF (blank is off); a bad id stops the start
+  7b. the practice list is recorded while the switch is off -- at the
+     sweep (the start-up pass) and before an imported report is deleted --
+     so turning learning on later still leaves those cases out
   8. "as of a date" and "without these cases"; the fingerprint the same for
      the same evidence, another for another
   9. end to end through the API: signed-off cases, then a delete and a
@@ -925,6 +928,58 @@ def exclusions() -> None:
     _ = (unconfirmed, no_vehicle, reopened)
 
 
+# ================================= 7b. the practice list, switch off
+def practice_while_off() -> None:
+    """Review-4b R1: the list is recorded whatever the switch -- at each
+    sweep (the start-up pass first) and before an imported report is
+    deleted -- so turning learning on later still leaves the cases out."""
+    from urllib.parse import quote
+
+    wipe()
+    for i in range(5):
+        add_case([part(RB, hit="heavy"), part("Right Tail Lamp", "added")], signer=f"acct-{i % 2}")
+    at_start = add_case([part(RB, hit="heavy"), part("Bonnet", "added")], our_ref="CL 70021")
+    at_delete = add_case([part(RB, hit="heavy"), part("Roof", "added")], our_ref="CL/70022")
+    wide = replace(L.DEFAULTS, min_companion_cases=1, min_wilson=0.0)
+    settings.learned_links_rebuild = "off"
+    try:
+        _import_line(PastAnnexLine, case_ref="CL 70021", source_file="CL 70021")
+        out = cleanup.sweep(datetime.now(timezone.utc))
+        db = SessionLocal()
+        try:
+            stored = L.stored_practice_refs(db)
+        finally:
+            db.close()
+        check("learned_links" not in out and stored == {"70021"} and table() == [] and meta() is None,
+              "switch off: the sweep (the start-up pass) records the import's CL number all the same, builds nothing",
+              stored)
+        _import_line(PastAnnexLine, case_ref="CL 70022", source_file="CL 70022")
+        _import_line(PastLabourLine, case_ref="CL 70022", source_file="CL 70022")
+        r = W.admin.delete(f"/parts-history/{quote('CL 70022')}")
+        db = SessionLocal()
+        try:
+            stored = L.stored_practice_refs(db)
+            left = db.query(PastAnnexLine).count() + db.query(PastLabourLine).count()
+        finally:
+            db.close()
+        check(r.status_code == 200 and stored == {"70021", "70022"} and left == 1,
+              "switch off: deleting an imported report records its number first (no sweep between)", (brief(r), stored))
+        db = SessionLocal()
+        try:
+            db.query(PastAnnexLine).delete()
+            db.commit()
+        finally:
+            db.close()
+    finally:
+        settings.learned_links_rebuild = "on"
+    b = build(thresholds=wide)
+    check(b.cases["left_out"]["practice"] == 2 and link(b.rows, RB, "Bonnet") is None
+          and link(b.rows, RB, "Roof") is None,
+          "switch on later, every import gone: both practice cases still left out", (b.cases, at_start, at_delete))
+    r = W.admin.delete(f"/parts-history/{quote('CL 79999')}")
+    check(r.status_code == 404, "(a reference with no import: 404, as before)", brief(r))
+
+
 # ===================================================== 8. fair test, fingerprint
 def fair_test() -> None:
     wipe()
@@ -1707,7 +1762,7 @@ def admin_api() -> None:
 def only_the_preview() -> None:
     allowed = {"app/parts/learned_links.py", "app/api/learned_links.py", "app/api/main.py", "app/intake/cleanup.py",
                "app/reports/models.py", "app/reports/db.py", "app/config.py", "app/ai/profile.py",
-               "app/api/component_queue.py", "app/reports/case_delete.py"}
+               "app/api/component_queue.py", "app/reports/case_delete.py", "app/api/parts.py"}
     users = set()
     for path in (ROOT / "app").rglob("*.py"):
         body = path.read_text(encoding="utf-8")
@@ -1746,6 +1801,12 @@ def only_the_preview() -> None:
     used = [x.strip() for x in delete_src.splitlines() if "learned_links" in x and not x.strip().startswith("#")]
     check(sum("learned_links.mark_dirty_if_counted(db, report_id)" in x for x in used) == 1,
           "case_delete.py: only the dirty mark, in the caller's transaction", used)
+    parts_src = (ROOT / "app" / "api" / "parts.py").read_text(encoding="utf-8")
+    used = [x.strip() for x in parts_src.splitlines() if "learned_links" in x and not x.strip().startswith("#")]
+    check(all(x in ("from app.parts import catalogue, learned_links",
+                    "learned_links.remember_practice_refs(db, commit=False)") for x in used) and len(used) == 2,
+          "api/parts.py: only records the practice list before an imported report is deleted", used)
+    check("learned_links.record_practice_refs()" in sweep_src, "the sweep records the practice list, whatever the switch")
 
 
 # ===================================================== 14. old database
@@ -1781,6 +1842,7 @@ def main_() -> int:
         ("5. the echo guard, negative evidence, fittings", echo_guard),
         ("6. seeds", seeds),
         ("7. exclusions, the lasting practice list, confirmed sources", exclusions),
+        ("7b. the practice list recorded while the switch is off", practice_while_off),
         ("8. as of a date, without these cases, the fingerprint", fair_test),
         ("9. end to end: delete and reopen leave no trace", end_to_end),
         ("9b. a case leaving: purged at once, rebuilt once, never failing the delete", case_leaves),
