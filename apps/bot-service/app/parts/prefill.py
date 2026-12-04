@@ -692,6 +692,16 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # its family: held once, by whichever damaged side's row has it.
     family_held = {(_held_family(_family(r["source_part"])), line_key(r.get("part_name", "")))
                    for r in kept if r.get("source_part") and not r["stale"]}
+    # Such a line kept under a part no longer damaged (stale) moves under
+    # the family's damaged part that asks for it (below), instead of that
+    # part getting a fresh copy: left stale, the other lamp got its own
+    # line, and adding the first lamp back un-staled the old row -- the
+    # line printed twice, priced twice (review-4a re-review 3). The first
+    # such row in the table, with its price and values.
+    stale_family: dict[tuple, dict] = {}
+    for r in kept:
+        if r.get("source_part") and r["stale"]:
+            stale_family.setdefault((_held_family(_family(r["source_part"])), line_key(r.get("part_name", ""))), r)
     # A car map part (taxonomy.CAR_MAP_PARTS) has no past family of its own:
     # its line sits in the kit of the panel it is fitted to ("Front bumper
     # absorber" is a front bumper line). The lines its own kept rows hold
@@ -786,6 +796,17 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 if fam_line in family_held or fam_line in dismissed_family:
                     continue
                 owner = ("family",) + fam_line
+                moved = stale_family.pop(fam_line, None)
+                if moved is not None and owner not in seen:
+                    # The family's own line, under a part gone from the
+                    # list: it moves under this one (stale_family above).
+                    moved["source_part"], moved["stale"] = part.get("source") or part["part"], False
+                    if part["part"] not in namers:
+                        namers[part["part"]] = _sided_namer(db, part, vehicle)
+                    _refresh_kept(moved, part, namers[part["part"]])
+                    family_held.add(fam_line)
+                    seen.add(owner)
+                    continue
             if owner in seen:
                 continue
             seen.add(owner)
