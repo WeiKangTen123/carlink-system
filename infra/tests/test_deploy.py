@@ -1646,7 +1646,7 @@ def going_back(w: World) -> None:
 
 
 def fittings_used(w: World) -> None:
-    print("\n13d. step 4A's used mark (review-4a M4): written by the app on the first saved tick, not by a"
+    print("\n13c2. step 4A's used mark (review-4a M4): written by the app on the first saved tick, not by a"
           " start-up step; going back past 4A is refused once it's there")
     lane = ["--fast-lane", "test", "--no-backup"]
     fresh_prod(w)
