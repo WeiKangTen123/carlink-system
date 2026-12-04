@@ -760,7 +760,8 @@ def _firm_condition(draft: SecurityIncidentDraft) -> SecurityIncidentDraft:
     type it left out is filled from the words, so the 3D colours and the
     analytics, which read damage_type, still have one. Remarks other than
     Replace / Repair are dropped. side_inferred is the pipeline's, never
-    the model's."""
+    the model's; the fittings ticked under a part (step 4A) a person's,
+    never the model's (review-4a L2)."""
     for item in draft.damage_summary:
         tokens, condition = firm_condition(item.condition_tokens, item.damage_type)
         if not item.damage_type and tokens:
@@ -769,6 +770,7 @@ def _firm_condition(draft: SecurityIncidentDraft) -> SecurityIncidentDraft:
         item.condition = condition
         item.remarks = _REMARKS_BY_LOWER.get(str(item.remarks or "").strip().lower())
         item.side_inferred = False
+        item.fittings = []
     return draft
 
 

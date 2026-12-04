@@ -17,6 +17,7 @@ AI call. Each check here failed on the code the review read (c7a4069).
       the new reading drops stays listed with its ticks.
   L1  ticks filing couldn't place wait on the case (shown on Annex A, in
       the case record) until the next Annex A save.
+  L2  an AI reply's "fittings" never survive the parse (_parse_draft).
 
     python scripts/test_fittings_4a_review.py
 
@@ -284,6 +285,24 @@ def section_l1(clients: dict) -> None:
           (r.status_code, r.text[:200]))
 
 
+# ============================================================ L2
+
+
+def section_l2(clients: dict) -> None:
+    import json
+
+    from app.ai.extraction import _parse_draft
+
+    print(chr(10) + "L2. an AI reply never brings ticks")
+    reply = json.dumps({"description": "Made-up test reply.", "damage_summary": [
+        {"part": "Rear Bumper", "condition_tokens": ["Torn"], "fittings": [{"name": "Injected clip", "qty": 5}]}]})
+    draft = _parse_draft(reply)
+    item = draft.damage_summary[0]
+    check(item.fittings == [] and "fittings" not in item.model_dump(),
+          "the one parse every reading goes through drops a fittings list from the reply",
+          [p.model_dump() for p in item.fittings])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -294,7 +313,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

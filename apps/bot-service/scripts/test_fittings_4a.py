@@ -561,7 +561,9 @@ def section_ai() -> None:
           "the drafting schema has no new field (fittings, kind)")
     ai_dir = HERE.parent / "app" / "ai"
     readers = [p.name for p in ai_dir.rglob("*.py") if "fittings" in p.read_text(encoding="utf-8")]
-    check(readers == [], "no AI module reads the fittings (app/ai/*.py)", readers)
+    # extraction.py only clears them (review-4a L2): an AI reply never brings ticks.
+    check(readers == ["extraction.py"], "no AI module reads the fittings (app/ai/*.py; extraction only clears them)",
+          readers)
     check(not GEMINI, "no Gemini call in the whole run", GEMINI)
 
 
