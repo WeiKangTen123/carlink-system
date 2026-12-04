@@ -76,6 +76,7 @@ from app.api.learned_links import router as learned_links_router  # noqa: E402  
 from app.api.observations import router as observations_router
 from app.api.parts import own_prices_for_case, price_book_for_case, router as parts_router, settle_sent_lines
 from app.api.prices import router as prices_router
+from app.api.promotion import router as promotion_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.retention import router as retention_router
 from app.api.signup import router as signup_router
 from app.api.telegram_link import router as telegram_link_router
@@ -267,6 +268,8 @@ app.include_router(ai_accuracy_router)
 app.include_router(observations_router)
 # Step 4B: the learned links' admin preview (shadow).
 app.include_router(learned_links_router)
+# Step 4D: the promotion candidates (read only).
+app.include_router(promotion_router)
 app.include_router(prices_router)
 # Browsers' CSP Report-Only reports (infra/nginx.conf): public, log-only.
 app.include_router(csp_report_router)

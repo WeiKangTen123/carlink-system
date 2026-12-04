@@ -298,6 +298,8 @@ DECISIONS = {
     ("GET", "/admin/observations/summary"): ("admin", "?from=&to= Singapore dates; parts people added / removed / dismissed; counts only, no case, no name"),
     # Step 4B (app/api/learned_links.py; tested in scripts/test_learned_links.py).
     ("GET", "/admin/learned-links"): ("admin", "?top=1-200; the shadow learned links' last build: counts and part names only, no case, no name"),
+    # Step 4D (app/api/promotion.py; tested in scripts/test_promotion_candidates.py).
+    ("GET", "/admin/promotion-candidates"): ("admin", "read only: which learned links and components qualify for P2 / P3 / P4 and what is missing; counts, keys and library names only"),
     # The data retention clean-up (app/api/retention.py; tested in scripts/test_retention.py).
     ("GET", "/admin/retention"): ("admin", "mode, periods, caps and the last run's counts only: never an id, plate or name"),
     ("PUT", "/reports/{report_id}/retention-hold"): ("admin", "an admin's hold: the clean-up leaves the case; 404 no case, 409 a draft"),

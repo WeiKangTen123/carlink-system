@@ -1227,7 +1227,8 @@ class LearnedLink(Base):
     "learned_links_build" at it in one tiny transaction, then deletes the
     older builds in batches; readers read the current build only. Only the
     links near the owner's bar are kept (learned_links._count). Nothing reads
-    the table but the admin preview (GET /admin/learned-links). It changes
+    the table but the admin preview (GET /admin/learned-links) and step 4D's
+    read-only admin report (GET /admin/promotion-candidates). It changes
     no suggestion, no AI request and no case. A deleted or reopened case's
     typed names go at once (learned_links.purge), its counts at the next
     rebuild (the dirty mark).
