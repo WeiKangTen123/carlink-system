@@ -37,6 +37,10 @@ its own row, "needs price", as production prints it.
      stands for its cover placed left, never for one placed right (that
      cover keeps its own row); a person's hand line likewise, only on the
      side the part was placed.
+  7. review-sb3 L2: a car map part named "(side undetermined)" -- the
+     bumper's bracket: the kit's line on either side stands for it (one
+     line); with another bracket, two; never a sided panel's own line (the
+     left fog lamp's cover line), as before.
 
     python scripts/test_small_batch_3.py
 
@@ -286,10 +290,10 @@ def add_fog_book() -> None:
         for ref in ("CL 97601", "CL 97602"):
             for item, cond, est in (("Fog lamp LH", "Cracked", 150.0), (COVER_LH, "Necessary", 40.0)):
                 db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=S.MAKE, model=CORVI,
-                                       make_model_raw=f"{S.MAKE} {CORVI}", item=item, item_key=normalise_item(item),
-                                       family=family_of(item), condition=cond, qty=1, section="list",
-                                       workshop_est=est, adjusted_cost=round(est * 0.8, 2), origin="import",
-                                       confirmed=True))
+                                     make_model_raw=f"{S.MAKE} {CORVI}", item=item, item_key=normalise_item(item),
+                                     family=family_of(item), condition=cond, qty=1, section="list",
+                                     workshop_est=est, adjusted_cost=round(est * 0.8, 2), origin="import",
+                                     confirmed=True))
         db.commit()
     finally:
         db.close()
@@ -342,6 +346,59 @@ def section_other_side() -> None:
           brackets(rows))
 
 
+# ============================================================ 7 (review-sb3 L2)
+
+UNDET_BRACKET, UNDET_COVER = "Front Bumper Bracket (side undetermined)", "Fog Lamp Cover (side undetermined)"
+
+
+def placed(item: dict) -> str:
+    return item["part"] + (" placed, not confirmed" if item.get("side_inferred") else "")
+
+
+def section_undetermined() -> None:
+    print("\n7. review-sb3 L2: a car map part named '(side undetermined)'")
+    control = S.Case(TARSA, [S.item(BUMPER, "Torn", "Replace")])
+    case = S.Case(TARSA, [S.item(BUMPER, "Torn", "Replace"), S.item(UNDET_BRACKET)])
+    check(brackets(case.items) == [KIT_LH] and total(case) == total(control)
+          and needs_price(case) == needs_price(control),
+          "the bumper and 'Front Bumper Bracket (side undetermined)': one bracket line, the kit's LH 60.00; the total "
+          "and 'needs price' as the bumper alone's (was: that and an unpriced 'Front bumper side bracket')",
+          (brackets(case.items), total(case), total(control)))
+    rows = case.type_price(LH_LINE, 70.0)
+    check(brackets(rows) == [(LH_LINE, BUMPER, 70.0, False)], "... priced 70.00: one line, the person's", brackets(rows))
+
+    for damage in ([S.item(BUMPER, "Torn"), S.item(UNDET_BRACKET), unconfirmed()],
+                   [S.item(BUMPER, "Torn"), unconfirmed(), S.item(UNDET_BRACKET)],
+                   [S.item(BUMPER, "Torn"), S.item(UNDET_BRACKET), S.item(LBRACKET)]):
+        case = S.Case(TARSA, damage)
+        check(len(live_brackets(case.items)) == 2 and KIT_LH in brackets(case.items),
+              f"with another bracket ({', '.join(placed(d) for d in damage[1:])}): two lines, the kit's LH for one",
+              brackets(case.items))
+
+    case = S.Case(TARSA, [S.item(UNDET_BRACKET)])
+    case.items = [hand_line(RH_LINE, 55.0)]
+    rows = case.sync()
+    check(brackets(rows) == [(RH_LINE, None, 55.0, False)],
+          "no bumper, a person's hand line '... RH' 55.00: it stands for the bracket of no side, once", brackets(rows))
+
+    add_fog_book()
+    case = S.Case(CORVI, [S.item(LAMP), S.item(UNDET_COVER)])
+    check(covers(case.items) == [(COVER_LH, LAMP, False), (COVER, UNDET_COVER, False)],
+          "the left fog lamp and 'Fog Lamp Cover (side undetermined)': the left lamp's own cover line is never "
+          "taken for a cover of no side -- it keeps its own row, 'needs price', as before", covers(case.items))
+
+    # Saved before, its row untouched.
+    case = S.Case(TARSA, [S.item(BUMPER, "Torn", "Replace")])
+    part = {"part": UNDET_BRACKET, "source": UNDET_BRACKET, "condition": "Cracked", "remarks": "",
+            "oem_part_number": None}
+    case.items.append(prefill._unpriced_row(part, UNSIDED_LINE))
+    case.damage.append(S.item(UNDET_BRACKET))
+    rows = case.sync()
+    check(brackets(rows) == [KIT_LH] and total(case) == total(control),
+          "saved before with both lines, the bracket's row untouched: its next sync drops it, the total unchanged",
+          brackets(rows))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -352,7 +409,7 @@ def main() -> int:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_review_case), ("2", section_orders), ("3", section_kept),
                          ("4", section_two_brackets), ("5", lambda: section_api(admin)),
-                         ("6", section_other_side)):
+                         ("6", section_other_side), ("7", section_undetermined)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

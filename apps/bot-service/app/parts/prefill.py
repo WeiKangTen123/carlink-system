@@ -49,6 +49,7 @@ from app.reports.taxonomy import (
     CAR_MAP_PARTS,
     OTHER_PART,
     SIDE_CODES,
+    UNDETERMINED_SUFFIX,
     annex_condition,
     body_type_for,
     clean_part_name,
@@ -266,12 +267,20 @@ def car_map_holds(rows: list[dict]) -> set:
     return {line_key(r.get("part_name") or "") for r in rows if r.get("source_part") in car_map}
 
 
+def _row_has_no_side(part: dict) -> bool:
+    """A damaged part (_damaged) whose own row is worded with no side: its
+    side never confirmed (side_unconfirmed), or a "(side undetermined)"
+    name -- the AI's when it couldn't place the side, or a person's pick
+    (review-sb3 L2)."""
+    return bool(part["unsided"]) or part["part"].endswith(UNDETERMINED_SUFFIX)
+
+
 def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map: set, skip_keys: set,
                           taken: set) -> dict | None:
-    """For a car map part whose row `name` has no side (nobody confirmed
-    its side): the first live row of its wording that is a panel's kit
-    line or a hand line, on a side that contradicts nothing -- else None
-    (sync_annex_a, review-sb2 P3):
+    """For a car map part whose row `name` has no side (_row_has_no_side):
+    the first live row of its wording that is a panel's kit line or a hand
+    line, on a side that contradicts nothing -- else None (sync_annex_a,
+    review-sb2 P3):
       - `side`, the side the AI placed the part on: only a line on that
         side (review-sb3 M1, L1). The left fog lamp's "Fog lamp cover LH"
         never stands for a cover placed on the right, nor the bumper kit's
@@ -813,12 +822,17 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # stands for it (review-sb3 M1, L1: _kit_line_for_unsided). A kit line
     # stands for one part only: never the line of a listed car map part on
     # a confirmed side (its own side's line, above), nor one another part
-    # whose side nobody confirmed took first.
+    # whose side nobody confirmed took first. The same for a car map part
+    # with a "(side undetermined)" name (_row_has_no_side: no side to keep
+    # to, so a line on either side, but never a sided panel's own line):
+    # filed with the bumper, "Front Bumper Bracket (side undetermined)" also
+    # printed the kit's LH line and an unpriced one of its own (review-sb3
+    # L2).
     unsided_taken: set[int] = set()
     sided_car_map_lines = set()
-    if any(p["part"] in car_map and p["unsided"] and p["key"] not in dismissed for p in damaged):
+    if any(p["part"] in car_map and _row_has_no_side(p) and p["key"] not in dismissed for p in damaged):
         sided_car_map_lines = {line_key(row_name(db, p["part"], vehicle)) for p in damaged
-                               if p["part"] in car_map and not p["unsided"] and p["key"] not in dismissed}
+                               if p["part"] in car_map and not _row_has_no_side(p) and p["key"] not in dismissed}
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
     # printed twice; car map parts just before them (above).
@@ -883,9 +897,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 # Its line from another part's past kit, already in the table.
                 covered = _covered(row_part_name, {line_key(r.get("part_name", "")) for r in kept + new_rows
                                                    if not r.get("stale")})
-                if not covered and part["unsided"]:
-                    # Its side never confirmed: that kit line on the side the
-                    # AI placed it (unsided_taken above).
+                if not covered and _row_has_no_side(part):
+                    # Its side never confirmed, or a "(side undetermined)"
+                    # name: that kit line on the side the AI placed it, if it
+                    # did (unsided_taken above).
                     kit_line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
                                                      sided_car_map_lines, unsided_taken)
                     if kit_line is not None:
