@@ -258,6 +258,47 @@ Rolled back further, to 3B (3C and 3D undone together): the 3C notes above
 apply; the seeds, like every approved component, leave search until 3C is
 back.
 
+
+### Rolling back from step 4A (fittings to renew) to 3D
+
+4A adds no table or column (the ticks ride on the draft's damage items as
+`fittings`; on a filed case they are Annex A lines with `kind: "fitting"`;
+unticked kit lines are remembered in the case's `dismissed_lines`; accuracy
+rows are VERSION 4), so deploy.sh says "same" and rolls back on its own.
+Nothing crashes, but the older 3D code quietly loses or changes some of
+what people did under 4A:
+
+- **Unfinished drafts lose their ticks.** The old autosave drops the
+  `fittings` on each damage item and the old filing files the case without
+  them; nobody is told. Before rolling back, if you can, ask anyone mid-
+  intake to file first. After it, tell the owner which drafts were open
+  (the case list's drafts): their fittings must be added again on Annex A.
+- **Filed cases keep their fitting lines** (they print as ordinary lines),
+  but any Annex A save under the old code takes `kind: "fitting"` off
+  them for good. After a roll forward the checklist still finds them (by
+  their condition, Necessary / Serviceable), but the AI-accuracy record
+  then counts them as lines the machine wrote, not a person's.
+- **An unticked kit fitting comes back** at the next re-sync (the old code
+  doesn't read `dismissed_lines`). The list is kept: after a roll forward
+  the line stays off again.
+- **A part's own Annex A line can go missing.** In 3D (and 3B on production
+  today) a fitting line under a part -- ticked in 4A, or added with 3B's
+  "Add new component" -- stops the part's own unpriced line from being
+  made again: after the next tab-1 edit or Prefill only the fittings
+  print. Check Annex A of every case edited while the old code ran; add the
+  part's line back by hand, or roll forward (4A's next re-sync makes it).
+- **AI-accuracy rows of VERSION 4** (cases signed off under 4A): the old
+  admin page reads them, its totals mixing the two meanings of "added".
+  The old `backfill_ai_accuracy.py` remakes them as VERSION 3 (fittings
+  counted as misses again). After a roll forward to 4A, remake them once:
+  `docker exec carlink_api python scripts/backfill_ai_accuracy.py --apply`
+  (a dry run first, without `--apply`; case ids and counts only).
+
+Tell the owner, in simple words, after any rollback past 4A: which drafts
+lose their ticks, and that the fitting lines of filed cases stay. Rehearse
+this rollback on staging before 4A reaches production (the owner's rule:
+a written and practised rollback).
+
 ------
 
 ## 2. Restore a backup
