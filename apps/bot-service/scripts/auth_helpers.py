@@ -7,8 +7,9 @@ from app.auth.core import SESSION_COOKIE, create_session
 from app.reports.db import SessionLocal, init_db
 from app.reports.models import User
 
-# Each test user's email: its role and a number, unique within the process
-# (every test script has its own scratch database). Never random letters:
+# Each test user's email: its role and the next number not yet used in the
+# database (a database that outlives the run, or one another process signs
+# into, keeps its users: their numbers are skipped). Never random letters:
 # start-up makes the username from the email, and the name scrub reads a
 # username's letter runs as the person's name -- a random id holding
 # "caf" once refused "Weatherstrip - Rear Cafe" (test_add_component on CI).
@@ -21,8 +22,10 @@ def sign_in(client, *, role: str = "admin", name: str = "Test Surveyor", **profi
     init_db()
     db = SessionLocal()
     try:
-        user = User(email=f"{role}-{next(_EMAIL_NUMBERS):06d}@example.com", name=name, role=role,
-                    password_hash="!", **profile)
+        email = f"{role}-{next(_EMAIL_NUMBERS):06d}@example.com"
+        while db.query(User.id).filter(User.email == email).first() is not None:
+            email = f"{role}-{next(_EMAIL_NUMBERS):06d}@example.com"
+        user = User(email=email, name=name, role=role, password_hash="!", **profile)
         db.add(user)
         db.flush()
         token = create_session(db, user)
