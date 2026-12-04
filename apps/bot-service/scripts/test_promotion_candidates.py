@@ -18,9 +18,11 @@ Checked:
   4. P4 (proposed) at each bar: 14.5 / 15 cases, 2 / 3 signers, 1 / 2
      makes; never a fitting, a mechanical part or a hidden one; area unknown
      (that alone missing); hidden not known: no main part = "not yet", a
-     visible main part = at best "waiting" (an admin confirms it is seen);
-     under 30 real sign-offs at most "waiting"; the same side read on the
-     car's side; at most 5 marked for a first release, "qualifies" only
+     visible main part = at best "waiting" (its visibility can't be recorded
+     yet: checked by eye); under 30 real sign-offs at most "waiting"; the
+     same side read on the car's side, both sides for a part with no side
+     (and its Sides to set); at most 5 marked for a first release,
+     "qualifies" only
   5. empty data: an honest "not enough signed-off cases yet", empty lists,
      4B "off" (the switch ships off) or "not built", never a failure
   6. counting from observations by 4B's source rules: next to the main
@@ -41,7 +43,9 @@ Checked:
   11. the review's findings (review-4d), end to end: no main part / a
      visible main part never "qualifies" for P4 (M1); a right-side read
      doesn't count for a left-side part, a part of unknown side not at all
-     (M2); under 30 sign-offs nothing "qualifies" (L1); and the edges a
+     (M2), a part with no side counted where both sides were read and its
+     Sides named as what is missing (re-review R-L2); under 30 sign-offs
+     nothing "qualifies" (L1); and the edges a
      mutation slipped past: the exact 18-month boundary, a learned link at
      a level 4B wouldn't use, a seed merged into a person's component, a
      merge whose source isn't marked merged; 4B's build read once (L4);
@@ -227,11 +231,11 @@ def wipe() -> None:
 
 
 def component(key: str, name: str, *, kind: str = "part", parent: str | None = "rear-bumper", area: str | None = "rear",
-              status: str = "approved", source: str = "person", removed: bool = False) -> None:
+              status: str = "approved", source: str = "person", removed: bool = False, side_rule: str = "none") -> None:
     db = SessionLocal()
     try:
         db.add(Component(key=key, name=name, wording_key=name.lower(), firm_wording=name.capitalize(), kind=kind,
-                         side_rule="none", area=area, zones={"plain": "rear_bumper"} if area else {"plain": None},
+                         side_rule=side_rule, area=area, zones={"plain": "rear_bumper"} if area else {"plain": None},
                          parent_key=parent, status=status, source=source, created_case_id="case-that-made-it",
                          created_by="acct-maker", removed_at=NOW if removed else None))
         db.commit()
@@ -446,8 +450,9 @@ def p3_bars() -> None:
 
 
 # ============================================================ 4. P4
-def p4(weight, signers, makes, *, kind="part", parent=RB, hidden=False, area="rear", sign_offs=30) -> dict:
-    return P.p4_check(weight, signers, makes, kind=kind, parent=parent, hidden=hidden, area=area, sign_offs=sign_offs)
+def p4(weight, signers, makes, *, kind="part", parent=RB, hidden=False, area="rear", sign_offs=30, sided=True) -> dict:
+    return P.p4_check(weight, signers, makes, kind=kind, parent=parent, hidden=hidden, area=area, sign_offs=sign_offs,
+                      sided=sided)
 
 
 def p4_bars() -> None:
@@ -476,8 +481,19 @@ def p4_bars() -> None:
           "no main part: 'not yet: main part not set', however much evidence", r)
     r = p4(15, 3, 2, hidden=None)
     check(r["status"] == "waiting" and not r["missing"] and waits(r) == ["visible"]
-          and "an admin confirms it is seen" in r["waiting"][0]["text"],
-          "a visible main part, the counts met: 'waiting: an admin confirms it is visible', never 'qualifies'", r)
+          and "can't be recorded yet" in r["waiting"][0]["text"] and "check it by eye" in r["waiting"][0]["text"],
+          "a visible main part, the counts met: 'waiting' -- its visibility can't be recorded yet (a later step), "
+          "checked by eye; never 'qualifies'", r)
+    # Re-review R-L2: on the side of the car, a part with no LH / RH says how to fix it.
+    r = p4(15, 3, 2, area="side", sided=False)
+    check(r["status"] == "not_yet" and codes(r) == {"side": None} and '"LH and RH"' in r["missing"][0]["text"],
+          "a side part with no LH / RH, the counts met: not yet, its Sides to set (Edit)", r)
+    r = p4(0, 0, 0, area="wheel", sided=False)
+    check(list(codes(r)) == ["side", "cases", "signers", "makes"], "a wheel part too, the side first", r)
+    r = p4(15, 3, 2, area="side", sided=True)
+    check(r["status"] == "qualifies", "with LH and RH: no side line", r)
+    r = p4(15, 3, 2, area="rear", sided=False)
+    check(r["status"] == "qualifies", "at an end no side is needed", r)
     r = p4(10, 3, 2, hidden=None)
     check(r["status"] == "not_yet" and codes(r) == {"cases": 5} and waits(r) == ["visible"],
           "and short of cases: not yet, still waiting on the visibility", r)
@@ -507,7 +523,11 @@ def p4_bars() -> None:
     check(read == {("side", "right")}, "a right door found, a right zone read: the right side read", read)
     check(not P.area_was_read(read, "side", {"left"}), "a right-side read: no chance at a left-side part")
     check(P.area_was_read(read, "side", {"right"}), "the same side: counts")
-    check(not P.area_was_read(read, "side", {None}), "a side part whose side isn't known: not counted")
+    check(not P.area_was_read(read, "side", {None}), "a part added with no side, one side read: not counted")
+    both = P.areas_read([row("side", "Left"), row("side", "Right")])
+    check(P.area_was_read(both, "side", {None}) and P.area_was_read({("wheel", "left"), ("wheel", "right")}, "wheel",
+                                                                    {None}),
+          "re-review R-L2: a part added with no side, both sides read: counted", both)
     check(not P.area_was_read({("side", None)}, "side", {"left"}), "a side find whose side isn't known: not counted")
     check(P.area_was_read(P.areas_read([row("rear", None, "dismissed", ["zone:left"])]), "side", {"left"}),
           "a left zone read: counts for a left-side part")
@@ -664,7 +684,7 @@ def counting() -> None:
     a = report()
     check(all(c["P4"]["status"] == "waiting" and waits(c["P4"]) == ["visible"] and not c["P4"]["first_release"]
               for c in a["components"]) and len(a["components"]) == 7,
-          "7 meet the P4 counts under Rear Bumper: all 'waiting' on an admin confirming each is visible, none marked",
+          "7 meet the P4 counts under Rear Bumper: all 'waiting' (visibility can't be recorded yet), none marked",
           [(c["P4"]["status"], waits(c["P4"])) for c in a["components"]])
     check(a["summary"]["P4"] == {"qualify": 0, "waiting": 7, "first_release": 0} and a["summary"]["P3"]["waiting"] == 7
           and a["state"] == "none_qualify" and a["sign_offs"]["counted"] == 30,
@@ -861,7 +881,7 @@ def review_fixes() -> None:
           "M1: no main part, 15 cases, 3 signers, 2 makes: P4 'not yet: main part not set'", c and c["P4"])
     check(r and r["P4"]["cases"] == 15 and r["P4"]["status"] == "waiting" and waits(r["P4"]) == ["visible"]
           and not r["P4"]["first_release"],
-          "M1: a clip under a visible bumper, the counts met: P4 'waiting: an admin confirms it is visible'",
+          "M1: a clip under a visible bumper, the counts met: P4 'waiting' (visibility can't be recorded yet)",
           r and r["P4"])
     check(a["summary"]["P4"] == {"qualify": 0, "waiting": 1, "first_release": 0} and a["state"] != "ready",
           "M1: nothing 'qualifies', no first release", (a["summary"], a["state"]))
@@ -895,7 +915,7 @@ def review_fixes() -> None:
     # M2, the reviewer's probe: the AI read the right side; people added a left-side part.
     wipe()
     moulding = "c-0a1b2c3d4e5f6c02"
-    component(moulding, "Door Lower Moulding", parent="front-door", area="side")
+    component(moulding, "Door Lower Moulding", parent="front-door", area="side", side_rule="sided")
     right = part("Right Front Door", "kept", found_by=["zone:right"])
     lh = comp(moulding, name="door lower moulding lh")
     check(right["side"] == "Right" and right["area"] == "side" and lh["side"] == "Left",
@@ -912,12 +932,42 @@ def review_fixes() -> None:
         add_case([part("Left Rear Door", "dismissed", found_by=["zone:left"]), lh], signer=f"acct-{i}")
     r = row_of(report(), moulding)
     check(r["P4"]["cases"] == 5, "M2: a left door found (3) or a left zone read (2): counted", r["P4"])
+    add_case([part("Left Front Door", "kept"), comp(moulding, name="door lower moulding")], signer="acct-0")
+    r = row_of(report(), moulding)
+    check(r["added"]["cases"] == 21 and r["P4"]["cases"] == 5,
+          "M2: added with no side said, only the left read: not counted", (r["added"], r["P4"]))
     for i in range(2):
         add_case([part("Left Front Door", "kept"), right, comp(moulding, name="door lower moulding")],
                  signer="acct-0")
     r = row_of(report(), moulding)
-    check(r["added"]["cases"] == 22 and r["P4"]["cases"] == 5,
-          "M2: added with no side said (both sides read): not counted", (r["added"], r["P4"]))
+    check(r["added"]["cases"] == 23 and r["P4"]["cases"] == 7 and "side" not in codes(r["P4"]),
+          "R-L2: added with no side said, both sides read: counted (LH and RH set: no side line)",
+          (r["added"], r["P4"]))
+
+    # Re-review R-L2, the reviewer's probe: a door moulding with no LH / RH
+    # (capture writes its name with no side), 15 cases where the AI read both sides.
+    wipe()
+    unsided = "c-0a1b2c3d4e5f6c06"
+    component(unsided, "Door Lower Moulding", parent="front-door", area="side")       # Sides "no side"
+    for i in range(15):
+        add_case([part("Left Front Door", "kept", found_by=["zone:left"]),
+                  part("Right Front Door", "kept", found_by=["zone:right"]),
+                  comp(unsided, name="door lower moulding")], signer=f"acct-{i % 3}", make=MAKES[i % 2])
+    filler(15)
+    r = row_of(report(), unsided)
+    check(r and r["P4"]["cases"] == 15 and r["P4"]["status"] == "not_yet" and codes(r["P4"]) == {"side": None}
+          and '"LH and RH"' in r["P4"]["missing"][0]["text"],
+          "R-L2: no LH / RH, both sides read in 15 cases: 15 counted; what is missing is its Sides, not 15 more cases",
+          r and r["P4"])
+    db = SessionLocal()
+    try:
+        db.query(Component).filter(Component.key == unsided).update({"side_rule": "sided"})
+        db.commit()
+    finally:
+        db.close()
+    r = row_of(report(), unsided)
+    check(r["P4"]["cases"] == 15 and r["P4"]["status"] == "waiting" and not r["P4"]["missing"],
+          "R-L2: once an admin sets LH and RH: the counts met, 'waiting'", r["P4"])
 
     # The 18-month boundary: exactly 18 months is full weight, a second more is half.
     wipe()

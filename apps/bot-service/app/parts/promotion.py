@@ -44,11 +44,13 @@ The bars:
                  of its own. Its main part's mark is the only one known:
                  main part hidden = never; no main part = "not yet" (whether
                  it is hidden isn't known); main part visible = at best
-                 "waiting" until an admin confirms the part itself is seen
-                 without taking a panel off (clips and brackets under a
-                 visible bumper usually aren't). So no new component shows
-                 P4 "qualifies" (or "first release") until the library can
-                 record that it is visible.
+                 "waiting": whether the part itself is seen without taking a
+                 panel off (clips and brackets under a visible bumper
+                 usually aren't) can't be recorded yet -- a component has no
+                 visible / hidden mark, and nothing in the queue sets one; a
+                 later step adds it. Until then an admin checks it by eye
+                 when choosing a P4 release, and no new component shows P4
+                 "qualifies" (or "first release").
   P3, P4 also    about MIN_SIGN_OFFS (30) real sign-offs overall first
                  (Stage 5 starts after them, review-4d L1): below that, at
                  most "waiting".
@@ -68,8 +70,11 @@ taken off), or a zone read of that area ran (found_by "zone:rear"). A case
 the AI read without finding anything there is not counted: stricter, never
 looser. On the car's side and its wheels (review-4d M2) the read must be of
 the SAME side as the part people added: a find on that side ("Left Front
-Door") or a zone read of it ("zone:left"); a part, or a find, whose side
-isn't known doesn't count there.
+Door") or a zone read of it ("zone:left"); a find whose side isn't known
+doesn't count there. A part people added with no side (its Sides "no side":
+capture then writes its name with no LH / RH) counts only where the AI read
+BOTH sides of that area (re-review R-L2), and P4 says how to fix it: an
+admin sets its Sides to "LH and RH" in the queue (Edit).
 
 Fittings: a fitting ticked from 4A's checklist is stored as a person's
 typed line (4B's FLAG), so the echo guard can't tell them apart. A fitting
@@ -268,13 +273,15 @@ def p3_check(weight: float, signers: int, *, kind: str, parent: str | None, sign
 
 
 def p4_check(weight: float, signers: int, makes: int, *, kind: str, parent: str | None, hidden: bool | None,
-             area: str | None, sign_offs: int, bars: Bars = BARS) -> dict:
+             area: str | None, sign_offs: int, sided: bool = True, bars: Bars = BARS) -> dict:
     """A component's P4 evidence -- weighted cases where people added it
     unprompted and the AI read a photo of its area (the same side, on the
     side of the car), their signers and makes -- against the proposed bar:
     {status, missing, waiting}. hidden: True (never), False (known to be
     seen without strip-down) or None (not known: at best "waiting", and
-    "not yet" with no main part -- review-4d M1). Under about 30 real
+    "not yet" with no main part -- review-4d M1). sided: its Sides is "LH
+    and RH" (on the side of the car or a wheel, one with no side is "not
+    yet" until an admin sets it -- re-review R-L2). Under about 30 real
     sign-offs, at most "waiting" (L1)."""
     bar = bars.p4
     if kind == "fitting":
@@ -298,6 +305,10 @@ def p4_check(weight: float, signers: int, makes: int, *, kind: str, parent: str 
             "area", None, "its area isn't known, so the AI's reads of it can't be counted: an admin gives it a 3D "
                           "panel or a main part in the queue (Edit)")], "waiting": []}
     missing: list[dict] = []
+    if area in SIDED_AREAS and not sided:
+        missing.append(_miss("side", None, "its side isn't known (no LH / RH), so a case counts only where the AI "
+                                           "read both sides: an admin sets its Sides to \"LH and RH\" in the queue "
+                                           "(Edit) so the AI's reads can be matched"))
     n = need(weight, bar.min_cases)
     if n:
         missing.append(_miss("cases", n, f"needs {plural(n, 'more signed-off case')} where people added it and "
@@ -311,9 +322,10 @@ def p4_check(weight: float, signers: int, makes: int, *, kind: str, parent: str 
         missing.append(_miss("makes", k, f"needs {plural(k, 'more make')} of car among those cases"))
     waiting = _sign_offs_waiting(sign_offs, bars)
     if hidden is None:
-        waiting.append(_miss("visible", None, f"an admin confirms it is seen without taking a panel off: a new "
-                                              f"component has no hidden mark of its own (its main part, {parent}, "
-                                              "is visible)"))
+        waiting.append(_miss("visible", None, f"whether it is seen without taking a panel off can't be recorded "
+                                              f"yet: a new component has no visible / hidden mark (a later step adds "
+                                              f"one; its main part, {parent}, is visible). Until then it isn't marked "
+                                              "for P4: check it by eye when choosing a P4 release"))
     status = NOT_YET if missing else (WAITING if waiting else QUALIFIES)
     return {"status": status, "missing": missing, "waiting": waiting}
 
@@ -425,12 +437,14 @@ def areas_read(rows) -> set[tuple[str, str | None]]:
 def area_was_read(read: set, area: str | None, sides) -> bool:
     """Whether the AI had a chance at a part in `area` added on `sides`
     (side_key values): on the side of the car or a wheel only a read of the
-    same, known side counts (review-4d M2); elsewhere any read of the
+    same, known side counts (review-4d M2), and for a part added with no
+    side, a read of both sides (re-review R-L2); elsewhere any read of the
     area."""
     if not area:
         return False
     if area in SIDED_AREAS:
-        return any(s is not None and (area, s) in read for s in sides)
+        both = (area, "left") in read and (area, "right") in read
+        return any(both if s is None else (area, s) in read for s in sides)
     return any(a == area for a, _ in read)
 
 
@@ -649,7 +663,8 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
     for row in rows:
         parent, hidden = _parent_label(row.parent_key, core)
         comps[row.key] = {"parent": parent, "area": _AREA.get(row.area or "")}
-        info[row.key] = {"name": row.name, "kind": row.kind, "parent": parent, "hidden": hidden, "area": row.area}
+        info[row.key] = {"name": row.name, "kind": row.kind, "parent": parent, "hidden": hidden, "area": row.area,
+                         "sided": row.side_rule == "sided"}
     fold = _folds(db, set(comps))
     tallies = evidence(db, comps, fold, excluded=excluded, now=now, bars=bars)
     used = [k for k in comps if tallies[k]["all"].cases]
@@ -663,7 +678,7 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
                       sign_offs=counts["counted"], bars=bars)
         p4 = p4_check(t["p4"].weight, len(t["p4"].signers), len(t["p4"].makes), kind=meta["kind"],
                       parent=meta["parent"], hidden=meta["hidden"], area=comps[key]["area"],
-                      sign_offs=counts["counted"], bars=bars)
+                      sign_offs=counts["counted"], sided=meta["sided"], bars=bars)
         components.append({
             "key": key,
             "name": meta["name"],
