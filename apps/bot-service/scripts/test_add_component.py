@@ -52,6 +52,16 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# The scratch database, storage and AI key secret, before anything imports
+# the app (section 1 does): its settings are read once, and without these
+# the routes wrote into the checkout's own carlink.db (review-4a re-review
+# 2, N1). test_annexes, imported later, keeps them (setdefault); section
+# 4's child processes set their own.
+_SCRATCH = tempfile.mkdtemp(prefix="add-component-test-")
+os.environ["STORAGE_DIR"] = _SCRATCH
+os.environ["DATABASE_URL"] = f"sqlite:///{Path(_SCRATCH, 'test.db').as_posix()}"
+os.environ.setdefault("SECRETS_DIR", str(Path(_SCRATCH, "secrets")))
+
 HERE = Path(__file__).resolve().parent
 AI_CHILD = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--ai=")), None)
 GOLDEN_MODE = "--golden" in sys.argv
