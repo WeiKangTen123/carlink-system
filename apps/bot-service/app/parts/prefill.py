@@ -266,6 +266,22 @@ def car_map_holds(rows: list[dict]) -> set:
     return {line_key(r.get("part_name") or "") for r in rows if r.get("source_part") in car_map}
 
 
+def _kit_line_either_side(name: str, rows: list[dict], car_map: set, skip_keys: set, taken: set) -> dict | None:
+    """For a car map part whose side nobody confirmed (its row `name` has
+    no side): the first live row of its wording on either side that is a
+    panel's kit line or a hand line -- never a car map part's own row, a
+    line in `skip_keys` (the line a listed car map part on a confirmed side
+    is) or a row in `taken` (ids: another such part's) -- else None
+    (sync_annex_a, review-sb2 P3)."""
+    norm = normalise_item(name)
+    for row in rows:
+        key = line_key(row.get("part_name") or "")
+        if (key[0] == norm and not row.get("stale") and row.get("source_part") not in car_map
+                and key not in skip_keys and id(row) not in taken):
+            return row
+    return None
+
+
 def is_fitting_row(row: dict) -> bool:
     """A small fitting's line under its part, never the part's own line
     (review-4a H1): kind "fitting" (step 4A, and 3B's add-component line
@@ -772,6 +788,22 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # (review-sb2 L1: two brackets whose sides nobody confirmed are worded
     # alike, and one's price is no answer for the other: it stays stale).
     stale_rows = [r for r in kept if r.get("source_part") and r["stale"] and r["source_part"] not in car_map]
+    # And the same rule the other way for a car map part whose side nobody
+    # confirmed (its one row worded with no side): the panel's kit line of
+    # its wording on EITHER side stands for it, as its own row with no side
+    # holds either side's kit line (car_map_holds, _covered: review-sb2 M2).
+    # Filed with the bumper, the bracket printed the kit's "Front bumper
+    # side bracket LH" (60.00, from the book) and an unpriced "Front bumper
+    # side bracket" of its own: priced, the bracket was charged twice
+    # (review-sb2 P3). A kit line stands for one part only: never the line
+    # of a listed car map part on a confirmed side (its own side's line,
+    # above), nor one another part whose side nobody confirmed took first
+    # (_kit_line_either_side).
+    unsided_taken: set[int] = set()
+    sided_car_map_lines = set()
+    if any(p["part"] in car_map and p["unsided"] and p["key"] not in dismissed for p in damaged):
+        sided_car_map_lines = {line_key(row_name(db, p["part"], vehicle)) for p in damaged
+                               if p["part"] in car_map and not p["unsided"] and p["key"] not in dismissed}
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
     # printed twice; car map parts just before them (above).
@@ -836,6 +868,14 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 # Its line from another part's past kit, already in the table.
                 covered = _covered(row_part_name, {line_key(r.get("part_name", "")) for r in kept + new_rows
                                                    if not r.get("stale")})
+                if not covered and part["unsided"]:
+                    # Its side never confirmed: that kit line on either side
+                    # (unsided_taken above).
+                    kit_line = _kit_line_either_side(row_part_name, kept + new_rows, car_map, sided_car_map_lines,
+                                                     unsided_taken)
+                    if kit_line is not None:
+                        unsided_taken.add(id(kit_line))
+                        covered = True
                 # Or kept under a part no longer damaged: that row, as this
                 # part's own (stale_rows above). Also in a sync without the
                 # price book: the row and its price are on the case already.
