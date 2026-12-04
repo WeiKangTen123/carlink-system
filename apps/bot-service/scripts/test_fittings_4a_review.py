@@ -247,6 +247,25 @@ def section_m3(clients: dict) -> None:
                           previous_ai, {"damage_summary": [{"part": "Rear Bumper", "condition": "Torn/cut"}]})
     check(plain["damage_summary"] == [{"part": "Rear Bumper", "condition": "Torn/cut"}],
           "no ticks: the re-read exactly as before", plain["damage_summary"])
+    # The M3 helper once took the name of F1's own _same_part(item, rows)
+    # in the same module, so the zone fallback crashed (test_enh_batching).
+    from app.intake.pipeline import with_zone_finds
+
+    zone = with_zone_finds([{"part": "Rear Bumper", "condition": "Torn"}],
+                           [{"part": "Rear Bumper", "condition": "Torn"}, {"part": "Bonnet", "condition": "Dented"}])
+    check([it["part"] for it in zone] == ["Rear Bumper", "Bonnet"] and zone[1]["ai_confidence"] == "Low",
+          "F1's zone list still works beside the M3 helper (no name clash)", zone)
+    import ast
+
+    clashes = {}
+    for rel in ("app/intake/pipeline.py", "app/parts/prefill.py", "app/parts/fittings.py", "app/api/intake.py",
+                "app/api/parts.py", "app/api/main.py", "app/ai/extraction.py"):
+        tree = ast.parse((HERE.parent / rel).read_text(encoding="utf-8"))
+        seen = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        twice = sorted({n for n in seen if seen.count(n) > 1})
+        if twice:
+            clashes[rel] = twice
+    check(not clashes, "no module 4A touched defines a function or class twice (one would hide the other)", clashes)
 
 
 # ============================================================ L1

@@ -1832,7 +1832,7 @@ def _filled(value) -> bool:
     return value not in (None, "", [], False)
 
 
-def _same_part(a: dict, b: dict) -> bool:
+def _one_finding(a: dict, b: dict) -> bool:
     """One finding: the same part (item_key), or the same part once with
     the side the resolver inferred and once without it."""
     ka, kb = item_key(a), item_key(b)
@@ -1849,7 +1849,7 @@ def _keep_ticks(current_items: list, items: list) -> list:
     """Step 4A: the fittings ticked under a part ride on its item until
     filing, and a tick doesn't check the part -- so a re-read must not
     lose them (review-4a M3). Ticks on an item nobody checked go to the new
-    reading's item for the same part (_same_part), added to any it has; a
+    reading's item for the same part (_one_finding), added to any it has; a
     part the new reading no longer lists stays on the list as it was,
     unchecked, with its ticks: seen, never dropped unseen (removing the
     part takes them with it). The new reading's items are copied, never
@@ -1858,7 +1858,7 @@ def _keep_ticks(current_items: list, items: list) -> list:
     for old in current_items:
         if not isinstance(old, dict) or old.get("human_verified") or not old.get("fittings"):
             continue
-        at = next((i for i, it in enumerate(out) if isinstance(it, dict) and _same_part(it, old)), None)
+        at = next((i for i, it in enumerate(out) if isinstance(it, dict) and _one_finding(it, old)), None)
         if at is None:
             out.append(old)
             continue
