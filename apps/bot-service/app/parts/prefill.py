@@ -146,27 +146,34 @@ def _main_row_terms(part: dict) -> dict:
     return terms
 
 
+def _follow_main(row: dict, part: dict) -> None:
+    """The part's own row (main) takes the item's condition and remarks;
+    Repair disallows it at 100%, and leaving Repair puts back the standard
+    discount. Its price, qty and wording are left as they are."""
+    was_repair = row.get("condition") == REPAIR_CONDITION
+    row["condition"], row["action"] = part["condition"], part["remarks"]
+    if part["condition"] == REPAIR_CONDITION:
+        row["discount_pct"], row["is_net_item"] = REPAIR_DISCOUNT, False
+    elif was_repair and float(row.get("discount_pct") or 0) == REPAIR_DISCOUNT:
+        row["discount_pct"] = DEFAULT_DISCOUNT
+
+
 def _refresh_kept(row: dict, part: dict, sided_name) -> None:
     """A kept row made for `part` follows what a person changed on tab 1,
     its price left as it is -- unless the row is theirs (origin "typed": a
     person edited it in Annex A, and that stands).
-      - The part's own row (main) takes the item's condition and remarks;
-        Repair disallows it at 100%, and leaving Repair puts back the
-        standard discount (owner decision via review, 2026-11-08: before
-        this a tab-1 change never reached a priced row, so the report could
-        print one condition while tab 1 showed another).
+      - The part's own row (main) takes the item's condition and remarks,
+        and the Repair rule (_follow_main; owner decision via review,
+        2026-11-08: before this a tab-1 change never reached a priced row,
+        so the report could print one condition while tab 1 showed
+        another).
       - Once an inferred side is confirmed, a row worded without the side
         while it was unconfirmed takes the sided wording (sided_name maps a
         wording to it; None when the part isn't sided now)."""
     if row.get("origin") == "typed":
         return
     if row.get("main"):
-        was_repair = row.get("condition") == REPAIR_CONDITION
-        row["condition"], row["action"] = part["condition"], part["remarks"]
-        if part["condition"] == REPAIR_CONDITION:
-            row["discount_pct"], row["is_net_item"] = REPAIR_DISCOUNT, False
-        elif was_repair and float(row.get("discount_pct") or 0) == REPAIR_DISCOUNT:
-            row["discount_pct"] = DEFAULT_DISCOUNT
+        _follow_main(row, part)
     if sided_name is not None and row.get("origin") in ("history", "detection") and side_of(row.get("part_name") or "") is None:
         row["part_name"] = sided_name(row.get("part_name") or "")
 
@@ -801,6 +808,13 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                     # The family's own line, under a part gone from the
                     # list: it moves under this one (stale_family above).
                     moved["source_part"], moved["stale"] = part.get("source") or part["part"], False
+                    if moved.get("main"):
+                        # Now this part's own row: its condition, remarks
+                        # and Repair rule, even on a row a person edited
+                        # (their price, qty and wording stay). Kept, it
+                        # printed the removed lamp's "Replace" at 20% off
+                        # under a lamp marked Repair (review-sb1 M1).
+                        _follow_main(moved, part)
                     if part["part"] not in namers:
                         namers[part["part"]] = _sided_namer(db, part, vehicle)
                     _refresh_kept(moved, part, namers[part["part"]])

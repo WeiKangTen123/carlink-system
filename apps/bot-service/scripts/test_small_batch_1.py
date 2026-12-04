@@ -19,7 +19,12 @@ in passing"). Now the stale row moves under the family's damaged lamp
   4. the sync on its own: a person's price on the line moves with it; no
      price book (no kit lines): the stale line stays where it was, once;
   5. a family line that is the lamps' only line (the part's main row):
-     one row, under the remaining lamp, taking its condition and remarks.
+     one row, under the remaining lamp, taking its condition and remarks;
+  6. (review-sb1 M1) that row edited by a person first: moved, it still
+     takes the remaining lamp's condition, remarks and Repair rule (a
+     Repair lamp disallows it in full; leaving Repair puts back 20%), the
+     person's price, qty and discount otherwise kept; a shared fitting that
+     isn't the lamp's own row keeps its own terms.
 
     python scripts/test_small_batch_1.py
 
@@ -49,8 +54,8 @@ CLIPS = "Taillamp clips"
 LEFT, RIGHT = "Left Tail Lamp", "Right Tail Lamp"
 
 
-def lamp(side: str, remarks: str = "") -> dict:
-    return {"part": f"{side} Tail Lamp", "condition": "Cracked", "condition_tokens": ["Cracked"],
+def lamp(side: str, remarks: str = "", condition: str = "Cracked") -> dict:
+    return {"part": f"{side} Tail Lamp", "condition": condition, "condition_tokens": [condition],
             "human_verified": True, **({"remarks": remarks} if remarks else {})}
 
 
@@ -258,6 +263,97 @@ def section_main(admin) -> None:
     check(len(held(rows, "Taillamps assy")) == 1, "... added back: still once", held(rows, "Taillamps assy"))
 
 
+# ============================================================ 6 (review-sb1 M1)
+
+
+def sync_duna(items: list[dict], damage: list[dict], dismissed=()) -> dict:
+    db = SessionLocal()
+    try:
+        return prefill.sync_annex_a(db, {"vehicle_info": {"make": "Kiaro", "model": "Duna"}, "damage_summary": damage,
+                                         "dismissed_parts": list(dismissed), "annex_a": {"items": items}},
+                                    price_book=True)
+    finally:
+        db.close()
+
+
+def typed_assy(holder_terms: dict) -> tuple[list[dict], str, str, str]:
+    """Both lamps filed (Replace); then a person edits the lamps' one
+    "Taillamps assy" x2 row: 500.00 typed, plus holder_terms. Answers
+    (the rows, the holding lamp, the other lamp, the row's line id)."""
+    base = sync_duna([], [lamp("Left", remarks="Replace"), lamp("Right", remarks="Replace")])
+    items = [dict(r) for r in base["annex_a"]["items"]]
+    assy = next(r for r in items if r["part_name"] == "Taillamps assy")
+    assy.update(origin="typed", workshop_est=500.0, price_source="typed", prefilled=False, **holder_terms)
+    holder = assy["source_part"]
+    other = RIGHT if holder == LEFT else LEFT
+    return items, holder, other, assy["line_id"]
+
+
+def section_m1() -> None:
+    print("\n6. review-sb1 M1: a moved main row a person edited takes the new lamp's condition, remarks and Repair rule")
+    add_assy_book()
+
+    def moved(items, holder, other_item):
+        out = sync_duna(items, [other_item], dismissed=[holder])
+        rows = [r for r in out["annex_a"]["items"] if r["part_name"] == "Taillamps assy"]
+        return rows, out["annex_a"]
+
+    # The reviewer's case: the remaining lamp is Repair.
+    items, holder, other, line_id = typed_assy({})
+    rows, annex = moved(items, holder, lamp(other.split()[0], condition="Repair", remarks="Repair"))
+    row = rows[0] if len(rows) == 1 else {}
+    check(len(rows) == 1 and row.get("source_part") == other and not row.get("stale") and row.get("main")
+          and row.get("line_id") == line_id,
+          "one assy row, moved under the remaining lamp, still its own row (same line)", rows)
+    check(row.get("condition") == "Repair" and row.get("action") == "Repair" and row.get("discount_pct") == 1.0
+          and row.get("is_net_item") is False,
+          "the remaining lamp is Repair: the moved row says Repair and is disallowed in full (was Cracked / Replace at 20%)",
+          {k: row.get(k) for k in ("condition", "action", "discount_pct", "is_net_item")})
+    check(row.get("workshop_est") == 500.0 and row.get("qty") == 2.0 and row.get("origin") == "typed"
+          and row.get("price_source") == "typed" and annex.get("total_adjusted_cost") == 0.0,
+          "... the person's price, qty and origin kept; Annex A charges 0.00 for it (was 400.00)",
+          (row.get("workshop_est"), row.get("qty"), row.get("origin"), annex.get("total_adjusted_cost")))
+
+    # The remaining lamp is Replace: nothing changes but the lamp the row is under.
+    items, holder, other, _ = typed_assy({"discount_pct": 0.1})
+    rows, annex = moved(items, holder, lamp(other.split()[0], condition="Dented", remarks="Replace"))
+    row = rows[0] if len(rows) == 1 else {}
+    check(len(rows) == 1 and row.get("source_part") == other and row.get("condition") == "Dented"
+          and row.get("action") == "Replace" and row.get("discount_pct") == 0.1 and row.get("workshop_est") == 500.0
+          and annex.get("total_adjusted_cost") == 450.0,
+          "the remaining lamp is Replace: its condition and remarks; the person's 10% discount and 500.00 kept (450.00)",
+          {k: row.get(k) for k in ("source_part", "condition", "action", "discount_pct", "workshop_est")})
+
+    # Moved off a Repair lamp onto a Replace lamp: the Repair rule both ways.
+    items, holder, other, _ = typed_assy({"condition": "Repair", "action": "Repair", "discount_pct": 1.0,
+                                          "is_net_item": False})
+    rows, annex = moved(items, holder, lamp(other.split()[0], remarks="Replace"))
+    row = rows[0] if len(rows) == 1 else {}
+    check(len(rows) == 1 and row.get("condition") == "Cracked" and row.get("action") == "Replace"
+          and row.get("discount_pct") == 0.2 and row.get("workshop_est") == 500.0
+          and annex.get("total_adjusted_cost") == 400.0,
+          "moved off a Repair lamp onto a Replace lamp: Replace, the standard 20% back (400.00, was 0.00)",
+          {k: row.get(k) for k in ("condition", "action", "discount_pct", "workshop_est")})
+
+    # A shared line that isn't the lamp's own row keeps its own terms.
+    clips = {"part_name": CLIPS, "condition": "Necessary", "action": "", "qty": 4.0, "workshop_est": 99.0,
+             "discount_pct": 0.0, "adjusted_cost": 0.0, "is_net_item": True, "origin": "typed",
+             "source_part": LEFT, "stale": False, "kind": "fitting", "price_source": "typed"}
+    db = SessionLocal()
+    try:
+        out = prefill.sync_annex_a(db, {"vehicle_info": {"make": "Kiaro", "model": "Vela"},
+                                        "damage_summary": [lamp("Right", condition="Repair", remarks="Repair")],
+                                        "dismissed_parts": [LEFT], "annex_a": {"items": [clips]}}, price_book=True)
+    finally:
+        db.close()
+    rows = [r for r in out["annex_a"]["items"] if r["part_name"] == CLIPS]
+    row = rows[0] if len(rows) == 1 else {}
+    check(len(rows) == 1 and row.get("source_part") == RIGHT and row.get("condition") == "Necessary"
+          and row.get("discount_pct") == 0.0 and row.get("is_net_item") is True and not row.get("main"),
+          "a moved shared fitting (not the lamp's own row) keeps its own Necessary / S/Nett terms under a Repair lamp",
+          {k: row.get(k) for k in ("source_part", "condition", "discount_pct", "is_net_item", "main")})
+
+
 def main() -> int:
     from app.api import limits
 
@@ -267,7 +363,8 @@ def main() -> int:
     with TestClient(app) as admin:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", lambda: section_holder(admin)), ("2", lambda: section_orders(admin)),
-                         ("3", lambda: section_r1(admin)), ("4", section_sync), ("5", lambda: section_main(admin))):
+                         ("3", lambda: section_r1(admin)), ("4", section_sync), ("5", lambda: section_main(admin)),
+                         ("6", section_m1)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
