@@ -35,7 +35,7 @@ os.environ["GEMINI_API_KEY"] = "fake-company-key"
 os.environ["TELEGRAM_BOT_TOKEN"] = "123456:fake-token-for-ready-tests"
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 os.environ["MIN_FREE_DISK_GB"] = "0"
-for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEGRAM_FULL_DETECTION"):
+for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEGRAM_FULL_DETECTION", "CARLINK_STACK"):
     os.environ.pop(_var, None)
 
 from PIL import Image  # noqa: E402
@@ -43,6 +43,7 @@ from telegram import Chat, Message, MessageEntity, Update  # noqa: E402
 from telegram import User as TgUser  # noqa: E402
 
 import app.channels.telegram as tg  # noqa: E402
+import app.channels.telegram_public as tg_public  # noqa: E402
 from app.channels import tg_pdf  # noqa: E402
 from app.auth.core import utc_now  # noqa: E402
 from app.config import settings  # noqa: E402
@@ -750,8 +751,14 @@ async def check_tap_refusals() -> None:
     stray = Path(_tmp).parent / f"stray-{outside}.pdf"
     stray.write_bytes(FAKE_PDF)
     update_case(outside, pdf_path=str(stray))
-    for rid_, why in ((changed, "changed since (no PDF path)"), (missing, "its file gone"),
-                      (outside, "a path outside storage")):
+    out = Outbox()
+    with on():
+        await tap(ANN_TG, out, f"pdf:{changed}")
+    check(out.texts == ["The PDF isn't ready yet. Open it in Carlink."] and out.documents == []
+          and buttons_of(out) == [("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")],
+          "no PDF made since it changed (no PDF path): 'isn't ready yet; open in Carlink' (review L4), no file",
+          out.texts)
+    for rid_, why in ((missing, "its file gone"), (outside, "a path outside storage")):
         out = Outbox()
         with on():
             await tap(ANN_TG, out, f"pdf:{rid_}")
@@ -800,6 +807,7 @@ async def check_tap_refusals() -> None:
     out = Outbox()
     with on():
         for _ in range(tg_pdf.PDFS_PER_HOUR + 1):
+            later_than_a_repeat()
             await tap(ANN_TG, out, f"pdf:{rid}")
     check(len(out.documents) == tg_pdf.PDFS_PER_HOUR and out.texts == [tg.PDF_RATE],
           f"{tg_pdf.PDFS_PER_HOUR} PDFs an hour per account, then the link instead", (len(out.documents), out.texts))
@@ -813,6 +821,198 @@ async def check_tap_refusals() -> None:
     out = Outbox()
     await tap(ANN_TG, out, f"pdf:{rid}")
     check(out.texts == [] and out.documents == [], "switched off later: a 'pdf:' tap does nothing", out.texts)
+
+
+def later_than_a_repeat() -> None:
+    """As if every PDF sent so far went more than REPEAT_SECONDS ago."""
+    recent = getattr(tg_pdf, "_recent", {})
+    for key in list(recent):
+        recent[key] -= getattr(tg_pdf, "REPEAT_SECONDS", 30) + 1
+
+
+# --- the review's fixes (4 Dec 2026) --------------------------------------------------
+
+STAGING_LINE = "This is a test bot for Carlink staff only. It doesn't take reports."
+
+
+def staging():
+    return mock.patch.dict(os.environ, {"CARLINK_STACK": "staging"})
+
+
+async def check_m1_staging_bot() -> None:
+    print("review M1: staging's test bot is never the live bot")
+    bot = mock.AsyncMock()
+    bot.username = "carlink_test_bot"
+    with staging(), on():
+        await tg._post_init(SimpleNamespace(bot=bot))
+    said = [c.args[0] for m in (bot.set_my_name, bot.set_my_description, bot.set_my_short_description)
+            for c in m.call_args_list]
+    commands = bot.set_my_commands.call_args.args[0] if bot.set_my_commands.call_args else []
+    check(said == ["Carlink STAGING (test only)", "Test bot for Carlink staff. Not for real reports.",
+                   "Test bot for Carlink staff. Not for real reports."]
+          and not any(name == "withdraw" or "accident" in what for name, what in commands)
+          and ("myreports", "Staff: your last 5 reports") in commands,
+          "staging: a test-only name and description; staff commands only (no public invitation)", (said, commands))
+    live = mock.AsyncMock()
+    live.username = "carlink_test_bot"
+    await tg._post_init(SimpleNamespace(bot=live))
+    live_commands = [c[0] for c in live.set_my_commands.call_args.args[0]]
+    check(live.set_my_name.call_args.args[0] == "Carlink Car Incident Reporter"
+          and live.set_my_description.call_args.args[0].startswith("Carlink, vehicle damage surveyors.")
+          and live.set_my_short_description.call_args.args[0] == "Send Carlink a car accident or damage report"
+          and live_commands == ["start", "help", "cancel", "withdraw", "new", "link", "whoami", "unlink"],
+          "production: the live bot's name, description and commands as before", live_commands)
+
+    # A member of the public on staging: one line, no form, nothing kept.
+    state._sessions.pop(str(STRANGER), None)
+    tg._told_at.clear()
+    welcomes = dict(tg_public._welcomes)
+    out = Outbox()
+    with staging():
+        for step in ("start", "photo", "text", "help", "pub"):
+            tg._told_at.clear()
+            if step == "start":
+                await command(tg.start, STRANGER, out, "/start")
+            elif step == "photo":
+                await send_photo(STRANGER, out)
+            elif step == "text":
+                await send_text(STRANGER, out, "Test User here, my car TST 1234 was hit at a junction")
+            elif step == "help":
+                await command(tg.help_command, STRANGER, out, "/help")
+            else:
+                await tap(STRANGER, out, "pub:0123abcd:agree")  # a forged consent tap: nothing
+        await send_text(STRANGER, out, "hello again")
+        await send_text(STRANGER, out, "and again")  # within 5 s of the last line: none
+    session = state.find_session(str(STRANGER))
+    check(out.texts == [STAGING_LINE] * 5 and all(m["markup"] is None for m in out.sent)
+          and out.downloads == [] and (session is None or session.public is None)
+          and tg_public._welcomes == welcomes,
+          "staging: the public get one short line (at most every 5 s), no consent, no form; nothing downloaded or kept",
+          out.texts)
+
+    # Staff still link and file on staging.
+    offered = []
+
+    async def offer(update, code, user):
+        offered.append(code)
+
+    out = Outbox()
+    with staging(), mock.patch.object(tg, "_offer_link", offer):
+        await send_text(STRANGER, out, "K7M4-QX9P")
+    check(len(offered) == 1 and out.texts == [], "staging: a link code is still read (staff connect as before)",
+          (offered, out.texts))
+    out = Outbox()
+    state.reset_session(str(CAL_TG))
+    with staging():
+        await send_photo(CAL_TG, out)
+    check(out.texts[:1] == ["📸 Got 1 photo. Send more, or tell me what happened."],
+          "staging: a linked staff member files as before", out.texts)
+    state.reset_session(str(CAL_TG))
+    state._sessions.pop(str(STRANGER), None)
+    tg._told_at.clear()
+
+
+async def check_m2_send_timeout() -> None:
+    print("review M2: a send whose answer timed out")
+    from telegram.error import TimedOut
+
+    rid = add_case(P.ann, model="City")
+    tg_pdf.sends.reset()
+    seen = {}
+
+    async def slow_answer(self, document=None, filename=None, **kw):
+        seen.update(kw)
+        raise TimedOut("Timed out")  # the file went; Telegram's answer didn't come back in time
+
+    out = Outbox()
+    with on(), mock.patch.object(FakeMessage, "reply_document", slow_answer):
+        await tap(ANN_TG, out, f"pdf:{rid}")
+    check(seen.get("read_timeout") == 60 and seen.get("write_timeout") == 120,
+          "the send waits up to 60 s for Telegram's answer (read_timeout), 120 s for the upload", seen)
+    check(out.texts == ["If the PDF didn't arrive, open it in Carlink:"]
+          and buttons_of(out) == [("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")],
+          "TimedOut: 'If the PDF didn't arrive, open it in Carlink' with the button", out.texts)
+    check(history(rid) == [("exported", P.ann, "Ann Lim (@ann)", "pdf, sent to Telegram (no confirmation)")],
+          "...recorded as sent (no confirmation)", history(rid))
+    check(not tg_pdf.sends.take(P.ann, tg_pdf.PDFS_PER_HOUR) and tg_pdf.sends.take(P.ann, tg_pdf.PDFS_PER_HOUR - 1),
+          "...and counted toward the hour's 10")
+    tg_pdf.sends.reset()
+
+
+async def check_l1_myreports_password() -> None:
+    print("review L1: /myreports and a temporary password")
+    add_case(P.eve, model="Civic")
+    out = Outbox()
+    with on():
+        await command(tg.myreports_command, EVE_TG, out, "/myreports")
+    check(out.texts == ["Sign in to Carlink and change your temporary password first."]
+          and out.sent[-1]["markup"] is None, "a temporary password: told to change it, nothing listed", out.texts)
+
+
+async def check_l2_double_tap() -> None:
+    print("review L2: a double tap")
+    rid = add_case(P.ann, model="Brio")
+    tg_pdf.sends.reset()
+    out = Outbox()
+    with on():
+        first, second = tap_update(ANN_TG, out, f"pdf:{rid}"), tap_update(ANN_TG, out, f"pdf:{rid}")
+        await asyncio.gather(tg.handle_callback(first, None), tg.handle_callback(second, None))
+    check(len(out.documents) == 1 and out.texts == ["Already sent above."] and len(history(rid)) == 1,
+          "two taps at once: one PDF, 'Already sent above.', one history entry", (len(out.documents), out.texts))
+    other = add_case(P.ann, model="Jazz")
+    out = Outbox()
+    with on():
+        await tap(ANN_TG, out, f"pdf:{other}")
+    check(len(out.documents) == 1, "...another case right after: sent")
+    later_than_a_repeat()
+    out = Outbox()
+    with on():
+        await tap(ANN_TG, out, f"pdf:{rid}")
+    check(len(out.documents) == 1 and len(history(rid)) == 2, "...the same case 30 s later: sent again")
+
+    async def failing_document(self, document=None, filename=None, **kw):
+        from telegram.error import NetworkError
+
+        raise NetworkError("connection reset")
+
+    failed = add_case(P.ann, model="Zentra")
+    out = Outbox()
+    with on(), mock.patch.object(FakeMessage, "reply_document", failing_document):
+        await tap(ANN_TG, out, f"pdf:{failed}")
+    with on():
+        await tap(ANN_TG, out, f"pdf:{failed}")
+    check(out.texts == [tg.PDF_NOT_SENT] and len(out.documents) == 1,
+          "...a send that failed: tapping again at once sends it", out.texts)
+    tg_pdf.sends.reset()
+
+
+async def check_l3_own_chat() -> None:
+    print("review L3: the person is the private chat's own")
+    cal_case = add_case(P.cal, model="Jazz")
+    tg_pdf.sends.reset()
+    out = Outbox()
+    with on():
+        await tap(ANN_TG, out, f"pdf:{cal_case}", user_id=CAL_TG)
+        await command(tg.myreports_command, ANN_TG, out, "/myreports", user_id=CAL_TG)
+    check(out.documents == [] and out.texts == [] and history(cal_case) == [],
+          "a tap or /myreports from a user who isn't the chat's: nothing sent or listed", out.texts)
+
+
+async def check_l5_fallback_words() -> None:
+    print("review L5: the full path's ready words under F1")
+    from app.intake import pipeline
+    from app.intake import telegram_bridge as bridge
+
+    user = tg.Linked(id=P.ann, label="Ann Lim (@ann)", staff=False, unvetted=False, filing_label="@ann (Ann Lim)")
+    fell = bridge.Outcome(state="ready", photos=2, vehicle={"make": "Honda", "model": "Zentra"},
+                          read_notice=pipeline.MAIN_READ_FAILED_NOTE, main_read_fallback=True)
+    text = tg._detection_ready_text(fell, user)
+    check(text.count("Re-read when ready") == 1 and text.endswith("Check it in Carlink."),
+          "F1 (the overall read failed): 'Re-read when ready' once, the note's", text[-120:])
+    areas = bridge.Outcome(state="ready", photos=2, vehicle={"make": "Honda", "model": "Zentra"},
+                           read_notice="Made from the area reads.")
+    check(tg._detection_ready_text(areas, user).endswith("Check it in Carlink, then Re-read when ready."),
+          "...another notice: the closing line says it, as before")
 
 
 # --- on: /myreports ----------------------------------------------------------------
@@ -951,6 +1151,12 @@ async def run_all(print_golden: bool) -> None:
         await check_tap_refusals()
         await check_myreports()
         await check_public_unchanged()
+        await check_m1_staging_bot()
+        await check_m2_send_timeout()
+        await check_l1_myreports_password()
+        await check_l2_double_tap()
+        await check_l3_own_chat()
+        await check_l5_fallback_words()
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     check(not any(token in m or token.split(":")[1] in m for m in log.messages()), "the bot's token is in no log line")
 

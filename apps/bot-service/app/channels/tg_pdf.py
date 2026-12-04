@@ -18,16 +18,22 @@ TAP TIME -- a button is never trusted alone (its callback_data is just
      case it may not see is answered exactly as one that doesn't exist;
   4. the case is filed (an unfinished draft has no PDF: "open in Carlink",
      as GET /reports/{id}/download refuses drafts);
-  5. the case has a current PDF: Report.pdf_path is set and the file is
-     there. Every change to a case clears pdf_path or renders it again
-     (api/main.py), so a set path is the current PDF, which is also what
-     the website's download serves. A missing one is NOT rendered here:
-     the chat says the report changed and links to Carlink, which renders
-     it on download (the safe, simple choice: no Chromium start from a tap,
-     no second writer of pdf_path);
-  6. at most PDFS_PER_HOUR PDFs per account an hour (sends);
-  7. at most MAX_PDF_BYTES (Telegram bots may send 50 MB); bigger, or any
-     error while sending, gets the link instead.
+  5. the case has a PDF: Report.pdf_path is set and the file is there --
+     the file the website's download serves too. Every change to a case
+     clears pdf_path or renders it again (api/main.py); only a re-render
+     that fails with an error keeps the older file, on the website as here
+     (review L4). None set: "not ready yet" (no PDF made since the last
+     change); set but gone: "changed since its PDF was made". Neither is
+     rendered here: the chat links to Carlink, which renders it on download
+     (the safe, simple choice: no Chromium start from a tap, no second
+     writer of pdf_path);
+  6. at most PDFS_PER_HOUR PDFs per account an hour (sends), and the same
+     case once per REPEAT_SECONDS for the same account (a double tap sends
+     one PDF: recent);
+  7. at most MAX_PDF_BYTES (Telegram bots may send 50 MB); bigger, or an
+     error while sending, gets the link instead. A send whose answer timed
+     out probably arrived: it is recorded and counted, and the chat says
+     where to find it if not (review M2).
 
 A PDF sent is a history entry on the case ("exported", as a website
 download is), naming the account only: no chat id, phone or plate. Its file
@@ -42,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -72,12 +79,36 @@ MY_REPORTS = 5
 # the app shows them (intake/public.SG_TIME).
 SG_TIME = timezone(timedelta(hours=8))
 # The history entry of a PDF sent here (api/main._audit_export writes
-# "pdf" for a website download).
+# "pdf" for a website download); a send whose answer timed out (review M2).
 SENT_DETAIL = "pdf, sent to Telegram"
+UNCONFIRMED_DETAIL = "pdf, sent to Telegram (no confirmation)"
+# A second tap on the same case by the same account within this many
+# seconds sends nothing more (review L2).
+REPEAT_SECONDS = 30
 
 # PDFs sent per Carlink account over the last hour, in this process (the
 # bot is one process). Counted before a send, given back when it fails.
 sends = _RenderBudget(PDFS_PER_HOUR, 60 * 60)
+# (account id, case id) -> when its PDF was last sent (time.monotonic()).
+_recent: dict[tuple[str, str], float] = {}
+
+
+def claim_send(user_id: str, report_id: str) -> bool:
+    """Whether this account may send this case's PDF now: not if it did in
+    the last REPEAT_SECONDS. Claimed now (the chat lock keeps a chat's taps
+    one at a time); release_send gives it back when the send failed."""
+    now = time.monotonic()
+    for key, at in list(_recent.items()):
+        if now - at >= REPEAT_SECONDS:
+            del _recent[key]
+    if (user_id, report_id) in _recent:
+        return False
+    _recent[(user_id, report_id)] = now
+    return True
+
+
+def release_send(user_id: str, report_id: str) -> None:
+    _recent.pop((user_id, report_id), None)
 
 
 def on() -> bool:
@@ -149,7 +180,8 @@ def _stored_pdf(pdf_path: str | None) -> Path | None:
 class Found:
     """What a tap may have. outcome: "send" (path and size set), "draft",
     "missing" (no such case, or not one this account may see: one answer),
-    "stale" (no current PDF), "too_big", "unlinked", "password"."""
+    "not_ready" (no PDF made since the case last changed), "stale" (its PDF
+    file is gone), "too_big", "unlinked", "password"."""
     outcome: str
     ref: str = ""
     path: str | None = None
@@ -173,6 +205,8 @@ def find_pdf(external_id: str, user_id: str, report_id: str | None) -> Found:
         ref = case_ref(report.id, report.data)
         if is_draft(report):
             return Found("draft", ref)
+        if not report.pdf_path:
+            return Found("not_ready", ref)
         path = _stored_pdf(report.pdf_path)
         if path is None:
             return Found("stale", ref)
@@ -199,7 +233,7 @@ def read_pdf(path: str) -> bytes | None:
     return data
 
 
-def record_sent(user_id: str, report_id: str) -> None:
+def record_sent(user_id: str, report_id: str, detail: str = SENT_DETAIL) -> None:
     """The case history's entry for a PDF sent here: the account and the
     case only. Best effort, as the website's export entry: a busy database
     must not take back a PDF already sent."""
@@ -207,7 +241,7 @@ def record_sent(user_id: str, report_id: str) -> None:
 
     db = SessionLocal()
     try:
-        audit(db, db.get(User, user_id), "exported", report_id, detail=SENT_DETAIL)
+        audit(db, db.get(User, user_id), "exported", report_id, detail=detail)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -227,6 +261,9 @@ class Listed:
 class MyReports:
     linked: bool
     items: list = field(default_factory=list)
+    # The account's temporary password isn't changed yet: nothing listed
+    # (as a tap is refused: review L1).
+    password: bool = False
 
 
 def _label(report: Report, now_year: int) -> str:
@@ -262,6 +299,8 @@ def my_reports(external_id: str, user_id: str) -> MyReports:
         _commit_quietly(db)
         if account is None or account.id != user_id:
             return MyReports(linked=False)
+        if account.must_change_password:
+            return MyReports(linked=True, password=True)
         rows = (
             db.query(Report)
             .filter(Report.owner_id == account.id)

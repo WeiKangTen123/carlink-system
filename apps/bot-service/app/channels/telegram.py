@@ -73,7 +73,7 @@ from pathlib import Path
 from sqlalchemy.exc import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.helpers import escape_markdown
 
@@ -285,6 +285,13 @@ REPORT_READY = "✅ Your report is ready\n{ref} · saved to your cases.\nSend a 
 PDF_DRAFT = "⏳ This report is still in progress. Open it in Carlink to finish it, then tap 📄 Get PDF here again."
 PDF_MISSING = "I can't find that report. It may have been deleted, or it isn't one you can open."
 PDF_STALE = "This report has changed since its PDF was made. Open it in Carlink to get the latest."
+# No PDF made since the case last changed (review L4).
+PDF_NOT_READY = "The PDF isn't ready yet. Open it in Carlink."
+# The upload went but Telegram's answer timed out: it most likely arrived
+# (review M2).
+PDF_UNCONFIRMED = "If the PDF didn't arrive, open it in Carlink:"
+# The same case again within tg_pdf.REPEAT_SECONDS (review L2).
+PDF_ALREADY_SENT = "Already sent above."
 PDF_TOO_BIG = "This PDF is too big to send here. Open it in Carlink:"
 PDF_NOT_SENT = "I couldn't send the PDF here. Open it in Carlink:"
 PDF_RATE = (f"You've had {tg_pdf.PDFS_PER_HOUR} PDFs here in the last hour. "
@@ -1797,7 +1804,9 @@ def _detection_ready_text(result, user: Linked) -> str:
     button then sends it (tg_pdf checks at tap time)."""
     if getattr(result, "read_notice", None):
         head = f"⚠️ {result.read_notice}"
-        tail = "Check it in Carlink, then Re-read when ready."
+        # F1's note already says "Re-read when ready" (as _detection_text).
+        tail = ("Check it in Carlink." if getattr(result, "main_read_fallback", False)
+                else "Check it in Carlink, then Re-read when ready.")
     else:
         head = f"✅ Your report is ready to check ({result.photos} photo{'' if result.photos == 1 else 's'} read)"
         tail = "Check it in Carlink, decide the suggestions and file it. Then tap 📄 Get PDF here."
@@ -1862,7 +1871,7 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
     PDF, the size; then the hourly count. The PDF goes as a document named
     by the case's reference; anything that stops it gets the link instead."""
     target = _reply_target(update)
-    if target is None:
+    if target is None or not _own_private_chat(update):
         return
     report_id = tg_pdf.case_from_tap(data)
     found = await asyncio.to_thread(tg_pdf.find_pdf, str(update.effective_user.id), user.id, report_id)
@@ -1870,11 +1879,15 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
     if found.outcome in words:
         await target.reply_text(words[found.outcome])
         return
-    linked_words = {"draft": PDF_DRAFT, "stale": PDF_STALE, "too_big": PDF_TOO_BIG}
+    linked_words = {"draft": PDF_DRAFT, "not_ready": PDF_NOT_READY, "stale": PDF_STALE, "too_big": PDF_TOO_BIG}
     if found.outcome in linked_words:
         await _say_with_buttons(target, linked_words[found.outcome], _open_keyboard(report_id), report_id)
         return
+    if not tg_pdf.claim_send(user.id, report_id):
+        await target.reply_text(PDF_ALREADY_SENT)
+        return
     if not tg_pdf.sends.take(user.id):
+        tg_pdf.release_send(user.id, report_id)
         await _say_with_buttons(target, PDF_RATE, _open_keyboard(report_id), report_id)
         return
     pdf = await asyncio.to_thread(tg_pdf.read_pdf, found.path)
@@ -1882,9 +1895,21 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
         if pdf is None:
             raise ValueError("not a whole PDF under the size limit")
         await target.reply_document(document=io.BytesIO(pdf), filename=tg_pdf.file_name(found.ref),
-                                    write_timeout=120)
+                                    write_timeout=120, read_timeout=60)
+    except TimedOut:
+        # Telegram's answer didn't come in time: the file most likely
+        # arrived (review M2). Recorded and counted as sent, and the chat
+        # says where it is if it didn't.
+        logger.warning("A report PDF's send wasn't confirmed in Telegram (TimedOut): recorded as sent")
+        await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id, tg_pdf.UNCONFIRMED_DETAIL)
+        try:
+            await _say_with_buttons(target, PDF_UNCONFIRMED, _open_keyboard(report_id), report_id)
+        except Exception as again:
+            logger.warning("...nor its link (%s)", type(again).__name__)
+        return
     except Exception as exc:
         tg_pdf.sends.refund(user.id)
+        tg_pdf.release_send(user.id, report_id)
         # Only the error's type: a request's text can name the bot's token.
         logger.warning("A report PDF wasn't sent in Telegram (%s): sending its link", type(exc).__name__)
         try:
@@ -1893,6 +1918,14 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
             logger.warning("...nor its link (%s)", type(again).__name__)
         return
     await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id)
+
+
+def _own_private_chat(update: Update) -> bool:
+    """The person is the private chat's own (review L3): a private chat's
+    id is its user's, so a PDF or a list never goes to someone else's chat
+    -- Telegram already makes that so; checked here too."""
+    return update.effective_user is not None and update.effective_chat is not None \
+        and update.effective_user.id == update.effective_chat.id
 
 
 @_private_only
@@ -1904,7 +1937,7 @@ async def myreports_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     budget; nothing of a case is looked up for them."""
     chat_id = str(update.effective_chat.id)
     async with _lock_for(chat_id):
-        if not tg_pdf.on():
+        if not tg_pdf.on() or not _own_private_chat(update):
             return
         user = await _who(update)
         if _too_soon(chat_id, user):
@@ -1916,6 +1949,9 @@ async def myreports_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         mine = await asyncio.to_thread(tg_pdf.my_reports, str(update.effective_user.id), user.id)
         if not mine.linked:
             await update.message.reply_text(PDF_UNLINKED)
+            return
+        if mine.password:
+            await update.message.reply_text(PDF_PASSWORD)
             return
         if not mine.items:
             await update.message.reply_text(MY_REPORTS_NONE)
@@ -2176,6 +2212,26 @@ def _save_bot_username(username: str | None) -> None:
         db.close()
 
 
+# Staging's test bot (CARLINK_STACK=staging; review M1, 4 Dec 2026): never
+# the live bot's name or its invitation to the public, whose reports it
+# doesn't take (telegram_public.STAGING_ONLY).
+STAGING_BOT_NAME = "Carlink STAGING (test only)"
+STAGING_BOT_DESCRIPTION = "Test bot for Carlink staff. Not for real reports."
+
+
+def _staff_commands() -> list:
+    return [
+        ("start", "Staff: start a new report"),
+        ("help", "What I can do"),
+        ("cancel", "Staff: stop this report"),
+        ("new", "Staff: start a new report"),
+        *([("myreports", "Staff: your last 5 reports")] if tg_pdf.on() else []),
+        ("link", "Staff: connect this Telegram with a code from Carlink"),
+        ("whoami", "Staff: the Carlink account this Telegram files as"),
+        ("unlink", "Staff: disconnect this Telegram from Carlink"),
+    ]
+
+
 async def _post_init(app: Application) -> None:
     # The default threads serve every _who lookup and staff's AI drafts and
     # renders; asyncio's own default (cpu + 4) ran out first under load. The
@@ -2193,6 +2249,12 @@ async def _post_init(app: Application) -> None:
     except Exception as exc:
         logger.warning("Could not save the bot's @username for Settings (%s)", type(exc).__name__)
     try:
+        if tg_public.staging():
+            await app.bot.set_my_name(STAGING_BOT_NAME)
+            await app.bot.set_my_description(STAGING_BOT_DESCRIPTION)
+            await app.bot.set_my_short_description(STAGING_BOT_DESCRIPTION)
+            await app.bot.set_my_commands(_staff_commands())
+            return
         await app.bot.set_my_name("Carlink Car Incident Reporter")
         # What anyone sees before the first message: the public form first.
         await app.bot.set_my_description(
