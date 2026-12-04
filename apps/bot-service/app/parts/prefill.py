@@ -158,6 +158,27 @@ def _follow_main(row: dict, part: dict) -> None:
         row["discount_pct"] = DEFAULT_DISCOUNT
 
 
+def _take_as_own(row: dict, part: dict) -> None:
+    """A stale row moved under `part` as the part's own row (main): live
+    again, its line id, price, qty and wording kept; it takes the part's
+    condition, remarks and Repair rule (_follow_main, as review-sb1 M1)."""
+    row["source_part"], row["stale"], row["main"] = part.get("source") or part["part"], False, True
+    _follow_main(row, part)
+
+
+def _take_stale(rows: list[dict], name: str) -> dict | None:
+    """The first of `rows` still stale that is the line `name` -- the same
+    wording on the same side (line_key, as stale_family keys it: a row with
+    no side, of a part whose side nobody confirmed, never becomes one
+    side's line) -- taken out of the list; None when there is none. Still
+    stale: a row moved once this sync never moves again."""
+    key = line_key(name)
+    for i, row in enumerate(rows):
+        if row.get("stale") and line_key(row.get("part_name") or "") == key:
+            return rows.pop(i)
+    return None
+
+
 def _refresh_kept(row: dict, part: dict, sided_name) -> None:
     """A kept row made for `part` follows what a person changed on tab 1,
     its price left as it is -- unless the row is theirs (origin "typed": a
@@ -230,6 +251,19 @@ def _covered(name: str, kept_keys: set) -> bool:
     the same side, or the same wording with no side at all."""
     norm, side = line_key(name)
     return (norm, side) in kept_keys or (norm, None) in kept_keys
+
+
+def car_map_holds(rows: list[dict]) -> set:
+    """The lines (line_key) a car map part's rows hold (taxonomy.
+    CAR_MAP_PARTS: "Front Bumper Absorber", its line in the bumper's kit),
+    live or stale -- its part removed, the row waits for a person (Keep or
+    Remove) and is the part's own again when the part is back. The panel's
+    kit prints none of them again (sync_annex_a) and the panel's fittings
+    checklist offers none (fittings.suggestions, review-sb2 N1). Test a line
+    with _covered: a row with no side (its side never confirmed) holds both
+    sides' line."""
+    car_map = set(CAR_MAP_PARTS)
+    return {line_key(r.get("part_name") or "") for r in rows if r.get("source_part") in car_map}
 
 
 def is_fitting_row(row: dict) -> bool:
@@ -455,7 +489,13 @@ def _rows_for(part: dict, suggestion: dict, group: dict, floor: str | None = Non
     # "tailgate stopper"). Shortest alone made another model's "Sport rim"
     # the main row of a front wheel the same make's "Front wheel rim" was
     # also priced for.
-    parts_only = [ln for ln in lines if ln["kind"] != "fitting"]
+    # Chosen from the whole kit: the lines already in this Annex A as well
+    # (group["held"], suggest(held=True)). Among the rest only, a bumper
+    # whose own "Front bumper" row was kept made its "Front bumper
+    # absorber" its own row, which took the bumper's Repair and was
+    # disallowed in full (review-sb1 P2). When the part's own line is held,
+    # no new row is its own row.
+    parts_only = [ln for ln in lines + list(group.get("held") or []) if ln["kind"] != "fitting"]
     floor_key = normalise_item(floor) if floor else None
     main = next((ln for ln in parts_only if floor_key and normalise_item(ln["name"]) == floor_key), None)
     if main is None and parts_only:
@@ -714,9 +754,24 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # absorber" is a front bumper line). The lines its own kept rows hold
     # are not printed again from that kit, and it goes after the canonical
     # parts (below) so its one unpriced row isn't added beside the kit's.
+    # Its rows hold their lines stale too (its part removed): the row waits
+    # for a person (Keep or Remove) and is the part's own again when the part
+    # is added back. A fresh copy from the kit beside it printed the line
+    # twice once the part came back (review-sb1 P1); moved into the kit, it
+    # kept the removed part's condition (a Repair 0.00 under a panel on
+    # Replace) and never followed the part again (review-sb2 M1). A row with
+    # no side (the part's side never confirmed) holds the sided kit line as
+    # a live one does (_covered; review-sb2 M2).
     car_map = set(CAR_MAP_PARTS)
-    car_map_held = {line_key(r.get("part_name", "")) for r in kept
-                    if r.get("source_part") in car_map and not r["stale"]}
+    car_map_held = car_map_holds(kept)
+    # The other way, a line kept under a part no longer damaged (stale) moves
+    # under the listed car map part with no row of its own whose line it is
+    # (the bumper removed, the absorber listed), as that part's own row
+    # (_take_as_own), instead of the part getting a fresh one beside it.
+    # The first such row in the table; another car map part's row never
+    # (review-sb2 L1: two brackets whose sides nobody confirmed are worded
+    # alike, and one's price is no answer for the other: it stays stale).
+    stale_rows = [r for r in kept if r.get("source_part") and r["stale"] and r["source_part"] not in car_map]
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
     # printed twice; car map parts just before them (above).
@@ -762,8 +817,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             # Per part, so two sides of one family ("Left Tail Lamp" and
             # "Right Tail Lamp") each get their own lines; lines already
             # typed into this Annex A are not repeated.
+            # held: the kit's lines already here too, for _rows_for's choice
+            # of the part's own row.
             suggestion = suggest(db, make=make, model=model, damaged_parts=[name], existing_items=existing,
-                                 unsided=part["unsided"], body_type=vehicle.get("body_type"))
+                                 unsided=part["unsided"], body_type=vehicle.get("body_type"), held=True)
             found = next((g for g in suggestion["groups"] if g["reason"] == "damaged" and g["lines"]), None)
             # Another make's prices are no estimate for this car: with no
             # same-make history the part stays unpriced (the suggestions
@@ -779,6 +836,16 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 # Its line from another part's past kit, already in the table.
                 covered = _covered(row_part_name, {line_key(r.get("part_name", "")) for r in kept + new_rows
                                                    if not r.get("stale")})
+                # Or kept under a part no longer damaged: that row, as this
+                # part's own (stale_rows above). Also in a sync without the
+                # price book: the row and its price are on the case already.
+                moved = None if covered else _take_stale(stale_rows, row_part_name)
+                if moved is not None:
+                    _take_as_own(moved, part)
+                    if part["part"] not in namers:
+                        namers[part["part"]] = _sided_namer(db, part, vehicle)
+                    _refresh_kept(moved, part, namers[part["part"]])
+                    covered = True
             if not covered and (key, row_part_name) not in seen:
                 seen.add((key, row_part_name))
                 new_rows.append(_unpriced_row(part, row_part_name))

@@ -49,7 +49,9 @@ from app.parts.history import (
 )
 from app.parts.prefill import (
     DISMISSED_LINES,
+    _covered,
     _part_key,
+    car_map_holds,
     dismissed_lines_of,
     is_fitting_row,
     item_key,
@@ -248,7 +250,8 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
     Annex A by itself when this person files the case (they see the price
     book, and so does the case's owner, and the same make has the line):
     the checklist shows it as coming anyway. On a filed case a line already
-    on Annex A (any part's, any origin) is not offered again."""
+    on Annex A (any part's, any origin) is not offered again, nor one a car
+    map part's row waiting for a person holds (prefill.car_map_holds)."""
     from app.api.parts import _sees_price_book, price_book_for_case
     from app.parts.learn import case_ref
     from app.reports.taxonomy import body_class, body_type_for
@@ -266,11 +269,17 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
     intake = report.status == "intake"
     kit_ok = intake and past_ok and price_book_for_case(db, report, user)
     secrets_, name_words = guards(report, user)
-    have = set()
+    have, held = set(), set()
     if not intake:
-        for row in ((data.get("annex_a") or {}).get("items") or []):
-            if isinstance(row, dict) and not row.get("stale") and row.get("part_name"):
+        rows = [r for r in ((data.get("annex_a") or {}).get("items") or []) if isinstance(r, dict)]
+        for row in rows:
+            if not row.get("stale") and row.get("part_name"):
                 have.add(line_key(row["part_name"]))
+        # A car map part's row holds its line even while stale (its part
+        # removed, the row waiting for Keep or Remove), as the sync's kit
+        # does (prefill.car_map_holds): offered, ticked, it printed the line
+        # twice once the part was back (review-sb2 N1).
+        held = car_map_holds(rows)
 
     out = []
     for asked in parts:
@@ -307,7 +316,8 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
                 if normalise_item(ln["name"]) not in seen:
                     seen.add(normalise_item(ln["name"]))
                     lines.append(ln)
-        lines = [ln for ln in lines if line_key(ln["name"]) not in have][:MAX_PER_PART]
+        lines = [ln for ln in lines if line_key(ln["name"]) not in have and not _covered(ln["name"], held)]
+        lines = lines[:MAX_PER_PART]
         out.append({"lines": lines, "scope": scope if any(ln["source"] == "past" for ln in lines) else None})
     return {"parts": out, "past": bool(past_ok)}
 
