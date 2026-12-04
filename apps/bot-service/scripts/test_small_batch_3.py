@@ -9,9 +9,11 @@ bumper side bracket" (no side). The second showed "needs price"; priced,
 the bracket was charged twice. The other way, #87's rule already held it:
 the bracket's own row with no side, priced first, holds the kit's sided
 line (prefill.car_map_holds, _covered; review-sb2 M2). Now the same rule
-the other way (prefill.sync_annex_a, _kit_line_either_side): the panel's
-kit line of the part's wording on EITHER side stands for a car map part
-whose side nobody confirmed -- once, for one part only.
+the other way (prefill.sync_annex_a, _kit_line_for_unsided): the panel's
+kit line of the part's wording, on the side the AI placed the part, stands
+for a car map part whose side nobody confirmed -- once, for one part only.
+A line on the other side never does (review-sb3 M1, L1): the part keeps
+its own row, "needs price", as production prints it.
 
   1. the review's case (the sync): filed together, one bracket line, the
      kit's 60.00; the total and the "needs price" count as for the bumper
@@ -19,8 +21,8 @@ whose side nobody confirmed -- once, for one part only.
      still that line; right: the right bracket's own RH row beside it);
   2. other orders: the bumper first, then the bracket; the bracket first
      (unpriced), then the bumper; a sync without the price book; a bracket
-     inferred on the other side (the kit's LH stands for it, as #87's row
-     with no side holds the LH line);
+     placed on the other side (right) keeps its own row beside the kit's
+     LH, also once confirmed (review-sb3 L1, the strict option);
   3. a person's price and edits kept: M2 (the bracket's own row priced
      first) as before; the kit line unticked under the bumper: the
      bracket's own row, once; a case saved in the old doubled state -- the
@@ -30,7 +32,11 @@ whose side nobody confirmed -- once, for one part only.
   4. two brackets, one kit line: a confirmed left and an unconfirmed right
      bracket, and two unconfirmed ones: two lines, never one;
   5. end to end through the case page: filed, priced, Prefill: one line;
-     the bumper's checklist doesn't offer it again.
+     the bumper's checklist doesn't offer it again;
+  6. review-sb3 M1 and L1: the left fog lamp's own "Fog lamp cover LH"
+     stands for its cover placed left, never for one placed right (that
+     cover keeps its own row); a person's hand line likewise, only on the
+     side the part was placed.
 
     python scripts/test_small_batch_3.py
 
@@ -50,6 +56,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.api.main import app  # noqa: E402
 from app.parts import prefill  # noqa: E402
+from app.parts.history import family_of, normalise_item  # noqa: E402
+from app.reports.db import SessionLocal  # noqa: E402
+from app.reports.models import PastAnnexLine  # noqa: E402
 
 T = S.T
 check = T.check
@@ -146,10 +155,21 @@ def section_orders() -> None:
     rows = case.sync(price_book=False)
     check(brackets(rows) == [KIT_LH], "a sync without the price book (staff): the same one line", brackets(rows))
 
+    # The AI placed it on the right, and the kit's only bracket line is LH:
+    # that line doesn't stand for it (review-sb3 L1, the strict option). Its
+    # own row stays, "needs price", as production prints it today: a row a
+    # person sees is safer than a line that prints the wrong side without a
+    # word. Confirmed right, the same two lines (its own row then says RH).
     case = S.Case(TARSA, [S.item(BUMPER, "Torn", "Replace"), unconfirmed(RBRACKET)])
-    check(brackets(case.items) == [KIT_LH],
-          "a bracket inferred on the other side (right), not confirmed: the kit's LH line stands for it, as its row "
-          "with no side holds the LH line (#87, M2)", brackets(case.items))
+    check(brackets(case.items) == [KIT_LH, (UNSIDED_LINE, RBRACKET, 0.0, False)],
+          "a bracket the AI placed on the other side (right), not confirmed: the kit's LH line and its own row, "
+          "'needs price' (as production) -- never folded into the LH line (review-sb3 L1)", brackets(case.items))
+    for d in case.damage:
+        if d["part"] == RBRACKET:
+            d.update(human_verified=True, side_inferred=False)
+    rows = case.sync()
+    check(brackets(rows) == [KIT_LH, (RH_LINE, RBRACKET, 0.0, False)],
+          "... confirmed as right: still two lines, its own now RH", brackets(rows))
 
 
 # ============================================================ 3
@@ -249,6 +269,79 @@ def section_api(admin) -> None:
           "... the bumper's checklist doesn't offer the bracket line again; its other lines still", names)
 
 
+# ============================================================ 6 (review-sb3 M1, L1)
+
+CORVI = "Corvi"
+LAMP, LCOVER, RCOVER = "Left Fog Lamp", "Left Fog Lamp Cover", "Right Fog Lamp Cover"
+COVER_LH, COVER_RH, COVER = "Fog lamp cover LH", "Fog lamp cover RH", "Fog lamp cover"
+
+
+def add_fog_book() -> None:
+    """A made-up Zentoro Corvi book, 2 past cases: the left fog lamp's kit
+    holds its own cover's line, "Fog lamp cover LH"."""
+    db = SessionLocal()
+    try:
+        if db.query(PastAnnexLine).filter(PastAnnexLine.model == CORVI).first() is not None:
+            return
+        for ref in ("CL 97601", "CL 97602"):
+            for item, cond, est in (("Fog lamp LH", "Cracked", 150.0), (COVER_LH, "Necessary", 40.0)):
+                db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=S.MAKE, model=CORVI,
+                                       make_model_raw=f"{S.MAKE} {CORVI}", item=item, item_key=normalise_item(item),
+                                       family=family_of(item), condition=cond, qty=1, section="list",
+                                       workshop_est=est, adjusted_cost=round(est * 0.8, 2), origin="import",
+                                       confirmed=True))
+        db.commit()
+    finally:
+        db.close()
+
+
+def covers(items) -> list[tuple]:
+    """(wording, source part, stale) of every fog lamp cover line."""
+    return [(r["part_name"], r.get("source_part"), bool(r.get("stale"))) for r in items
+            if prefill.line_key(r.get("part_name") or "")[0] == prefill.line_key(COVER)[0]]
+
+
+def hand_line(wording: str, est: float) -> dict:
+    """A line a person typed in Annex A, for no part."""
+    return {"part_name": wording, "condition": "", "action": "", "qty": 1.0, "workshop_est": est,
+            "discount_pct": 0.2, "adjusted_cost": 0.0, "is_net_item": False, "origin": "typed",
+            "source_part": None, "stale": False}
+
+
+def section_other_side() -> None:
+    print("\n6. review-sb3 M1 and L1: a line on the other side never stands for a part the AI placed")
+    add_fog_book()
+    case = S.Case(CORVI, [S.item(LAMP), unconfirmed(LCOVER)])
+    check(covers(case.items) == [(COVER_LH, LAMP, False)],
+          "the left fog lamp and its cover placed LEFT (not confirmed): one cover line, the lamp kit's LH (P3 on a "
+          "sided panel)", covers(case.items))
+
+    case = S.Case(CORVI, [S.item(LAMP), unconfirmed(RCOVER)])
+    check(covers(case.items) == [(COVER_LH, LAMP, False), (COVER, RCOVER, False)],
+          "M1: the left fog lamp and a cover the AI placed RIGHT: the left lamp's own 'Fog lamp cover LH' and the "
+          "right cover's own row, 'needs price' (was: the right cover had no line)", covers(case.items))
+    for d in case.damage:
+        if d["part"] == RCOVER:
+            d.update(human_verified=True, side_inferred=False)
+    rows = case.sync()
+    check(covers(rows) == [(COVER_LH, LAMP, False), (COVER_RH, RCOVER, False)],
+          "... confirmed as right: its own row says RH, the left lamp's line stays", covers(rows))
+
+    # A person's hand line (no part): only on the side the AI placed it.
+    case = S.Case(TARSA, [unconfirmed()])
+    case.items = [hand_line(RH_LINE, 55.0)]
+    rows = case.sync()
+    check(sorted(brackets(rows)) == sorted([(RH_LINE, None, 55.0, False), (UNSIDED_LINE, LBRACKET, 0.0, False)]),
+          "L1: a person's hand line 'Front bumper side bracket RH' 55.00 and a bracket placed LEFT, no bumper: the "
+          "hand line and the bracket's own row (was: the left bracket had no line)", brackets(rows))
+    case = S.Case(TARSA, [unconfirmed()])
+    case.items = [hand_line(LH_LINE, 55.0)]
+    rows = case.sync()
+    check(brackets(rows) == [(LH_LINE, None, 55.0, False)],
+          "... a hand line 'Front bumper side bracket LH' (the side it was placed on): that line stands for it, once",
+          brackets(rows))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -258,7 +351,8 @@ def main() -> int:
     with TestClient(app) as admin:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_review_case), ("2", section_orders), ("3", section_kept),
-                         ("4", section_two_brackets), ("5", lambda: section_api(admin))):
+                         ("4", section_two_brackets), ("5", lambda: section_api(admin)),
+                         ("6", section_other_side)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
