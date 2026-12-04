@@ -244,7 +244,13 @@ export function AiUsageClient({
         {usage && (
           <>
             <div className="ai-usage-kpis">
-              <KpiTile label="Runs" value={count(usage.runs)} />
+              {/* C3: readings whose overall read failed (Google busy), their list from the area reads alone:
+                  ok, not failed, but said here (the API sends the count only when there was one). */}
+              <KpiTile
+                label="Runs"
+                value={count(usage.runs)}
+                sub={usage.fallbacks ? `${count(usage.fallbacks)} read from the area reads only (overall read busy)` : null}
+              />
               <KpiTile label="Failed" value={count(usage.failed)} sub={usage.runs ? `${Math.round((100 * usage.failed) / usage.runs)}% of runs` : null} />
               <KpiTile
                 label="429 waits"
