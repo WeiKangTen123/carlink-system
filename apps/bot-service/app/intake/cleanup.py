@@ -316,18 +316,32 @@ def sweep(now: datetime | None = None) -> dict:
         result["retention"] = retention_report
 
     # Step 4B: the learned links (shadow; parts/learned_links.py), rebuilt at
-    # most once a day while LEARNED_LINKS_REBUILD is on (the default); off,
-    # a table built before is emptied. Its own try, after everything above:
-    # a failure never undoes nor stops the sweeps. It logs its own counts.
+    # most once a day while LEARNED_LINKS_REBUILD is on (the default) -- at
+    # once when cases left the counts above (the retention clean-up deleted
+    # some, or observations of a case gone or reopened were swept): knowledge
+    # rows go with the case. Off, a table built before is emptied. Its own
+    # try, after everything above: a failure never undoes nor stops the
+    # sweeps. It logs its own counts.
     learned = None
     try:
-        learned = learned_links.run_due(now)
+        if removed_observations or _cases_deleted(retention_report):
+            learned = learned_links.after_case_left(now)
+        else:
+            learned = learned_links.run_due(now)
     except Exception as exc:
         learned_links.log_failure(exc)
     if settings.learned_links_rebuild == "on":
         # The build's facts (counts only), or None: not due yet, or it failed.
         result["learned_links"] = learned
     return result
+
+
+def _cases_deleted(report: dict | None) -> bool:
+    """Whether the retention clean-up's run deleted a case (an "on" run,
+    not a dry run's counts)."""
+    if not isinstance(report, dict) or report.get("mode") != "on":
+        return False
+    return bool((report.get("cases") or {}).get("this_run"))
 
 
 def _loop() -> None:

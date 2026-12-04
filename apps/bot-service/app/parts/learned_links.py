@@ -66,14 +66,20 @@ The owner's rules (agreed for 4B):
               build without that case.
   privacy     rows hold keys, slugs and counts only: no case id, plate,
               VIN, name, note, photo or price; signers as a count. The
-              table is rebuilt whole, so a deleted or reopened case leaves
-              at the next rebuild; the preview shows a name no current
-              observation holds (a case gone, a text removed for privacy)
-              as "[removed]".
+              table is rebuilt whole, and at once when a case leaves the
+              counts (after_case_left: DELETE /reports/{id} and its reopen,
+              as a background task after their commit; the retention
+              clean-up's deletes, in the sweep) -- knowledge rows go with
+              the case, a scrubbed Other name typed in it included. The
+              preview shows a name no current observation holds (a text
+              removed for privacy) as "[removed]".
 
 build() only reads; rebuild() writes the table and the build's facts
 (app_settings "learned_links_build") in ONE transaction -- on any error
-nothing changes and the old table stays.
+nothing changes and the old table stays. One rebuild at a time (_LOCK, held
+across the build AND the write): a rebuild asked for after a case left
+always reads after it and writes last, so one already running when the case
+left can't put it back.
 """
 from __future__ import annotations
 
@@ -82,6 +88,7 @@ import hashlib
 import json
 import logging
 import math
+import threading
 import traceback
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -119,6 +126,13 @@ Z95 = 1.959963984540054
 TOP = 50
 REMOVED = "[removed]"
 _RANK = {level: n for n, level in enumerate(HIT_LEVELS)}
+# One rebuild or clear at a time. Only the api process writes the table (the
+# cleanup sweep's thread, and a delete's or reopen's background task; uvicorn
+# runs one process): held across the build AND the write, so a rebuild that
+# began before a case left -- its reads taken before the delete -- writes
+# first, and the one asked for after it rebuilds from the case gone. Each
+# write is also one SQLite transaction, under its write lock.
+_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -557,25 +571,28 @@ def rebuild(db: Session, *, as_of: datetime | None = None, exclude_ids=(), thres
             now: datetime | None = None) -> dict:
     """build() then write(): the table and its facts replaced at once.
     Returns the build's facts. The work is done before the write, outside
-    SQLite's write lock (a case deleted meanwhile leaves at the next one)."""
-    return write(db, build(db, as_of=as_of, exclude_ids=exclude_ids, thresholds=thresholds, now=now))
+    SQLite's write lock, but under _LOCK: a case that leaves meanwhile asks
+    for the next rebuild (after_case_left), which waits for this one."""
+    with _LOCK:
+        return write(db, build(db, as_of=as_of, exclude_ids=exclude_ids, thresholds=thresholds, now=now))
 
 
 def clear(db: Session) -> bool:
     """The switch off: the table and its facts emptied, so no stale counts
     stay. True when there was anything; nothing is written otherwise."""
-    if db.query(LearnedLink.id).first() is None and db.get(AppSetting, BUILD_KEY) is None:
-        return False
-    try:
-        db.query(LearnedLink).delete(synchronize_session=False)
-        row = db.get(AppSetting, BUILD_KEY)
-        if row is not None:
-            db.delete(row)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    return True
+    with _LOCK:
+        if db.query(LearnedLink.id).first() is None and db.get(AppSetting, BUILD_KEY) is None:
+            return False
+        try:
+            db.query(LearnedLink).delete(synchronize_session=False)
+            row = db.get(AppSetting, BUILD_KEY)
+            if row is not None:
+                db.delete(row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return True
 
 
 def _due(last: dict | None, now: datetime) -> bool:
@@ -615,6 +632,42 @@ def run_due(now: datetime | None = None, *, force: bool = False) -> dict | None:
                 meta["links"], meta["passing"], c["counted"], c["signed_off"], c["left_out"]["not_confirmed"],
                 c["left_out"]["practice"], meta["fingerprint"])
     return meta
+
+
+def has_observations(db: Session, report_id: str) -> bool:
+    """Whether the case has part observations: only then can the table
+    hold anything of it (it is built from them alone)."""
+    return db.query(PartObservation.id).filter(PartObservation.report_id == report_id).first() is not None
+
+
+def after_case_left(now: datetime | None = None) -> dict | None:
+    """A case left the counts -- deleted, reopened, or deleted by the
+    retention clean-up: rebuild now (run_due(force=True); the switch off,
+    the table is emptied instead), so nothing of it stays in the table until
+    the next daily build -- the owner's rule: knowledge rows are deleted with
+    the case, a scrubbed Other name typed in it included. DELETE
+    /reports/{id} and its reopen add it as a background task after their
+    commit; the cleanup sweep calls it after the retention clean-up's
+    deletes. Returns the build's facts, or None.
+
+    Never raises, so it never fails the delete or the reopen: a failure is
+    logged by its kind only, and the table is then emptied rather than left
+    holding the case -- with no build facts the next sweep rebuilds it."""
+    try:
+        return run_due(now, force=True)
+    except Exception as exc:
+        log_failure(exc)
+    from app.reports.db import SessionLocal
+
+    try:
+        db = SessionLocal()
+        try:
+            clear(db)
+        finally:
+            db.close()
+    except Exception as exc:
+        log_failure(exc)
+    return None
 
 
 def log_failure(exc: BaseException) -> None:

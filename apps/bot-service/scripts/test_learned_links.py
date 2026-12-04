@@ -29,9 +29,17 @@ Checked:
   8. "as of a date" and "without these cases"; the fingerprint the same for
      the same evidence (any order, any build date), another for another
   9. end to end through the API: signed-off cases, then a delete and a
-     reopen -- a rebuild after each equals the build that left the case
-     out, fingerprint and rows, with no plate, VIN, name or case id in the
-     table or its facts
+     reopen -- AT ONCE after each (no sweep, no rebuild asked) the table
+     equals the build that left the case out, fingerprint and rows, the
+     Other name typed only in that case gone, with no plate, VIN, name or
+     case id in the table or its facts
+  9b. a case leaving: a case without observations rebuilds nothing; switch
+     off, a delete leaves the table empty; a failing rebuild never fails
+     the delete or the reopen (the table emptied instead, the next sweep
+     builds it again); two rebuilds never interleave -- one already
+     running when a case is deleted writes first, the delete's last; the
+     sweep rebuilds at once after the retention clean-up's deletes or
+     swept observations
   10. the rebuild is atomic: a failing write leaves the old table and facts
   11. the daily step in the cleanup sweep: first run, not due, a day later,
       a new version; switch off empties the table and writes nothing more;
@@ -39,7 +47,8 @@ Checked:
   12. GET /admin/learned-links: admins only (staff, plain accounts 403,
       signed out 401); the not-built and not-enough-cases states; labels
       only, "[removed]" for a name no observation holds any more
-  13. only the admin preview reads the table: no other module uses it
+  13. only the admin preview reads the table: no other module uses it; the
+      delete and the reopen only ask for a rebuild
   14. an old database gets the table and its indexes from init_db, with no
       one-time data step; the detection profile is unchanged
   and no Gemini call anywhere (keys unset, the client a trap).
@@ -55,6 +64,8 @@ import re
 import socket
 import sys
 import tempfile
+import threading
+import time
 import traceback
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -726,7 +737,7 @@ def annex_row(name: str, est: float, **extra) -> dict:
     return out
 
 
-def real_case(n: int, *, boot_lid: bool = False) -> str:
+def real_case(n: int, *, boot_lid: bool = False, own_other: str | None = None) -> str:
     final = [
         {"part": "Rear Bumper", "remarks": "Replace", "condition_tokens": ["Deformed"], "condition": "Deformed",
          "human_verified": True, "found_by": ["overall"]},
@@ -734,7 +745,8 @@ def real_case(n: int, *, boot_lid: bool = False) -> str:
          "human_verified": True},
         {"part": OTHER_PART, "other_part_name": OTHER_TYPED, "remarks": "Replace", "human_verified": True},
     ] + ([{"part": "Boot Lid", "condition_tokens": ["Dented"], "condition": "Dented", "human_verified": True}]
-         if boot_lid else [])
+         if boot_lid else []) + ([{"part": OTHER_PART, "other_part_name": own_other, "remarks": "Replace",
+                                   "human_verified": True}] if own_other else [])
     data = blank()
     data["report_id"] = f"CL {REF_BASE + 500 + n}"
     data["reporter_name"] = OWNER
@@ -780,9 +792,22 @@ def no_trace(rows, meta_, ids) -> list[str]:
     return [w for w in words if w in blob]
 
 
+# Made-up part names, each typed in one case only.
+OWN_OTHER = ("rear towing hook cover", "rear wiper cowl")
+
+
+def strip(rows) -> list[dict]:
+    return [{k: v for k, v in r.items() if k not in ("fingerprint", "built_at")} for r in rows]
+
+
+def names_in(rows, meta_) -> set[str]:
+    blob = json.dumps([rows, meta_], default=str).lower()
+    return {name for name in OWN_OTHER if name in blob}
+
+
 def end_to_end() -> None:
     wipe()
-    ids = [real_case(i, boot_lid=(i == 0)) for i in range(3)]
+    ids = [real_case(i, boot_lid=(i == 0), own_other=OWN_OTHER[i] if i < 2 else None) for i in range(3)]
     for rid in ids:
         r = sign_off(rid)
         check(r.status_code == 200, f"case {ids.index(rid) + 1} signs off", brief(r))
@@ -803,34 +828,173 @@ def end_to_end() -> None:
           "the bumper's fitting line counted under it")
     check(link(rows, "Rear Bumper", "Tail Lamp", level="make_model_body")["model_key"] == "modelone",
           "the context keeps the price book's model key")
+    check(link(rows, "Rear Bumper", f"other:{OWN_OTHER[0]}") and link(rows, "Rear Bumper", f"other:{OWN_OTHER[1]}"),
+          "the Other names typed in one case each are in the table")
     check(not no_trace(rows, first, ids), "no plate, VIN, name, account or case id in the table or its facts",
           no_trace(rows, first, ids))
     cols = {c.key for c in LearnedLink.__table__.columns}
     check(not (cols & {"report_id", "plate", "vin", "name", "signed_by", "note", "price", "workshop_est", "photo"}),
           "and no column for one", cols)
 
-    want = build(exclude_ids=[ids[0]], now=NOW + DAY)
+    # No rebuild is asked for below: the delete and the reopen do it.
+    want = build(exclude_ids=[ids[0]])
     r = W.admin.delete(f"/reports/{ids[0]}")
     check(r.status_code == 200, "the first case is deleted", brief(r))
-    check(link(table(), "Rear Bumper", "Boot Lid") is not None,
-          "(until the next rebuild the derived table still has its counts)")
-    after = rebuild(now=NOW + DAY)
-    rows = table()
-    strip = [{k: v for k, v in r.items() if k not in ("fingerprint", "built_at")} for r in rows]
-    check(after["fingerprint"] == want.fingerprint and strip == want.rows,
-          "a rebuild right after the delete: the same rows and fingerprint as the build without that case", after)
+    rows, after = table(), meta()
+    check(after and after["fingerprint"] == want.fingerprint and strip(rows) == want.rows,
+          "at once after the delete, no sweep: the same rows and fingerprint as the build without that case", after)
     check(link(rows, "Rear Bumper", "Boot Lid") is None and after["cases"]["counted"] == 2
           and link(rows, "Rear Bumper", "Tail Lamp")["companion_cases"] == 2, "its counts are gone")
+    check(names_in(rows, after) == {OWN_OTHER[1]}, "the Other name typed only in it is gone from the table and its facts",
+          names_in(rows, after))
     check(not no_trace(rows, after, ids), "no trace of it in the table or its facts")
 
-    want = build(exclude_ids=[ids[0], ids[1]], now=NOW + 2 * DAY)
+    want = build(exclude_ids=[ids[0], ids[1]])
     r = W.admin.post(f"/reports/{ids[1]}/reopen")
     check(r.status_code == 200, "the second case is reopened", brief(r))
-    after = rebuild(now=NOW + 2 * DAY)
-    strip = [{k: v for k, v in r.items() if k not in ("fingerprint", "built_at")} for r in table()]
-    check(after["fingerprint"] == want.fingerprint and strip == want.rows and after["cases"]["counted"] == 1,
-          "a rebuild right after the reopen: as the build without it", after["cases"])
+    rows, after = table(), meta()
+    check(after and after["fingerprint"] == want.fingerprint and strip(rows) == want.rows
+          and after["cases"]["counted"] == 1, "at once after the reopen: as the build without it", after and after["cases"])
+    check(names_in(rows, after) == set(), "its own Other name gone too", names_in(rows, after))
     W.e2e_ids = ids
+
+
+# ================================================ 9b. a case leaving
+def _add_bare_case() -> str:
+    db = SessionLocal()
+    try:
+        r = Report(channel="manual", reporter_chat_id="dashboard", status="confirmed", data={"report_id": "CL 99901"},
+                   photo_paths=[])
+        db.add(r)
+        db.commit()
+        return r.id
+    finally:
+        db.close()
+
+
+def _report_exists(report_id: str) -> bool:
+    db = SessionLocal()
+    try:
+        return db.get(Report, report_id) is not None
+    finally:
+        db.close()
+
+
+def case_leaves() -> None:
+    wipe()
+    base = [part("Rear Bumper", hit="heavy"), part("Right Tail Lamp", "added")]
+    for i in range(5):
+        add_case(base, signer=f"acct-{i % 2}")
+    rebuild()
+    before = meta()
+    r = W.admin.delete(f"/reports/{_add_bare_case()}")
+    check(r.status_code == 200 and meta() == before,
+          "a case with no observations deleted: nothing of it was counted, nothing rebuilt", brief(r))
+
+    # Switch off: the delete answers, the table is left empty.
+    gone = add_case([*base, part(OTHER_PART, "added", other_name=OWN_OTHER[0])])
+    rebuild()
+    check(link(table(), "Rear Bumper", f"other:{OWN_OTHER[0]}"), "(a build holding the case's Other name)")
+    settings.learned_links_rebuild = "off"
+    try:
+        r = W.admin.delete(f"/reports/{gone}")
+        check(r.status_code == 200 and not _report_exists(gone) and table() == [] and meta() is None,
+              "switch off: the delete answers 200 and leaves the table and its facts empty", brief(r))
+    finally:
+        settings.learned_links_rebuild = "on"
+
+    # A failing rebuild: the delete and the reopen still answer; the table
+    # is emptied rather than left holding the case; logged by kind only.
+    victim = add_case([*base, part(OTHER_PART, "added", other_name=OWN_OTHER[1])])
+    reopened = real_case(40)
+    check(sign_off(reopened).status_code == 200, "(a case signed off through the API, to reopen)")
+    rebuild()
+    check(link(table(), "Rear Bumper", f"other:{OWN_OTHER[1]}"), "(a build holding the victim's Other name)")
+    saved = L.build
+
+    def broken(*_a, **_kw):
+        raise RuntimeError(f"broken with {PLATE}")
+
+    L.build = broken
+    cap = _Capture()
+    logging.getLogger("app.parts.learned_links").addHandler(cap)
+    try:
+        r1 = W.admin.delete(f"/reports/{victim}")
+        r2 = W.admin.post(f"/reports/{reopened}/reopen")
+    finally:
+        L.build = saved
+        logging.getLogger("app.parts.learned_links").removeHandler(cap)
+    check(r1.status_code == 200 and not _report_exists(victim), "a failing rebuild: the delete still answers 200, the "
+          "case is gone", brief(r1))
+    check(r2.status_code == 200, "and the reopen still answers 200", brief(r2))
+    check(table() == [] and meta() is None, "the table and its facts emptied instead of keeping the case's counts")
+    check(any("rebuild failed (RuntimeError)" in line for line in cap.lines) and not any(PLATE in line for line in cap.lines),
+          "the failure logged by its kind only, never a value", cap.lines)
+    out = cleanup.sweep(datetime.now(timezone.utc))
+    check(out.get("learned_links") and table() and not names_in(table(), meta()),
+          "the next sweep builds it again (no build facts: due), without the deleted case")
+
+    # Two rebuilds at once: the sweep's, its reads taken before a delete,
+    # and the delete's. One at a time; the delete's writes last.
+    wipe()
+    for i in range(5):
+        add_case(base, signer=f"acct-{i % 2}")
+    target = add_case([*base, part(OTHER_PART, "added", other_name=OWN_OTHER[0])])
+    rebuild()
+    events: list[str] = []
+    read = threading.Event()
+    real = L.build
+
+    def slow(*a, **kw):
+        events.append("in")
+        out_ = real(*a, **kw)
+        if not read.is_set():
+            read.set()
+            time.sleep(0.6)
+        events.append("out")
+        return out_
+
+    L.build = slow
+    try:
+        sweep_like = threading.Thread(target=rebuild)
+        sweep_like.start()
+        read.wait(10)
+        r = W.admin.delete(f"/reports/{target}")
+        sweep_like.join(30)
+    finally:
+        L.build = real
+    rows, after = table(), meta()
+    check(r.status_code == 200 and events == ["in", "out", "in", "out"],
+          "a delete while a rebuild runs: the two rebuilds one after the other, never interleaved", events)
+    check(link(rows, "Rear Bumper", f"other:{OWN_OTHER[0]}") is None and after
+          and after["fingerprint"] == build(exclude_ids=[target]).fingerprint,
+          "the one begun before the delete wrote first, the delete's last: nothing of the case is put back")
+
+    # The sweep: observations of a case no longer signed off swept, or the
+    # retention clean-up's deletes -- rebuilt at once, not a day later.
+    wipe()
+    for i in range(5):
+        add_case(base, signer=f"acct-{i % 2}")
+    odd = add_case([*base, part(OTHER_PART, "added", other_name=OWN_OTHER[1])])
+    t0 = datetime.now(timezone.utc)
+    check(cleanup.sweep(t0).get("learned_links") and link(table(), "Rear Bumper", f"other:{OWN_OTHER[1]}"),
+          "(the sweep's first build)")
+    db = SessionLocal()
+    try:
+        db.query(Report).filter(Report.id == odd).update({"status": "confirmed"})
+        db.commit()
+    finally:
+        db.close()
+    out = cleanup.sweep(t0 + timedelta(hours=1))
+    check(out.get("part_observations") and out.get("learned_links")
+          and link(table(), "Rear Bumper", f"other:{OWN_OTHER[1]}") is None,
+          "observations of a case no longer signed off swept: rebuilt in the same sweep, an hour after the last build")
+    check(cleanup.sweep(t0 + timedelta(hours=2)).get("learned_links", "absent") is None, "nothing swept: not due")
+    check(cleanup._cases_deleted({"mode": "on", "cases": {"this_run": 2}})
+          and not cleanup._cases_deleted({"mode": "on", "cases": {"this_run": 0}})
+          and not cleanup._cases_deleted({"mode": "dry_run", "cases": {"this_run": 3}})
+          and not cleanup._cases_deleted(None), "the retention clean-up's run: a rebuild when it deleted a case "
+          "('on', not a dry run)")
 
 
 # ========================================================= 10. atomicity
@@ -1021,10 +1185,20 @@ def only_the_preview() -> None:
     check(users <= allowed, "only the builder, its API, the sweep, the model and settings name it: no suggestion, "
           "AI, intake or case code reads the table", sorted(users - allowed))
     main_src = (ROOT / "app" / "api" / "main.py").read_text(encoding="utf-8")
-    check(len([x for x in main_src.splitlines() if "learned_links" in x]) == 2, "main.py: the router's import and include only")
+    allowed_lines = (
+        "from app.api.learned_links import router as learned_links_router",
+        "app.include_router(learned_links_router)",
+        "from app.parts import learn, learned_links",
+        "counted = learned_links.has_observations(db, r.id)",
+        "background_tasks.add_task(learned_links.after_case_left)",
+    )
+    used = [x.strip() for x in main_src.splitlines() if "learned_links" in x]
+    check(all(any(x.startswith(a) for a in allowed_lines) for x in used)
+          and sum("add_task(learned_links.after_case_left)" in x for x in used) == 2,
+          "main.py: the router, and the delete and the reopen asking for a rebuild -- nothing reads the table", used)
     sweep_src = (ROOT / "app" / "intake" / "cleanup.py").read_text(encoding="utf-8")
-    check("learned_links.run_due(now)" in sweep_src and "learned_links.log_failure(exc)" in sweep_src,
-          "the sweep calls the daily step in its own try")
+    check("learned_links.run_due(now)" in sweep_src and "learned_links.after_case_left(now)" in sweep_src
+          and "learned_links.log_failure(exc)" in sweep_src, "the sweep calls the daily step in its own try")
 
 
 # ===================================================== 14. old database
@@ -1061,6 +1235,7 @@ def main_() -> int:
         ("7. exclusions and confirmed sources", exclusions),
         ("8. as of a date, without these cases, the fingerprint", fair_test),
         ("9. end to end: delete and reopen leave no trace", end_to_end),
+        ("9b. a case leaving: rebuilt at once, never failing the delete", case_leaves),
         ("10. the rebuild is atomic", atomicity),
         ("11. the daily step in the cleanup sweep", the_sweep),
         ("12. GET /admin/learned-links", admin_api),
