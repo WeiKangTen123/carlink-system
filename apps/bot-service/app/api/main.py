@@ -1995,9 +1995,10 @@ def reopen_report(report_id: str, background_tasks: BackgroundTasks, user: Curre
         audit(db, user, "reopened", r.id)
         db.commit()
         if counted:
-            # Step 4B: its counts leave the learned links now, not at the
-            # next daily build (never fails the reopen; logs its kind only).
-            background_tasks.add_task(learned_links.after_case_left)
+            # Step 4B: its typed names leave the learned links now (a purge),
+            # its counts at the worker's rebuild (the dirty mark went with
+            # the commit). Never fails the reopen; logs its kind only.
+            background_tasks.add_task(learned_links.after_change)
         return {"id": r.id, "status": r.status}
     finally:
         db.close()
@@ -2347,10 +2348,11 @@ def delete_report(report_id: str, background_tasks: BackgroundTasks, user: Curre
         db.delete(r)
         db.commit()
         if counted:
-            # Step 4B: its counts, and any Other name typed in it, leave the
-            # learned links now -- knowledge rows go with the case. After the
-            # commit, as a background task: never fails the delete.
-            background_tasks.add_task(learned_links.after_case_left)
+            # Step 4B: any Other name or fitting wording typed in it leaves
+            # the learned links now (a purge), its counts at the worker's
+            # rebuild (the dirty mark went with the commit) -- knowledge rows
+            # go with the case. A background task: never fails the delete.
+            background_tasks.add_task(learned_links.after_change)
         return {"deleted": report_id}
     finally:
         db.close()

@@ -24,9 +24,10 @@
   details a year after the case closed, disabled accounts after a year, old
   history entries.
 - The learned links (step 4B, parts/learned_links.py; shadow: nothing reads
-  them but an admin preview), rebuilt from the part observations at most
-  once a day while LEARNED_LINKS_REBUILD is on (the default), in its own
-  try; off, a table built before is emptied.
+  them but an admin preview) while LEARNED_LINKS_REBUILD is on (default
+  off): a purge of names no observation holds, then a rebuild from the part
+  observations once a day or at once after a change marked dirty, in its
+  own try; off, a table built before is emptied.
 
 Runs in the api process (started from main.py's lifespan), every
 SWEEP_EVERY. The telegram-bot process doesn't run it.
@@ -256,6 +257,10 @@ def sweep(now: datetime | None = None) -> dict:
     removed_observations = 0
     try:
         removed_observations = observations.sweep_old(db, now)
+        if removed_observations:
+            # Step 4B: the learned links follow at this sweep (switch off:
+            # nothing written).
+            learned_links.mark_dirty(db)
         db.commit()
     except Exception:
         db.rollback()
@@ -315,33 +320,23 @@ def sweep(now: datetime | None = None) -> dict:
         # The run's counts, or None: not due yet, or it failed.
         result["retention"] = retention_report
 
-    # Step 4B: the learned links (shadow; parts/learned_links.py), rebuilt at
-    # most once a day while LEARNED_LINKS_REBUILD is on (the default) -- at
-    # once when cases left the counts above (the retention clean-up deleted
-    # some, or observations of a case gone or reopened were swept): knowledge
-    # rows go with the case. Off, a table built before is emptied. Its own
-    # try, after everything above: a failure never undoes nor stops the
-    # sweeps. It logs its own counts.
+    # Step 4B: the learned links (shadow; parts/learned_links.py) while
+    # LEARNED_LINKS_REBUILD is on (default off): a purge of names no
+    # observation holds any more, then a rebuild when due -- once a day, or
+    # at once after a change marked dirty (a case deleted or reopened, the
+    # retention clean-up's deletes, observations swept above, a text removed
+    # for privacy), however long ago. This is also the start-up pass. Off, a
+    # table built before is emptied. Its own try, after everything above: a
+    # failure never undoes nor stops the sweeps. It logs its own counts.
     learned = None
     try:
-        if removed_observations or _cases_deleted(retention_report):
-            learned = learned_links.after_case_left(now)
-        else:
-            learned = learned_links.run_due(now)
+        learned = learned_links.run_due(now)
     except Exception as exc:
         learned_links.log_failure(exc)
     if settings.learned_links_rebuild == "on":
         # The build's facts (counts only), or None: not due yet, or it failed.
         result["learned_links"] = learned
     return result
-
-
-def _cases_deleted(report: dict | None) -> bool:
-    """Whether the retention clean-up's run deleted a case (an "on" run,
-    not a dry run's counts)."""
-    if not isinstance(report, dict) or report.get("mode") != "on":
-        return False
-    return bool((report.get("cases") or {}).get("this_run"))
 
 
 def _loop() -> None:

@@ -116,9 +116,10 @@ def _run(admin: CurrentUser, step, background_tasks: Optional[BackgroundTasks] =
     """One decision in its own transaction, then the page as it now is.
     With background_tasks: when the decision changed a part observation (a
     "remove for privacy" turns Other names into "[removed]"), step 4B's
-    learned links are rebuilt after the commit, so the old name leaves that
-    table at once (learned_links.after_knowledge_redacted; never fails the
-    decision). Seen at each flush, the commit's included."""
+    dirty mark is written in the decision's transaction and, after the
+    commit, the old name leaves the learned links at once (a purge) and the
+    worker rebuilds (learned_links.after_change; never fails the decision).
+    Seen at each flush (before_flush)."""
     db = SessionLocal()
     touched: list[bool] = []
     if background_tasks is not None:
@@ -134,9 +135,13 @@ def _run(admin: CurrentUser, step, background_tasks: Optional[BackgroundTasks] =
         except Q.Refused as exc:
             db.rollback()
             raise ApiError(exc.status, exc.message, exc.code)
+        if background_tasks is not None:
+            db.flush()
+            if touched:
+                learned_links.mark_dirty(db)
         db.commit()
         if touched:
-            background_tasks.add_task(learned_links.after_knowledge_redacted)
+            background_tasks.add_task(learned_links.after_change)
         out = Q.overview(db)
         out["decided"] = result
         return out

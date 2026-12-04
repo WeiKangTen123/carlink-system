@@ -1222,11 +1222,15 @@ class LearnedLink(Base):
     fitting was on the final list beside it, with its rate, Wilson lower
     bound and whether it passes the owner's minimum evidence.
 
-    DERIVED and SHADOW: app/parts/learned_links.rebuild() replaces every row
-    in one transaction (once a day, from the cleanup sweep); nothing reads
+    DERIVED and SHADOW: app/parts/learned_links.rebuild() writes each build
+    under its own build_id in short batches, then points app_settings
+    "learned_links_build" at it in one tiny transaction, then deletes the
+    older builds in batches; readers read the current build only. Only the
+    links near the owner's bar are kept (learned_links._count). Nothing reads
     the table but the admin preview (GET /admin/learned-links). It changes
-    no suggestion, no AI request and no case. A deleted or reopened case
-    drops out at the next rebuild.
+    no suggestion, no AI request and no case. A deleted or reopened case's
+    typed names go at once (learned_links.purge), its counts at the next
+    rebuild (the dirty mark).
 
     Holds no case id, plate, VIN, name, note, photo or price: a context's
     make, model key, body type and impact end; parts by their canonical
@@ -1238,11 +1242,14 @@ class LearnedLink(Base):
     __tablename__ = "learned_links"
     __table_args__ = (
         # Also in db._ADDED_INDEXES (create_all adds each index on its own).
-        Index("ix_learned_links_trigger_hit", "trigger", "hit"),
-        Index("ix_learned_links_context", "level", "make", "model_key", "body_type", "impact_end"),
+        Index("ix_learned_links_build_trigger", "build_id", "trigger", "hit"),
+        Index("ix_learned_links_build_context", "build_id", "level", "make", "model_key", "body_type", "impact_end"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # The build the row belongs to (16 hex, random): the current one is the
+    # build_id in app_settings "learned_links_build".
+    build_id: Mapped[str] = mapped_column(String, nullable=False)
     # The context level (learned_links.LEVELS, most specific first):
     # make_model_body | make_body | body_end | all; the context's own fields,
     # null where the level doesn't use them.
@@ -1281,6 +1288,10 @@ class LearnedLink(Base):
     wilson_low: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     # The owner's minimum evidence met; else why not (learned_links.REASONS).
     passes: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The back-off would use this level for at least one counted case's car
+    # (the most specific level with the minimum cases with the trigger):
+    # what the preview lists and counts as passing.
+    chosen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     why_not: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     # The newest sign-off with the companion (the trigger's own row: with
     # the trigger), naive UTC.

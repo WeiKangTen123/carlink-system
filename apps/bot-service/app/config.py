@@ -497,12 +497,14 @@ class Settings(BaseSettings):
     # signed-off cases whose point of impact, make and model a person
     # confirmed, how often each part or fitting went with a trigger part, per
     # car context, with minimum evidence, decay and an echo guard (app/parts/
-    # learned_links.py) -- rebuilt by the cleanup sweep at most once a day.
+    # learned_links.py) -- rebuilt by the cleanup sweep at most once a day,
+    # and by one background worker soon after a case leaves the counts.
     # SHADOW: nothing reads it but an admin preview (Knowledge > Learned
-    # links); no suggestion, AI request or case changes. No AI call. "on"
-    # (the default): rebuilt daily. "off": not built, and a table built
+    # links); no suggestion, AI request or case changes. No AI call. "off"
+    # (the default; new behaviour ships off): not built, and a table built
     # before is emptied at the next sweep, so no stale counts are kept.
-    learned_links_rebuild: str = "on"
+    # "on": rebuilt daily -- turned on in staging first.
+    learned_links_rebuild: str = "off"
     # Case ids (comma-separated) never counted as learning evidence, besides
     # the ones found by rule -- a case whose Our Ref is the CL number of an
     # imported report (the 4 practice cases), as history.past_lines matches
@@ -1074,7 +1076,7 @@ class Settings(BaseSettings):
     @field_validator("learned_links_rebuild")
     @classmethod
     def _learned_links_rebuild(cls, value):
-        return _one_of(value, ON_OFF, "learned_links_rebuild")
+        return _one_of(value, OFF_ON, "learned_links_rebuild")
 
     @field_validator("learned_links_exclude")
     @classmethod
@@ -1101,8 +1103,6 @@ RETENTION_MODES = ("off", "dry_run", "on")
 # plans/2026-11-22-enhance-staging's fixes: the first of each is the
 # default, today's behaviour.
 OFF_ON = ("off", "on")
-# A switch that is on unless set off (step 4B's shadow rebuild): blank is on.
-ON_OFF = ("on", "off")
 # A case id as models.gen_id makes it (12 hex), or any older id of letters,
 # digits, "-" and "_".
 _CASE_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
