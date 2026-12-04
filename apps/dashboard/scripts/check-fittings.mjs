@@ -273,6 +273,24 @@ check("review-4a L1: ticks filing couldn't place are shown on Annex A, ready in 
   const panel = read("../components/PasteLinesPanel.tsx");
   assert.ok(panel.includes('useState(initialText ?? "")') && panel.includes("useState(Boolean(initialText))"));
 });
+check("review-4a L5: tab 1's checklists keyed by their part, never the row number", () => {
+  const keys = F.checklistKeys([{ part: "Rear Bumper" }, { part: "Bonnet" }, { part: "rear  bumper" }, { part: "Other / Not Listed", other_part_name: "Rear air vent" }]);
+  assert.deepEqual(keys, ["fit:rear bumper", "fit:bonnet", "fit:rear bumper#1", "fit:other / not listed: rear air vent"]);
+  // The bumper's row removed: the bonnet's checklist keeps its key (its state stays with it).
+  assert.equal(F.checklistKeys([{ part: "Bonnet" }])[0], keys[1]);
+  const tab1 = read("../components/DetectedPartsTable.tsx");
+  assert.ok(tab1.includes("<tr key={fitKeys[idx]}") && !tab1.includes("key={`fit-${idx}`}"));
+});
+check("review-4a L6: a failed load says so, with Try again (both checklists)", () => {
+  const hook = read("../lib/useFittingSuggestions.ts");
+  assert.ok(hook.includes("retry") && hook.includes("[reportId, askedKey, enabled, attempt]"));
+  const box = read("../components/FittingsChecklist.tsx");
+  assert.ok(box.includes("couldn&apos;t be loaded") && box.includes("Try again") && box.includes('"not loaded"'));
+  for (const file of ["../components/DetectedPartsTable.tsx", "../components/intake/ReviewStep.tsx"]) {
+    const src = read(file);
+    assert.ok(src.includes("loadError=") && src.includes("onRetry={fittingOffers.retry}"), file);
+  }
+});
 check("the checklist and the paste box never show a price (D3)", () => {
   for (const file of ["../components/FittingsChecklist.tsx", "../components/PasteLinesPanel.tsx"]) {
     const src = read(file);

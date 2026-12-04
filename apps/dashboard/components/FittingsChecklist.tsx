@@ -38,6 +38,10 @@ type Props = {
   readOnly: boolean;
   /** Saves the whole ticked list; answers an error to show, or null. */
   onSave: (next: TickedLine[]) => Promise<string | null> | string | null;
+  /** Why the offers couldn't be loaded (review-4a L6), with a way to ask
+   * again; the ticked lines still show and save. */
+  loadError?: string | null;
+  onRetry?: () => void;
 };
 
 /** "Fittings to renew" under a listed part (step 4A, P-S1; decision D4):
@@ -46,7 +50,7 @@ type Props = {
  * generic list -- each with qty, condition (Necessary by default) and
  * S/Nett, plus "+ type another fitting…". Ticked lines go on Annex A under
  * the part, never on the damaged-parts list. */
-export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake, readOnly, onSave }: Props) {
+export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake, readOnly, onSave, loadError, onRetry }: Props) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,7 +140,8 @@ export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake,
     }
   };
 
-  const count = offers ? headerCount(rows) : ticked.length ? `${ticked.length} ticked` : "…";
+  const failed = !offers && Boolean(loadError);
+  const count = offers ? headerCount(rows) : ticked.length ? `${ticked.length} ticked` : failed ? "not loaded" : "…";
   if (readOnly && ticked.length === 0) return null;
 
   return (
@@ -148,6 +153,16 @@ export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake,
       </button>
       {open && (
         <div id={listId} className="fit-body">
+          {failed && (
+            <div className="fit-error" role="alert">
+              The usual fittings couldn&apos;t be loaded: {loadError}{" "}
+              {onRetry && (
+                <button type="button" className="btn-secondary-modern fit-add-btn" onClick={onRetry}>
+                  Try again
+                </button>
+              )}
+            </div>
+          )}
           {rows.length === 0 && offers && <div className="fit-note">Nothing usual for this part: type one below.</div>}
           {rows.map((row) => {
             const kitOnly = intake && row.kit && !row.ticked;
@@ -253,7 +268,7 @@ export function FittingsChecklist({ reportId, partLabel, ticked, offers, intake,
                 </div>
               )}
               <span className="fit-note">
-                {pastCases > 0 ? `from ${offers?.scope ?? `${pastCases} past case${pastCases === 1 ? "" : "s"}`}` : offers ? "usual starting points" : "loading…"}
+                {pastCases > 0 ? `from ${offers?.scope ?? `${pastCases} past case${pastCases === 1 ? "" : "s"}`}` : offers ? "usual starting points" : failed ? "not loaded" : "loading…"}
                 {intake ? " · ticked lines go on Annex A under this part when the case is filed" : " · saved on Annex A at once"}
               </span>
             </div>

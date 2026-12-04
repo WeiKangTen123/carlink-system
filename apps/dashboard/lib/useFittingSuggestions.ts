@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getFittingSuggestionsAction } from "@/app/reports/actions";
 import type { FittingPartAsked, FittingSuggestion } from "@/lib/api";
 
@@ -11,7 +11,10 @@ export type FittingOffers = {
   byIndex: (PartOffers | null)[];
   /** Whether past cases were asked (staff and price-book readers). */
   past: boolean;
+  /** Why the last ask failed (a 429, a lost connection); null otherwise. */
   error: string | null;
+  /** Ask again for the parts not loaded yet (review-4a L6). */
+  retry: () => void;
 };
 
 const MAX_ASKED = 60;
@@ -26,6 +29,7 @@ export function useFittingSuggestions(reportId: string, asked: FittingPartAsked[
   const [found, setFound] = useState<Map<string, PartOffers>>(() => new Map());
   const [past, setPast] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const known = useRef<Set<string>>(new Set());
   const mounted = useRef(true);
   const askedKey = useMemo(() => JSON.stringify(asked.map(keyOf)), [asked]);
@@ -68,12 +72,17 @@ export function useFittingSuggestions(reportId: string, asked: FittingPartAsked[
     return () => window.clearTimeout(timer);
     // askedKey stands for `asked`: a new array of the same parts asks nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reportId, askedKey, enabled]);
+  }, [reportId, askedKey, enabled, attempt]);
+
+  const retry = useCallback(() => {
+    setError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   const byIndex = useMemo(
     () => asked.map((a) => (!a.part ? { lines: [], scope: null } : found.get(keyOf(a)) ?? null)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [askedKey, found]
   );
-  return { byIndex, past, error };
+  return { byIndex, past, error, retry };
 }

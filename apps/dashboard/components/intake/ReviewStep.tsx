@@ -1043,6 +1043,8 @@ export function ReviewStep({
                               partLabel={partName}
                               ticked={tickedFromPicks(item.fittings)}
                               offers={fittingOffers.byIndex[i] ?? null}
+                              loadError={fittingOffers.error}
+                              onRetry={fittingOffers.retry}
                               intake
                               readOnly={false}
                               onSave={(next) => setFittings(i, next)}

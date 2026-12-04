@@ -177,6 +177,20 @@ export function sourceOf(item: Pick<DamageSummaryItem, "part" | "other_part_name
   return other ? `${FITTING_OTHER_PART}: ${other}` : part;
 }
 
+/** Review-4a L5: each listed part's checklist key -- its part (sourceOf,
+ * any letter case and spacing), a repeat of one part numbered -- so a
+ * checklist's state (open, the lines unticked just now) stays with its
+ * part when a row above it goes, never passing to the next part. */
+export function checklistKeys(items: Pick<DamageSummaryItem, "part" | "other_part_name">[]): string[] {
+  const seen = new Map<string, number>();
+  return items.map((it) => {
+    const k = sourceOf(it).toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+    const n = seen.get(k) ?? 0;
+    seen.set(k, n + 1);
+    return n ? `fit:${k}#${n}` : `fit:${k}`;
+  });
+}
+
 /** Two source_parts name one part: any letter case and spacing. */
 export function samePart(a: string | null | undefined, b: string | null | undefined): boolean {
   const k = (s: string | null | undefined) => (s || "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");

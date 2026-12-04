@@ -29,7 +29,7 @@ import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
 import { addDamageItemAction, getTaxonomyAction, patchDamageItemAction, removeDamageItemAction, saveFittingLinesAction } from "@/app/reports/actions";
 import { FittingsChecklist } from "./FittingsChecklist";
-import { askedOf, linesOf, tickedFromAnnex, type TickedLine } from "@/lib/fittings";
+import { askedOf, checklistKeys, linesOf, tickedFromAnnex, type TickedLine } from "@/lib/fittings";
 import { useFittingSuggestions } from "@/lib/useFittingSuggestions";
 import { annexLinesByPart } from "@/lib/annexRows";
 import { isCarMapPart, partsToPick } from "@/lib/partsList";
@@ -256,6 +256,8 @@ export function DetectedPartsTable({
   // change is saved at once (PUT .../fittings/{i}) and Annex A follows.
   const askedParts = useMemo(() => damageEntries.map(askedOf), [damageEntries]);
   const fittingOffers = useFittingSuggestions(reportId, askedParts, !readOnly && damageEntries.length > 0);
+  // Review-4a L5: each checklist keyed by its part, not its row number.
+  const fitKeys = checklistKeys(damageEntries);
   const tickedByPart = useMemo(
     () => damageEntries.map((item) => tickedFromAnnex(annexAItems, damageItemSource(item))),
     [annexAItems, damageEntries]
@@ -728,13 +730,15 @@ export function DetectedPartsTable({
                 ];
                 if (item.part && (!readOnly || tickedByPart[idx].length > 0)) {
                   rows.push(
-                    <tr key={`fit-${idx}`} className="fit-tr">
+                    <tr key={fitKeys[idx]} className="fit-tr">
                       <td colSpan={readOnly ? 7 : 8}>
                         <FittingsChecklist
                           reportId={reportId}
                           partLabel={damagePartLabel(item)}
                           ticked={tickedByPart[idx]}
                           offers={readOnly ? { lines: [], scope: null } : fittingOffers.byIndex[idx] ?? null}
+                          loadError={readOnly ? null : fittingOffers.error}
+                          onRetry={fittingOffers.retry}
                           intake={false}
                           readOnly={readOnly}
                           onSave={(next) => saveFittings(idx, next)}
