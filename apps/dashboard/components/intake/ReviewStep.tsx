@@ -357,7 +357,7 @@ export function ReviewStep({
         // Step 3B: a learned component's key goes with its name (as the
         // API's PATCH does): another part or another name is another part.
         const renamed = partChanged || (patch.other_part_name !== undefined && patch.other_part_name !== it.other_part_name);
-        return carryKey(it, {
+        const next: DamageSummaryItem = {
           ...it,
           ...patch,
           // The name is an Other's alone, as the API keeps it.
@@ -365,7 +365,12 @@ export function ReviewStep({
           ...(renamed && it.component_key && patch.component_key === undefined ? { component_key: null } : {}),
           human_verified: sidePending ? it.human_verified : true,
           side_inferred: sidePending ? it.side_inferred : false,
-        });
+        };
+        // Step 4A (review-4a L4): the fittings ticked were the old part's
+        // ("Rear bumper clips" never files under a Front Bumper); a spelling
+        // fix of an Other's name keeps them.
+        if (partChanged) delete next.fittings;
+        return carryKey(it, next);
       }),
     }));
   /** The Verified tick itself: the one edit that may also untick. Ticking

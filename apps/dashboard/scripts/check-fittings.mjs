@@ -291,6 +291,10 @@ check("review-4a L6: a failed load says so, with Try again (both checklists)", (
     assert.ok(src.includes("loadError=") && src.includes("onRetry={fittingOffers.retry}"), file);
   }
 });
+check("review-4a L4: changing a row's part on the Review step drops its ticks", () => {
+  const review = read("../components/intake/ReviewStep.tsx");
+  assert.ok(review.includes("if (partChanged) delete next.fittings;"));
+});
 check("the checklist and the paste box never show a price (D3)", () => {
   for (const file of ["../components/FittingsChecklist.tsx", "../components/PasteLinesPanel.tsx"]) {
     const src = read(file);
