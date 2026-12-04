@@ -59,6 +59,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import IntakeSession, Report, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
+from waiting import ai_idle, wait_until  # noqa: E402
 
 ZONES = dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason")
 
@@ -106,12 +107,26 @@ def fakes(answers: dict | None = None):
 
 @contextlib.contextmanager
 def a_case(values: dict, answers: dict | None = None):
-    """A new draft read once: yields (client, rid, pids, uid, state)."""
+    """A new draft read once: yields (client, rid, pids, uid, state).
+
+    The state is GET /intake/{id} once the run has ended in this process
+    (no AI thread left, not pipeline.is_running), never the first look that
+    t.read stopped at. Section 5 reads on master 75b9bb6's tree too, which
+    still has the finished-run race 84d3684 fixed in the product
+    (pipeline.ended_lately): a GET that loaded the row while the run said
+    "reading" and asked after the run had left _running read "failed: ...
+    the server restarted", and t.read stops at "failed". Under load that
+    flaked section 5 now and then ("$.error: NoneType vs str", mostly the
+    parallel-read b2_f1 read). The run had finished; only that look was
+    wrong. This tree's own reads are unchanged: they never show it."""
     t.REQUESTS.clear()
     with t.Settings(**values), fakes(answers), TestClient(t._app()) as client:
         uid = sign_in(client, role="admin", may_sign_off=True)
         rid, pids = t.new_draft(client, len(t.CASE))
-        state = t.read(client, rid)
+        t.read(client, rid)
+        if not (ai_idle(120) and wait_until(lambda: not t.pipeline.is_running(rid), 120)):
+            raise AssertionError("the reading's threads did not end")
+        state = client.get(f"/intake/{rid}").json()
         yield client, rid, pids, uid, state
 
 
