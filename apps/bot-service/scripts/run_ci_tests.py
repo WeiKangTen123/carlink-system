@@ -65,6 +65,8 @@ START_FIRST = (
     "test_auth", "test_case_access", "test_telegram_link_e2e", "test_signup", "test_permissions",
     "test_public_e2e", "test_enh_batching", "test_quota_guard", "test_detect_r1", "test_upload_limits",
     "test_photo_compress", "test_carmap_int", "test_enh_fixes", "test_car_map", "test_telegram_link",
+    # About a minute: 600 and 2,600 made-up cases (review-4b H1).
+    "test_learned_links_volume",
 )
 
 # Port 9 (discard) on localhost: nothing listens, so a proxied request fails

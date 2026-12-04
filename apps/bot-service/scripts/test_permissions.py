@@ -296,6 +296,8 @@ DECISIONS = {
     ("GET", "/admin/ai-accuracy"): ("admin", "?since=YYYY-MM-DD; what surveyors kept of the AI's drafts, per case and month; never a plate"),
     # Step 2B (app/api/observations.py; tested in scripts/test_part_observations.py).
     ("GET", "/admin/observations/summary"): ("admin", "?from=&to= Singapore dates; parts people added / removed / dismissed; counts only, no case, no name"),
+    # Step 4B (app/api/learned_links.py; tested in scripts/test_learned_links.py).
+    ("GET", "/admin/learned-links"): ("admin", "?top=1-200; the shadow learned links' last build: counts and part names only, no case, no name"),
     # The data retention clean-up (app/api/retention.py; tested in scripts/test_retention.py).
     ("GET", "/admin/retention"): ("admin", "mode, periods, caps and the last run's counts only: never an id, plate or name"),
     ("PUT", "/reports/{report_id}/retention-hold"): ("admin", "an admin's hold: the clean-up leaves the case; 404 no case, 409 a draft"),

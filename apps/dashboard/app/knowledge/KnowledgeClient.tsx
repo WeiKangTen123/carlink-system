@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Wrench, Zap, Car, Boxes, History, Users } from "lucide-react";
+import { Wrench, Zap, Car, Boxes, History, Users, Waypoints } from "lucide-react";
 import type { PartsHistory, Taxonomy } from "@/lib/api";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
 import { getPartsHistoryAction } from "./actions";
@@ -9,6 +9,7 @@ import { PartsLibraryTab } from "./PartsLibraryTab";
 import { PartsHistoryTab } from "./PartsHistoryTab";
 import { AllUserPricesTab } from "./AllUserPricesTab";
 import { ComponentQueueTab } from "./ComponentQueueTab";
+import { LearnedLinksTab } from "./LearnedLinksTab";
 
 export interface PartRow {
   part: string;
@@ -21,7 +22,7 @@ export interface PartRow {
 // made-up SKUs, prices and labour/spray rates seeded from a code constant
 // and edited in this browser's localStorage. Prices now come only from the
 // firm's own past reports.
-type Tab = "price_history" | "user_prices" | "parts" | "components" | "damage" | "vehicles";
+type Tab = "price_history" | "user_prices" | "parts" | "components" | "learned" | "damage" | "vehicles";
 
 const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.CSSProperties }>; adminOnly?: boolean }[] = [
   { id: "price_history", label: "Parts price history", icon: History },
@@ -33,6 +34,9 @@ const TABS: { id: Tab; label: string; icon: React.ComponentType<{ style?: React.
   { id: "parts", label: "Parts library", icon: Wrench },
   // Step 3C: the queue of new components and the library's versions.
   { id: "components", label: "New components", icon: Boxes, adminOnly: true },
+  // Step 4B, in shadow: which parts went together on signed-off cases.
+  // Admins only, as the API; nothing uses these links yet.
+  { id: "learned", label: "Learned links", icon: Waypoints, adminOnly: true },
   { id: "damage", label: "Damage Types", icon: Zap },
   { id: "vehicles", label: "Vehicle Catalogue", icon: Car },
 ];
@@ -161,6 +165,9 @@ export function KnowledgeClient({
 
       {/* NEW COMPONENTS (step 3C, admins only): loaded when opened. */}
       {tab === "components" && admin && <ComponentQueueTab />}
+
+      {/* LEARNED LINKS (step 4B, shadow, admins only): loaded when opened. */}
+      {tab === "learned" && admin && <LearnedLinksTab />}
 
       {/* TAB 2: VEHICLE PARTS & 3D */}
       {tab === "parts" && (

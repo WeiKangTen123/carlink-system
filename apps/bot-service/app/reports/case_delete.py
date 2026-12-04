@@ -29,7 +29,7 @@ import logging
 
 from app.intake import public
 from app.intake.photos import remove_intake_dir
-from app.parts import catalogue, components, learn
+from app.parts import catalogue, components, learn, learned_links
 from app.reports import accuracy, observations
 from app.reports.models import IntakePhoto, IntakeSession
 from app.storage.files import remove_incident_dirs
@@ -44,7 +44,17 @@ def forget_sign_off(db, report_id: str) -> None:
     should it not get done, history.past_lines still leaves out the lines
     of a case that isn't signed off, GET /admin/ai-accuracy its row, GET
     /admin/observations/summary its observations, and the cleanup sweep
-    removes them (observations.sweep_old)."""
+    removes them (observations.sweep_old). Step 4B: when it had
+    observations, the learned links' dirty mark is written in the same
+    transaction (learned_links.mark_dirty_if_counted; switch off: nothing),
+    so its counts go at the next rebuild even if nothing else follows."""
+    try:
+        learned_links.mark_dirty_if_counted(db, report_id)
+    except Exception as exc:
+        # The error's kind only -- no case id, no message (a database
+        # error's message can carry values). The purge and the daily
+        # rebuild still follow the observations (review-4b R6, CodeQL #71).
+        logger.error("Learned links: could not mark a case leaving (%s)", type(exc).__name__)
     for what, forget in (("AI accuracy", accuracy.forget), ("parts history lines", learn.forget),
                          ("part observations", observations.forget)):
         try:

@@ -196,6 +196,11 @@ _ADDED_INDEXES = [
     # (models.ComponentCopy), the names create_all gives index=True.
     "CREATE INDEX IF NOT EXISTS ix_component_copies_version ON component_copies (version)",
     "CREATE INDEX IF NOT EXISTS ix_component_copies_status ON component_copies (status)",
+    # Step 4B's learned links (shadow, models.LearnedLink): the same names as
+    # its __table_args__; new table.
+    "CREATE INDEX IF NOT EXISTS ix_learned_links_build_trigger ON learned_links (build_id, trigger, hit)",
+    "CREATE INDEX IF NOT EXISTS ix_learned_links_build_context"
+    " ON learned_links (build_id, level, make, model_key, body_type, impact_end)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

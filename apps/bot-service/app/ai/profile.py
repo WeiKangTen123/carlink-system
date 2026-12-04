@@ -228,6 +228,10 @@ EXCLUDED = {
     "catalogue_makes": "the parts-catalogue look-up after the reading",
     "seal_company_keys": "how company AI keys are stored (sealed at rest, PR #70): the same key reaches Gemini "
                          "either way",
+    # Step 4B (app/parts/learned_links.py): a shadow table nothing reads but
+    # an admin preview. When it is used (5A) its own switch joins INCLUDED.
+    "learned_links_rebuild": "step 4B's daily learned-links table, in shadow: no request, suggestion or case reads it",
+    "learned_links_exclude": "step 4B: cases left out of the shadow learned-links counts; no request reads them",
     "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
                             "after the reading, never what the AI is asked",
 }

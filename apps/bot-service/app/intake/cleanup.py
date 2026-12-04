@@ -23,6 +23,11 @@
   day, in its own try: signed-off cases after 7 years, a public reporter's
   details a year after the case closed, disabled accounts after a year, old
   history entries.
+- The learned links (step 4B, parts/learned_links.py; shadow: nothing reads
+  them but an admin preview) while LEARNED_LINKS_REBUILD is on (default
+  off): a purge of names no observation holds, then a rebuild from the part
+  observations once a day or at once after a change marked dirty, in its
+  own try; off, a table built before is emptied.
 
 Runs in the api process (started from main.py's lifespan), every
 SWEEP_EVERY. The telegram-bot process doesn't run it.
@@ -43,6 +48,7 @@ from app.auth.permissions import in_inbox, is_public
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.photos import remove_intake_dir
+from app.parts import learned_links
 from app.reports import observations, retention
 from app.reports.case_delete import forget_case_rows
 from app.reports.db import SessionLocal
@@ -251,6 +257,10 @@ def sweep(now: datetime | None = None) -> dict:
     removed_observations = 0
     try:
         removed_observations = observations.sweep_old(db, now)
+        if removed_observations:
+            # Step 4B: the learned links follow at this sweep (switch off:
+            # nothing written).
+            learned_links.mark_dirty(db)
         db.commit()
     except Exception:
         db.rollback()
@@ -309,6 +319,29 @@ def sweep(now: datetime | None = None) -> dict:
     if settings.retention_cleanup != "off":
         # The run's counts, or None: not due yet, or it failed.
         result["retention"] = retention_report
+
+    # Step 4B: the learned links (shadow; parts/learned_links.py) while
+    # LEARNED_LINKS_REBUILD is on (default off): a purge of names no
+    # observation holds any more, then a rebuild when due -- once a day, or
+    # at once after a change marked dirty (a case deleted or reopened, the
+    # retention clean-up's deletes, observations swept above, a text removed
+    # for privacy), however long ago. This is also the start-up pass. Off, a
+    # table built before is emptied. Its own try, after everything above: a
+    # failure never undoes nor stops the sweeps. It logs its own counts.
+    try:
+        # Whatever the switch (review-4b R1): the imported reports' CL
+        # numbers on the lasting practice list (numbers only, only added to).
+        learned_links.record_practice_refs()
+    except Exception as exc:
+        logger.error("Cleanup: couldn't record the learned links' practice list (%s)", type(exc).__name__)
+    learned = None
+    try:
+        learned = learned_links.run_due(now)
+    except Exception as exc:
+        learned_links.log_failure(exc)
+    if settings.learned_links_rebuild == "on":
+        # The build's facts (counts only), or None: not due yet, or it failed.
+        result["learned_links"] = learned
     return result
 
 

@@ -72,6 +72,7 @@ from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
 from app.api.inbox import clear_stale_run, router as inbox_router
+from app.api.learned_links import router as learned_links_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.observations import router as observations_router
 from app.api.parts import own_prices_for_case, price_book_for_case, router as parts_router, settle_sent_lines
 from app.api.prices import router as prices_router
@@ -120,7 +121,7 @@ from app.intake.photos import first_photo_paths, is_readable_image, remove_intak
 from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
 from app.parts import catalogue
 from app.parts import components as learned_components
-from app.parts import learn
+from app.parts import learn, learned_links
 from app.parts.prefill import item_key, item_source, sync_annex_a, unpriced_rows
 from app.ops import health as ops_health
 from app.ops import stack as ops_stack
@@ -264,6 +265,8 @@ app.include_router(ai_allowance_router)
 app.include_router(catalogue_router)
 app.include_router(ai_accuracy_router)
 app.include_router(observations_router)
+# Step 4B: the learned links' admin preview (shadow).
+app.include_router(learned_links_router)
 app.include_router(prices_router)
 # Browsers' CSP Report-Only reports (infra/nginx.conf): public, log-only.
 app.include_router(csp_report_router)
@@ -1940,7 +1943,7 @@ _forget_sign_off = forget_sign_off
 
 
 @app.post("/reports/{report_id}/reopen")
-def reopen_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dict:
+def reopen_report(report_id: str, background_tasks: BackgroundTasks, user: CurrentUser = Depends(visible_case)) -> dict:
     """Explicitly unlocks a Signed Off report for editing -- a deliberate
     action rather than update_report silently allowing edits underneath an
     already-signed-off record.
@@ -1987,9 +1990,15 @@ def reopen_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
         r.pdf_path = pdf_path
 
         # A sign-off record committed meanwhile is still caught here.
+        counted = learned_links.has_observations(db, r.id)
         _forget_sign_off(db, r.id)
         audit(db, user, "reopened", r.id)
         db.commit()
+        if counted:
+            # Step 4B: its typed names leave the learned links now (a purge),
+            # its counts at the worker's rebuild (the dirty mark went with
+            # the commit). Never fails the reopen; logs its kind only.
+            background_tasks.add_task(learned_links.after_change)
         return {"id": r.id, "status": r.status}
     finally:
         db.close()
@@ -2289,7 +2298,7 @@ def get_analytics_summary(scope: Scope = None, user: CurrentUser = Depends(curre
 
 
 @app.delete("/reports/{report_id}")
-def delete_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> dict:
+def delete_report(report_id: str, background_tasks: BackgroundTasks, user: CurrentUser = Depends(visible_case)) -> dict:
     """Admins only, except an unfinished intake draft (status "intake"),
     which the person filing it may throw away (permissions.can_delete_case).
     A public report in the inbox is refused (Discard it, with a reason:
@@ -2330,6 +2339,7 @@ def delete_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
         # Its intake rows and folder, every month folder it has files in,
         # its parts-catalogue look-ups and its sign-off records: the one
         # path the retention clean-up takes too (reports/case_delete.py).
+        counted = learned_links.has_observations(db, r.id)
         reference = delete_case_parts(db, r.id)
 
         plate = ((r.data or {}).get("vehicle_info") or {}).get("plate_number")
@@ -2337,6 +2347,12 @@ def delete_report(report_id: str, user: CurrentUser = Depends(visible_case)) -> 
         audit(db, user, "deleted", report_id, detail=" · ".join(p for p in (reference, detail) if p))
         db.delete(r)
         db.commit()
+        if counted:
+            # Step 4B: any Other name or fitting wording typed in it leaves
+            # the learned links now (a purge), its counts at the worker's
+            # rebuild (the dirty mark went with the commit) -- knowledge rows
+            # go with the case. A background task: never fails the delete.
+            background_tasks.add_task(learned_links.after_change)
         return {"deleted": report_id}
     finally:
         db.close()
