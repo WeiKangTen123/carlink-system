@@ -455,7 +455,13 @@ def _rows_for(part: dict, suggestion: dict, group: dict, floor: str | None = Non
     # "tailgate stopper"). Shortest alone made another model's "Sport rim"
     # the main row of a front wheel the same make's "Front wheel rim" was
     # also priced for.
-    parts_only = [ln for ln in lines if ln["kind"] != "fitting"]
+    # Chosen from the whole kit: the lines already in this Annex A as well
+    # (group["held"], suggest(held=True)). Among the rest only, a bumper
+    # whose own "Front bumper" row was kept made its "Front bumper
+    # absorber" its own row, which took the bumper's Repair and was
+    # disallowed in full (review-sb1 P2). When the part's own line is held,
+    # no new row is its own row.
+    parts_only = [ln for ln in lines + list(group.get("held") or []) if ln["kind"] != "fitting"]
     floor_key = normalise_item(floor) if floor else None
     main = next((ln for ln in parts_only if floor_key and normalise_item(ln["name"]) == floor_key), None)
     if main is None and parts_only:
@@ -762,8 +768,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             # Per part, so two sides of one family ("Left Tail Lamp" and
             # "Right Tail Lamp") each get their own lines; lines already
             # typed into this Annex A are not repeated.
+            # held: the kit's lines already here too, for _rows_for's choice
+            # of the part's own row.
             suggestion = suggest(db, make=make, model=model, damaged_parts=[name], existing_items=existing,
-                                 unsided=part["unsided"], body_type=vehicle.get("body_type"))
+                                 unsided=part["unsided"], body_type=vehicle.get("body_type"), held=True)
             found = next((g for g in suggestion["groups"] if g["reason"] == "damaged" and g["lines"]), None)
             # Another make's prices are no estimate for this car: with no
             # same-make history the part stays unpriced (the suggestions

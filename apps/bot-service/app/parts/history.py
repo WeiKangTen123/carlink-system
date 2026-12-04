@@ -1063,6 +1063,7 @@ def suggest(
     exclude_ref: str | None = None,
     unsided: bool = False,
     body_type: str | None = None,
+    held: bool = False,
 ) -> dict:
     """Annex A lines past cases wrote for these damaged parts.
 
@@ -1082,6 +1083,10 @@ def suggest(
     for this car's body or left out (lines_for_car: no other model's name
     or emblem, no boot lid on a hatchback); body_type: the case's
     recorded one, the catalogue's wins.
+    held: each damaged part's group also lists, under "held", the lines it
+    left out because they are already in this Annex A, in the same form --
+    so prefill can tell which line is the part's own from the whole kit
+    (review-sb1 P2). Off, the answer is as it always was.
     """
     lines = past_lines(db)
     if exclude_ref:
@@ -1126,18 +1131,19 @@ def suggest(
             damaged_by_case.setdefault(ln.case_ref, set()).add(fam_of[id(ln)])
 
     def lines_for(family: str, side: str | None, case_refs: set[str] | None = None, unsided: bool = False,
-                  within: list[PastAnnexLine] | None = None) -> list[dict]:
+                  within: list[PastAnnexLine] | None = None, left_out: list[dict] | None = None) -> list[dict]:
         """unsided: the damaged part's side is undetermined, so no line
         keeps a past case's LH / RH. within: other lines than the scope's
-        (the make's fallback)."""
+        (the make's fallback). left_out: given, it collects the lines
+        already in this Annex A (`have`) instead of dropping them."""
         groups: dict[str, list[PastAnnexLine]] = {}
         for ln in pool if within is None else within:
             if fam_of[id(ln)] != family or (case_refs is not None and ln.case_ref not in case_refs):
                 continue
             groups.setdefault(ln.item_key, []).append(ln)
-        out = []
+        out, held_here = [], []
         for key, group in groups.items():
-            if key in have:
+            if key in have and left_out is None:
                 continue
             seen_in = sorted({g.case_ref for g in group})
             # The lines that were paid, from the firm's imported reports
@@ -1171,7 +1177,7 @@ def suggest(
                 name = _with_side(name, side)
                 if side_of(name) is None and any(side_of(g.item) for g in group):
                     name = f"{name} {'LH' if side == 'Left' else 'RH'}"
-            out.append({
+            (held_here if key in have else out).append({
                 "name": name,
                 "family": family,
                 "qty": qty,
@@ -1197,6 +1203,9 @@ def suggest(
                 "last_seen": max((g.surveyed or "") for g in group) or None,
             })
         out.sort(key=lambda s: (-s["cases"], s["kind"] == "fitting", s["name"]))
+        if left_out is not None:
+            held_here.sort(key=lambda s: (-s["cases"], s["kind"] == "fitting", s["name"]))
+            left_out[:] = held_here
         return out
 
     groups, without_history = [], []
@@ -1210,16 +1219,17 @@ def suggest(
         # pre-taxonomy "Tail lamp"). The past lines' LH / RH said which side
         # THAT case had; printed here it read as this case's finding.
         no_side = side is None and (family in _SIDED or family in undetermined)
-        found = lines_for(source, side, unsided=no_side)
+        left_out: list[dict] | None = [] if held else None
+        found = lines_for(source, side, unsided=no_side, left_out=left_out)
         group_scope, covered = scope_label, source in pool_families
         if not covered and make_scope and any(fam_of[id(ln)] == family for ln in make_scope[1]):
             # The family itself, not the end-less rim lines: another model's
             # "Sport rim" x2 is no line for this car's one rear wheel.
             group_scope, covered = make_scope[0], True
-            found = lines_for(family, side, unsided=no_side, within=make_scope[1])
+            found = lines_for(family, side, unsided=no_side, within=make_scope[1], left_out=left_out)
         if found:
             groups.append({"part": family if not side else f"{side} {family}", "reason": "damaged", "lines": found,
-                           "scope": group_scope})
+                           "scope": group_scope, **({"held": left_out} if held else {})})
         elif not covered:
             # Only parts no past case covers. A part whose past lines are all
             # already in this Annex A is simply done -- calling it "no
