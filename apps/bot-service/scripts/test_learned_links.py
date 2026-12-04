@@ -1266,6 +1266,29 @@ def case_leaves() -> None:
           and meta()["dirty"] == dirty() and meta()["cases"]["counted"] == 3,
           "the next sweep rebuilds it, without the two cases", out.get("learned_links"))
 
+    # Review-4b R6: the mark failing never fails the delete, and its log
+    # line carries the error's kind only -- no case id, no message.
+    doomed = add_case(base, signer="acct-1")
+    real_mark = L.mark_dirty_if_counted
+
+    def failing(*_a, **_kw):
+        raise RuntimeError(f"broken with {PLATE}")
+
+    cap = _Capture()
+    logging.getLogger("app.reports.case_delete").addHandler(cap)
+    L.mark_dirty_if_counted = failing
+    try:
+        r = W.admin.delete(f"/reports/{doomed}")
+    finally:
+        L.mark_dirty_if_counted = real_mark
+        logging.getLogger("app.reports.case_delete").removeHandler(cap)
+    L.wait_idle()
+    check(r.status_code == 200 and not _report_exists(doomed), "the dirty mark failing: the delete still answers 200",
+          brief(r))
+    check(any("RuntimeError" in line for line in cap.lines)
+          and not any(doomed in line or PLATE in line for line in cap.lines),
+          "and its log line names the error's kind only: no case id, no message", cap.lines)
+
     # Review-4b M1: N deletes while a rebuild is held make one more rebuild.
     wipe()
     for i in range(5):

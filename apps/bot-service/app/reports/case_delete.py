@@ -51,8 +51,10 @@ def forget_sign_off(db, report_id: str) -> None:
     try:
         learned_links.mark_dirty_if_counted(db, report_id)
     except Exception as exc:
-        # The kind only: a database error's message can carry values.
-        logger.error("Could not mark the learned links of case %s (%s)", report_id, type(exc).__name__)
+        # The error's kind only -- no case id, no message (a database
+        # error's message can carry values). The purge and the daily
+        # rebuild still follow the observations (review-4b R6, CodeQL #71).
+        logger.error("Learned links: could not mark a case leaving (%s)", type(exc).__name__)
     for what, forget in (("AI accuracy", accuracy.forget), ("parts history lines", learn.forget),
                          ("part observations", observations.forget)):
         try:
