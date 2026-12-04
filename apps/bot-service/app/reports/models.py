@@ -1212,3 +1212,91 @@ class ComponentAlias(Base):
     created_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     version_added: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class LearnedLink(Base):
+    """Step 4B "Learn in shadow" (K3; plans/2026-11-23-report-and-parts/
+    K-pricing-knowledge.md B.4 (3), L-library-cycle.md D.2, 4B-plan.md): what
+    the part observations of signed-off cases say goes together -- for a car
+    context and a trigger part at a hit band, how often each other part or
+    fitting was on the final list beside it, with its rate, Wilson lower
+    bound and whether it passes the owner's minimum evidence.
+
+    DERIVED and SHADOW: app/parts/learned_links.rebuild() writes each build
+    under its own build_id in short batches, then points app_settings
+    "learned_links_build" at it in one tiny transaction, then deletes the
+    older builds in batches; readers read the current build only. Only the
+    links near the owner's bar are kept (learned_links._count). Nothing reads
+    the table but the admin preview (GET /admin/learned-links). It changes
+    no suggestion, no AI request and no case. A deleted or reopened case's
+    typed names go at once (learned_links.purge), its counts at the next
+    rebuild (the dirty mark).
+
+    Holds no case id, plate, VIN, name, note, photo or price: a context's
+    make, model key, body type and impact end; parts by their canonical
+    family ("Rear Bumper"), a named Other by its library key
+    ("component:<key>") or its scrubbed name ("other:<name>"), a fitting by
+    its scrubbed wording key ("fitting:<wording>"); counts only -- of the
+    signers, how many, never who. New table, made by create_all: nothing in
+    db._ADDED_COLUMNS, and no one-time data step."""
+    __tablename__ = "learned_links"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES (create_all adds each index on its own).
+        Index("ix_learned_links_build_trigger", "build_id", "trigger", "hit"),
+        Index("ix_learned_links_build_context", "build_id", "level", "make", "model_key", "body_type", "impact_end"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # The build the row belongs to (16 hex, random): the current one is the
+    # build_id in app_settings "learned_links_build".
+    build_id: Mapped[str] = mapped_column(String, nullable=False)
+    # The context level (learned_links.LEVELS, most specific first):
+    # make_model_body | make_body | body_end | all; the context's own fields,
+    # null where the level doesn't use them.
+    level: Mapped[str] = mapped_column(String, nullable=False)
+    make: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    model_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    body_type: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    impact_end: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # The trigger part's key and its hit band: any | medium | heavy | crush
+    # (that hit or harder, as a link table rule's min_hit).
+    trigger: Mapped[str] = mapped_column(String, nullable=False)
+    hit: Mapped[str] = mapped_column(String, nullable=False)
+    # kind "trigger": the trigger's own row (companion ""), how many cases in
+    # the context had it -- what the back-off reads. kind "part" / "fitting":
+    # a companion and its counts.
+    companion: Mapped[str] = mapped_column(String, nullable=False, default="")
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    # Cases (and their decayed weight: 0.5 after 18 months) in the context
+    # with the trigger; of those, the link's own (less the ones where the
+    # companion was added from a suggestion: prompted_cases, left out both
+    # ways -- the echo guard); with the companion on the final list; and
+    # where it was an L1 linked part marked Not damaged (negative evidence).
+    context_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    context_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    trigger_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    trigger_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    companion_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    companion_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    prompted_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dismissed_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dismissed_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # Different accounts that signed off the cases with the companion (a
+    # count, never who).
+    signers: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    wilson_low: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    # The owner's minimum evidence met; else why not (learned_links.REASONS).
+    passes: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The back-off would use this level for at least one counted case's car
+    # (the most specific level with the minimum cases with the trigger):
+    # what the preview lists and counts as passing.
+    chosen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    why_not: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # The newest sign-off with the companion (the trigger's own row: with
+    # the trigger), naive UTC.
+    last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The build that made the row (app_settings "learned_links_build" has
+    # its other facts).
+    fingerprint: Mapped[str] = mapped_column(String, nullable=False)
+    built_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

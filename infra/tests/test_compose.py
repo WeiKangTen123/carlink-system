@@ -119,6 +119,11 @@ EXPECTED_PROD_NEW_ENV = {
     # off = nothing of it runs (scripts/test_retention.py checks the default
     # against config.py).
     "RETENTION_CLEANUP": "off",
+    # Step 4B, the learned links in shadow (app/parts/learned_links.py): off =
+    # nothing built, no case id excluded (scripts/test_learned_links.py checks
+    # the default against config.py).
+    "LEARNED_LINKS_REBUILD": "off",
+    "LEARNED_LINKS_EXCLUDE": "",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 

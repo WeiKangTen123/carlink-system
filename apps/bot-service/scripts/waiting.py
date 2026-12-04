@@ -25,9 +25,11 @@ _sleep = time.sleep
 AI_THREAD_PREFIXES = ("intake-", "sort-", "zones-", "link-", "second-look", "gemini-call")
 # The threads that live on and are never waited for: the cleanup sweep, a
 # run's heartbeat, and the Telegram bots' handler pools (an AI call made from
-# one still runs on a "gemini-call" thread). Every thread the app names is in
-# one list or the other: scripts/check_ai_threads.py fails a new one.
-NOT_AI_PREFIXES = ("intake-cleanup", "intake-beat-", "telegram", "public")
+# one still runs on a "gemini-call" thread); and step 4B's learned-links
+# worker (no AI call; learned_links.wait_idle waits for it). Every thread
+# the app names is in one list or the other: scripts/check_ai_threads.py
+# fails a new one.
+NOT_AI_PREFIXES = ("intake-cleanup", "intake-beat-", "telegram", "public", "learned-links")
 
 
 def wait_until(condition: Callable[[], object], timeout: float = 10.0, interval: float = 0.02) -> bool:

@@ -34,7 +34,7 @@ from app.api import limits
 from app.auth.core import CurrentUser, audit
 from app.auth.deps import CASE_NOT_FOUND, ApiError, current_user, editable_case, require_admin, visible_case
 from app.auth.permissions import PUBLIC_CHANNEL, can_view_all_cases
-from app.parts import catalogue
+from app.parts import catalogue, learned_links
 from app.parts import components as learned_components
 from app.config import chain, settings
 from app.parts import prices
@@ -228,6 +228,16 @@ def parts_history(q: str = "", make: str = "", model: str = "", user: CurrentUse
 def delete_past_report(case_ref: str, admin: CurrentUser = Depends(require_admin)) -> dict:
     db = SessionLocal()
     try:
+        # Step 4B (review-4b R1): the imports' CL numbers on the learned
+        # links' lasting practice list, in this delete's transaction and
+        # whatever LEARNED_LINKS_REBUILD says -- a practice case's re-entry
+        # stays out of the learning once its report is gone. Never fails the
+        # delete; logs the error's kind only.
+        try:
+            learned_links.remember_practice_refs(db, commit=False)
+        except Exception as exc:
+            logger.error("Could not record the practice list before deleting an imported report (%s)",
+                         type(exc).__name__)
         n = db.query(PastAnnexLine).filter(PastAnnexLine.case_ref == case_ref).delete()
         labour = db.query(PastLabourLine).filter(PastLabourLine.case_ref == case_ref).delete()
         if not n and not labour:
