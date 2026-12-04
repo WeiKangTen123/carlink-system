@@ -30,7 +30,9 @@ its own row, "needs price", as production prints it.
      person: both kept, never deleted; the bumper removed afterwards: its
      line waits ("check") beside the bracket's own row, as before;
   4. two brackets, one kit line: a confirmed left and an unconfirmed right
-     bracket, and two unconfirmed ones: two lines, never one;
+     bracket, and two unconfirmed ones: two lines, never one; another car
+     map part's own row is never taken, even worded like the line
+     (review-sb3 N4);
   5. end to end through the case page: filed, priced, Prefill: one line;
      the bumper's checklist doesn't offer it again;
   6. review-sb3 M1 and L1: the left fog lamp's own "Fog lamp cover LH"
@@ -252,6 +254,19 @@ def section_two_brackets() -> None:
     check(len(live_brackets(case.items)) == 2 and KIT_LH in brackets(case.items),
           "two brackets, neither side confirmed: the kit's LH line stands for one, the other its own row -- two "
           "lines, never one", brackets(case.items))
+
+    # Another car map part's own row is never taken (review-sb3 N4), even
+    # one worded like the line: the right bracket's own row, which a person
+    # retyped as "... LH" (55.00), and a bracket the AI placed on the left.
+    case = S.Case(TARSA, [S.item(RBRACKET)])
+    for r in case.items:
+        if r["part_name"] == RH_LINE:
+            r.update(part_name=LH_LINE, workshop_est=55.0, origin="typed", price_source="typed")
+    case.sync()
+    rows = case.add(unconfirmed())
+    check(sorted(brackets(rows)) == sorted([(LH_LINE, RBRACKET, 55.0, False), (UNSIDED_LINE, LBRACKET, 0.0, False)]),
+          "N4: the right bracket's own row retyped '... LH' and a bracket placed left: that row is never taken for "
+          "the left one, which keeps its own -- two lines for two brackets", brackets(rows))
 
 
 # ============================================================ 5
