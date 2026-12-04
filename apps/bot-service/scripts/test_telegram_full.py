@@ -311,10 +311,10 @@ async def check_off_is_today() -> None:
         await send_photo(ANN_TG, out)
         await send_text(ANN_TG, out, "Rear-ended at PIE exit 12")
     assert out.texts == [
-        "Got it -- 1 photo(s) received. Send more or describe what happened.",
+        "📸 Got 1 photo. Send more, or tell me what happened.",
         TEMPLATE_PROMPT,
-        "Drafting your report...",
-        "👤 Filing as @ann (Ann Lim)\n\nDraft summary",
+        "✍️ Reading 1 photo… about 1 min",
+        "👤 Filing as @ann (Ann Lim)\n\nDraft summary\n👇 Car type: tap one below.",
     ], out.texts
     session = state.get_session(str(ANN_TG))
     assert session.stage == Stage.AWAITING_CONFIRMATION and session.draft is not None
@@ -372,7 +372,7 @@ async def check_on_reads_like_the_website(log: LogCapture) -> None:
     sorts, reads = CALLS["sort"], CALLS["draft"]
     CALLS["keys"].clear()
     await hand_over(ANN_TG, out)
-    assert out.texts[:2] == ["Got it -- 1 photo(s) received. Send more or describe what happened.", TEMPLATE_PROMPT]
+    assert out.texts[:2] == ["📸 Got 1 photo. Send more, or tell me what happened.", TEMPLATE_PROMPT]
     assert out.texts[4] == (
         "📸 Reading 3 photos… (about 2 min)\n👤 Draft for @ann (Ann Lim)\nI'll message you here when it's done."
     ), out.texts[4]
@@ -610,7 +610,7 @@ async def check_while_reading() -> None:
             assert out.texts[-1] == tg.STILL_READING, out.texts[-1]
             # The next report: its photos come in; its words wait their turn.
             await send_photo(URI_TG, out)
-            assert out.texts[-2] == "Got it -- 1 photo(s) received. Send more or describe what happened."
+            assert out.texts[-2] == "📸 Got 1 photo. Send more, or tell me what happened."
             await send_text(URI_TG, out, "Scraped a pillar at the carpark")
             assert out.texts[-1] == tg.EARLIER_STILL_READING, out.texts[-1]
             session = state.get_session(str(URI_TG))

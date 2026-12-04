@@ -747,7 +747,7 @@ async def check_with_p5() -> None:
     STAFF_CHATS.add(p.uid)
     await p.text("hello")
     assert any("public report form you'd started here was discarded" in t for t in p.out.texts[-2:]), p.out.texts[-2:]
-    assert p.out.texts[-1].startswith("Please send at least one incident photo"), p.out.texts[-1]
+    assert p.out.texts[-1] == tg.PHOTO_FIRST, p.out.texts[-1]
     assert p.session.public is None and p.session.photo_paths == [] and p.session.carlink_user_id == joe
     assert not any(Path(t).exists() for t in temp) and not submissions(p.uid)
     ok("connected mid-form: the form and its photos are discarded at the next update, never joining a staff "

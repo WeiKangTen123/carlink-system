@@ -599,7 +599,7 @@ class Settings(BaseSettings):
 
     @field_validator("intake_sort_retry_skipped", "intake_keep_other_side", "intake_sort_rescue",
                      "intake_keep_sort_label", "intake_firm_words", "intake_user_fields",
-                     "photo_store_compress", "seal_company_keys")
+                     "photo_store_compress", "seal_company_keys", "telegram_pdf_in_chat")
     @classmethod
     def _off_on(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)
@@ -822,6 +822,13 @@ class Settings(BaseSettings):
     # pipeline -- the same sort, reading, zone reads and suggestions. Off:
     # the bot drafts from them as it does today.
     telegram_full_detection: bool = False
+    # The report PDF in the Telegram chat (owner, 4 Dec 2026, replacing
+    # decision D8; app/channels/tg_pdf.py). "off": the chat gets the case's
+    # link only, byte for byte as before. "on": a ready report says so with
+    # [Get PDF here] [Open in Carlink], and /myreports lists the account's
+    # last cases; the PDF comes only on a tap, to the linked account that
+    # may see the case, in a private chat. Not what the AI finds.
+    telegram_pdf_in_chat: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.
     # "off": L1 (intake/link_table.json) as it is, byte for byte. "shadow":

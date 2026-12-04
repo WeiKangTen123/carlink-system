@@ -232,6 +232,8 @@ EXCLUDED = {
     # an admin preview. When it is used (5A) its own switch joins INCLUDED.
     "learned_links_rebuild": "step 4B's daily learned-links table, in shadow: no request, suggestion or case reads it",
     "learned_links_exclude": "step 4B: cases left out of the shadow learned-links counts; no request reads them",
+    "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
+                            "after the reading, never what the AI is asked",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the

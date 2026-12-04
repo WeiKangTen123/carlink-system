@@ -46,7 +46,11 @@ through the same checks, in this order:
   8. Confirm, under the lock with the finalizing flag: the case row takes
      SQLite's write lock, then the link and the daily case cap are checked
      again in that transaction, and the case is saved as theirs. The chat
-     gets its link -- not the PDF, which stays behind sign-in (agent6 D8).
+     gets its link -- not the PDF, which stays behind sign-in (agent6 D8) --
+     unless settings.telegram_pdf_in_chat is on (owner, 4 Dec 2026): then
+     "Your report is ready" with [Get PDF here] [Open in Carlink], and the
+     PDF comes on a tap, after tg_pdf's checks at tap time. /myreports (on
+     only) lists the account's last cases the same way.
 
 "Unvetted": no admin role and none of the three ticks, a fresh self-signup
 (api/limits._unvetted). Their prompts and drafts say so, and their
@@ -55,6 +59,7 @@ through the same checks, in this order:
 import asyncio
 import functools
 import html
+import io
 import logging
 import math
 import secrets
@@ -65,10 +70,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from sqlalchemy.exc import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.helpers import escape_markdown
 
@@ -78,6 +84,7 @@ from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready,
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
 from app.channels import telegram_public as tg_public
+from app.channels import tg_pdf
 # Shared with the public flow; re-exported here, where they used to live.
 from app.channels.tg_common import (  # noqa: F401
     MAX_ENTRIES,
@@ -149,41 +156,29 @@ from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
 
+# /start and /new for staff (P2, 4 Dec 2026: was a 20-line "Security
+# Incident Report" guide with the commands in it; /help has those now).
 WELCOME_GUIDE = (
-    "🚨 *Carlink AI Incident Reporting System* 🚨\n\n"
-    "I will assist you in generating an official, structured **Security Incident Report PDF** from your photos & description.\n\n"
-    "📋 *3 Simple Steps to File a Report:*\n\n"
-    "1️⃣ *Send Photos / Documents* 📸\n"
-    "   • Upload 1 or more photos of the scene, damage, log card, or repair estimate.\n\n"
-    "2️⃣ *Provide Incident Particulars* 📝\n"
-    "   • Reply with details or copy the short template.\n"
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n"
-    "3️⃣ *Interactive Review & Buttons* 📄\n"
-    "   • Tap the interactive buttons below the draft to select side, insurer, or confirm.\n\n"
-    "----------------------------------------\n"
-    "💡 *Available Commands:*\n"
-    "• /new or /start — Start a new report session\n"
-    "• /help — Display this step-by-step guide\n"
-    "• /cancel — Reset current session\n"
-    "• /whoami — The Carlink account this Telegram files as\n"
-    "• /unlink — Disconnect this Telegram from Carlink\n\n"
-    "👇 *Please send your first photo (or type /new) to begin!*"
+    "👋 *Carlink car damage report*\n\n"
+    "1️⃣ Send photos of the damage (up to 40).\n"
+    "2️⃣ Fill in the template I send back, or just type what happened"
+    " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n"
+    "3️⃣ Check the draft, then tap ✅ Confirm & save.\n\n"
+    "Send /help for the commands. Send your first photo to start."
 )
 # INTAKE_USER_FIELDS on (app/reports/user_fields.py): the AI never fills the
 # workshop, so a workshop typed in free text would be lost -- the guide sends
 # it to the template's "Workshop:" line, which the bot reads itself
 # (flow.parse_template_reply).
-_FREE_TEXT_LINE = (
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n\n"
-)
+_FREE_TEXT_LINE = " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine, Workshop XYZ Auto').\n"
 _FREE_TEXT_LINE_USER_FIELDS = (
-    "   • Or type naturally (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine'), "
-    "and put the workshop on the template's 'Workshop:' line.\n\n"
+    " (e.g. 'TST1001A rear ended at PIE, Insurer Tokio Marine'), "
+    "and put the workshop on the template's 'Workshop:' line.\n"
 )
 
 
 def welcome_guide() -> str:
-    """The guide /start and /help send: WELCOME_GUIDE itself while
+    """The guide /start and /new send: WELCOME_GUIDE itself while
     INTAKE_USER_FIELDS is off; on, its free-text example without a
     workshop, which goes on the template's "Workshop:" line instead."""
     from app.reports import user_fields
@@ -193,6 +188,21 @@ def welcome_guide() -> str:
     if WELCOME_GUIDE.count(_FREE_TEXT_LINE) != 1:
         raise ValueError("WELCOME_GUIDE: its free-text line is not there once")
     return WELCOME_GUIDE.replace(_FREE_TEXT_LINE, _FREE_TEXT_LINE_USER_FIELDS)
+
+
+def staff_help() -> str:
+    """/help for staff: what to do, then the commands, plain text (P2).
+    /myreports only while settings.telegram_pdf_in_chat is on."""
+    lines = [
+        "Send photos of the damage, then tell me what happened. I'll draft the report for you to check.",
+        "",
+        "/new – start a new report",
+        "/cancel – stop this report",
+    ]
+    if tg_pdf.on():
+        lines.append(f"/myreports – your last {tg_pdf.MY_REPORTS} reports")
+    lines += ["/whoami – your Carlink account", "/unlink – disconnect this Telegram"]
+    return "\n".join(lines)
 
 
 CONFIRM_WORDS = {"confirm", "yes", "y", "ok", "okay", "looks good"}
@@ -250,6 +260,50 @@ NO_LONGER_CONNECTED = "This Telegram isn't connected to that Carlink account any
 # look-alike signup is how someone would be talked into connecting to it.
 UNVETTED_WARNING = "⚠ This is a self-registered account that Carlink hasn't checked. Only continue if it's yours."
 STILL_DRAFTING = "Your earlier report is still being drafted. Wait for it to finish, then try again."
+# The staff chat's everyday words (P2, 4 Dec 2026: shorter, plain English;
+# the plans' inventory.md has each one before and after).
+CANCELLED = "🔄 Cancelled. Send a photo to start a new report."
+DRAFT_EXPIRED = "⌛ Your last draft expired after 24 hours idle and was discarded. Send your photos to start again."
+PHOTO_FIRST = "Send a photo of the damage first, then tell me what happened."
+DRAFT_FAILED = "Sorry, I couldn't make the draft. Your photos are kept: send your message again to retry."
+NOTHING_TO_CONFIRM = "Nothing to confirm yet. Send photos to start."
+CONFIRM_BUTTON = "✅ Confirm & save"
+SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
+BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
+                ("Hatchback", "body_Hatchback"))
+SIDE_HINT = "👇 Damage on: tap a side below."
+BODY_HINT = "👇 Car type: tap one below."
+# What one quick draft takes, for the progress line: a base and a little
+# per photo (one AI call with every photo), rounded up to whole minutes.
+DRAFT_BASE_SECONDS = 20
+DRAFT_SECONDS_PER_PHOTO = 2
+
+# settings.telegram_pdf_in_chat on (app/channels/tg_pdf.py): the ready
+# report, its buttons and what a tap on [Get PDF here] can answer.
+GET_PDF = "📄 Get PDF here"
+OPEN_IN_CARLINK = "🔗 Open in Carlink"
+REPORT_READY = "✅ Your report is ready\n{ref} · saved to your cases.\nSend a photo to start another."
+PDF_DRAFT = "⏳ This report is still in progress. Open it in Carlink to finish it, then tap 📄 Get PDF here again."
+PDF_MISSING = "I can't find that report. It may have been deleted, or it isn't one you can open."
+PDF_STALE = "This report has changed since its PDF was made. Open it in Carlink to get the latest."
+# No PDF made since the case last changed (review L4).
+PDF_NOT_READY = "The PDF isn't ready yet. Open it in Carlink."
+# The upload went but Telegram's answer timed out: it most likely arrived
+# (review M2).
+PDF_UNCONFIRMED = "If the PDF didn't arrive, open it in Carlink:"
+# The same case again within tg_pdf.REPEAT_SECONDS (review L2).
+PDF_ALREADY_SENT = "Already sent above."
+PDF_TOO_BIG = "This PDF is too big to send here. Open it in Carlink:"
+PDF_NOT_SENT = "I couldn't send the PDF here. Open it in Carlink:"
+PDF_RATE = (f"You've had {tg_pdf.PDFS_PER_HOUR} PDFs here in the last hour. "
+            "Open it in Carlink, or try again later.")
+PDF_PASSWORD = "Sign in to Carlink and change your temporary password first."
+PDF_UNLINKED = "This Telegram isn't connected to that Carlink account any more."
+MY_REPORTS = "Your last {n} report{s}, newest first. Tap one for its PDF:"
+MY_REPORTS_NONE = "You have no reports in Carlink yet. Send a photo to start one."
+MY_REPORTS_NOT_LINKED = (
+    "/myreports is for Carlink staff. To connect this Telegram, open Carlink → Settings → My Telegram:\n{url}"
+)
 
 
 def _base_url() -> str:
@@ -769,10 +823,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
         session = reset_session(chat_id)
         stale = True
         if update.effective_message:
-            await update.effective_message.reply_text(
-                "⌛ Your previous draft expired after 24 hours without activity and was discarded. "
-                "Please start again: send /new or your photos."
-            )
+            await update.effective_message.reply_text(DRAFT_EXPIRED)
     else:
         _keep_temp_files(session)
     session.carlink_user_id = user.id
@@ -1033,7 +1084,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         if _too_soon(chat_id, user):
             return
-        await update.message.reply_text(welcome_guide(), parse_mode="Markdown")
+        await update.message.reply_text(staff_help())
 
 
 @_private_only
@@ -1044,7 +1095,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await tg_public.on_cancel(update, context)
             return
         _reset(chat_id)
-        await update.message.reply_text("🔄 Current report session cancelled and reset. Send /new or a photo to start a fresh report.")
+        await update.message.reply_text(CANCELLED)
 
 
 @_private_only
@@ -1123,31 +1174,33 @@ async def whoami_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.message.reply_text(f"Connected as {user.label}.\nSend /unlink to disconnect this Telegram.")
 
 
+def _side_row(session) -> bool:
+    """The side buttons: a part whose side the draft couldn't tell."""
+    return bool(session.draft) and any("(side undetermined)" in (item.part or "")
+                                       for item in (session.draft.damage_summary or []))
+
+
+def _body_row(session) -> bool:
+    """The car-type buttons: the draft has a vehicle but no body type."""
+    return bool(session.draft and session.draft.vehicle_info
+                and not getattr(session.draft.vehicle_info, "body_type", None))
+
+
 def _build_inline_keyboard(session) -> InlineKeyboardMarkup:
-    buttons = []
-    # Primary confirmation button
-    buttons.append([InlineKeyboardButton("✅ Confirm & save to my cases", callback_data="confirm")])
-
-    # Side placement options if undetermined
-    if session.draft and any("(side undetermined)" in (item.part or "") for item in (session.draft.damage_summary or [])):
-        buttons.append([
-            InlineKeyboardButton("⬅️ Left Side", callback_data="side_left"),
-            InlineKeyboardButton("➡️ Right Side", callback_data="side_right"),
-            InlineKeyboardButton("⬆️ Front", callback_data="side_front"),
-            InlineKeyboardButton("⬇️ Rear", callback_data="side_rear"),
-        ])
-
-    # Body type selector if undetermined or to override
-    if session.draft and session.draft.vehicle_info and not getattr(session.draft.vehicle_info, "body_type", None):
-        buttons.append([
-            InlineKeyboardButton("🚙 SUV", callback_data="body_SUV"),
-            InlineKeyboardButton("🚗 Sedan", callback_data="body_Sedan"),
-            InlineKeyboardButton("🚐 Van", callback_data="body_Van"),
-            InlineKeyboardButton("🚐 MPV", callback_data="body_MPV"),
-            InlineKeyboardButton("🚗 Hatch", callback_data="body_Hatchback"),
-        ])
-
+    """[✅ Confirm & save], then the side row and the car-type row when the
+    draft needs them (_button_hints labels them in the message)."""
+    buttons = [[InlineKeyboardButton(CONFIRM_BUTTON, callback_data="confirm")]]
+    if _side_row(session):
+        buttons.append([InlineKeyboardButton(label, callback_data=data) for label, data in SIDE_BUTTONS])
+    if _body_row(session):
+        buttons.append([InlineKeyboardButton(label, callback_data=data) for label, data in BODY_BUTTONS])
     return InlineKeyboardMarkup(buttons)
+
+
+def _button_hints(session) -> str:
+    """The lines under the draft that say what its button rows are."""
+    hints = [hint for shown, hint in ((_side_row(session), SIDE_HINT), (_body_row(session), BODY_HINT)) if shown]
+    return "".join(f"\n{hint}" for hint in hints)
 
 
 # ------------------------------------------------------- photos and text
@@ -1207,15 +1260,11 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             session.pending_edits.append(caption)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
-        await update.message.reply_text(
-            f"📸 Additional photo received ({len(session.photo_paths)} total). Updating draft..."
-        )
+        await update.message.reply_text(f"📸 Photo added ({len(session.photo_paths)} in all).")
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return
 
-    await update.message.reply_text(
-        f"Got it -- {len(session.photo_paths)} photo(s) received. Send more or describe what happened."
-    )
+    await update.message.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
     if not session.template_sent:
         session.template_sent = True
         await update.message.reply_text(build_template_prompt(), parse_mode="Markdown")
@@ -1286,9 +1335,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             session.pending_edits.append(caption)
 
         resized = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if shrunk is not None else ""
-        await update.message.reply_text(
-            f"📄 Evidence document received: {doc.file_name or 'file'}. Added to case.{resized}"
-        )
+        await update.message.reply_text(f"📄 Got {doc.file_name or 'your file'}: added to this report as a photo.{resized}")
         if session.stage == Stage.AWAITING_CONFIRMATION:
             await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         elif not session.template_sent:
@@ -1363,9 +1410,7 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             # Words meant for the report being read: it's on the website now.
             await update.message.reply_text(STILL_READING, link_preview_options=NO_PREVIEW)
             return
-        await update.message.reply_text(
-            "Please send at least one incident photo or document first, then describe what happened."
-        )
+        await update.message.reply_text(PHOTO_FIRST)
         return
 
     parsed = parse_template_reply(text)
@@ -1415,6 +1460,19 @@ def _draft_logged(description: str, session, actor: AiActor, report_id: str):
     return result
 
 
+def _photos(n: int) -> str:
+    return f"{n} photo{'' if n == 1 else 's'}"
+
+
+def _progress_line(photos: int, redrafting: bool, queued: float) -> str:
+    """"✍️ Reading 12 photos… about 1 min" (P2): what the draft is doing and
+    about how long it takes, the AI's queue included."""
+    seconds = DRAFT_BASE_SECONDS + DRAFT_SECONDS_PER_PHOTO * photos + max(queued, 0.0)
+    what = f"Updating the draft ({_photos(photos)})" if redrafting else f"Reading {_photos(photos)}"
+    busy = " (the AI is busy right now)" if queued >= 5 else ""
+    return f"✍️ {what}… about {max(1, math.ceil(seconds / 60))} min{busy}"
+
+
 async def draft_and_reply(update: Update, session, description: str, redrafting: bool = False, *, user: Linked) -> None:
     """Step 7: drafts on this person's AI (user.actor: their own key, or the
     company's if they may use it). An unvetted account gets one AI request
@@ -1426,7 +1484,6 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     if settings.telegram_full_detection:
         await _detect_and_reply(update, session, user=user)
         return
-    notice = "Redrafting with your changes..." if redrafting else "Drafting your report..."
     msg_target = _reply_target(update)
     actor = user.actor
     if user.unvetted and not limits.ai_running.claim(user.id):
@@ -1444,10 +1501,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     try:
         queued = await asyncio.to_thread(_queued_seconds)
         if msg_target:
-            if queued >= 5:
-                await msg_target.reply_text(f"{notice} (busy right now -- about {round(queued)}s in queue)")
-            else:
-                await msg_target.reply_text(notice)
+            await msg_target.reply_text(_progress_line(len(session.photo_paths), redrafting, queued))
         result = await asyncio.to_thread(_draft_logged, description, session, actor, _case_id_for(session))
     except AiUnavailable as exc:
         # Their AI went off mid-draft (key removed or failing, tick taken
@@ -1458,9 +1512,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     except Exception:
         logger.exception("AI drafting failed")
         if msg_target:
-            await msg_target.reply_text(
-                "Something went wrong while drafting the report. Please try again."
-            )
+            await msg_target.reply_text(DRAFT_FAILED)
         return
     finally:
         if user.unvetted:
@@ -1470,6 +1522,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     session.ai_draft = result.ai_draft
     session.stage = Stage.AWAITING_CONFIRMATION
     keyboard = _build_inline_keyboard(session)
+    hints = _button_hints(session)
 
     if msg_target:
         # The account is named, and an unchecked one said to be so (M2):
@@ -1478,12 +1531,13 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
         filing_as = user.filing_label or user.label
         try:
             await msg_target.reply_text(
-                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}",
+                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}{hints}",
                 parse_mode="Markdown", reply_markup=keyboard,
             )
         except BadRequest:
             logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
-            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}", reply_markup=keyboard)
+            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}{hints}",
+                                        reply_markup=keyboard)
 
 
 # ------------------------------------------ full detection (contract 10, T)
@@ -1588,7 +1642,7 @@ async def _detect_and_reply(update: Update, session, *, user: Linked) -> None:
             await msg_target.reply_text(text, **kw)
 
     if not session.photo_paths:
-        await say("Please send at least one incident photo or document first, then describe what happened.")
+        await say(PHOTO_FIRST)
         return
     # As at Confirm: _keep_temp_files keeps a live draft's photos from the
     # api's day-old cleanup, but if some are gone anyway, read what's left.
@@ -1690,7 +1744,10 @@ async def _watch_detection(chat_id: str, report_id: str, target, user: Linked) -
                 )
                 return
         result = await asyncio.to_thread(bridge.outcome, report_id)
-        await _send_quietly(target, _detection_text(result, link, user), link_preview_options=NO_PREVIEW)
+        if tg_pdf.on() and result.state == "ready":
+            await _send_ready_quietly(target, _detection_ready_text(result, user), report_id)
+        else:
+            await _send_quietly(target, _detection_text(result, link, user), link_preview_options=NO_PREVIEW)
     except Exception:
         logger.exception("Telegram draft %s: couldn't report the reading", report_id)
         await _send_quietly(
@@ -1739,6 +1796,180 @@ def _detection_text(result, link: str, user: Linked) -> str:
         # The person's AI isn't available (ai/keys.AiUnavailable): where to fix it.
         text += f"\n\nYour AI settings: {_settings_url('my-ai-key')}"
     return text
+
+
+def _detection_ready_text(result, user: Linked) -> str:
+    """settings.telegram_pdf_in_chat on: _detection_text's "ready" answers,
+    which go with [Get PDF here] [Open in Carlink] instead of the link. The
+    draft is filed on the website, so its PDF comes once it is: the same
+    button then sends it (tg_pdf checks at tap time)."""
+    if getattr(result, "read_notice", None):
+        head = f"⚠️ {result.read_notice}"
+        # F1's note already says "Re-read when ready" (as _detection_text).
+        tail = ("Check it in Carlink." if getattr(result, "main_read_fallback", False)
+                else "Check it in Carlink, then Re-read when ready.")
+    else:
+        head = f"✅ Your report is ready to check ({result.photos} photo{'' if result.photos == 1 else 's'} read)"
+        tail = "Check it in Carlink, decide the suggestions and file it. Then tap 📄 Get PDF here."
+    return (
+        f"{head}\n"
+        f"👤 Draft for {user.filing_label or user.label}\n\n"
+        f"{summarize_detection(result)}\n\n"
+        f"{tail}"
+    )
+
+
+# ------------------------------------------- the PDF in the chat (tg_pdf)
+
+
+def _ready_keyboard(report_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(GET_PDF, callback_data=tg_pdf.tap_data(report_id)),
+        InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id)),
+    ]])
+
+
+def _open_keyboard(report_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id))]])
+
+
+def _without_links(markup: InlineKeyboardMarkup):
+    rows = [[b for b in row if not b.url] for row in markup.inline_keyboard]
+    rows = [row for row in rows if row]
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def _say_with_buttons(target, text: str, markup: InlineKeyboardMarkup, report_id: str) -> None:
+    """A message with an [Open in Carlink] button. If Telegram refuses the
+    button's address (BadRequest: an address it won't take), the same
+    message again with the link in its text and the other buttons."""
+    try:
+        await target.reply_text(text, reply_markup=markup, link_preview_options=NO_PREVIEW)
+    except BadRequest as exc:
+        logger.warning("A message with an Open in Carlink button was refused (%s): the link goes in its text",
+                       type(exc).__name__)
+        await target.reply_text(f"{text}\n{_case_link(report_id)}", reply_markup=_without_links(markup),
+                                link_preview_options=NO_PREVIEW)
+
+
+async def _send_ready_quietly(target, text: str, report_id: str) -> None:
+    """The full path's ready answer from the watcher (never raises, as
+    _send_quietly): with its buttons, else plain with the link."""
+    if target is None:
+        return
+    try:
+        await _say_with_buttons(target, text, _ready_keyboard(report_id), report_id)
+    except Exception as exc:
+        logger.warning("A ready report's buttons weren't sent (%s): sending its link", type(exc).__name__)
+        await _send_quietly(target, f"{text}\n{_case_link(report_id)}", link_preview_options=NO_PREVIEW)
+
+
+async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
+    """[Get PDF here] (settings.telegram_pdf_in_chat on), from a linked
+    person in a private chat (the gate and _handle_callback saw to both).
+    Everything else is checked now, at tap time (tg_pdf.find_pdf): the link
+    again, the account's right to see the case, a filed case with a current
+    PDF, the size; then the hourly count. The PDF goes as a document named
+    by the case's reference; anything that stops it gets the link instead."""
+    target = _reply_target(update)
+    if target is None or not _own_private_chat(update):
+        return
+    report_id = tg_pdf.case_from_tap(data)
+    found = await asyncio.to_thread(tg_pdf.find_pdf, str(update.effective_user.id), user.id, report_id)
+    words = {"unlinked": PDF_UNLINKED, "password": PDF_PASSWORD, "missing": PDF_MISSING}
+    if found.outcome in words:
+        await target.reply_text(words[found.outcome])
+        return
+    linked_words = {"draft": PDF_DRAFT, "not_ready": PDF_NOT_READY, "stale": PDF_STALE, "too_big": PDF_TOO_BIG}
+    if found.outcome in linked_words:
+        await _say_with_buttons(target, linked_words[found.outcome], _open_keyboard(report_id), report_id)
+        return
+    if not tg_pdf.claim_send(user.id, report_id):
+        await target.reply_text(PDF_ALREADY_SENT)
+        return
+    if not tg_pdf.sends.take(user.id):
+        tg_pdf.release_send(user.id, report_id)
+        await _say_with_buttons(target, PDF_RATE, _open_keyboard(report_id), report_id)
+        return
+    pdf = await asyncio.to_thread(tg_pdf.read_pdf, found.path)
+    try:
+        if pdf is None:
+            raise ValueError("not a whole PDF under the size limit")
+        await target.reply_document(document=io.BytesIO(pdf), filename=tg_pdf.file_name(found.ref),
+                                    write_timeout=120, read_timeout=60)
+    except Exception as exc:
+        if _answer_timed_out(exc):
+            # The file went up; Telegram's answer didn't come in time: it
+            # most likely arrived (review M2). Recorded and counted as sent,
+            # and the chat says where it is if it didn't.
+            logger.warning("A report PDF's send wasn't confirmed in Telegram (read timeout): recorded as sent")
+            await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id, tg_pdf.UNCONFIRMED_DETAIL)
+            try:
+                await _say_with_buttons(target, PDF_UNCONFIRMED, _open_keyboard(report_id), report_id)
+            except Exception as again:
+                logger.warning("...nor its link (%s)", type(again).__name__)
+            return
+        tg_pdf.sends.refund(user.id)
+        tg_pdf.release_send(user.id, report_id)
+        # Only the error's type: a request's text can name the bot's token.
+        logger.warning("A report PDF wasn't sent in Telegram (%s): sending its link", type(exc).__name__)
+        try:
+            await _say_with_buttons(target, PDF_NOT_SENT, _open_keyboard(report_id), report_id)
+        except Exception as again:
+            logger.warning("...nor its link (%s)", type(again).__name__)
+        return
+    await asyncio.to_thread(tg_pdf.record_sent, user.id, report_id)
+
+
+def _answer_timed_out(exc: BaseException) -> bool:
+    """Only a READ timeout means the file reached Telegram: python-telegram-
+    bot 22.8 raises TimedOut from httpx's timeout (request/_httpxrequest.py,
+    `raise TimedOut from err`); a connect, pool or write timeout means
+    nothing, or not all of it, was sent (re-review of review M2)."""
+    return isinstance(exc, TimedOut) and isinstance(exc.__cause__, httpx.ReadTimeout)
+
+
+def _own_private_chat(update: Update) -> bool:
+    """The person is the private chat's own (review L3): a private chat's
+    id is its user's, so a PDF or a list never goes to someone else's chat
+    -- Telegram already makes that so; checked here too."""
+    return update.effective_user is not None and update.effective_chat is not None \
+        and update.effective_user.id == update.effective_chat.id
+
+
+@_private_only
+async def myreports_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/myreports (settings.telegram_pdf_in_chat on; build_app adds it only
+    then): the linked account's own last cases, newest first, one button
+    each for its PDF -- the case's reference, date and car, never a plate.
+    Someone not connected is told how to connect, from the public reply
+    budget; nothing of a case is looked up for them."""
+    chat_id = str(update.effective_chat.id)
+    async with _lock_for(chat_id):
+        if not tg_pdf.on() or not _own_private_chat(update):
+            return
+        user = await _who(update)
+        if _too_soon(chat_id, user):
+            return
+        if user is None:
+            await _tell(update.message, None, MY_REPORTS_NOT_LINKED.format(url=_settings_url()),
+                        link_preview_options=NO_PREVIEW)
+            return
+        mine = await asyncio.to_thread(tg_pdf.my_reports, str(update.effective_user.id), user.id)
+        if not mine.linked:
+            await update.message.reply_text(PDF_UNLINKED)
+            return
+        if mine.password:
+            await update.message.reply_text(PDF_PASSWORD)
+            return
+        if not mine.items:
+            await update.message.reply_text(MY_REPORTS_NONE)
+            return
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(item.label, callback_data=tg_pdf.tap_data(item.report_id))] for item in mine.items
+        ])
+        n = len(mine.items)
+        await update.message.reply_text(MY_REPORTS.format(n=n, s="" if n == 1 else "s"), reply_markup=keyboard)
 
 
 # ------------------------------------------------------- buttons and Confirm
@@ -1814,6 +2045,11 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if user is None:
         await tg_public.on_staff_button(update, context)
         return
+    if tg_pdf.on() and data.startswith(tg_pdf.PDF_TAP):
+        # Not about the chat's draft: it is left as it is (off, a "pdf:"
+        # tap goes on below and does nothing, as any unknown button).
+        await _pdf_tap(update, user, data)
+        return
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # a tap on the draft just thrown away
@@ -1822,7 +2058,7 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if session.draft:
             await finalize_report(update, session, chat_id, user)
         else:
-            await query.message.reply_text("No active report draft to confirm. Send photos to begin.")
+            await query.message.reply_text(NOTHING_TO_CONFIRM)
         return
     elif data.startswith("side_"):
         side = data.replace("side_", "")
@@ -1954,7 +2190,12 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
     _discard_temp_files(session)
     reset_session(chat_id)
 
-    if msg_target:
+    if msg_target and tg_pdf.on() and pdf_path is not None:
+        # Owner, 4 Dec 2026 (replaces D8): ready, and the PDF on a tap
+        # (_pdf_tap checks again then). Without a PDF, the link as before.
+        ref = tg_pdf.case_ref(report_id, data)
+        await _say_with_buttons(msg_target, REPORT_READY.format(ref=ref), _ready_keyboard(report_id), report_id)
+    elif msg_target:
         # The link, not the PDF file: the PDF stays behind sign-in (D8). No
         # CIR- code: the firm's reference (Our Ref) is issued on the case
         # page, and a made-up one read as if it were.
@@ -1980,6 +2221,26 @@ def _save_bot_username(username: str | None) -> None:
         db.close()
 
 
+# Staging's test bot (CARLINK_STACK=staging; review M1, 4 Dec 2026): never
+# the live bot's name or its invitation to the public, whose reports it
+# doesn't take (telegram_public.STAGING_ONLY).
+STAGING_BOT_NAME = "Carlink STAGING (test only)"
+STAGING_BOT_DESCRIPTION = "Test bot for Carlink staff. Not for real reports."
+
+
+def _staff_commands() -> list:
+    return [
+        ("start", "Staff: start a new report"),
+        ("help", "What I can do"),
+        ("cancel", "Staff: stop this report"),
+        ("new", "Staff: start a new report"),
+        *([("myreports", "Staff: your last 5 reports")] if tg_pdf.on() else []),
+        ("link", "Staff: connect this Telegram with a code from Carlink"),
+        ("whoami", "Staff: the Carlink account this Telegram files as"),
+        ("unlink", "Staff: disconnect this Telegram from Carlink"),
+    ]
+
+
 async def _post_init(app: Application) -> None:
     # The default threads serve every _who lookup and staff's AI drafts and
     # renders; asyncio's own default (cpu + 4) ran out first under load. The
@@ -1997,6 +2258,12 @@ async def _post_init(app: Application) -> None:
     except Exception as exc:
         logger.warning("Could not save the bot's @username for Settings (%s)", type(exc).__name__)
     try:
+        if tg_public.staging():
+            await app.bot.set_my_name(STAGING_BOT_NAME)
+            await app.bot.set_my_description(STAGING_BOT_DESCRIPTION)
+            await app.bot.set_my_short_description(STAGING_BOT_DESCRIPTION)
+            await app.bot.set_my_commands(_staff_commands())
+            return
         await app.bot.set_my_name("Carlink Car Incident Reporter")
         # What anyone sees before the first message: the public form first.
         await app.bot.set_my_description(
@@ -2012,6 +2279,7 @@ async def _post_init(app: Application) -> None:
             ("cancel", "Stop the report you're filling in"),
             ("withdraw", "Take back a report you've sent"),
             ("new", "Staff: start a new report"),
+            *([("myreports", "Staff: your last 5 reports")] if tg_pdf.on() else []),
             ("link", "Staff: connect this Telegram with a code from Carlink"),
             ("whoami", "Staff: the Carlink account this Telegram files as"),
             ("unlink", "Staff: disconnect this Telegram from Carlink"),
@@ -2075,6 +2343,9 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("unlink", unlink_command, filters=new_message))
     application.add_handler(CommandHandler("whoami", whoami_command, filters=new_message))
     application.add_handler(CommandHandler("withdraw", withdraw_command, filters=new_message))
+    if tg_pdf.on():
+        # Off, /myreports is a command this bot doesn't have (handle_other).
+        application.add_handler(CommandHandler("myreports", myreports_command, filters=new_message))
     application.add_handler(CallbackQueryHandler(handle_callback))
     application.add_handler(MessageHandler(filters.PHOTO & new_message, handle_photo))
     application.add_handler(MessageHandler(filters.Document.ALL & new_message, handle_document))
