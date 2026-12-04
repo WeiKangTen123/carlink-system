@@ -1832,6 +1832,44 @@ def _filled(value) -> bool:
     return value not in (None, "", [], False)
 
 
+def _same_part(a: dict, b: dict) -> bool:
+    """One finding: the same part (item_key), or the same part once with
+    the side the resolver inferred and once without it."""
+    ka, kb = item_key(a), item_key(b)
+    if ka == kb:
+        return True
+    for x, other in ((a, kb), (b, ka)):
+        unsided = unsided_part(str(x.get("part") or "")) if x.get("side_inferred") else None
+        if unsided and item_key({"part": unsided}) == other:
+            return True
+    return False
+
+
+def _keep_ticks(current_items: list, items: list) -> list:
+    """Step 4A: the fittings ticked under a part ride on its item until
+    filing, and a tick doesn't check the part -- so a re-read must not
+    lose them (review-4a M3). Ticks on an item nobody checked go to the new
+    reading's item for the same part (_same_part), added to any it has; a
+    part the new reading no longer lists stays on the list as it was,
+    unchecked, with its ticks: seen, never dropped unseen (removing the
+    part takes them with it). The new reading's items are copied, never
+    changed in place (the AI draft keeps its own)."""
+    out = list(items)
+    for old in current_items:
+        if not isinstance(old, dict) or old.get("human_verified") or not old.get("fittings"):
+            continue
+        at = next((i for i, it in enumerate(out) if isinstance(it, dict) and _same_part(it, old)), None)
+        if at is None:
+            out.append(old)
+            continue
+        have = list(out[at].get("fittings") or [])
+        names = {str(p.get("name") or "").strip().lower() for p in have if isinstance(p, dict)}
+        extra = [p for p in old["fittings"] if isinstance(p, dict) and str(p.get("name") or "").strip().lower() not in names]
+        if extra:
+            out[at] = {**out[at], "fittings": have + extra}
+    return out
+
+
 def merge_redraft(current: dict, previous_ai: dict | None, new_ai: dict) -> dict:
     """The form after an AI (re-)read.
 
@@ -1844,6 +1882,7 @@ def merge_redraft(current: dict, previous_ai: dict | None, new_ai: dict) -> dict
         reading (or keeps the old value if the new reading is empty);
       - damage items the surveyor checked (human_verified) are kept, and the
         AI's items are added only for parts not already among them;
+      - fittings ticked under an unchecked part are kept (_keep_ticks);
       - what a person confirmed (data.checked, app/reports/review.py) and
         the list of fields the firm's usual wording filled stay, and a
         confirmed field keeps its value, whatever the new reading says.
@@ -1900,7 +1939,10 @@ def merge_redraft(current: dict, previous_ai: dict | None, new_ai: dict) -> dict
         unsided = unsided_part(str(item.get("part") or ""))
         return bool(item.get("side_inferred")) and bool(unsided) and item_key({"part": unsided}) in kept_keys
 
-    merged["damage_summary"] = kept + [item for item in (new_ai.get("damage_summary") or []) if not already_kept(item)]
+    merged["damage_summary"] = _keep_ticks(
+        current.get("damage_summary") or [],
+        kept + [item for item in (new_ai.get("damage_summary") or []) if not already_kept(item)],
+    )
     merged["damaged_parts"] = [item.get("part") for item in merged["damage_summary"] if item.get("part")]
     # The last second look stays until the one after this reading replaces
     # its suggestions, keeping the parts a person dismissed

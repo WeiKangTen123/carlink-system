@@ -12,6 +12,9 @@ AI call. Each check here failed on the code the review read (c7a4069).
       the save's own sync, a damage edit and Prefill -- until ticked again.
   M2  a kit line with a part number, sent back as it stands, never blocks
       the part's checklist; new or reworded text is still scrubbed.
+  M3  an AI re-read during intake keeps the ticks on a part nobody checked
+      (the same part, or the same part without its inferred side); a part
+      the new reading drops stays listed with its ticks.
 
     python scripts/test_fittings_4a_review.py
 
@@ -193,6 +196,51 @@ def section_m2(clients: dict) -> None:
           (r.status_code, [x["part_name"] for x in rows]))
 
 
+# ============================================================ M3
+
+
+def section_m3(clients: dict) -> None:
+    import copy
+
+    from app.intake.pipeline import merge_redraft
+
+    print(chr(10) + "M3. an AI re-read during intake keeps the ticks")
+    pick = [{"name": "Rear bumper clips", "qty": 8, "condition": "Necessary", "nett": True}]
+    lamp_pick = [{"name": "Tail lamp gasket", "qty": 1, "condition": "Serviceable", "nett": False}]
+    grille_pick = [{"name": "Front grille clips", "qty": 4, "condition": "Necessary", "nett": True}]
+    current = {"damage_summary": [
+        {"part": "Rear Bumper", "condition": "Torn", "human_verified": False, "fittings": pick},
+        {"part": "Bonnet", "condition": "Dented", "human_verified": True, "fittings": pick},
+        {"part": "Left Tail Lamp", "condition": "Cracked", "side_inferred": True, "human_verified": False,
+         "fittings": lamp_pick},
+        {"part": "Front Grille", "condition": "Cracked", "human_verified": False, "fittings": grille_pick},
+    ]}
+    previous_ai = {"damage_summary": [{"part": "Rear Bumper", "condition": "Torn"}, {"part": "Bonnet", "condition": "Dented"},
+                                      {"part": "Left Tail Lamp", "condition": "Cracked", "side_inferred": True},
+                                      {"part": "Front Grille", "condition": "Cracked"}]}
+    new_ai = {"damage_summary": [{"part": "Rear Bumper", "condition": "Torn/cut"}, {"part": "Bonnet", "condition": "Dented"},
+                                 {"part": "Tail Lamp (side undetermined)", "condition": "Cracked"}]}
+    before = copy.deepcopy(new_ai)
+    merged = merge_redraft(current, previous_ai, new_ai)
+    by_part = {it["part"]: it for it in merged["damage_summary"]}
+    check(by_part["Rear Bumper"].get("fittings") == pick and by_part["Rear Bumper"]["condition"] == "Torn/cut"
+          and not by_part["Rear Bumper"].get("human_verified"),
+          "an unchecked part read again: the new reading, its ticks kept", by_part.get("Rear Bumper"))
+    check(by_part["Bonnet"].get("fittings") == pick and by_part["Bonnet"].get("human_verified"),
+          "a checked part: kept whole, as before")
+    check(by_part.get("Tail Lamp (side undetermined)", {}).get("fittings") == lamp_pick and "Left Tail Lamp" not in by_part,
+          "the same lamp read without its inferred side: the ticks follow it, no second lamp", list(by_part))
+    check(by_part.get("Front Grille", {}).get("fittings") == grille_pick
+          and merged["damaged_parts"].count("Front Grille") == 1,
+          "a part the new reading no longer lists: still on the list, unchecked, with its ticks (never lost unseen)",
+          list(by_part))
+    check(new_ai == before, "the new reading itself is never changed (the AI draft keeps its own)")
+    plain = merge_redraft({"damage_summary": [{"part": "Rear Bumper", "condition": "Torn", "human_verified": False}]},
+                          previous_ai, {"damage_summary": [{"part": "Rear Bumper", "condition": "Torn/cut"}]})
+    check(plain["damage_summary"] == [{"part": "Rear Bumper", "condition": "Torn/cut"}],
+          "no ticks: the re-read exactly as before", plain["damage_summary"])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -203,7 +251,7 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
-        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2)):
+        for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3)):
             with T._section(name):
                 fn(clients)
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
