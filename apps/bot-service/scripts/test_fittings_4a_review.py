@@ -573,6 +573,22 @@ def main() -> int:
         sign_in(clients["admin"], role="admin", name="Ada Admin")
         sign_in(clients["staff"], role="user", name="Pat Plain", may_sign_off=True)
         sign_in(clients["plain"], role="user", name="Olive Owner")
+        # The test accounts' emails (auth_helpers.sign_in): role and digits only.
+        # A random id's letters became the username's "name words" and once
+        # refused a component called "... Cafe" (test_add_component, CI).
+        import re
+
+        from app.reports.db import SessionLocal
+        from app.reports.models import User
+
+        db = SessionLocal()
+        try:
+            emails = [u.email for u in db.query(User).all()]
+        finally:
+            db.close()
+        check(emails and all(re.fullmatch(r"(admin|user)-[0-9]{6}@example[.]com", e) for e in emails)
+              and len(set(emails)) == len(emails),
+              "test sign-ins: unique emails with no random letters (no flaky name words)", emails)
         for name, fn in (("H1", section_h1), ("M1", section_m1), ("M2", section_m2), ("M3", section_m3), ("L1", section_l1), ("L2", section_l2), ("L3", section_l3), ("L7", section_l7), ("L9", section_l9), ("L10", section_l10), ("M4 mark", section_mark)):
             with T._section(name):
                 fn(clients)
