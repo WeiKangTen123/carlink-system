@@ -445,7 +445,7 @@ def accuracy_v3() -> None:
     from app.intake import links
     from app.reports import accuracy
 
-    check(accuracy.VERSION == 3 and "link" in accuracy.SUGGESTION_SOURCES, "VERSION 3, source \"link\"")
+    check(accuracy.VERSION >= 3 and "link" in accuracy.SUGGESTION_SOURCES, "VERSION 3 or later, source \"link\"")
     bumper = {"part": "Rear Bumper", "condition_tokens": ["Deformed"]}
     found = links.build([bumper], [], [], {}, links.TABLE, links.Options(mode="on"))
     for it in found:

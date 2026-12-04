@@ -378,9 +378,14 @@ def problem(
     name_words: set[str] | frozenset = frozenset(),
     make: str | None = None,
     model: str | None = None,
+    *,
+    models: bool = True,
 ) -> str | None:
     """Why a component name (or its wording) may not be kept, in a sentence
-    that says what to do instead; None when it may. The privacy checks read
+    that says what to do instead; None when it may. models=False leaves out
+    the make and model check (step 4A: a case's own Annex A line may name
+    its badge, "Boot lid emblem 'Zentra'"; the privacy checks all stay).
+    The privacy checks read
     the text as typed AND as normalise() saves it, each as checked_form
     reads it, numbers also with as_digits -- so normalising never lets a
     refused text through. The characters allowed are checked on the
@@ -396,7 +401,7 @@ def problem(
     if len(lift_side(norm)[0]) > MAX_NAME:
         return f"Keep the name to {MAX_NAME} characters or fewer: it is a part's name, not a note."
     for raw in dict.fromkeys((checked_form(typed), checked_form(norm))):
-        why = _privacy_problem(raw, secrets_, name_words, make, model)
+        why = _privacy_problem(raw, secrets_, name_words, make, model, models=models)
         if why:
             return why
     if not _ALLOWED.fullmatch(norm):
@@ -416,7 +421,7 @@ def _letter_runs(raw: str) -> list[str]:
     return re.findall(r"[a-z]+", _POSSESSIVE.sub("", raw.lower()))
 
 
-def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
+def _privacy_problem(raw: str, secrets_, name_words, make, model, *, models: bool = True) -> str | None:
     """problem()'s privacy checks on one form of the text (checked_form):
       - an e-mail; 3 or more digits anywhere (most plates have 3-4);
       - the case's own identifiers (its plate at any length, VIN, numbers)
@@ -464,6 +469,8 @@ def _privacy_problem(raw: str, secrets_, name_words, make, model) -> str | None:
             f'"{named[0]}" is the name of a person on this case (or yours). A component name is shared with '
             "other cases, so it can't hold a name: type the part's name only."
         )
+    if not models:
+        return None
     banned = _banned(make, model)
     words = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", raw) + re.findall(r"[A-Za-z0-9]+", raw)
     for word in words:

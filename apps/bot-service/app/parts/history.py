@@ -492,7 +492,7 @@ _QTY_AT = re.compile(r"\bx\s*\d+\b")
 
 
 def _drop_parens_and_qty(t: str) -> str:
-    """re.sub(r"\([^)]*\)|\bx\s*\d+\b", " ", t) in one linear pass (CodeQL
+    r"""re.sub(r"\([^)]*\)|\bx\s*\d+\b", " ", t) in one linear pass (CodeQL
     py/polynomial-redos): a "(" up to the next ")", or an "x 2" quantity,
     becomes a space, left to right, exactly as that single re.sub does."""
     out: list[str] = []

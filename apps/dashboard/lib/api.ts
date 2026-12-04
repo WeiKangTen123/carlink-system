@@ -966,6 +966,70 @@ export type DamageSummaryItem = {
    * prints, and the newest one its person saw and kept. */
   component_rev?: number | null;
   component_seen?: number | null;
+  /** Step 4A (P-S1, decision D4): the small fittings ticked under this part
+   * during intake ("Fittings to renew"). Filing puts them on Annex A under
+   * the part and takes them off the item, so a filed case has none. Absent
+   * while empty: the server leaves it out. */
+  fittings?: FittingPick[];
+};
+
+/** Step 4A: one small fitting ticked under a part during intake (bot-service
+ * reports/schema.py FittingPick). */
+export type FittingPick = {
+  name: string;
+  qty: number;
+  condition: FittingCondition;
+  /** S/Nett: no discount, on the S/Nett part of Annex A. */
+  nett: boolean;
+  component_key?: string | null;
+};
+
+export type FittingCondition = "Necessary" | "Serviceable";
+
+/** POST /reports/{id}/fittings/suggestions: a line the checklist offers
+ * under a part. Never a price (decision D3). */
+export type FittingSuggestion = {
+  name: string;
+  qty: number;
+  condition: FittingCondition;
+  nett: boolean;
+  /** "past": past cases wrote it under this part; "generic": the small
+   * starting table everyone gets. */
+  source: "past" | "generic";
+  /** How many past cases wrote it (past lines only). */
+  cases?: number;
+  /** Intake only: the past cases' kit puts this line on Annex A by itself
+   * when the case is filed (this person and the case's owner see the price
+   * book). */
+  kit?: boolean;
+};
+
+export type FittingSuggestions = {
+  /** One per part asked, in the order asked. */
+  parts: { lines: FittingSuggestion[]; scope: string | null }[];
+  /** Whether past cases were asked at all (staff and price-book readers). */
+  past: boolean;
+};
+
+export type FittingPartAsked = { part: string; other_part_name?: string | null; unsided?: boolean };
+
+/** POST /reports/{id}/fittings/check: the lines that may go on Annex A, and
+ * the refused ones by line number and reason (never their text). */
+export type FittingCheck = {
+  lines: { line: number; name: string; qty: number }[];
+  refused: { line: number; reason: string }[];
+  max_lines: number;
+};
+
+/** PUT /reports/{id}/fittings/{i}: one line the checklist sends (a ticked
+ * fitting of a filed case's part). */
+export type FittingLineIn = {
+  name: string;
+  qty: number;
+  condition: FittingCondition;
+  nett: boolean;
+  component_key?: string | null;
+  line_id?: string | null;
 };
 
 // ---- Contract 9: the evidence for every finding ------------------------------
@@ -1342,6 +1406,9 @@ export type AnnexAPartItem = {
   /** A kept row whose source_part is no longer detected: the machine never
    * deletes it, the surveyor keeps or removes it. */
   stale?: boolean;
+  /** The part's own line (not a fitting or a companion): it follows the
+   * part's condition and remarks while nobody typed over it. */
+  main?: boolean;
   /** The parts-catalogue row a person put on this line (lib/catalogue.ts,
    * "Putting a row on an Annex A line"): its part number, site, diagram and
    * the site's reference price, shown under the line. Never the estimate,
@@ -1373,6 +1440,9 @@ export type AnnexAPartItem = {
   /** Step 3B: the learned component the line is (its part's own row, or a
    * small fitting added under its part); sent back unchanged. */
   component_key?: string | null;
+  /** Step 4A (D4, D5): "fitting" on a small fitting's line under its part
+   * (source_part); sent back unchanged. Absent on any other line. */
+  kind?: "fitting" | null;
 };
 
 export type AnnexAOrigin = "detection" | "history" | "lookup" | "typed";
@@ -1670,7 +1740,12 @@ export type ReportData = {
   second_look?: SecondLook | null;
   /** What each photo is, from filing (absent on a draft and on older cases). */
   photo_index?: PhotoIndexEntry[] | null;
+  /** Step 4A (review-4a L1): fittings ticked at intake that filing couldn't
+   * put on Annex A -- shown there, ready to paste, until its next save. */
+  fittings_not_added?: FittingNotAdded[] | null;
 };
+
+export type FittingNotAdded = { part: string; name: string; qty: number };
 
 export type ReportDetail = {
   id: string;
@@ -2469,6 +2544,43 @@ export async function addComponent(reportId: string, body: NewComponentRequest):
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await apiError(res, "Couldn't add the component");
+  return res.json();
+}
+
+/** POST /reports/{id}/fittings/suggestions (step 4A): the "Fittings to
+ * renew" lines for each part asked, in order. Writes nothing; no AI. */
+export async function getFittingSuggestions(reportId: string, parts: FittingPartAsked[]): Promise<FittingSuggestions> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/fittings/suggestions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parts }),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't load the usual fittings");
+  return res.json();
+}
+
+/** POST /reports/{id}/fittings/check (step 4A): a paste (one line per row)
+ * or one typed fitting through the name scrub. Writes nothing. */
+export async function checkFittingLines(reportId: string, text: string): Promise<FittingCheck> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/fittings/check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw await apiError(res, "Couldn't check the lines");
+  return res.json();
+}
+
+/** PUT /reports/{id}/fittings/{i} (step 4A, a filed case): the fittings
+ * ticked under damage item i -- the whole list. Answers as a damage-item
+ * edit does (the parts, Annex A re-synced, Annex C). */
+export async function saveFittingLines(reportId: string, itemIndex: number, lines: FittingLineIn[]): Promise<DamageItemsResponse> {
+  const res = await apiFetch(`${API_BASE_URL}/reports/${seg(reportId)}/fittings/${seg(itemIndex)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lines }),
+  });
+  if (!res.ok) throw await apiError(res, "The fittings weren't saved");
   return res.json();
 }
 

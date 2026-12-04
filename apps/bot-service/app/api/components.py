@@ -146,6 +146,9 @@ def _fitting_line(row, body: ComponentNew, data: dict) -> dict:
         "stale": False,
         "main": False,
         "component_key": row.key,
+        # Step 4A (D4, D5): a fitting's line, found by the part's checklist
+        # and never counted as a line the machine missed.
+        "kind": "fitting",
     }
 
 

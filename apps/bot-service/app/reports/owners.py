@@ -32,6 +32,8 @@ SIGNED_OFF_STATUSES = ("Signed Off", "signed_off")
 _EDIT_ACTIONS = (
     "edited", "annex_a_edited", "annex_a_prefilled", "annex_b_edited", "annex_c_edited", "cover_page_edited",
     "damage_item_edited", "damage_item_added", "damage_item_removed", "fields_confirmed",
+    # Step 4A: the fittings ticked under a part (api/fittings.py).
+    "fittings_saved",
 )
 
 

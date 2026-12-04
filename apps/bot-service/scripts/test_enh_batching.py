@@ -135,7 +135,12 @@ def regroup_scenario() -> dict:
         out["filed"] = t.db_row(Report, rid).data
         out["sign_off"] = t.sign_off(client, rid).status_code
         row = t.db_row(AiAccuracy, rid)
-        out["accuracy"] = {"version": row.version if row else None, "metrics": row.metrics if row else None}
+        # The version as the goldens were taken (step 4A's D5 bump, 3 -> 4,
+        # reads as 3: t.before_d5); checked on its own in section 5.
+        metrics = dict(row.metrics or {}) if row else None
+        if metrics and "version" in metrics:
+            metrics["version"] = t.before_d5(metrics["version"])
+        out["accuracy"] = {"version": t.before_d5(row.version) if row else None, "metrics": metrics}
         out["admin"] = client.get("/admin/ai-accuracy").json().get("totals")
         out["requests"] = sorted((t.normalised(t._request(r), ids) for r in t.REQUESTS),
                                  key=lambda r: json.dumps(r, sort_keys=True))
@@ -655,8 +660,9 @@ def b5_keep_sort_label() -> None:
 
     kept, ai_kinds, index, code, row, totals = run(dict(ZONES))
     check(code == 200 and not any(ai_kinds) and not any("ai_kind" in e for e in index)
-          and "regroups" not in (row.metrics or {}) and row.version == 3 and "regroups" not in totals,
-          "off: nothing kept, nothing counted (VERSION 3, as before)")
+          and "regroups" not in (row.metrics or {}) and row.version == accuracy.VERSION >= 3
+          and "regroups" not in totals,
+          "off: nothing kept, nothing counted (today's VERSION, as before: B5 bumps none)")
     kept, ai_kinds, index, code, row, totals = run(dict(ZONES, intake_keep_sort_label="on"))
     check(ai_kinds[8] == "damage" and ai_kinds[5] == "overview" and ai_kinds[2] == "damage"
           and sum(1 for k in ai_kinds if k) == 3 and kept[5][0] == "tyre",
@@ -664,10 +670,10 @@ def b5_keep_sort_label() -> None:
     check([e.get("ai_kind") for e in index] == ai_kinds and index[5]["kind"] == "tyre",
           "filed: photo_index keeps it beside the person's kind", [(e.get("ai_kind"), e["kind"]) for e in index])
     regroups = (row.metrics or {}).get("regroups")
-    check(code == 200 and row.version == 3 and regroups == {
+    check(code == 200 and row.version == accuracy.VERSION >= 3 and regroups == {
         "photos": 10, "moved": 2, "pairs": {"damage>interior": 1, "overview>tyre": 1}},
           "sign-off: regroups counted (moved 2: damage>interior, overview>tyre; the damage photo kept as damage "
-          "isn't a move), VERSION 3", regroups)
+          "isn't a move), today's VERSION", regroups)
     check((totals.get("regroups") or {}).get("moved", 0) >= 2 and (totals.get("regroups") or {}).get("cases", 0) >= 1,
           "GET /admin/ai-accuracy sums them (only once some case has them)", totals.get("regroups"))
     check(accuracy.compare({}, {"photo_index": [{"kind": "damage"}]}).get("regroups") is None
