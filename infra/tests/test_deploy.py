@@ -1645,6 +1645,42 @@ def going_back(w: World) -> None:
     check(no_secret(out), "no key or token shown")
 
 
+def fittings_used(w: World) -> None:
+    print("\n13d. step 4A's used mark (review-4a M4): written by the app on the first saved tick, not by a"
+          " start-up step; going back past 4A is refused once it's there")
+    lane = ["--fast-lane", "test", "--no-backup"]
+    fresh_prod(w)
+    # The app's own line (app/parts/fittings.py USED_MARK): what names the mark in a release's code.
+    mark_line = {"apps/bot-service/app/parts/fittings.py": 'USED_MARK = "upgrade:4a-fittings-used"\n'}
+    a4 = commit_on(w, "ops/4a", w.M, {**mark_line, "README": "4a\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", a4, *lane)
+    check(code == 0 and w.head("prod") == a4, "(the 4A release deployed; nobody has ticked yet)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M,
+          "before anyone ticks (no mark): going back to the release before 4A works as before", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", a4, *lane)
+    check(code == 0 and w.head("prod") == a4, "(4A again)", out)
+    add_mark(w, "upgrade:4a-fittings-used")  # the first saved tick (fittings.mark_used)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 1 and w.head("prod") == a4 and "doesn't know: 4a-fittings-used" in out
+          and "--data-changed-ok" in out and "RUNBOOK-rollback-restore.md" in out,
+          "once ticked (the mark there): going back to a release whose code doesn't name it -- REFUSED,"
+          " with the way on (the runbook)", out)
+    bad = commit_on(w, "ops/4a-bad", a4, {"BROKEN": "fails its smoke\n", "README": "4a-bad\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane)
+    check(code == 3 and w.head("prod") == a4 and f"ROLLED BACK: production runs {a4} again, smoke PASS" in out,
+          "a later release (it names the mark) that fails its smoke: the automatic rollback to 4A still works", out)
+    fresh_prod(w)
+
+
+def add_mark(w: World, key: str) -> None:
+    import sqlite3
+    con = sqlite3.connect(w.vol / "carlink.db")
+    con.execute("insert or ignore into app_settings values (?, '1')", (key,))
+    con.commit()
+    con.close()
+
+
 def drop_mark(w: World, key: str) -> None:
     import sqlite3
     con = sqlite3.connect(w.vol / "carlink.db")
@@ -1790,7 +1826,7 @@ def main() -> int:
     w = World()
     for section in (options, staging_refusals, staging_deploy, deploy_profile, prod_checks, prod_deploy,
                     smoke_failures, compose_wrapper, env_parsing, bench_lane, release_images, health_and_inner_smoke,
-                    failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, rehearsal,
+                    failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, fittings_used, rehearsal,
                     first_deploy_rollback):
         try:
             section(w)

@@ -264,7 +264,17 @@ back.
 4A adds no table or column (the ticks ride on the draft's damage items as
 `fittings`; on a filed case they are Annex A lines with `kind: "fitting"`;
 unticked kit lines are remembered in the case's `dismissed_lines`; accuracy
-rows are VERSION 4), so deploy.sh says "same" and rolls back on its own.
+rows are VERSION 4), so until anyone saves a tick deploy.sh says "same"
+and rolls back on its own.
+
+**deploy.sh refuses with "doesn't know: 4a-fittings-used"** once anyone
+has saved a tick (the app writes the mark `upgrade:4a-fittings-used`;
+a failed later release still rolls back to 4A on its own): fix forward;
+going back to 3D anyway is the owner's call after you tell them what the
+list below loses -- then rerun with `--data-changed-ok` and do NOT restore
+a backup for this mark alone (it only records that 4A was used; restoring
+would lose every case since the copy).
+
 Nothing crashes, but the older 3D code quietly loses or changes some of
 what people did under 4A:
 
