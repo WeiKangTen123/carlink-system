@@ -3,6 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import {
+  API_BASE_URL,
+  apiError,
+  apiFetch,
   getPartsHistory,
   deletePastReport,
   listUserPrices,
@@ -11,6 +14,7 @@ import {
   type PromoteBody,
   type UserPriceRow,
 } from "@/lib/api";
+import { normalizeLearnedLinks, type LearnedLinks } from "@/lib/learnedLinks";
 
 /** The parts price history from imported past reports. Importing runs
  * straight from the browser (importPastReports in lib/api.ts); these are
@@ -81,5 +85,22 @@ export async function promoteUserPriceAction(
   } catch (err) {
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Failed to use the price for everyone" };
+  }
+}
+
+/** Step 4B, admins only (the API refuses anyone else): the last daily
+ * build of the learned links, in shadow -- its date, fingerprint, case
+ * counts and top links. Counts and part names only. A server action so the
+ * browser never fetches the API itself; the error as a value. */
+export async function getLearnedLinksAction(): Promise<LearnedLinks | { error: string }> {
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/learned-links?top=50`, { cache: "no-store" }, { timeoutMs: 15000 });
+    if (res.status === 404) return { error: "This server doesn't build learned links yet." };
+    if (!res.ok) throw await apiError(res, "Failed to load the learned links");
+    return normalizeLearnedLinks(await res.json());
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to load the learned links" };
   }
 }

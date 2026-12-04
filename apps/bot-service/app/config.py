@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from pydantic import field_validator, model_validator
@@ -490,6 +491,26 @@ class Settings(BaseSettings):
     # either way; the AI accuracy record (app/reports/accuracy.py) is kept
     # either way.
     learn_from_signed_off: bool = True
+
+    # Step 4B "Learn in shadow" (K3; plans/2026-11-23-report-and-parts/
+    # 4B-plan.md): the learned_links table -- from the part observations of
+    # signed-off cases whose point of impact, make and model a person
+    # confirmed, how often each part or fitting went with a trigger part, per
+    # car context, with minimum evidence, decay and an echo guard (app/parts/
+    # learned_links.py) -- rebuilt by the cleanup sweep at most once a day,
+    # and by one background worker soon after a case leaves the counts.
+    # SHADOW: nothing reads it but an admin preview (Knowledge > Learned
+    # links); no suggestion, AI request or case changes. No AI call. "off"
+    # (the default; new behaviour ships off): not built, and a table built
+    # before is emptied at the next sweep, so no stale counts are kept.
+    # "on": rebuilt daily -- turned on in staging first.
+    learned_links_rebuild: str = "off"
+    # Case ids (comma-separated) never counted as learning evidence, besides
+    # the ones found by rule -- a case whose Our Ref is the CL number of an
+    # imported report (the 4 practice cases), as history.past_lines matches
+    # them: e.g. a staging re-entry of a practice case under another Our
+    # Ref. Ids only, never a plate or a name.
+    learned_links_exclude: str = ""
 
     # The shared quota guard's settings: a typo stops the app at start-up --
     # a staging stack that quietly ran in the production lane would take
@@ -1052,6 +1073,16 @@ class Settings(BaseSettings):
 
     # A typo stops the app at start-up rather than leaving the clean-up in
     # a mode nobody chose; blank is "off".
+    @field_validator("learned_links_rebuild")
+    @classmethod
+    def _learned_links_rebuild(cls, value):
+        return _one_of(value, OFF_ON, "learned_links_rebuild")
+
+    @field_validator("learned_links_exclude")
+    @classmethod
+    def _learned_links_exclude(cls, value):
+        return ",".join(case_ids(value))
+
     @field_validator("retention_cleanup")
     @classmethod
     def _retention_cleanup(cls, value):
@@ -1072,6 +1103,25 @@ RETENTION_MODES = ("off", "dry_run", "on")
 # plans/2026-11-22-enhance-staging's fixes: the first of each is the
 # default, today's behaviour.
 OFF_ON = ("off", "on")
+# A case id as models.gen_id makes it (12 hex), or any older id of letters,
+# digits, "-" and "_".
+_CASE_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
+
+
+def case_ids(value) -> list[str]:
+    """A comma-separated list of case ids (learned_links_exclude), each
+    once, in order. Raises ValueError on anything that isn't an id, so a
+    typo stops the app at start-up rather than quietly counting a case."""
+    out: list[str] = []
+    for entry in str(value or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if not _CASE_ID.fullmatch(entry):
+            raise ValueError(f"learned_links_exclude {entry!r}: case ids only (letters, digits, '-', '_')")
+        if entry not in out:
+            out.append(entry)
+    return out
 MAIN_READ_FALLBACKS = ("off", "zones")
 LINK_HIDDEN_NO = ("keep", "cannot_tell")
 # B4: at most this many sorting batches at once (5 batch starts still sit

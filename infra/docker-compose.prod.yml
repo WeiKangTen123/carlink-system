@@ -191,6 +191,14 @@ x-bot-service: &bot-service
     # Only the api runs it (the cleanup sweep); default off = config.py's:
     # nothing of it runs, as before.
     - RETENTION_CLEANUP=${RETENTION_CLEANUP:-off}
+    # Step 4B "learn in shadow" (app/parts/learned_links.py): the learned
+    # links rebuilt from signed-off cases for the admin-only Knowledge >
+    # Learned links preview; no AI call, nothing else reads them. Only the
+    # api builds; both containers mark a case leaving. Default off =
+    # config.py's: nothing built (staging: on first). EXCLUDE: case ids
+    # (comma-separated, ids only) never counted, besides the practice cases.
+    - LEARNED_LINKS_REBUILD=${LEARNED_LINKS_REBUILD:-off}
+    - LEARNED_LINKS_EXCLUDE=${LEARNED_LINKS_EXCLUDE:-}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 

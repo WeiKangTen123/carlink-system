@@ -88,6 +88,10 @@ os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ.pop("RETENTION_CLEANUP", None)
+# Step 4B's daily learned-links rebuild runs in the same sweep (on by
+# default): off here, so "OFF is master" compares the retention step alone.
+# scripts/test_learned_links.py tests that step, and the sweep with it on.
+os.environ["LEARNED_LINKS_REBUILD"] = "off"
 
 _real_connect = socket.socket.connect
 

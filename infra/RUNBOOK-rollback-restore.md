@@ -309,6 +309,32 @@ lose their ticks, and that the fitting lines of filed cases stay. Rehearse
 this rollback on staging before 4A reaches production (the owner's rule:
 a written and practised rollback).
 
+### Rolling back from step 4B (learned links, shadow) to 4A
+
+4B adds one derived table, `learned_links` (counts and part keys only,
+rebuilt from the part observations; no one-time data step), and three
+`app_settings` rows: `learned_links_build`, `learned_links_dirty` and
+`learned_links_practice_refs` (CL numbers only). Nothing in 4A reads them.
+But the 4A code never updates the table either: a case deleted or reopened
+later would leave its counts -- and an Other name or fitting wording typed
+in it -- in the table. So **right after any rollback past 4B, empty it**
+(on the old release; harmless when the switch was never on):
+
+```bash
+docker exec -i carlink_api python - <<'EOF'
+from sqlalchemy import text
+from app.reports.db import engine
+with engine.begin() as conn:
+    conn.execute(text("DELETE FROM learned_links"))
+    conn.execute(text("DELETE FROM app_settings WHERE key IN ('learned_links_build', 'learned_links_dirty')"))
+print("learned links emptied")
+EOF
+```
+
+Keep `learned_links_practice_refs` (numbers only; a roll forward uses it
+again). After a roll forward to 4B, the start-up sweep rebuilds the table
+if `LEARNED_LINKS_REBUILD` is on.
+
 ------
 
 ## 2. Restore a backup

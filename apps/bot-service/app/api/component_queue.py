@@ -31,14 +31,17 @@ it made). Refusals: 400 / 404 / 409 with a code and a sentence.
 
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import event
 
 from app.auth.core import CurrentUser
 from app.auth.deps import ApiError, require_admin
 from app.parts import component_queue as Q
+from app.parts import learned_links
 from app.parts import seed as S
 from app.reports.db import SessionLocal
+from app.reports.models import PartObservation
 
 router = APIRouter(tags=["component-queue"])
 
@@ -109,16 +112,36 @@ class SeedBody(BaseModel):
     items: list[SeedItem] = Field(default_factory=list, max_length=400)
 
 
-def _run(admin: CurrentUser, step) -> dict:
-    """One decision in its own transaction, then the page as it now is."""
+def _run(admin: CurrentUser, step, background_tasks: Optional[BackgroundTasks] = None) -> dict:
+    """One decision in its own transaction, then the page as it now is.
+    With background_tasks: when the decision changed a part observation (a
+    "remove for privacy" turns Other names into "[removed]"), step 4B's
+    dirty mark is written in the decision's transaction and, after the
+    commit, the old name leaves the learned links at once (a purge) and the
+    worker rebuilds (learned_links.after_change; never fails the decision).
+    Seen at each flush (before_flush)."""
     db = SessionLocal()
+    touched: list[bool] = []
+    if background_tasks is not None:
+
+        def _seen(session, _context, _instances) -> None:
+            if not touched and any(isinstance(o, PartObservation) for o in (*session.dirty, *session.deleted, *session.new)):
+                touched.append(True)
+
+        event.listen(db, "before_flush", _seen)
     try:
         try:
             result = step(db)
         except Q.Refused as exc:
             db.rollback()
             raise ApiError(exc.status, exc.message, exc.code)
+        if background_tasks is not None:
+            db.flush()
+            if touched:
+                learned_links.mark_dirty(db)
         db.commit()
+        if touched:
+            background_tasks.add_task(learned_links.after_change)
         out = Q.overview(db)
         out["decided"] = result
         return out
@@ -141,13 +164,16 @@ def approve(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
 
 
 @router.post("/admin/components/{key}/merge")
-def merge(key: str, body: MergeBody, admin: CurrentUser = Depends(require_admin)) -> dict:
-    return _run(admin, lambda db: Q.merge(db, admin, key, body.into))
+def merge(key: str, body: MergeBody, background_tasks: BackgroundTasks,
+          admin: CurrentUser = Depends(require_admin)) -> dict:
+    return _run(admin, lambda db: Q.merge(db, admin, key, body.into), background_tasks)
 
 
 @router.post("/admin/components/{key}/edit")
-def edit(key: str, body: EditBody, admin: CurrentUser = Depends(require_admin)) -> dict:
-    return _run(admin, lambda db: Q.edit(db, admin, key, body.model_dump(exclude_unset=True)))
+def edit(key: str, body: EditBody, background_tasks: BackgroundTasks,
+         admin: CurrentUser = Depends(require_admin)) -> dict:
+    """With redact_old (the privacy tick) the earlier texts go for good."""
+    return _run(admin, lambda db: Q.edit(db, admin, key, body.model_dump(exclude_unset=True)), background_tasks)
 
 
 @router.post("/admin/components/{key}/reject")
@@ -161,9 +187,10 @@ def retire(key: str, admin: CurrentUser = Depends(require_admin)) -> dict:
 
 
 @router.post("/admin/components/{key}/redact")
-def redact(key: str, body: RedactBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+def redact(key: str, body: RedactBody, background_tasks: BackgroundTasks,
+           admin: CurrentUser = Depends(require_admin)) -> dict:
     """Review-3c M5: remove for privacy -- every text it had, for good."""
-    return _run(admin, lambda db: Q.redact(db, admin, key, body.texts))
+    return _run(admin, lambda db: Q.redact(db, admin, key, body.texts), background_tasks)
 
 
 @router.post("/admin/components/aliases")
@@ -172,16 +199,18 @@ def add_alias(body: AliasBody, admin: CurrentUser = Depends(require_admin)) -> d
 
 
 @router.post("/admin/components/aliases/{alias_id}/redact")
-def redact_alias(alias_id: int, admin: CurrentUser = Depends(require_admin)) -> dict:
+def redact_alias(alias_id: int, background_tasks: BackgroundTasks,
+                 admin: CurrentUser = Depends(require_admin)) -> dict:
     """Review-3c-privacy M1: one other name removed for privacy, for good."""
-    return _run(admin, lambda db: Q.redact_alias(db, admin, alias_id))
+    return _run(admin, lambda db: Q.redact_alias(db, admin, alias_id), background_tasks)
 
 
 @router.post("/admin/components/copies/clear")
-def clear_copies(body: CopiesBody, admin: CurrentUser = Depends(require_admin)) -> dict:
+def clear_copies(body: CopiesBody, background_tasks: BackgroundTasks,
+                 admin: CurrentUser = Depends(require_admin)) -> dict:
     """Review-3c-collateral-2: clears the ticked copies for good, keeps the
     rest, closes the list."""
-    return _run(admin, lambda db: Q.clear_copies(db, admin, body.version, body.ids))
+    return _run(admin, lambda db: Q.clear_copies(db, admin, body.version, body.ids), background_tasks)
 
 
 @router.delete("/admin/components/aliases/{alias_id}")
