@@ -597,6 +597,7 @@ def _plan(report_id: str) -> Plan | None:
     suggestions -- one a person dismissed or put on the list stays in
     items (second_look._store) but is never asked about. None when there
     is nothing to say: the draft is gone, or has no open suggestions."""
+    from app.intake import l1_switches
     from app.intake.photos import ordered_photos
     from app.reports.db import SessionLocal
     from app.reports.models import Report
@@ -611,6 +612,10 @@ def _plan(report_id: str) -> Plan | None:
         items, _ = split_settled(
             [it for it in (look or {}).get("items") or [] if isinstance(it, dict) and it.get("part")], data)
         items = [it for it in items if not is_hidden_link(it)]
+        # The L1 rule switches (intake/l1_switches.py), as the linked
+        # check: an open linked part only a rule switched off now links is
+        # not asked about. The list itself, nothing read, while they're off.
+        items = l1_switches.drop_off(items, data)
         if not items:
             return None
         return plan_asks(items, ordered_photos(db, report_id))

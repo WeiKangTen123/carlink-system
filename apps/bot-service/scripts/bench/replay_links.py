@@ -5,7 +5,7 @@ links.py) replayed on stored benchmark runs, and scored against the key.
         [--variant NAME ...] [--label L] [--ref R] [--freeze L1-freeze.md] [--not-frozen-ok]
         [--car-map PATH|from-l1|off] [--links-order table|prior] [--assembly-max N]
         [--stripdown-cap in|out] [--stripdown-max N] [--car-map-names]
-        [--no-walk] [--walk-raise one|full] [--link-hops 1|2]
+        [--no-walk] [--walk-raise one|full] [--link-hops 1|2] [--l1-off RULE ...]
 
 For every stored run that scored (benchmark_intake.py --out; an errored run
 -- a 503 storm, no list -- is skipped, never scored as a miss), the inputs
@@ -76,7 +76,15 @@ by label) is replayed with it, as second_look._store builds it
 strip-down part, and with hops 2 open a chain's second hop) -- with the
 raise and hops the file recorded (ai_settings intake_walk_raise /
 intake_link_hops; else one / 1), or --walk-raise / --link-hops; --no-walk
-replays the same reads without it (the baseline). The signs are read
+replays the same reads without it (the baseline).
+
+The L1 rule switches (plans/2026-11-23-report-and-parts/L1-switch-plan.md;
+still 0 calls): --l1-off RULE (repeatable, "L1:rear-bumper>beam") replays
+with those rules switched off -- links.without_rules, the table _store
+builds from while L1_RULE_SWITCHES is on -- for the gate before the switch
+goes on. Only rules of today's L1 table (exit 2 otherwise), and not with
+--car-map (the switches stop L1 rules only). The output names them
+("l1_off"); without the flag it is today's, byte for byte. The signs are read
 against the --car-map map when it has signs, else the app's car map
 (app/intake/car_map.json); positions, lifts and chains act only on that
 map's own table (--car-map), the hit raise on L1 too. Then each row keeps
@@ -410,11 +418,14 @@ def replay_run(run: dict, case: dict, table: dict, opts: links.Options, inside: 
 
 
 def replay(sources: list[tuple[str, dict]], key: dict[str, dict], table: dict, opts: links.Options,
-           review=None, walking=None) -> tuple[list, list]:
+           review=None, walking=None, scored_with: dict | None = None) -> tuple[list, list]:
     """(replayed case-runs, sources' notes) over the files in order. Each
     file's repetitions are 4-case runs, numbered on across the files (rep),
-    with the file and its own number kept (source, source_rep)."""
-    inside = bench.hidden_children(table)
+    with the file and its own number kept (source, source_rep). The
+    "inside" parts are the hidden children of scored_with when given (the
+    whole L1 table under --l1-off, so the recall's parts stay the same),
+    else of table."""
+    inside = bench.hidden_children(scored_with if scored_with is not None else table)
     runs, notes = [], []
     offset = 0
     for name, doc in sources:
@@ -562,6 +573,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="intake_walk_raise for the stored walks (default: what the file recorded, else one)")
     wk.add_argument("--link-hops", type=int, choices=config.LINK_HOPS,
                     help="intake_link_hops for the stored walks (default: what the file recorded, else 1)")
+    ap.add_argument("--l1-off", action="append", metavar="RULE",
+                    help="an L1 rule switched off ('L1:rear-bumper>beam'; repeatable): the L1 rule switches")
     args = ap.parse_args(argv)
     for name in ("assembly_max", "stripdown_max"):
         value = getattr(args, name)
@@ -681,12 +694,26 @@ def main(argv=None) -> int:
     names = ["default"] + [name for name in VARIANTS if name in asked and name != "default"]
     review, review_table, change = review_setup(args)
     table = review_table if review_table is not None else links.TABLE
+    l1_off = sorted(set(args.l1_off or []))
+    if l1_off:
+        if review_table is not None:
+            print("replay_links: --l1-off switches L1 rules off; it can't go with --car-map", file=sys.stderr)
+            return 2
+        rules = {links.rule_of(table, link) for link in (table or {}).get("links") or []}
+        unknown = [rule for rule in l1_off if rule not in rules]
+        if unknown:
+            print(f"replay_links: --l1-off: not a rule of today's {links.TABLE_VERSION} table: {', '.join(unknown)}",
+                  file=sys.stderr)
+            return 2
+        scored_with, table = table, links.without_rules(table, frozenset(l1_off))
+    else:
+        scored_with = None
     walking = walk_setup(args, sources, review)
     entries = {}
     notes = []
     for name in names:
         opts = frozen_options(**VARIANTS[name], **change)
-        runs, notes = replay(sources, key, table, opts, review, walking)
+        runs, notes = replay(sources, key, table, opts, review, walking, scored_with)
         # Today's options block holds the seven contract 10 knobs: the K4
         # four join it only when a K4 flag was given.
         shown_opts = {k: list(v) if isinstance(v, tuple) else v for k, v in opts.__dict__.items()
@@ -706,6 +733,8 @@ def main(argv=None) -> int:
         "options": entries["default"]["options"],
         "variants": {n: e for n, e in entries.items() if n != "default"},
     }
+    if l1_off:
+        doc["l1_off"] = l1_off
     if walking is not None:
         ws = [r.get("walk") or {} for r in entries["default"]["runs"]]
         doc["walk"] = {"map": walking["map"], "version": walking["version"],
@@ -726,6 +755,8 @@ def main(argv=None) -> int:
           f"({'frozen' if freeze['ok'] else 'NOT FROZEN'}"
           f"{'; the car map built instead, see below' if review_table is not None else ''}), 0 Gemini calls (guard on), "
           f"{len(sources)} file(s), damage list {'identical' if identical else 'CHANGED'}")
+    if l1_off:
+        print(f"   L1 rules switched off ({len(l1_off)}): {', '.join(l1_off)}")
     if review is not None:
         flags = ", ".join(f"{flag.replace('_', '-')} {getattr(args, flag)}" for flag, _ in REVIEW_FLAGS
                           if getattr(args, flag) is not None)

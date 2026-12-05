@@ -410,6 +410,15 @@ def profile_ids() -> None:
     still = [n for n in prof.EXCLUDED
              if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) != base]
     check(not still, f"none of the {len(prof.EXCLUDED)} EXCLUDED names is read into it", still)
+    # INCLUDED_WHEN_ON (a setting in the profile only once it isn't off):
+    # off, it is not in the values (the id as before); turned on, it moves
+    # the id -- each name, as each INCLUDED one above.
+    when_on = dict(getattr(prof, "INCLUDED_WHEN_ON", {}))
+    unread = [n for n, off in when_on.items()
+              if prof.profile_id(SimpleNamespace(**{**every, n: "on" if off != "on" else _changed(off)})) == base]
+    leaked = [n for n in when_on if n in prof.values(SimpleNamespace(**{**every, n: when_on[n]}))]
+    check(not unread and not leaked, f"each of the {len(when_on)} INCLUDED_WHEN_ON names moves the id once on, and "
+          "is not in the values while off", unread + leaked)
     # Real settings, validated: Round 1's code-side switches now leave a mark.
     plain = prof.profile_id(config.Settings())
     check(prof.profile_id(config.Settings(intake_sorter_hints="on", intake_intact_rule="strict")) != plain
@@ -488,7 +497,13 @@ def classification() -> None:
 
     names = set(config.Settings.model_fields)
     inc, exc = set(prof.INCLUDED), set(prof.EXCLUDED)
-    unclassified = sorted(names - inc - exc)
+    # INCLUDED_WHEN_ON: in the profile once on (scripts/test_l1_switch.py
+    # checks off keeps the id and on moves it).
+    when_on = set(getattr(prof, "INCLUDED_WHEN_ON", {}))
+    check(not when_on & (inc | exc) and not when_on - names
+          and all(getattr(config.Settings(), n) == off for n, off in getattr(prof, "INCLUDED_WHEN_ON", {}).items()),
+          "INCLUDED_WHEN_ON: settings of their own, each off by default", sorted(when_on))
+    unclassified = sorted(names - inc - exc - when_on)
     check(not unclassified,
           "every setting is in app/ai/profile.py's INCLUDED (it can change what the AI finds or suggests) or EXCLUDED "
           "(with the reason it can't): put each new one in one of them", unclassified)
@@ -497,9 +512,9 @@ def classification() -> None:
     check(len(prof.INCLUDED) == len(inc), "INCLUDED names each setting once")
     check(all(isinstance(r, str) and r.strip() for r in prof.EXCLUDED.values()), "every EXCLUDED one says why")
     unsafe = {"key", "token", "secret", "password", "pass", "url", "dir", "path", "sid"}
-    risky = sorted(n for n in inc if unsafe & set(n.split("_")))
+    risky = sorted(n for n in inc | when_on if unsafe & set(n.split("_")))
     # Names only; a value shaped like a URL or a key is masked (section 1).
-    check(not risky, "nothing key-, token-, secret-, URL- or folder-named is INCLUDED", risky)
+    check(not risky, "nothing key-, token-, secret-, URL- or folder-named is INCLUDED (or INCLUDED_WHEN_ON)", risky)
     for name in ("intake_sorter_hints", "intake_intact_rule", "gemini_model_chain", "gemini_thinking_level_read",
                  "gemini_image_resolution", "gemini_image_resolution_main_read", "intake_check_mode", "intake_links"):
         check(name in inc, f"{name} is in the profile")

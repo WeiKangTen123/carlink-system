@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { API_BASE_URL, apiError, apiFetch, getAiAccuracy, NO_PROFILE, type AiAccuracy } from "@/lib/api";
 import { normalizeObservationSummary, rangeQuery, type ObservationSummary } from "@/lib/observations";
 import { normalizeMeasure, type Measure } from "@/lib/measure";
+import { normalizeL1Rules, switchRequestOk, type L1Rules } from "@/lib/l1Rules";
 
 /** GET /admin/ai-accuracy for the tab's Try again and its profile picker
  * (admins only; contract 8 L, C1). A server action so the browser never
@@ -91,5 +92,53 @@ export async function setLinkSwitchAction(
     // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Failed to switch the link" };
+  }
+}
+
+/** GET /admin/l1-rules for Measure's "L1 linked-part rules" (admins only --
+ * the API refuses anyone else): every rule of the L1 link table with its
+ * counts from the signed-off cases, its off switch, the rules off now and
+ * the latest changes. Rules, part names, counts and days only. */
+export async function getL1RulesAction(): Promise<L1Rules | { error: string }> {
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/l1-rules`, { cache: "no-store" }, { timeoutMs: 20000 });
+    if (res.status === 404) return { error: "This server can't switch L1 rules yet." };
+    if (!res.ok) throw await apiError(res, "Failed to load the L1 rules");
+    return normalizeL1Rules(await res.json());
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to load the L1 rules" };
+  }
+}
+
+/** POST /admin/l1-rule-switches (admins only): one L1 link rule switched
+ * off or back on, with a reason code. The rule, the state and the code are
+ * checked here (switchRequestOk: never free text) and sent as JSON only; the
+ * API checks them again (409 while L1_RULE_SWITCHES is off; only a rule of
+ * today's table can go off; the reasons that fit the change). Returns the
+ * rules as they now are. */
+export async function setL1RuleSwitchAction(
+  rule: string,
+  state: "off" | "on",
+  reason: string
+): Promise<{ changed: boolean; l1_rules: L1Rules } | { error: string }> {
+  if (!switchRequestOk(rule, state, reason)) {
+    return { error: "That switch can't be sent." };
+  }
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/l1-rule-switches`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule, state, reason }),
+    });
+    if (!res.ok) throw await apiError(res, "Failed to switch the rule");
+    const body: unknown = await res.json().catch(() => null);
+    const raw = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    return { changed: raw.changed === true, l1_rules: normalizeL1Rules(raw.l1_rules) };
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to switch the rule" };
   }
 }

@@ -384,7 +384,55 @@ TABLE = load_table()
 TABLE_VERSION = TABLE["version"] if TABLE else None
 
 
+def rule_of(table: dict | None, link: dict) -> str:
+    """A link's rule as a suggestion carries it (link_rule): "<the table's
+    version>:<the link's id>", e.g. "L1:rear-bumper>beam"."""
+    return f"{(table or {}).get('version') or ''}:{link.get('id')}"
+
+
+def without_rules(table: dict | None, off) -> dict | None:
+    """The table without the links whose rule (rule_of) is in `off` -- the
+    L1 rule switches (intake/l1_switches.py). The table itself, the same
+    object, when none of its rules is in `off` (so a build from it is byte
+    for byte the same); else a copy with the same version and the rest of
+    the links in their order. Never changes `table`. A rule of another
+    version (the car map's table) is never matched by an L1 rule."""
+    if not off or not isinstance(table, dict) or not isinstance(table.get("links"), list):
+        return table
+    kept = [link for link in table["links"] if not (isinstance(link, dict) and rule_of(table, link) in off)]
+    if len(kept) == len(table["links"]):
+        return table
+    return {**table, "links": kept}
+
+
 # ------------------------------------------------------------ words
+
+
+def linked_by(item: dict, listed: list[dict], table: dict | None) -> bool:
+    """True when a link of `table` from one of the listed parts the item
+    hangs off (linked_from, by key) names the item's part: a plain child,
+    either side of a "{side}" child, or its "(side undetermined)" name. For
+    the L1 rule switches (intake/l1_switches.py): two links to one part make
+    one item that keeps the first's link_rule (_join), so an item whose rule
+    is switched off is still linked while another rule from its parents is
+    on -- as a fresh build from the table without the rule would keep it.
+    No gate (the hit, the walk): a parent in linked_from passed it."""
+    if not isinstance(table, dict) or not isinstance(item, dict):
+        return False
+    part = str(item.get("part") or "")
+    keys = {k for k in item.get("linked_from") or [] if isinstance(k, str)}
+    table_links = [link for link in table.get("links") or [] if isinstance(link, dict)]
+    for parent in listed:
+        if not isinstance(parent, dict) or (item_key(parent) or parent.get("part")) not in keys:
+            continue
+        for link, _side in _parent_links(parent, table_links):
+            child = str(link.get("child") or "")
+            names = {name for name, _ in _expand(child)}
+            if SIDE in child:
+                names.add(unsided_part(child.replace(SIDE, "Left")))
+            if part in names:
+                return True
+    return False
 
 
 def _get(obj, name: str, default=None):
