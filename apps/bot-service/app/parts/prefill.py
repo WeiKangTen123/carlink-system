@@ -291,7 +291,11 @@ def car_map_holds(rows: list[dict]) -> set:
         lamp cover LH" is the left lamp's cover, never an undetermined
         one's (_kit_line_for_unsided). Held, the undetermined cover's row
         priced before the left lamp came hid it (one line); the lamp
-        first, or both filed together, printed two (review-sb4 L1)."""
+        first, or both filed together, printed two (review-sb4 L1).
+    A line a sided panel's past cases wrote with no side is that panel's
+    side all the same (car_map_covers, _panel_key): the right fog lamp's
+    "Fog lamp cover" is the right lamp's cover, held by a cover's row on
+    the right only (review-sb4 R-L1)."""
     car_map = set(CAR_MAP_PARTS)
     held = set()
     for r in rows:
@@ -311,12 +315,30 @@ def car_map_covers(name: str, held: set, panel_side: str | None = None) -> bool:
     """Whether a car map part's row already holds the line `name`, a line
     of the panel whose side is `panel_side` (side_of its part; None for a
     panel with no side, or a hand line) -- car_map_holds: its wording on
-    its side, or with no side; or on either side, unless it is a sided
-    panel's own line on a side."""
+    its side, or with no side; or on either side, a panel with no side
+    only. A sided panel's line worded with no side is on the panel's side
+    (as the fold reads it, _panel_key): a left cover's row held the right
+    fog lamp's "Fog lamp cover" -- priced before the lamp came, one line
+    for two covers; the lamp first, or both together, master printed two
+    (review-sb4 R-L1)."""
     norm, side = line_key(name)
-    if (norm, side) in held:
-        return True
-    return (norm, EITHER_SIDE) in held and (side is None or panel_side is None)
+    side = side or panel_side
+    return (norm, side) in held or ((norm, EITHER_SIDE) in held and panel_side is None)
+
+
+def _panel_key(row: dict, car_map) -> tuple:
+    """line_key of a line in the table -- but a line with no side in a
+    sided panel's kit (its source_part a part with a side, not a car map
+    part: never a car map part's own row, nor a hand line) on that panel's
+    side: the right fog lamp's "Fog lamp cover" stands for the right
+    lamp's cover only, never a left one's (review-sb4 R-L1; sb3 M1: a
+    sided panel's kit is that side's kit). The hold the same way:
+    car_map_covers."""
+    norm, side = line_key(row.get("part_name") or "")
+    source = row.get("source_part")
+    if side is None and source and source not in car_map:
+        side = side_of(source)
+    return norm, side
 
 
 def _row_has_no_side(part: dict) -> bool:
@@ -341,7 +363,8 @@ def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map
         the other side would print the wrong side without a word;
       - no side at all: a line on either side, but never a sided panel's
         own line (the left lamp's cover line is the left lamp's cover).
-    Never a car map part's own row, a line in `skip_keys` (the line a
+    A sided panel's line worded with no side is on the panel's side
+    (_panel_key, review-sb4 R-L1). Never a car map part's own row, a line in `skip_keys` (the line a
     listed car map part on a confirmed side is) or a row in `taken` (ids:
     another such part's)."""
     norm = normalise_item(name)
@@ -351,6 +374,7 @@ def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map
             continue
         if key in skip_keys or id(row) in taken:
             continue
+        key = _panel_key(row, car_map)
         if key[1] is not None and key[1] != side and (side is not None or side_of(row.get("source_part") or "")):
             continue
         return row
@@ -948,8 +972,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             row_part_name = row_name(db, part["part"], vehicle, unsided=part["unsided"])
             covered = has_own_row or _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
             if not covered and part["part"] in car_map:
-                # Its line from another part's past kit, already in the table.
-                covered = _covered(row_part_name, {line_key(r.get("part_name", "")) for r in kept + new_rows
+                # Its line from another part's past kit, already in the table
+                # (a sided panel's line with no side on the panel's side:
+                # _panel_key, review-sb4 R-L1).
+                covered = _covered(row_part_name, {_panel_key(r, car_map) for r in kept + new_rows
                                                    if not r.get("stale")})
                 if not covered and _row_has_no_side(part):
                     # Its side never confirmed, or a "(side undetermined)"
