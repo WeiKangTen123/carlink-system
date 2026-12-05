@@ -5,7 +5,8 @@ what produced them, and "before" and "after" a change sit side by side.
     {"library": None, "links": "L1:06bbebfa", "car_map": None, "prompt": "v1",
      "models": ["gemini-3.5-flash-lite"]}
 
-  library  the parts library's version: None until step 3C keeps one.
+  library  the parts library's version: None until step 3C kept one (4C
+           fills it, below).
   links    the link table's version and the first 8 hex of its sha256 as
            git keeps the file (line endings LF, so a Windows checkout and
            the server agree); None while the linked parts are off
@@ -44,6 +45,27 @@ C1 (plans/2026-11-26-system-check A1, owner 29 Nov 2026) adds four keys:
 Rows and cases from before C1 have none of these keys, and read back
 without them (clean), so they stay as they were; a case filed or signed off
 since gains exactly these keys in data.knowledge, nothing else changes.
+
+Step 4C (plans/2026-11-23-report-and-parts/4C-plan.md, L-library D.3) fills
+the plan's shape -- recording only: no request, prompt, list or result
+reads any of it:
+
+  library        the parts library's version when the run started: the
+                 newest queue_decisions version (component_queue.
+                 current_version, the number the 3C queue page shows); None
+                 while no decision exists (the core library only) or it
+                 can't be read. Read on a session of its own.
+  learned_links  None: learned suggestions reach no one yet (step 4B is in
+                 shadow). 5A names the build's fingerprint and the newest
+                 link switch here.
+  kits           None: the fitting kits are read live from the price book;
+                 there is no kits build to version.
+
+    {"library": 37, "links": "L1:06bbebfa", "learned_links": None, "car_map": None,
+     "kits": None, "prompt": "v1", "models": ["gemini-3.5-flash-lite"], ...C1's keys}
+
+A stamp from before 4C has no learned_links or kits key and reads back
+without them (clean); its library stays None.
 
 Two kinds of stamp:
 
@@ -90,6 +112,8 @@ PROFILE_KEY = "profile"
 LANE_KEY = "lane"
 RELEASE_KEY = "release"
 C1_TEXT_KEYS = (PROFILE_KEY, LANE_KEY, RELEASE_KEY)
+# Step 4C's keys, kept only when there (clean): None or a short string.
+C4_KEYS = ("learned_links", "kits")
 PROMPTS_KEY = "prompts"
 # The hashes kept per step (a zone stage's five zones, a tools try's note,
 # the sort's rescue call), and the steps kept.
@@ -153,9 +177,11 @@ def stamp(models=(), kind: str | None = "read") -> dict | None:
     beside it. None (logged) if the stamp can't be made."""
     try:
         return {
-            "library": None,
+            "library": library_version(),
             "links": links_version(),
+            "learned_links": learned_links_version(),
             "car_map": car_map_version(),
+            "kits": kits_version(),
             "prompt": read_prompt() if kind in READ_KINDS else None,
             "models": _models(models),
             PROFILE_KEY: profile_now(),
@@ -164,6 +190,43 @@ def stamp(models=(), kind: str | None = "read") -> dict | None:
     except Exception as exc:
         logger.warning("Knowledge stamp: none this time (%s)", type(exc).__name__)
         return None
+
+
+def library_version() -> int | None:
+    """The parts library's version now (step 4C): the newest queue_decisions
+    version (component_queue.current_version); None while there is none
+    (the core library only) or it can't be read -- logged, never raised.
+    On a short session of its own, so the caller's transaction is never
+    touched."""
+    db = None
+    try:
+        from app.parts.component_queue import current_version
+        from app.reports.db import SessionLocal
+
+        db = SessionLocal()
+        return current_version(db) or None
+    except Exception as exc:
+        logger.warning("Knowledge stamp: no library version (%s)", type(exc).__name__)
+        return None
+    finally:
+        if db is not None:
+            try:
+                db.rollback()
+                db.close()
+            except Exception:
+                pass
+
+
+def learned_links_version() -> str | None:
+    """None (step 4C): learned suggestions reach no one while step 4B is in
+    shadow, so no learned-links version made any result."""
+    return None
+
+
+def kits_version() -> str | None:
+    """None (step 4C): the fitting kits are read live from the price book;
+    there is no kits build or date to name."""
+    return None
 
 
 def profile_now() -> str | None:
@@ -278,8 +341,9 @@ def case_stamp(db, report_id: str | None) -> dict | None:
 
 def clean(value) -> dict | None:
     """A stored stamp read back: the known keys only, short strings; None
-    when it isn't one. C1's profile, lane, release and prompts only when
-    the stamp has them, so one from before reads back as it was."""
+    when it isn't one. C1's profile, lane, release and prompts, and 4C's
+    learned_links and kits, only when the stamp has them, so one from
+    before reads back as it was."""
     if not isinstance(value, dict):
         return None
     out: dict = {}
@@ -291,6 +355,10 @@ def clean(value) -> dict | None:
             out[key] = item if isinstance(item, int) else item[:40]
         else:
             out[key] = None
+    for key in C4_KEYS:
+        if key in value:
+            item = value.get(key)
+            out[key] = item.strip()[:40] if isinstance(item, str) and item.strip() else None
     for key in C1_TEXT_KEYS:
         item = value.get(key)
         if isinstance(item, str) and item.strip():
