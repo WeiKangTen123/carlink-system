@@ -49,8 +49,8 @@ from app.parts.history import (
 )
 from app.parts.prefill import (
     DISMISSED_LINES,
-    _covered,
     _part_key,
+    car_map_covers,
     car_map_holds,
     dismissed_lines_of,
     is_fitting_row,
@@ -251,7 +251,11 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
     book, and so does the case's owner, and the same make has the line):
     the checklist shows it as coming anyway. On a filed case a line already
     on Annex A (any part's, any origin) is not offered again, nor one a car
-    map part's row waiting for a person holds (prefill.car_map_holds)."""
+    map part's row waiting for a person holds (prefill.car_map_holds: a
+    row with no side of a part placed on one side holds that side's line,
+    never the other side's -- review-sb3 N5; a row with a side, the line
+    with no side too; a part with no side, never a sided panel's own line
+    on a side -- review-sb4 L1, L2)."""
     from app.api.parts import _sees_price_book, price_book_for_case
     from app.parts.learn import case_ref
     from app.reports.taxonomy import body_class, body_type_for
@@ -286,9 +290,11 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
         part = str(asked.get("part") or "").strip()
         lines: list[dict] = []
         scope = None
+        panel_side = None
         if part and part != OTHER_PART:
             name = canonical_part(part) or part
             family, side = family_and_side(name)
+            panel_side = side  # where the part is, confirmed or not: car_map_covers
             if asked.get("unsided"):
                 side = None
                 name = unsided_part(name) or name
@@ -316,7 +322,8 @@ def suggestions(db, report, user, parts: list[dict]) -> dict:
                 if normalise_item(ln["name"]) not in seen:
                     seen.add(normalise_item(ln["name"]))
                     lines.append(ln)
-        lines = [ln for ln in lines if line_key(ln["name"]) not in have and not _covered(ln["name"], held)]
+        lines = [ln for ln in lines
+                 if line_key(ln["name"]) not in have and not car_map_covers(ln["name"], held, panel_side)]
         lines = lines[:MAX_PER_PART]
         out.append({"lines": lines, "scope": scope if any(ln["source"] == "past" for ln in lines) else None})
     return {"parts": out, "past": bool(past_ok)}
