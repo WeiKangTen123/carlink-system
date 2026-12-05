@@ -384,6 +384,27 @@ TABLE = load_table()
 TABLE_VERSION = TABLE["version"] if TABLE else None
 
 
+def rule_of(table: dict | None, link: dict) -> str:
+    """A link's rule as a suggestion carries it (link_rule): "<the table's
+    version>:<the link's id>", e.g. "L1:rear-bumper>beam"."""
+    return f"{(table or {}).get('version') or ''}:{link.get('id')}"
+
+
+def without_rules(table: dict | None, off) -> dict | None:
+    """The table without the links whose rule (rule_of) is in `off` -- the
+    L1 rule switches (intake/l1_switches.py). The table itself, the same
+    object, when none of its rules is in `off` (so a build from it is byte
+    for byte the same); else a copy with the same version and the rest of
+    the links in their order. Never changes `table`. A rule of another
+    version (the car map's table) is never matched by an L1 rule."""
+    if not off or not isinstance(table, dict) or not isinstance(table.get("links"), list):
+        return table
+    kept = [link for link in table["links"] if not (isinstance(link, dict) and rule_of(table, link) in off)]
+    if len(kept) == len(table["links"]):
+        return table
+    return {**table, "links": kept}
+
+
 # ------------------------------------------------------------ words
 
 

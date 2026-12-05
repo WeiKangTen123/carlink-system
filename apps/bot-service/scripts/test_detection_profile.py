@@ -488,7 +488,13 @@ def classification() -> None:
 
     names = set(config.Settings.model_fields)
     inc, exc = set(prof.INCLUDED), set(prof.EXCLUDED)
-    unclassified = sorted(names - inc - exc)
+    # INCLUDED_WHEN_ON: in the profile once on (scripts/test_l1_switch.py
+    # checks off keeps the id and on moves it).
+    when_on = set(getattr(prof, "INCLUDED_WHEN_ON", {}))
+    check(not when_on & (inc | exc) and not when_on - names
+          and all(getattr(config.Settings(), n) == off for n, off in getattr(prof, "INCLUDED_WHEN_ON", {}).items()),
+          "INCLUDED_WHEN_ON: settings of their own, each off by default", sorted(when_on))
+    unclassified = sorted(names - inc - exc - when_on)
     check(not unclassified,
           "every setting is in app/ai/profile.py's INCLUDED (it can change what the AI finds or suggests) or EXCLUDED "
           "(with the reason it can't): put each new one in one of them", unclassified)
