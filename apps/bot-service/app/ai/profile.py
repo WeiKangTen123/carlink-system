@@ -232,6 +232,11 @@ EXCLUDED = {
     # an admin preview. When it is used (5A) its own switch joins INCLUDED.
     "learned_links_rebuild": "step 4B's daily learned-links table, in shadow: no request, suggestion or case reads it",
     "learned_links_exclude": "step 4B: cases left out of the shadow learned-links counts; no request reads them",
+    # Step 4C (app/parts/link_switches.py): pauses learned links, which are
+    # in shadow -- only the admin pages read the switches. When learned
+    # suggestions are used (5A), their stamp names the switches' state.
+    "learned_links_auto_pause": "step 4C: pauses weak shadow learned links (admin pages only); no request, "
+                                "suggestion or case reads them",
     "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
                             "after the reading, never what the AI is asked",
 }

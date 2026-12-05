@@ -60,6 +60,9 @@ export type LearnedLink = {
   why_not: string[];
   /** YYYY-MM-DD, or null. */
   last_seen: string | null;
+  /** Step 4C: an admin or the auto-pause switched the pair off (Settings >
+   * AI accuracy > Measure). Only a real true. */
+  switched_off: boolean;
 };
 
 export type LearnedLinks = {
@@ -69,6 +72,10 @@ export type LearnedLinks = {
   needed_cases: number;
   build: LearnedBuild | null;
   top: LearnedLink[];
+  /** Step 4C: the passing links less those switched off (an older server:
+   * the build's own count), and how many passing links are switched off. */
+  passing: number;
+  switched_off: number;
 };
 
 const STATES: readonly LearnedState[] = ["not_built", "not_enough_cases", "none_pass", "ready"];
@@ -159,6 +166,7 @@ function readLink(raw: unknown): LearnedLink[] {
       passes: raw.passes === true,
       why_not: Array.isArray(raw.why_not) ? raw.why_not.filter((r): r is string => typeof r === "string") : [],
       last_seen: day,
+      switched_off: raw.switched_off === true,
     },
   ];
 }
@@ -175,6 +183,8 @@ export function normalizeLearnedLinks(body: unknown): LearnedLinks {
     needed_cases: count(raw.needed_cases) || build?.thresholds.min_trigger_cases || THRESHOLD_DEFAULTS.min_trigger_cases,
     build,
     top: Array.isArray(raw.top) ? raw.top.flatMap(readLink) : [],
+    passing: typeof raw.passing === "number" && Number.isFinite(raw.passing) ? count(raw.passing) : (build?.passing ?? 0),
+    switched_off: count(raw.switched_off),
   };
 }
 
@@ -206,8 +216,10 @@ export function stateText(view: LearnedLinks): { title: string; body: string } {
       };
     default:
       return {
-        title: `${plural(view.build?.passing ?? 0, "link")} pass every rule`,
-        body: `From ${plural(counted, "confirmed signed-off case")}. In shadow: nobody sees these and nothing uses them yet.`,
+        title: `${plural(view.passing, "link")} pass every rule`,
+        body:
+          `From ${plural(counted, "confirmed signed-off case")}. In shadow: nobody sees these and nothing uses them yet.` +
+          (view.switched_off ? ` ${plural(view.switched_off, "passing link")} switched off (Settings > AI accuracy > Measure) not counted.` : ""),
       };
   }
 }

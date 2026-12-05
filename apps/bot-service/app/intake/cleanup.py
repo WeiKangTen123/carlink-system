@@ -28,6 +28,9 @@
   off): a purge of names no observation holds, then a rebuild from the part
   observations once a day or at once after a change marked dirty, in its
   own try; off, a table built before is emptied.
+- The learned-link auto-pause (step 4C, parts/link_switches.py) while
+  LEARNED_LINKS_AUTO_PAUSE is on (default off): once per learned-links
+  build, the weak links switched off; in its own try, last.
 
 Runs in the api process (started from main.py's lifespan), every
 SWEEP_EVERY. The telegram-bot process doesn't run it.
@@ -48,7 +51,7 @@ from app.auth.permissions import in_inbox, is_public
 from app.config import settings
 from app.intake import pipeline, public
 from app.intake.photos import remove_intake_dir
-from app.parts import learned_links
+from app.parts import learned_links, link_switches
 from app.reports import observations, retention
 from app.reports.case_delete import forget_case_rows
 from app.reports.db import SessionLocal
@@ -342,6 +345,20 @@ def sweep(now: datetime | None = None) -> dict:
     if settings.learned_links_rebuild == "on":
         # The build's facts (counts only), or None: not due yet, or it failed.
         result["learned_links"] = learned
+
+    # Step 4C: the auto-pause (parts/link_switches.py) while
+    # LEARNED_LINKS_AUTO_PAUSE is on (default off) -- after the rebuild
+    # above, once per learned-links build: the weak learned links switched
+    # off, recorded as an admin's off is. Off: nothing at all. Its own try,
+    # last: a failure never undoes nor stops the sweeps; it logs counts only.
+    paused = None
+    try:
+        paused = link_switches.run_due(now)
+    except Exception as exc:
+        link_switches.log_failure(exc)
+    if settings.learned_links_auto_pause == "on":
+        # The run's counts, or None: no build yet, already run on it, or it failed.
+        result["auto_pause"] = paused
     return result
 
 

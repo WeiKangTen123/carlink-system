@@ -1301,3 +1301,47 @@ class LearnedLink(Base):
     # its other facts).
     fingerprint: Mapped[str] = mapped_column(String, nullable=False)
     built_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class LinkSwitch(Base):
+    """Step 4C (plans/2026-11-23-report-and-parts/L-library-cycle.md D.2-D.5,
+    4C-plan.md): a learned link -- a trigger -> companion pair of the 4B
+    counts (LearnedLink) -- switched off, or back on. One row per change,
+    never updated or deleted: the row history says who, when and why. A
+    pair's state is its newest row's; a pair with no row is on.
+
+    An off switch only REMOVES suggestions: today learned links are in
+    shadow (nobody sees them), so a switch changes only the admin pages that
+    show or count them (app/parts/link_switches.py). It changes no AI
+    request, prompt, list or detection result, and deletes nothing.
+
+    Holds no case data: the pair's own keys (a canonical part family, or a
+    library component's random key "component:c-<hex>" -- never a typed
+    name or a fitting's wording), who (users.id, never a name; null for the
+    auto-pause), when, a fixed reason code and, for the auto-pause, its
+    numbers. New table, made by create_all: nothing in db._ADDED_COLUMNS,
+    no one-time data step; an older release ignores it."""
+    __tablename__ = "link_switches"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES (create_all adds each index on its own).
+        Index("ix_link_switches_pair", "pair", "id"),
+        # An id is never given twice: "newest row" stays the newest.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # "<trigger>><companion>" (link_switches.pair_key), and the two keys.
+    pair: Mapped[str] = mapped_column(String, nullable=False)
+    trigger: Mapped[str] = mapped_column(String, nullable=False)
+    companion: Mapped[str] = mapped_column(String, nullable=False)
+    # off | on
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    # admin | auto_pause
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    changed_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utc_now)
+    # A fixed code (link_switches.REASONS / AUTO_REASON), never free text.
+    reason: Mapped[str] = mapped_column(String, nullable=False)
+    # The auto-pause's numbers (showings, hits, rate, level, hit band, the
+    # build's fingerprint): counts and keys only.
+    detail: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

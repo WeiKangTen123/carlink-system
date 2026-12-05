@@ -1147,14 +1147,33 @@ def label(key: str, names: set[str], wordings: set[str], components: dict[str, s
     return key
 
 
-def state_of(meta: dict | None) -> str:
-    """not_built | not_enough_cases | none_pass | ready."""
+def state_of(meta: dict | None, passing: int | None = None) -> str:
+    """not_built | not_enough_cases | none_pass | ready. passing: the
+    passing links less those switched off (step 4C); None: the build's."""
     if not meta:
         return "not_built"
     needed = (meta.get("thresholds") or {}).get("min_trigger_cases", DEFAULTS.min_trigger_cases)
     if (meta.get("cases") or {}).get("counted", 0) < needed:
         return "not_enough_cases"
-    return "ready" if meta.get("passing") else "none_pass"
+    return "ready" if (meta.get("passing") if passing is None else passing) else "none_pass"
+
+
+def _switched_off(db: Session) -> set[tuple[str, str]]:
+    """Step 4C: the (trigger, companion) pairs an admin or the auto-pause
+    switched off (app/parts/link_switches.py)."""
+    from app.parts.link_switches import off_pairs_safe
+
+    return off_pairs_safe(db)
+
+
+def _passing_off(db: Session, current: str | None, off: set[tuple[str, str]]) -> int:
+    """How many of the build's passing links (at the level the back-off
+    uses, as Build.passing counts them) are switched off."""
+    if not current or not off:
+        return 0
+    return sum(1 for t, c in db.query(LearnedLink.trigger, LearnedLink.companion).filter(
+        LearnedLink.build_id == current, LearnedLink.kind != TRIGGER, LearnedLink.passes.is_(True),
+        LearnedLink.chosen.is_(True)) if (t, c) in off)
 
 
 def preview(db: Session, top: int = TOP) -> dict:
@@ -1162,9 +1181,12 @@ def preview(db: Session, top: int = TOP) -> dict:
     state, and its top links at the level the back-off uses (chosen) --
     passing first, then by Wilson bound and weight; links with the
     companion on the list at least once. Labels only: no key a removed text
-    could hide in, no case, no name."""
+    could hide in, no case, no name. Step 4C: a link whose pair is switched
+    off says so (switched_off) and is not counted as passing ("passing":
+    the build's passing links less those; "switched_off": how many)."""
     meta = last_build(db)
     current = _current_id(db)
+    off = _switched_off(db)
     rows = []
     if current is not None:
         rows = (db.query(LearnedLink)
@@ -1177,11 +1199,15 @@ def preview(db: Session, top: int = TOP) -> dict:
     prints = _removed_prints(db) if keys else set()
     components = _component_names(db, {k[len("component:"):] for k in keys if k.startswith("component:")})
     needed = ((meta or {}).get("thresholds") or {}).get("min_trigger_cases", DEFAULTS.min_trigger_cases)
+    passing_off = _passing_off(db, current, off) if meta else 0
+    passing = max(0, int((meta or {}).get("passing") or 0) - passing_off)
     return {
         "switch": settings.learned_links_rebuild,
         "shadow": True,
-        "state": state_of(meta),
+        "state": state_of(meta, passing if meta else None),
         "needed_cases": needed,
+        "passing": passing,
+        "switched_off": passing_off,
         "build": meta,
         "top": [{
             "level": r.level,
@@ -1202,5 +1228,6 @@ def preview(db: Session, top: int = TOP) -> dict:
             "passes": bool(r.passes),
             "why_not": list(r.why_not or []),
             "last_seen": iso_utc(r.last_seen)[:10] if r.last_seen else None,
+            "switched_off": (r.trigger, r.companion) in off,
         } for r in rows],
     }

@@ -335,6 +335,18 @@ Keep `learned_links_practice_refs` (numbers only; a roll forward uses it
 again). After a roll forward to 4B, the start-up sweep rebuilds the table
 if `LEARNED_LINKS_REBUILD` is on.
 
+### Rolling back from step 4C (Measure, link switches) to 4D
+
+4C adds one table, `link_switches` (one row per switch change: the pair's
+part keys, who as an account id, when, a reason code, the auto-pause's
+counts; no case data), one `app_settings` row, `link_switches_auto_pause`
+(the last auto-pause run's counts), and fills the knowledge stamp's
+`library` (a number) and two new keys, `learned_links` and `kits` (null).
+The older code ignores all of them: nothing to empty, no case to fix. A
+switch made under 4C has no effect on the old code's admin pages (it never
+read them); after a roll forward it applies again at once. Learned links
+are in shadow either way, so no surveyor sees a difference.
+
 ------
 
 ## 2. Restore a backup
