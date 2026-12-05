@@ -349,6 +349,37 @@ def _row_has_no_side(part: dict) -> bool:
     return bool(part["unsided"]) or part["part"].endswith(UNDETERMINED_SUFFIX)
 
 
+def _fold_rank(part: dict) -> tuple:
+    """The order car map parts claim a line in the table (sync_annex_a): a
+    part on a confirmed side (or with no side to have, the absorber) first,
+    then one the AI placed on a side, then a "(side undetermined)" one --
+    the one with the surest side has the line its side names -- and among
+    equals by name, so the damage list's order never decides (review-sb4
+    N4)."""
+    if not _row_has_no_side(part):
+        return 0, part["part"]
+    return (1 if side_of(part["part"]) else 2), part["part"]
+
+
+def _line_standing_for(name: str, part_name: str, rows: list[dict], car_map: set, taken: set) -> dict | None:
+    """For a car map part with no row of its own whose row would be `name`:
+    the first live row already in the table that is its line -- the same
+    wording on its side, or with no side (_covered; a sided panel's line
+    with no side on the panel's side: _panel_key; a hand line also by the
+    part's own name) -- else None (sync_annex_a). A panel's kit line, a
+    hand line or another part's own row; never a car map part's own row
+    (two brackets with no bumper are two lines, not one: review-sb3 N1),
+    nor a row in `taken` (ids: already another car map part's line -- a
+    line stands for one part only: review-sb4 N4)."""
+    for row in rows:
+        if row.get("stale") or row.get("source_part") in car_map or id(row) in taken:
+            continue
+        key = {_panel_key(row, car_map)}
+        if _covered(name, key) or (not row.get("source_part") and _covered(part_name, key)):
+            return row
+    return None
+
+
 def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map: set, skip_keys: set,
                           taken: set) -> dict | None:
     """For a car map part whose row `name` has no side (_row_has_no_side):
@@ -366,7 +397,7 @@ def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map
     A sided panel's line worded with no side is on the panel's side
     (_panel_key, review-sb4 R-L1). Never a car map part's own row, a line in `skip_keys` (the line a
     listed car map part on a confirmed side is) or a row in `taken` (ids:
-    another such part's)."""
+    already another car map part's line, _line_standing_for's too)."""
     norm = normalise_item(name)
     for row in rows:
         key = line_key(row.get("part_name") or "")
@@ -906,7 +937,13 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # filed with the bumper, "Front Bumper Bracket (side undetermined)" also
     # printed the kit's LH line and an unpriced one of its own (review-sb3
     # L2).
-    unsided_taken: set[int] = set()
+    # Every line a car map part stands on this sync goes in `taken` (ids), so
+    # no other part has it too: the bumper kit's "Front bumper side bracket"
+    # (no side) stood for a confirmed left bracket AND a right one, one line
+    # for two, when filed together or the bumper first; the brackets priced
+    # first, two (review-sb4 N4). Parts with the surest side claim first
+    # (_fold_rank), so the damage list's order never decides which.
+    taken: set[int] = set()
     sided_car_map_lines = set()
     if any(p["part"] in car_map and _row_has_no_side(p) and p["key"] not in dismissed for p in damaged):
         sided_car_map_lines = {line_key(row_name(db, p["part"], vehicle)) for p in damaged
@@ -914,7 +951,8 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
     # printed twice; car map parts just before them (above).
-    for part in sorted(damaged, key=lambda p: (p["other"] is not None, p["part"] in car_map)):
+    for part in sorted(damaged, key=lambda p: (p["other"] is not None, p["part"] in car_map,
+                                               _fold_rank(p) if p["part"] in car_map else ())):
         key = part["key"]
         if key in dismissed:
             continue
@@ -970,21 +1008,27 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             # No past case covers it (or its lines are all typed already):
             # one unpriced row, worded as the firm would (row_name).
             row_part_name = row_name(db, part["part"], vehicle, unsided=part["unsided"])
-            covered = has_own_row or _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
-            if not covered and part["part"] in car_map:
-                # Its line from another part's past kit, already in the table
-                # (a sided panel's line with no side on the panel's side:
-                # _panel_key, review-sb4 R-L1).
-                covered = _covered(row_part_name, {_panel_key(r, car_map) for r in kept + new_rows
-                                                   if not r.get("stale")})
-                if not covered and _row_has_no_side(part):
-                    # Its side never confirmed, or a "(side undetermined)"
-                    # name: that kit line on the side the AI placed it, if it
-                    # did (unsided_taken above).
-                    kit_line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
-                                                     sided_car_map_lines, unsided_taken)
-                    if kit_line is not None:
-                        unsided_taken.add(id(kit_line))
+            if part["part"] not in car_map:
+                covered = has_own_row or _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
+            else:
+                # Its own rows by wording (its fittings: has_own_row counts
+                # none); a hand line as any line in the table, below -- once.
+                mine = {line_key(r.get("part_name") or "") for r in own if r.get("source_part")}
+                covered = has_own_row or _covered(row_part_name, mine) or _covered(part["part"], mine)
+                if not covered:
+                    # Its line from another part's past kit, or a hand line,
+                    # already in the table and no other car map part's line
+                    # (_line_standing_for; a sided panel's line with no side
+                    # on the panel's side: _panel_key, review-sb4 R-L1).
+                    line = _line_standing_for(row_part_name, part["part"], kept + new_rows, car_map, taken)
+                    if line is None and _row_has_no_side(part):
+                        # Its side never confirmed, or a "(side undetermined)"
+                        # name: that kit line on the side the AI placed it, if
+                        # it did (sided_car_map_lines above).
+                        line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
+                                                     sided_car_map_lines, taken)
+                    if line is not None:
+                        taken.add(id(line))
                         covered = True
                 # Or kept under a part no longer damaged: that row, as this
                 # part's own (stale_rows above). Also in a sync without the
