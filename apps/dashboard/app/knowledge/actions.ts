@@ -15,6 +15,7 @@ import {
   type UserPriceRow,
 } from "@/lib/api";
 import { normalizeLearnedLinks, type LearnedLinks } from "@/lib/learnedLinks";
+import { normalizePromotion, type Promotion } from "@/lib/promotion";
 
 /** The parts price history from imported past reports. Importing runs
  * straight from the browser (importPastReports in lib/api.ts); these are
@@ -102,5 +103,23 @@ export async function getLearnedLinksAction(): Promise<LearnedLinks | { error: s
     // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Failed to load the learned links" };
+  }
+}
+
+/** Step 4D, admins only (the API refuses anyone else): which learned links
+ * and learned components have the evidence for P2 / P3 / P4, and what each
+ * still misses. Read only: it promotes nothing. Counts, keys and the
+ * library's own names only. A server action so the browser never fetches the
+ * API itself; the error as a value. */
+export async function getPromotionCandidatesAction(): Promise<Promotion | { error: string }> {
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/promotion-candidates`, { cache: "no-store" }, { timeoutMs: 20000 });
+    if (res.status === 404) return { error: "This server doesn't list promotion candidates yet." };
+    if (!res.ok) throw await apiError(res, "Failed to load the promotion candidates");
+    return normalizePromotion(await res.json());
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to load the promotion candidates" };
   }
 }

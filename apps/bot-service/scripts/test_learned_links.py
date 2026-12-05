@@ -1801,7 +1801,11 @@ def admin_api() -> None:
 def only_the_preview() -> None:
     allowed = {"app/parts/learned_links.py", "app/api/learned_links.py", "app/api/main.py", "app/intake/cleanup.py",
                "app/reports/models.py", "app/reports/db.py", "app/config.py", "app/ai/profile.py",
-               "app/api/component_queue.py", "app/reports/case_delete.py", "app/api/parts.py"}
+               "app/api/component_queue.py", "app/reports/case_delete.py", "app/api/parts.py",
+               # Step 4D's read-only admin report (promotion candidates) and its
+               # API: reads the current build, never writes it, and changes no
+               # suggestion.
+               "app/parts/promotion.py", "app/api/promotion.py"}
     users = set()
     for path in (ROOT / "app").rglob("*.py"):
         body = path.read_text(encoding="utf-8")

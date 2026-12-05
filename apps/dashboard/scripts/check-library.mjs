@@ -353,11 +353,12 @@ check("search entries follow the filters", () => {
 // list of the AI's names one click away (its children, the "AI name list").
 console.log("-- the Knowledge page's tabs");
 const pageSource = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
-check("Knowledge tabs: Parts price history, All users' prices (admins), Parts library, New components (admins, 3C), Learned links (admins, 4B), Damage Types, Vehicle Catalogue", () => {
+check("Knowledge tabs: Parts price history, All users' prices (admins), Parts library, New components (admins, 3C), Learned links (admins, 4B), Promotion candidates (admins, 4D), Damage Types, Vehicle Catalogue", () => {
   const tsx = pageSource("../app/knowledge/KnowledgeClient.tsx");
   const ids = [...tsx.matchAll(/\{ id: "(\w+)", label: "([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`);
   assert.deepEqual(ids, ["price_history:Parts price history", "user_prices:All users' prices", "parts:Parts library",
-                         "components:New components", "learned:Learned links", "damage:Damage Types", "vehicles:Vehicle Catalogue"]);
+                         "components:New components", "learned:Learned links", "promotion:Promotion candidates",
+                         "damage:Damage Types", "vehicles:Vehicle Catalogue"]);
   assert.match(tsx, /id: "user_prices", label: "All users' prices", icon: Users, adminOnly: true/);
   assert.match(tsx, /tab === "user_prices" && admin && <AllUserPricesTab \/>/);
 });
