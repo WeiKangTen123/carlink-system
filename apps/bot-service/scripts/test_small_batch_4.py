@@ -33,12 +33,27 @@ holds both sides' line.
      still holds it; the right bracket's row holds a "... RH" kit line;
   5. car_map_holds / car_map_covers, row by row.
 
+Fix 3, review-4d L3: GET /admin/promotion-candidates.
+  6. the answer byte for byte as before (the old code kept here as the
+     reference), with and without 4B's build, with merges, and with every
+     IN list cut to 3 values (no statement then carries more than 3);
+  7. the merged components' statuses read in one statement, not one per
+     merge (the statement count doesn't grow with the merges); read only;
+  8. one run at a time (promotion.one_at_a_time): clicks during a run share
+     the next run, never two at once, never an answer from before the
+     click; an error reaches everyone who waited; through the endpoint:
+     admins only, and the same answer.
+
     python scripts/test_small_batch_4.py
 
 Makes, models, references, plates and names are made up.
 """
 
+import json
 import sys
+import threading
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,13 +63,18 @@ sys.path.insert(0, str(HERE))
 import test_small_batch_2 as S  # noqa: E402  (the made-up Zentoro books, Case, the case-page helpers)
 from auth_helpers import sign_in  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import event, insert  # noqa: E402
 
 from app.api.main import app  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.parts import learned_links as LL  # noqa: E402
 from app.parts import prefill  # noqa: E402
+from app.parts import promotion as P  # noqa: E402
 from app.parts.fittings import managed  # noqa: E402
 from app.parts.history import family_of, normalise_item  # noqa: E402
-from app.reports.db import SessionLocal  # noqa: E402
-from app.reports.models import PastAnnexLine  # noqa: E402
+from app.reports.db import SessionLocal, engine  # noqa: E402
+from app.reports.models import Component, ComponentAlias, PartObservation, PastAnnexLine, Report  # noqa: E402
+from app.reports.taxonomy import OTHER_PART  # noqa: E402
 
 T = S.T
 check = T.check
@@ -335,6 +355,425 @@ def section_unit() -> None:
           "two brackets' rows with no side, left and right: each side's line held by its own", sorted(held, key=str))
 
 
+# ============================================================ fix 3: the old code, as the reference
+# app/parts/promotion.py at master 0dc9adb, word for word (review-4d L3:
+# one statement per merge in _folds, IN lists not chunked).
+
+
+def old_cases_with(db, keys):
+    signed = P.select(Report.id).where(Report.status == P.SIGNED_OFF)
+    holding = P.select(PartObservation.report_id).where(PartObservation.component_key.in_(keys)).distinct()
+    rows: list = []
+    query = (db.query(*P._COLUMNS)
+             .filter(PartObservation.report_id.in_(signed), PartObservation.report_id.in_(holding))
+             .order_by(PartObservation.report_id, PartObservation.id).yield_per(LL.READ_CHUNK))
+    for row in query:
+        if rows and row.report_id != rows[0].report_id:
+            yield rows
+            rows = []
+        rows.append(row)
+    if rows:
+        yield rows
+
+
+def old_component_links(db, build_id, keys):
+    from app.reports.models import LearnedLink
+
+    if not build_id or not keys:
+        return {}
+    by_key = {f"component:{k}": k for k in keys}
+    rows = (db.query(LearnedLink)
+            .filter(LearnedLink.build_id == build_id, LearnedLink.kind == LL.PART, LearnedLink.chosen.is_(True),
+                    LearnedLink.companion_cases > 0, LearnedLink.companion.in_(sorted(by_key)))
+            .order_by(LearnedLink.passes.desc(), LearnedLink.wilson_low.desc(), LearnedLink.companion_weight.desc(),
+                      LearnedLink.trigger_cases.desc(), LearnedLink.id))
+    best: dict = {}
+    for r in rows:
+        best.setdefault(by_key[r.companion], r)
+    triggers = {r.trigger for r in best.values()}
+    names, wordings = LL._live_texts(db, triggers)
+    prints = LL._removed_prints(db) if triggers else set()
+    comps = LL._component_names(db, {t[len("component:"):] for t in triggers if t.startswith("component:")})
+    return {key: {
+        "level": r.level,
+        "context": {"make": r.make, "model_key": r.model_key, "body_type": r.body_type, "impact_end": r.impact_end},
+        "trigger": LL.label(r.trigger, names, wordings, comps, prints),
+        "hit": r.hit,
+        "trigger_weight": round(r.trigger_weight, 2),
+        "companion_weight": round(r.companion_weight, 2),
+        "signers": r.signers,
+        "wilson_low": round(r.wilson_low, 4),
+        "passes": bool(r.passes),
+        "kind": r.kind,
+        "why_not": list(r.why_not or []),
+    } for key, r in best.items()}
+
+
+def old_folds(db, keys):
+    out = {}
+    for source, target in (db.query(ComponentAlias.source_key, ComponentAlias.target_key)
+                           .filter(ComponentAlias.kind == "merged", ComponentAlias.active.is_(True),
+                                   ComponentAlias.target_key.in_(sorted(keys)), ComponentAlias.source_key.isnot(None))):
+        merged = db.query(Component.status).filter(Component.key == source).scalar()
+        if merged == P.C.MERGED and source not in keys:
+            out[source] = target
+    return out
+
+
+class Patched:
+    """Module attributes swapped for the block, put back after."""
+
+    def __init__(self, module, **values):
+        self.module, self.values, self.saved = module, values, {}
+
+    def __enter__(self):
+        for name, value in self.values.items():
+            self.saved[name] = getattr(self.module, name)
+            setattr(self.module, name, value)
+        return self
+
+    def __exit__(self, *exc):
+        for name, value in self.saved.items():
+            setattr(self.module, name, value)
+
+
+OLD = {"_folds": old_folds, "_cases_with": old_cases_with, "component_links": old_component_links}
+
+
+class Statements:
+    """The statements this thread sends while open: how many, the writes,
+    and the longest IN (...) list."""
+
+    def __enter__(self):
+        self.n, self.writes, self.longest_in, self.tid = 0, [], 0, threading.get_ident()
+        event.listen(engine, "before_cursor_execute", self.seen)
+        return self
+
+    def __exit__(self, *exc):
+        event.remove(engine, "before_cursor_execute", self.seen)
+
+    def seen(self, conn, cursor, statement, params, context, many):
+        if threading.get_ident() != self.tid:
+            return
+        self.n += 1
+        if statement.lstrip().split(None, 1)[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE",
+                                                             "DROP", "ALTER"):
+            self.writes.append(statement[:80])
+        for found in P_IN.findall(statement):
+            self.longest_in = max(self.longest_in, found.count("?"))
+
+
+P_IN = __import__("re").compile(r"\bIN \(((?:\?, )*\?)\)")
+NOW = datetime(2026, 11, 30, 12)
+AREAS = {"rear": ["Rear Bumper", "Left Tail Lamp", "Right Tail Lamp", "Boot Lid"],
+         "front": ["Front Bumper", "Bonnet", "Left Head Lamp", "Right Head Lamp"],
+         "side": ["Left Front Door", "Right Front Door", "Left Front Fender", "Right Front Fender"]}
+
+
+def volume(tag: str, n_cases: int, n_comps: int, n_merged: int, seed: int = 11) -> list[str]:
+    """Made-up signed-off cases and learned components, as probe_volume
+    makes them (review-4d), plus the merge edges: an inactive merge, a
+    merge whose source isn't marked merged, a merge from an approved
+    component, a seed. Returns the approved keys."""
+    import random
+
+    rng = random.Random(seed)
+    comps = [f"c-{tag}{i:014x}" for i in range(n_comps)]
+    merged = [f"m-{tag}{i:014x}" for i in range(n_merged)]
+    odd = {"inactive": f"m-{tag}inactive00001", "pending": f"m-{tag}pending000001", "seed": f"c-{tag}seed000000001"}
+    db = SessionLocal()
+    try:
+        rows = []
+        for i, key in enumerate(comps):
+            rows.append({"key": key, "name": f"learned thing {tag} {i}", "wording_key": f"learned thing {tag} {i}",
+                         "firm_wording": f"Learned thing {tag} {i}", "kind": ("part", "panel", "fitting")[i % 3],
+                         "side_rule": ("none", "sided")[i % 2], "area": ("rear", "side", "front", None)[i % 4],
+                         "zones": {}, "parent_key": ("rear-bumper", None)[i % 5 == 4], "status": "approved",
+                         "source": "person"})
+        for i, key in enumerate(merged):
+            rows.append({"key": key, "name": f"merged thing {tag} {i}", "wording_key": f"merged thing {tag} {i}",
+                         "firm_wording": f"Merged thing {tag} {i}", "kind": "part", "side_rule": "none", "area": "rear",
+                         "zones": {}, "parent_key": "rear-bumper", "status": "merged", "source": "person"})
+        for name, key in odd.items():
+            rows.append({"key": key, "name": f"{name} thing {tag}", "wording_key": f"{name} thing {tag}",
+                         "firm_wording": f"{name} thing {tag}", "kind": "part", "side_rule": "none", "area": "rear",
+                         "zones": {}, "parent_key": "rear-bumper",
+                         "status": {"inactive": "merged", "pending": "pending", "seed": "approved"}[name],
+                         "source": "seed" if name == "seed" else "person"})
+        db.execute(insert(Component), rows)
+        aliases = [{"source_key": m, "target_key": comps[i % n_comps], "kind": "merged", "active": True,
+                    "text": f"merged thing {tag} {i}", "wording_key": f"merged thing {tag} {i}"}
+                   for i, m in enumerate(merged)]
+        aliases += [{"source_key": odd["inactive"], "target_key": comps[0], "kind": "merged", "active": False,
+                     "text": "inactive", "wording_key": "inactive"},
+                    {"source_key": odd["pending"], "target_key": comps[1], "kind": "merged", "active": True,
+                     "text": "pending", "wording_key": "pending"},
+                    {"source_key": comps[2], "target_key": comps[3], "kind": "merged", "active": True,
+                     "text": "approved", "wording_key": "approved"}]
+        db.execute(insert(ComponentAlias), aliases)
+        reports, obs = [], []
+        pool = comps + merged + list(odd.values())
+        for c in range(n_cases):
+            rid = f"sb4{tag}{c:06d}"
+            end = rng.choice(list(AREAS))
+            signed = NOW - timedelta(days=rng.choice([rng.uniform(2, 500), rng.uniform(600, 900)]))
+            reports.append({"id": rid, "status": "Signed Off" if c % 17 else "intake", "reporter_chat_id": "dashboard",
+                            "data": {"report_id": f"REF {tag} {c}"}, "photo_paths": []})
+            base = {"report_id": rid, "signed_off_at": signed, "signed_by": f"acct-{rng.randint(0, 6)}",
+                    "make": f"Make{rng.randint(0, 5)}", "model_key": "m", "body_type": "Sedan", "impact_end": end,
+                    "vehicle_confirmed": c % 23 != 0, "impact_confirmed": True, "kind": "part", "version": 2,
+                    "captured_at": NOW, "ai_drafted": c % 13 != 0}
+            for p in AREAS[end]:
+                side = "Left" if p.startswith("Left") else ("Right" if p.startswith("Right") else None)
+                obs.append({**base, "part": p, "family": p.replace("Left ", "").replace("Right ", ""),
+                            "other_name": None, "hit": None, "outcome": rng.choice(["kept", "kept", "removed"]),
+                            "prompted": False, "how": "ai_read", "fittings": [], "area": end, "side": side,
+                            "found_by": rng.choice([["overall"], [f"zone:{end}"], ["zone:left"], ["zone:right"]])})
+            for _ in range(rng.randint(0, 3)):
+                obs.append({**base, "part": OTHER_PART, "family": None, "other_name": "learned thing",
+                            # a few common ones, so 4B links them (P2's links)
+                            "component_key": rng.choice(pool[:4] if rng.random() < 0.6 else pool), "hit": None,
+                            "outcome": "added",
+                            "prompted": rng.random() < 0.2, "how": "hand_added", "fittings": [], "area": None,
+                            "side": rng.choice([None, "Left", "Right"]), "found_by": []})
+        db.execute(insert(Report), reports)
+        db.execute(insert(PartObservation), obs)
+        db.commit()
+    finally:
+        db.close()
+    return comps
+
+
+def answer(*, chunk: int | None = None, old: bool = False, **kw) -> tuple[str, "Statements"]:
+    """candidates() as JSON text (the API's bytes, key order and all), with
+    the old code or IN_CHUNK cut down; and the statements it sent."""
+    swaps = {**(OLD if old else {}), **({"IN_CHUNK": chunk} if chunk else {})}
+    db = SessionLocal()
+    try:
+        with Patched(P, **swaps), Statements() as st:
+            out = P.candidates(db, now=NOW, **kw)
+    finally:
+        db.rollback()
+        db.close()
+    return json.dumps(out, ensure_ascii=False), st
+
+
+def built() -> None:
+    db = SessionLocal()
+    try:
+        LL.rebuild(db, now=NOW)
+    finally:
+        db.close()
+    LL.wait_idle()
+
+
+def section_same_answer() -> None:
+    print("\n6. GET /admin/promotion-candidates: the same answer, byte for byte, as the old code")
+    volume("a", 160, 24, 12)
+    was = settings.learned_links_rebuild
+    try:
+        settings.learned_links_rebuild = "off"
+        new, _ = answer()
+        old, _ = answer(old=True)
+        data = json.loads(new)
+        check(new == old and data["components_total"] > 5 and any(c["merged_in"] for c in data["components"]),
+              f"4B off: {len(new)} bytes, the same ({data['components_total']} components, merges counted)",
+              (len(new), len(old)))
+        settings.learned_links_rebuild = "on"
+        built()
+        new, st = answer()
+        old, _ = answer(old=True)
+        data = json.loads(new)
+        linked = sum(1 for c in data["components"] if c["P2"].get("link"))
+        check(new == old and data["learned_links"]["state"] == "built" and linked and data["links"],
+              f"4B built: {len(new)} bytes, the same ({linked} components with a learned link, "
+              f"{len(data['links'])} links)", (len(new), len(old)))
+        check(not st.writes, "read only: not one write statement", st.writes)
+        small, st3 = answer(chunk=3, top_links=1)
+        ref, st_old = answer(old=True, top_links=1)
+        check(small == ref and st3.longest_in <= 3 < st_old.longest_in,
+              f"every IN list cut to 3 values: the same answer; no statement holds more than 3 (the old code's "
+              f"longest: {st_old.longest_in})", (st3.longest_in, st_old.longest_in, small == ref))
+        unchunked, _ = answer(top_links=1)
+        check(unchunked == small, "... and the same as with IN lists of up to 500", len(unchunked))
+    finally:
+        settings.learned_links_rebuild = was
+
+
+def section_statements() -> None:
+    print("\n7. the merged components' statuses: one statement, not one per merge")
+    was = settings.learned_links_rebuild
+    try:
+        settings.learned_links_rebuild = "on"
+        built()
+        _, before_new = answer()
+        _, before_old = answer(old=True)
+        volume("b", 40, 6, 30, seed=12)
+        built()
+        new, after_new = answer()
+        old, after_old = answer(old=True)
+        check(new == old, "with 30 more merges: still the same answer", (len(new), len(old)))
+        check(after_new.n == before_new.n and after_old.n > before_old.n + 30,
+              f"statements: {before_new.n} -> {after_new.n} with 30 more merges (the old code: {before_old.n} -> "
+              f"{after_old.n}, one more per merge)", (before_new.n, after_new.n, before_old.n, after_old.n))
+        check(not after_new.writes, "read only: no write statement", after_new.writes)
+    finally:
+        settings.learned_links_rebuild = was
+
+
+def section_one_at_a_time(admin) -> None:
+    print("\n8. one run at a time (promotion.one_at_a_time)")
+    state = {"runs": 0, "now": 0, "most": 0, "version": 0, "locked": []}
+    gates: list[threading.Event] = []
+    lock = threading.Lock()
+
+    def compute() -> dict:
+        with lock:
+            state["runs"] += 1
+            state["now"] += 1
+            state["most"] = max(state["most"], state["now"])
+            seen = state["version"]
+            gate = threading.Event()
+            gates.append(gate)
+        state["locked"].append(P._flight.locked())
+        gate.wait(10)
+        with lock:
+            state["now"] -= 1
+        if state.get("fail"):
+            raise RuntimeError("made-up failure")
+        return {"version": seen, "run": len(gates)}
+
+    def started(n: int) -> None:
+        deadline = time.monotonic() + 10
+        while len(gates) < n and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+    def waiting(n: int) -> None:
+        """Until n callers wait on the next run (its go / done events)."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with P._flight:
+                nxt = P._next
+            if nxt is not None and len([t for t in callers if t.is_alive()]) >= n:
+                return
+            time.sleep(0.005)
+
+    answers: dict[str, object] = {}
+
+    def call(name: str) -> None:
+        try:
+            answers[name] = P.one_at_a_time(compute)
+        except Exception as exc:
+            answers[name] = exc
+
+    first = threading.Thread(target=call, args=("first",), daemon=True)
+    first.start()
+    started(1)
+    state["version"] = 1  # a sign-off saved while the first run goes
+    callers = [threading.Thread(target=call, args=(f"click {i}",), daemon=True) for i in range(5)]
+    for t in callers:
+        t.start()
+    waiting(5)
+    time.sleep(0.05)
+    check(state["runs"] == 1 and state["most"] == 1,
+          "5 clicks during a run: no second run starts while it goes", dict(state))
+    gates[0].set()
+    started(2)
+    time.sleep(0.05)
+    check(state["runs"] == 2 and state["most"] == 1,
+          "the run ends: ONE next run starts, for all 5 clicks (never two at once)", dict(state))
+    gates[1].set()
+    for t in [first, *callers]:
+        t.join(10)
+    clicks = [answers[f"click {i}"] for i in range(5)]
+    check(answers["first"] == {"version": 0, "run": 1} and all(a == {"version": 1, "run": 2} for a in clicks),
+          "the first caller gets its run's answer; the 5 clicks the next run's -- never one older than the click "
+          "(it read the sign-off saved during the first run)", answers)
+    check(len({id(a) for a in clicks}) == 5, "each click gets its own copy of the shared answer", [id(a) for a in clicks])
+    check(not any(state["locked"]), "the hand-out lock is never held while a run reads", state["locked"])
+
+    t = threading.Thread(target=call, args=("later",), daemon=True)
+    t.start()
+    started(3)
+    gates[2].set()
+    t.join(10)
+    check(state["runs"] == 3 and answers["later"] == {"version": 1, "run": 3},
+          "a click after the run ended: a new run (no cache)", answers["later"])
+
+    state["fail"] = True
+    first = threading.Thread(target=call, args=("failing",), daemon=True)
+    first.start()
+    started(4)
+    callers = [threading.Thread(target=call, args=(f"fail {i}",), daemon=True) for i in range(2)]
+    for c in callers:
+        c.start()
+    waiting(2)
+    gates[3].set()
+    started(5)
+    gates[4].set()
+    for c in [first, *callers]:
+        c.join(10)
+    errors = [answers[k] for k in ("failing", "fail 0", "fail 1")]
+    check(all(isinstance(e, RuntimeError) for e in errors) and state["runs"] == 5,
+          "a run that fails: its caller and everyone who waited on the next one get the error", errors)
+    state["fail"] = False
+    t = threading.Thread(target=call, args=("after",), daemon=True)
+    t.start()
+    started(6)
+    gates[5].set()
+    t.join(10)
+    check(answers["after"] == {"version": 1, "run": 6} and P._running is None and P._next is None,
+          "... and the next click runs again, nothing left waiting", answers["after"])
+
+    # Through the endpoint: the same answer, one run at a time, admins only.
+    real = P.candidates
+    runs = {"n": 0, "now": 0, "most": 0}
+    go = threading.Event()
+
+    def slow(db, **kw):
+        with lock:
+            runs["n"] += 1
+            runs["now"] += 1
+            runs["most"] = max(runs["most"], runs["now"])
+        if runs["n"] == 1:
+            go.wait(10)
+        try:
+            return real(db, now=NOW, **kw)
+        finally:
+            with lock:
+                runs["now"] -= 1
+
+    bodies: list = []
+    with Patched(P, candidates=slow):
+        r = admin.get("/admin/promotion-candidates")
+        reference = r.content
+        runs.update(n=0, most=0)
+        threads = [threading.Thread(target=lambda: bodies.append(admin.get("/admin/promotion-candidates")), daemon=True)
+                   for _ in range(6)]
+        for th in threads:
+            th.start()
+        deadline = time.monotonic() + 10
+        while runs["n"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        time.sleep(0.3)
+        go.set()
+        for th in threads:
+            th.join(30)
+    direct, _ = answer()
+    check(r.status_code == 200 and json.loads(reference) == json.loads(direct),
+          "GET /admin/promotion-candidates: the report as candidates() gives it", r.status_code)
+    check(len(bodies) == 6 and all(b.status_code == 200 and b.content == reference for b in bodies)
+          and runs["most"] == 1 and runs["n"] <= 2,
+          f"6 requests at once: {runs['n']} runs, never two at once; every answer the same bytes",
+          (len(bodies), runs, [b.status_code for b in bodies]))
+    for who, role in (("a staff account", "staff"), ("a plain account", "user")):
+        with TestClient(app) as other:
+            sign_in(other, role=role, name="Sam Staffer")
+            check(other.get("/admin/promotion-candidates").status_code == 403, f"403 for {who}")
+    with TestClient(app) as nobody:
+        check(nobody.get("/admin/promotion-candidates").status_code == 401, "401 signed out")
+
+
 def main() -> int:
     from app.api import limits
 
@@ -344,7 +783,8 @@ def main() -> int:
     with TestClient(app) as admin:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_q8), ("2", section_kept), ("3", section_removed),
-                         ("4", lambda: section_checklist(admin)), ("5", section_unit)):
+                         ("4", lambda: section_checklist(admin)), ("5", section_unit), ("6", section_same_answer),
+                         ("7", section_statements), ("8", lambda: section_one_at_a_time(admin))):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
