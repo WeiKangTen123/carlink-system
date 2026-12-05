@@ -623,7 +623,7 @@ def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
     prints = LL._removed_prints(db) if triggers else set()
     comps: dict[str, str] = {}
     for chunk in _chunks({t[len("component:"):] for t in triggers if t.startswith("component:")}):
-        comps.update(LL._component_names(db, set(chunk)))
+        comps |= LL._component_names(db, set(chunk))
     return {key: {
         "level": r.level,
         "context": {"make": r.make, "model_key": r.model_key, "body_type": r.body_type, "impact_end": r.impact_end},
