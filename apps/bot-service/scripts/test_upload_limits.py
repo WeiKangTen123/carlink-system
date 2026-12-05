@@ -814,7 +814,8 @@ def telegram_section() -> None:
         session = state.get_session(str(staff_tg))
         kept = session.photo_paths[-1] if session.photo_paths else ""
         check(len(session.photo_paths) == 1 and stored_facts(kept)["pixels"] <= files.MAX_PHOTO_PIXELS
-              and "received" in out.texts[-2] and "resized to save space" in out.texts[-2],
+              and out.texts[-2].startswith("📄 Got IMG_200MP.jpg: added to this report as a photo.")
+              and "resized to save space" in out.texts[-2],
               "a 63 MP image file: kept, resized, and the reply says so", out.texts[-2:])
         await tg.handle_document(_update(staff_tg, out, _Document(photo_jpeg(size=(400, 300)), "image/jpeg", "ok.jpg")), None)
         check(len(state.get_session(str(staff_tg)).photo_paths) == 2 and "resized" not in out.texts[-2],

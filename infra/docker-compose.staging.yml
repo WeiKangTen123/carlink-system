@@ -22,7 +22,8 @@
 #   - restart: unless-stopped, so `bash infra/compose.sh staging stop` keeps it
 #     stopped, even across a reboot;
 #   - the Telegram bot and the parts worker only when asked
-#     (COMPOSE_PROFILES=telegram / catalogue in its infra/.env): staging never
+#     (COMPOSE_PROFILES=telegram / catalogue in its infra/.env; deploy.sh
+#     adds "telegram" while a TELEGRAM_BOT_TOKEN is set there): staging never
 #     polls production's bot token, and never adds to the parts sites' load;
 #   - the AI in the staging lane of the shared quota guard (one Gemini key for
 #     both stacks: production first, staging at most 2 a minute and 300 a day;
@@ -66,9 +67,11 @@ services:
   telegram-bot:
     <<: *staging
     container_name: ${CARLINK_NAME:?set CARLINK_NAME=carlink_staging in infra/.env}_telegram_bot
-    # Off unless COMPOSE_PROFILES has "telegram", with a separate TEST bot's
-    # token in staging's infra/.env (never production's: one poller per
-    # token, and production's bot would miss messages; deploy.sh refuses it).
+    # Off unless COMPOSE_PROFILES has "telegram" -- which deploy.sh and
+    # compose.sh add while staging's infra/.env has a TELEGRAM_BOT_TOKEN: a
+    # separate TEST bot's (never production's: one poller per token, and
+    # production's bot would miss messages; deploy.sh refuses it). Staging's
+    # own bot_data volume, so it reads staging's PDFs and database only.
     profiles: [telegram]
     environment: *staging-ai
     deploy:
