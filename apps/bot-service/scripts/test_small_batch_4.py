@@ -39,10 +39,11 @@ Fix 3, review-4d L3: GET /admin/promotion-candidates.
      IN list cut to 3 values (no statement then carries more than 3);
   7. the merged components' statuses read in one statement, not one per
      merge (the statement count doesn't grow with the merges); read only;
-  8. one run at a time (promotion.one_at_a_time): clicks during a run share
+  8. one run at a time (promotion.OneAtATime): clicks during a run share
      the next run, never two at once, never an answer from before the
-     click; an error reaches everyone who waited; through the endpoint:
-     admins only, and the same answer.
+     click; every caller its own copy of the answer, the one who ran it
+     too (review-sb4 N1); an error reaches everyone who waited; through
+     the endpoint: admins only, and the same answer.
 
 Review-sb4 L1, L2: the hold still disagreed with the sync's fold (a kit
 line already in the table standing for the car map part) in two places,
@@ -55,6 +56,9 @@ so the order things were filed in changed the lines:
      bracket line with no side (the bracket charged twice, 50.00 + 58.00;
      the bumper first, or both together, one line) -- now one line in
      every order, and the bumper's checklist doesn't offer it.
+Review-sb4 N2:
+ 10. two reports, each its own runs: one never gets the other's answer,
+     nor waits on its runs.
 
     python scripts/test_small_batch_4.py
 
@@ -738,9 +742,10 @@ def section_statements() -> None:
 
 
 def section_one_at_a_time(admin) -> None:
-    print("\n8. one run at a time (promotion.one_at_a_time)")
+    print("\n8. one run at a time (promotion.OneAtATime)")
     state = {"runs": 0, "now": 0, "most": 0, "version": 0, "locked": []}
     gates: list[threading.Event] = []
+    made: list[dict] = []  # each run's own answer, as compute() returned it
     lock = threading.Lock()
 
     def compute() -> dict:
@@ -751,13 +756,16 @@ def section_one_at_a_time(admin) -> None:
             seen = state["version"]
             gate = threading.Event()
             gates.append(gate)
-        state["locked"].append(P._flight.locked())
+        state["locked"].append(flight.lock.locked())
         gate.wait(10)
         with lock:
             state["now"] -= 1
         if state.get("fail"):
             raise RuntimeError("made-up failure")
-        return {"version": seen, "run": len(gates)}
+        made.append({"version": seen, "run": len(gates)})
+        return made[-1]
+
+    flight = P.OneAtATime(compute)
 
     def started(n: int) -> None:
         deadline = time.monotonic() + 10
@@ -768,8 +776,8 @@ def section_one_at_a_time(admin) -> None:
         """Until n callers wait on the next run (its go / done events)."""
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            with P._flight:
-                nxt = P._next
+            with flight.lock:
+                nxt = flight.next
             if nxt is not None and len([t for t in callers if t.is_alive()]) >= n:
                 return
             time.sleep(0.005)
@@ -778,7 +786,7 @@ def section_one_at_a_time(admin) -> None:
 
     def call(name: str) -> None:
         try:
-            answers[name] = P.one_at_a_time(compute)
+            answers[name] = flight()
         except Exception as exc:
             answers[name] = exc
 
@@ -806,6 +814,11 @@ def section_one_at_a_time(admin) -> None:
           "the first caller gets its run's answer; the 5 clicks the next run's -- never one older than the click "
           "(it read the sign-off saved during the first run)", answers)
     check(len({id(a) for a in clicks}) == 5, "each click gets its own copy of the shared answer", [id(a) for a in clicks])
+    mine = [answers["first"], *clicks]
+    made[1]["version"] = 999  # the second run's own answer, changed
+    check(not any(a is m for a in mine for m in made) and all(a == {"version": 1, "run": 2} for a in clicks),
+          "every caller's answer is its own copy -- the one who ran it too: changing the run's answer changes no "
+          "caller's (review-sb4 N1: the caller who ran it got the shared one)", [a is m for a in mine for m in made])
     check(not any(state["locked"]), "the hand-out lock is never held while a run reads", state["locked"])
 
     t = threading.Thread(target=call, args=("later",), daemon=True)
@@ -838,7 +851,7 @@ def section_one_at_a_time(admin) -> None:
     started(6)
     gates[5].set()
     t.join(10)
-    check(answers["after"] == {"version": 1, "run": 6} and P._running is None and P._next is None,
+    check(answers["after"] == {"version": 1, "run": 6} and flight.running is None and flight.next is None,
           "... and the next click runs again, nothing left waiting", answers["after"])
 
     # Through the endpoint: the same answer, one run at a time, admins only.
@@ -890,6 +903,56 @@ def section_one_at_a_time(admin) -> None:
         check(nobody.get("/admin/promotion-candidates").status_code == 401, "401 signed out")
 
 
+# ============================================================ 10 (review-sb4 N2: each report its own runs)
+
+
+def section_reports_apart() -> None:
+    print("\n10. review-sb4 N2: two reports, each its own runs")
+    gate, entered = threading.Event(), threading.Event()
+    runs = {"a": 0, "b": 0}
+
+    def report_a() -> dict:
+        runs["a"] += 1
+        entered.set()
+        gate.wait(10)
+        return {"report": "A", "run": runs["a"]}
+
+    def report_b() -> dict:
+        runs["b"] += 1
+        return {"report": "B", "run": runs["b"]}
+
+    a, b = P.OneAtATime(report_a), P.OneAtATime(report_b)
+    out: dict[str, object] = {}
+
+    def call(name: str, flight) -> None:
+        try:
+            out[name] = flight()
+        except Exception as exc:
+            out[name] = exc
+
+    first = threading.Thread(target=call, args=("A first", a), daemon=True)
+    first.start()
+    entered.wait(10)
+    click = threading.Thread(target=call, args=("A click", a), daemon=True)
+    click.start()
+    deadline = time.monotonic() + 5
+    while a.next is None and time.monotonic() < deadline:  # the click waits on A's next run
+        time.sleep(0.005)
+    other = threading.Thread(target=call, args=("B", b), daemon=True)
+    other.start()
+    other.join(5)
+    check(not other.is_alive() and out.get("B") == {"report": "B", "run": 1} and runs["a"] == 1,
+          "another report called while this one runs, a click waiting on its next run: it runs at once and gets "
+          "its own answer -- never this report's, never after this one's runs (was: one queue for every compute)",
+          (out, runs, other.is_alive()))
+    gate.set()
+    for t in (first, click, other):
+        t.join(10)
+    check(out.get("A first") == {"report": "A", "run": 1} and out.get("A click") == {"report": "A", "run": 2},
+          "this report's callers: its own runs' answers", out)
+    check(all(f.running is None and f.next is None for f in (a, b)), "both left with nothing running or waiting")
+
+
 def main() -> int:
     from app.api import limits
 
@@ -901,7 +964,7 @@ def main() -> int:
         for name, fn in (("1", section_q8), ("2", section_kept), ("3", section_removed),
                          ("4", lambda: section_checklist(admin)), ("5", section_unit), ("6", section_same_answer),
                          ("7", section_statements), ("8", lambda: section_one_at_a_time(admin)),
-                         ("9", lambda: section_hold_and_fold(admin))):
+                         ("9", lambda: section_hold_and_fold(admin)), ("10", section_reports_apart)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

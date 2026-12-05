@@ -803,51 +803,56 @@ class _Run:
         self.error: BaseException | None = None
 
 
-_flight = threading.Lock()
-_running: _Run | None = None
-_next: _Run | None = None
-
-
-def one_at_a_time(compute: Callable[[], dict]) -> dict:
+class OneAtATime:
     """compute() -- GET /admin/promotion-candidates' whole report -- never
     two at once (review-4d L3: it runs in a sync handler, and each Reload
     click started another, piling pure-Python work onto the API's threads).
+    Call the instance:
       - Nothing running: the caller runs it.
       - A run going: the caller waits for the NEXT run, which starts when
         the one going ends and is shared by every caller who came
         meanwhile. Not the run going: it started before the click and could
         miss a sign-off saved just before it. So no answer is older than
         its click, and any number of clicks during a run make one more run.
-    No cache: a click after a run has ended starts a new one. A caller who
-    waited gets its own copy of the answer; an error reaches everyone who
-    waited on that run. The lock only hands the runs out -- it is never
-    held while compute() reads the database -- and nothing here writes."""
-    global _running, _next
-    with _flight:
-        if _running is None:
-            run = _running = _Run()
-            run.go.set()
-            lead = True
-        elif _next is None:
-            run = _next = _Run()
-            lead = True
+    No cache: a click after a run has ended starts a new one. Every caller
+    -- the one who ran it too -- gets its own copy of the answer, so none
+    can change another's (review-sb4 N1); an error reaches everyone who
+    waited on that run. One instance per report, its runs its own: another
+    report never gets this one's answer, nor waits on its runs (review-sb4
+    N2). The lock only hands the runs out -- it is never held while
+    compute() reads the database -- and nothing here writes."""
+
+    def __init__(self, compute: Callable[[], dict]) -> None:
+        self.compute = compute
+        self.lock = threading.Lock()
+        self.running: _Run | None = None
+        self.next: _Run | None = None
+
+    def __call__(self) -> dict:
+        with self.lock:
+            if self.running is None:
+                run = self.running = _Run()
+                run.go.set()
+                lead = True
+            elif self.next is None:
+                run = self.next = _Run()
+                lead = True
+            else:
+                run, lead = self.next, False
+        if lead:
+            run.go.wait()
+            try:
+                run.result = self.compute()
+            except BaseException as exc:
+                run.error = exc
+            finally:
+                with self.lock:
+                    self.running, self.next = self.next, None
+                    if self.running is not None:
+                        self.running.go.set()
+                run.done.set()
         else:
-            run, lead = _next, False
-    if not lead:
-        run.done.wait()
+            run.done.wait()
         if run.error is not None:
             raise run.error
         return copy.deepcopy(run.result)
-    run.go.wait()
-    try:
-        run.result = compute()
-    except BaseException as exc:
-        run.error = exc
-        raise
-    finally:
-        with _flight:
-            _running, _next = _next, None
-            if _running is not None:
-                _running.go.set()
-        run.done.set()
-    return run.result

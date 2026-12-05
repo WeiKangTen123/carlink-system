@@ -20,7 +20,7 @@ Read only: no write, no switch, no AI call; nothing here changes a
 suggestion, a link, detection or Annex A. Counts, keys and the library's
 own names only: no case id, Our Ref, plate, VIN, name or price.
 
-One run at a time (promotion.one_at_a_time, review-4d L3): Reload clicks
+One run at a time (promotion.OneAtATime, review-4d L3): Reload clicks
 during a run share the next run instead of each starting their own.
 """
 from fastapi import APIRouter, Depends
@@ -43,7 +43,11 @@ def _report() -> dict:
         db.close()
 
 
+# This report's own runs (review-sb4 N2: never another report's).
+_one_report = promotion.OneAtATime(_report)
+
+
 @router.get("/admin/promotion-candidates")
 def promotion_candidates(admin: CurrentUser = Depends(require_admin)) -> dict:
     # Admins only, each request checked (require_admin) before it waits.
-    return promotion.one_at_a_time(_report)
+    return _one_report()
