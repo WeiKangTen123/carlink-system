@@ -766,7 +766,8 @@ def _car_map_mode() -> str:
 
 
 def _with_links(db, report_id: str, data: dict, ai_draft: dict, kept: list[dict], dismissed: list[str],
-                tables=None, *, shadow: bool = False, cut: list | None = None) -> tuple[list[dict], dict[str, dict]]:
+                tables=None, *, shadow: bool = False, cut: list | None = None,
+                l1: dict | None = None) -> tuple[list[dict], dict[str, dict]]:
     """Contract 10: the linked parts of this read (intake/links.build_all)
     against the list as it is now, beside the open suggestions `kept` --
     a part one of them is joins it instead (the joins, by key). tables:
@@ -774,7 +775,8 @@ def _with_links(db, report_id: str, data: dict, ai_draft: dict, kept: list[dict]
     its shadow table instead of the shown one. The case's photos and, with
     settings.intake_links_catalogue, the catalogue's diagram neighbours
     from the database; the rest is build_links. cut (F2/F5): when a list is
-    given, build_all adds what its caps cut to it."""
+    given, build_all adds what its caps cut to it. l1: the L1 table to
+    build from without the car map (None: links.TABLE)."""
     from app.intake import links
     from app.intake.photos import ordered_photos
 
@@ -783,12 +785,12 @@ def _with_links(db, report_id: str, data: dict, ai_draft: dict, kept: list[dict]
     opts = links.options()
     neighbours = _catalogue_neighbours(report_id, vehicle, listed) if opts.catalogue else None
     return build_links(listed, kept, ordered_photos(db, report_id), ai_draft, dismissed, tables, shadow=shadow,
-                       neighbours=neighbours, cut=cut, opts=opts)
+                       neighbours=neighbours, cut=cut, opts=opts, l1=l1)
 
 
 def build_links(listed: list[dict], kept: list[dict], photos: list, ai_draft: dict, dismissed, tables=None, *,
                 shadow: bool = False, neighbours: dict | None = None, cut: list | None = None, opts=None,
-                strict: bool | None = None) -> tuple[list[dict], dict[str, dict]]:
+                strict: bool | None = None, l1: dict | None = None) -> tuple[list[dict], dict[str, dict]]:
     """_with_links without the database, for it and for the offline replay
     (scripts/bench/replay_sorter_hints.py): links.build_all on the listed
     items, the open suggestions `kept`, the case's photos (IntakePhoto rows
@@ -801,7 +803,8 @@ def build_links(listed: list[dict], kept: list[dict], photos: list, ai_draft: di
     strict (Detection Round 1, A2; None: settings.intake_intact_rule): a
     zone read's "intact" never demotes or drops a part the sorter saw
     damaged on a photo of it (sorter_hints.strict_intact); off, the lists
-    as the reads left them."""
+    as the reads left them. l1: the L1 table to build from when tables is
+    None (None: links.TABLE; the L1 rule switches' table_now)."""
     from app.intake import assembly_walk, links, zones
 
     opts = opts if opts is not None else links.options()
@@ -820,8 +823,8 @@ def build_links(listed: list[dict], kept: list[dict], photos: list, ai_draft: di
         except Exception:
             logger.exception("Linked parts: couldn't apply the strict intact rule; the zone reads' lists stand")
     if tables is None:
-        return links.build_all(listed, kept, photos, intact, links.TABLE, opts, dismissed=dismissed,
-                               neighbours=neighbours, **extra)
+        return links.build_all(listed, kept, photos, intact, links.TABLE if l1 is None else l1, opts,
+                               dismissed=dismissed, neighbours=neighbours, **extra)
     table, info = (tables.shadow, tables.shadow_info) if shadow else (tables.shown, tables.shown_info)
     linked, joins = links.build_all(listed, kept, photos, intact, table, opts, dismissed=dismissed,
                                     neighbours=neighbours, info=info, **extra)
@@ -858,21 +861,30 @@ def _stored_links(db, report_id: str, session, data: dict, ai_draft: dict, kept:
     [] when it couldn't be worked out).
 
     cut (F2/F5): when a list is given and the mode is "on", the linked
-    parts the caps cut -- not listed, not dismissed -- are added to it."""
+    parts the caps cut -- not listed, not dismissed -- are added to it.
+
+    The L1 rule switches (settings.l1_rule_switches, intake/l1_switches.py):
+    "off" changes nothing here (the L1 table as loaded); "on" builds from
+    the L1 table without the rules an admin switched off now -- the car
+    map's tables too, where they fall back to L1."""
     from app.reports.schema import SecondLookItem
 
     mode = _links_mode()
     if mode == "off":
         return []
+    from app.intake import l1_switches
+
+    # links.TABLE itself while the switches are off: nothing read.
+    l1 = l1_switches.table_now()
     tables = None
     if _car_map_mode() != "off":
-        from app.intake import car_map, links
+        from app.intake import car_map
 
         vehicle = data.get("vehicle_info") if isinstance(data.get("vehicle_info"), dict) else {}
-        tables = car_map.link_tables(links.TABLE, vehicle)
+        tables = car_map.link_tables(l1, vehicle)
     link_cut: list[dict] | None = [] if cut is not None and mode == "on" else None
     try:
-        linked, joins = _with_links(db, report_id, data, ai_draft, kept, dismissed, tables,
+        linked, joins = _with_links(db, report_id, data, ai_draft, kept, dismissed, tables, l1=l1,
                                     **({"cut": link_cut} if link_cut is not None else {}))
     except Exception:
         logger.exception("Second look for %s: couldn't work out the linked parts", report_id)
@@ -881,7 +893,7 @@ def _stored_links(db, report_id: str, session, data: dict, ai_draft: dict, kept:
     extra: dict = {}
     if tables is not None and tables.shadow is not None:
         try:
-            mapped, _ = _with_links(db, report_id, data, ai_draft, kept, dismissed, tables, shadow=True)
+            mapped, _ = _with_links(db, report_id, data, ai_draft, kept, dismissed, tables, shadow=True, l1=l1)
             mapped = open_links(mapped, listed, listed_keys, dismissed)
             extra["car_map_suggestions"] = [SecondLookItem.model_validate(it).model_dump() for it in mapped]
         except Exception:

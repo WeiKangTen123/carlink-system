@@ -117,6 +117,10 @@ export type VersionKeys = {
   read_hash: string | null;
   learned_links: string | null;
   kits: string | null;
+  /** The L1 rules switched off when its cases were read (L1_RULE_SWITCHES
+   * on): "none" or "<n>:<8 hex>". Only on a group whose stamps have it --
+   * absent when the switch was off, as before. */
+  l1_off?: string;
 };
 
 export type VersionGroup = {
@@ -158,7 +162,7 @@ export const REASONS_FOR_DEFAULT: Record<SwitchState, string[]> = {
 };
 
 const LINK_STATES: readonly LinksState[] = ["off", "not_built", "no_showings", "ready"];
-const VERSION_FIELDS: Array<keyof VersionKeys> = ["profile", "links", "car_map", "prompt", "read_hash", "learned_links", "kits"];
+const VERSION_FIELDS: Array<Exclude<keyof VersionKeys, "l1_off">> = ["profile", "links", "car_map", "prompt", "read_hash", "learned_links", "kits"];
 
 function isObj(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -344,6 +348,8 @@ function readGroup(raw: unknown): VersionGroup[] {
   const version = v
     ? (Object.fromEntries(VERSION_FIELDS.map((k) => [k, text(v[k], 40)])) as VersionKeys)
     : null;
+  const l1Off = v && typeof v.l1_off === "string" && /^(none|\d{1,4}:[0-9a-f]{8})$/.test(v.l1_off) ? v.l1_off : null;
+  if (version && l1Off) version.l1_off = l1Off;
   const lib = isObj(raw.library) ? raw.library : null;
   const from = lib && typeof lib.from === "number" && Number.isFinite(lib.from) ? Math.floor(lib.from) : null;
   const to = lib && typeof lib.to === "number" && Number.isFinite(lib.to) ? Math.floor(lib.to) : null;
@@ -489,7 +495,7 @@ export function switchOffer(link: Pick<MeasuredLink, "switchable" | "switch">): 
   return link.switch === "off" ? "on" : "off";
 }
 
-const VERSION_NAMES: Record<keyof VersionKeys, string> = {
+const VERSION_NAMES: Record<(typeof VERSION_FIELDS)[number], string> = {
   profile: "profile",
   links: "link table",
   car_map: "car map",
@@ -504,6 +510,7 @@ export function versionLabel(group: Pick<VersionGroup, "stamped" | "version">): 
   if (!group.stamped || !group.version) return "No stamp (signed off before stamps were kept)";
   const v = group.version;
   const said = VERSION_FIELDS.filter((k) => v[k]).map((k) => `${VERSION_NAMES[k]} ${v[k]}`);
+  if (v.l1_off) said.push(`L1 rules off ${v.l1_off}`);
   return said.length ? said.join(" · ") : "Everything off or unknown";
 }
 

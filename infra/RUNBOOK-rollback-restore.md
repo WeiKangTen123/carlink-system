@@ -347,6 +347,20 @@ switch made under 4C has no effect on the old code's admin pages (it never
 read them); after a roll forward it applies again at once. Learned links
 are in shadow either way, so no surveyor sees a difference.
 
+### Rolling back past the L1 rule switches
+
+The L1 rule switches add one table, `l1_rule_switches` (one row per switch
+change: the rule such as `L1:rear-bumper>beam`, who as an account id, when,
+a reason code; no case data), and, while `L1_RULE_SWITCHES` is on, one new
+key in the knowledge stamp, `l1_off` (the rules switched off, sorted), and
+one in the detection profile, `l1_rule_switches: on` (a new profile id).
+The older code ignores the table and the key: nothing to empty, no case to
+fix, no data step. What changes for surveyors: on the older code every L1
+rule is suggested and checked again, including any an admin switched off.
+After a roll forward the switches apply again at once (the rows are kept).
+Measure's "versions side by side" groups runs by their stamps, so runs made
+before and after the rollback stay apart.
+
 ------
 
 ## 2. Restore a backup

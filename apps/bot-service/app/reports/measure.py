@@ -24,7 +24,10 @@ switches (app/parts/link_switches.py). Reads only; no AI call.
               never reaches the AI: shown as the lowest and highest version
               in a group, not split on (FLAG 8); the releases the group's
               cases were read on are listed, not split on. A row with no
-              stamp (from before step 2B) is its own group.
+              stamp (from before step 2B) is its own group. The L1 rule
+              switches' set (the stamp's l1_off, only while they are on)
+              splits too, as "none" or "<how many>:<8 hex>" -- in the
+              version only when there, so a group without it is as before.
 
 Counts, part family names, library names and version strings only: no case
 id, Our Ref, plate, VIN, anyone's name, typed text or photo.
@@ -37,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.intake.l1_switches import label as l1_off_label
 from app.parts.history import family_and_side
 from app.reports.knowledge import PROMPTS_KEY, READ_KINDS, RELEASE_KEY, clean
 from app.reports.models import AiAccuracy, PartObservation, Report
@@ -44,6 +48,9 @@ from app.reports.taxonomy import OTHER_PART
 
 SIGNED_OFF = "Signed Off"
 VERSION_KEYS = ("profile", "links", "car_map", "prompt", "read_hash", "learned_links", "kits")
+# The L1 rule switches' set (knowledge.L1_OFF_KEY): split on, and in a
+# group's version only when its stamps have it.
+L1_OFF_KEY = "l1_off"
 # The releases listed per group (newest first).
 MAX_RELEASES = 5
 TOP_COMPONENTS = 50
@@ -165,13 +172,25 @@ def read_hash(st: dict) -> str | None:
 
 
 def version_of(stamp) -> tuple | None:
-    """A stamp's AI-facing version (VERSION_KEYS' values, short strings),
-    or None for a row with no stamp."""
+    """A stamp's AI-facing version (VERSION_KEYS' values, short strings,
+    then the L1 rule switches' label), or None for a row with no stamp."""
     st = clean(stamp)
     if st is None:
         return None
     values = {**st, "read_hash": read_hash(st)}
-    return tuple((v if isinstance(v, str) else None) for v in (values.get(k) for k in VERSION_KEYS))
+    keys = tuple((v if isinstance(v, str) else None) for v in (values.get(k) for k in VERSION_KEYS))
+    return keys + (l1_off_label(st.get(L1_OFF_KEY)),)
+
+
+def _version_dict(key: tuple | None) -> dict | None:
+    """A group's version as the page reads it: VERSION_KEYS' values, and
+    l1_off only when the group has it."""
+    if key is None:
+        return None
+    out = dict(zip(VERSION_KEYS, key))
+    if len(key) > len(VERSION_KEYS) and key[len(VERSION_KEYS)] is not None:
+        out[L1_OFF_KEY] = key[len(VERSION_KEYS)]
+    return out
 
 
 def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROUPS) -> dict:
@@ -220,7 +239,7 @@ def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROU
         parts = d["kept"] + d["removed"] + d["added"]
         out.append({
             "stamped": key is not None,
-            "version": dict(zip(VERSION_KEYS, key)) if key is not None else None,
+            "version": _version_dict(key),
             "library": {"from": min(g["libraries"]), "to": max(g["libraries"])} if g["libraries"] else None,
             "releases": g["releases"],
             "first_month": _month(g["first"]),

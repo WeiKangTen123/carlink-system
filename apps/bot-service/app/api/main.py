@@ -72,6 +72,7 @@ from app.api.csp_report import router as csp_report_router
 from app.api.library import router as library_router
 from app.api.auth import case_recipient, recipient_still_active, router as auth_router
 from app.api.inbox import clear_stale_run, router as inbox_router
+from app.api.l1_rules import router as l1_rules_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.learned_links import router as learned_links_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.measure import router as measure_router  # noqa: E402  (after the logging set-up, as every import here)
 from app.api.observations import router as observations_router
@@ -273,6 +274,8 @@ app.include_router(learned_links_router)
 app.include_router(promotion_router)
 # Step 4C: Settings > AI accuracy > Measure, and the learned-link switches.
 app.include_router(measure_router)
+# The L1 rule switches (L1-switch-plan.md): Measure's L1 rules and their switches.
+app.include_router(l1_rules_router)
 app.include_router(prices_router)
 # Browsers' CSP Report-Only reports (infra/nginx.conf): public, log-only.
 app.include_router(csp_report_router)

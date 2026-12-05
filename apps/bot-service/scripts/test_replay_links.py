@@ -3,8 +3,8 @@ scripts/bench/replay_links.py -- the guard (no Gemini client, no network),
 the inputs rebuilt from a stored run (older files too), links.build_all as
 second_look._store calls it, the scoring against the key, the
 pre-registered variants, the damage list asserted unchanged, the L1 freeze
-check, determinism -- and scripts/bench/gate.py --suggestions (G1-G6) and
-compare.py's variants on its output.
+check, determinism, --l1-off (the L1 rule switches) -- and scripts/bench/
+gate.py --suggestions (G1-G6) and compare.py's variants on its output.
 
     python scripts/test_replay_links.py
 
@@ -356,6 +356,41 @@ def test_main() -> None:
     ok("a changed damage list fails the replay (exit 3)")
 
 
+def test_l1_off() -> None:
+    print("--l1-off: the L1 rule switches replayed (0 calls)")
+    one, two, key = _files()
+    base, off = _tmp / "l1-base.json", _tmp / "l1-off.json"
+    code, said = _main([str(one), str(two), "--key", str(key), "--out", str(base), "--label", "l1"])
+    assert code == 0 and "L1 rules switched off" not in said, said
+    doc_base = json.loads(base.read_text(encoding="utf-8"))
+    assert "l1_off" not in doc_base
+    ok("without it: no l1_off in the output, nothing printed of it (today's output)")
+    beam = "L1:rear-bumper>beam"
+    code, said = _main([str(one), str(two), "--key", str(key), "--out", str(off), "--label", "l1",
+                        "--l1-off", beam, "--l1-off", beam])
+    assert code == 0 and f"L1 rules switched off (1): {beam}" in said, said
+    doc = json.loads(off.read_text(encoding="utf-8"))
+    assert doc["l1_off"] == [beam] and doc["gemini_calls"] == 0 and doc["guard"]["loaded_after"] == [], doc["l1_off"]
+    assert doc["damage_list_identical"] is True and doc["frozen"] is True
+    shown = [row for r in doc["runs"] for row in r["link_suggestions"]]
+    shown_base = [row for r in doc_base["runs"] for row in r["link_suggestions"]]
+    assert any(row.get("link_rule") == beam for row in shown_base), [row.get("link_rule") for row in shown_base]
+    assert not any(row.get("link_rule") == beam or row.get("part") == "Rear Bumper Beam" for row in shown), shown[:3]
+    others = {row.get("link_rule") for row in shown_base} - {beam}
+    assert others and others <= {row.get("link_rule") for row in shown}, others - {row.get("link_rule") for row in shown}
+    ok("a rule switched off: its part is never built in the replay, every other rule still is; the damage list "
+       "identical; 0 calls; named in the output")
+    a = doc["runs"][0]["links"]
+    a_base = doc_base["runs"][0]["links"]
+    assert a["inside_parts"] == a_base["inside_parts"] and a["inside_expected"] == a_base["inside_expected"], (
+        a["inside_parts"], a_base["inside_parts"])
+    ok("the recall's inside parts are those of the whole table (the scoring is not moved by the switch)")
+    for bad in (["--l1-off", "L1:no-such-rule"], ["--l1-off", "rear-bumper>beam"], ["--l1-off", beam, "--car-map", "from-l1"]):
+        code, said = _main([str(one), "--key", str(key), *bad])
+        assert code == 2, (bad, said)
+    ok("a rule not of today's L1 table, or with --car-map: refused (exit 2)")
+
+
 def test_gate() -> None:
     print("gate.py --suggestions: G1-G6 on a replay and on a live result")
     one, two, key = _files()
@@ -446,6 +481,7 @@ def main() -> int:
     test_damage_list()
     test_freeze()
     test_main()
+    test_l1_off()
     test_gate()
     print("all replay_links tests passed")
     return 0

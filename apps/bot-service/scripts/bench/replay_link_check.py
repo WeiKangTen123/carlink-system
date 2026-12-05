@@ -41,6 +41,10 @@ skill files):
     E9b  --link-skill L2 [--link-prompt v2]
     B8   --link-models gemini-3.1-flash-lite,gemini-3.5-flash-lite
     F6   --link-hidden-no cannot_tell (code only, +0 calls)
+    L1   --l1-off RULE [--l1-off RULE ...]: those L1 rules switched off
+         (L1_RULE_SWITCHES on, the rows written to the scratch database --
+         L1-switch-plan.md's gate); links_match is then false by design.
+         Without it the switches are off here, whatever the environment.
     and --thinking-level-link, --link-order, --link-signs as benchmark_intake.
 
 On the server, through run_bench.sh (the result file is the first option:
@@ -119,6 +123,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--link-models", type=bench._chain, metavar="CHAIN", help="B8: settings.gemini_link_chain")
     ap.add_argument("--link-hidden-no", metavar="RULE",
                     help="F6: keep or cannot_tell (settings.intake_link_hidden_no; code only)")
+    ap.add_argument("--l1-off", action="append", metavar="RULE",
+                    help="an L1 rule switched off ('L1:rear-bumper>beam'; repeatable): the L1 rule switches on")
     return ap.parse_args(argv)
 
 
@@ -336,6 +342,27 @@ def arm_settings(args: argparse.Namespace, config) -> dict:
     return out
 
 
+def set_l1_off(rules: list[str]) -> None:
+    """The scratch database's L1 rule switches made exactly `rules` off: an
+    "off" row for each not off yet, an "on" row for any other off (a scratch
+    database used by an earlier arm). Rows as an admin's, by no one."""
+    from app.intake import l1_switches
+    from app.reports.db import SessionLocal
+    from app.reports.models import L1RuleSwitch
+
+    db = SessionLocal()
+    try:
+        now = {rule: row.state for rule, row in l1_switches.latest(db).items()}
+        for rule in sorted(set(rules) | {r for r, st in now.items() if st == "off"}):
+            want = "off" if rule in rules else "on"
+            if now.get(rule, "on") != want:
+                db.add(L1RuleSwitch(rule=rule, state=want, changed_by=None, changed_at=l1_switches._now(),
+                                    reason="checking" if want == "off" else "other"))
+        db.commit()
+    finally:
+        db.close()
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     missing = [f"--{n}" for n in ("cases", "key", "out") if getattr(args, n) is None]
@@ -371,9 +398,19 @@ def main(argv=None) -> int:
     base = {"intake_links": "on", "intake_link_check": "lite", "second_look_enabled": False,
             "intake_check_mode": "off", "intake_car_map": "off", "intake_assembly_walk": "off",
             "intake_links_catalogue": False}
+    l1_off = sorted(set(args.l1_off or []))
+    rules = {links.rule_of(links.TABLE, link) for link in links.TABLE.get("links") or []}
+    unknown = [rule for rule in l1_off if rule not in rules]
+    if unknown:
+        sys.exit(f"--l1-off: not a rule of today's {links.TABLE_VERSION} table: {', '.join(unknown)}")
+    # The L1 rule switches: on with exactly these rules off, else off (the
+    # base arm is production's behaviour whatever the container's env).
+    base["l1_rule_switches"] = "on" if l1_off else "off"
     for field, value in {**base, **knobs, **arm_settings(args, config)}.items():
         setattr(A.settings, field, value)
     A.init_db()
+    if l1_off:
+        set_l1_off(l1_off)
     inside = bench.hidden_children(links.TABLE)
     reps = sorted({int(r.get("rep") or 1) for r in stored})
     out_doc = {
@@ -383,6 +420,8 @@ def main(argv=None) -> int:
         "ai_settings": bench.ai_settings(A.settings), "knobs": knobs, "started": bench._now(), "finished": None,
         "damage_list_identical": None, "links_match": None, "runs": [], "summary": None,
     }
+    if l1_off:
+        out_doc["l1_off"] = l1_off
     for again in range(1, args.repeat + 1):
         for run in stored:
             print(f"== {run['case']} (stored run {run.get('rep', 1)})"
