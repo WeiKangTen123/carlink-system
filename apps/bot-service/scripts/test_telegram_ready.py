@@ -651,7 +651,9 @@ async def check_tap_sends_the_pdf(log) -> None:
     entries = history(rid)
     check(entries == [("exported", P.ann, "Ann Lim (@ann)", "pdf, sent to Telegram")],
           "one history entry: 'exported', by the account, 'pdf, sent to Telegram'", entries)
-    blob = repr(entries)
+    # Leave out the account id (field 1): it is a random hex id, which can
+    # contain "4401" or "1234" by chance (a CI flake, 5 Dec 2026).
+    blob = repr([e[:1] + e[2:] for e in entries])
     check(str(ANN_TG) not in blob and "TST" not in blob and "1234" not in blob and "+65" not in blob,
           "the entry has no chat id, phone or plate")
     check(not any("TST 1234" in m or str(ANN_TG) in m for m in log.messages()), "nothing of it logged")
