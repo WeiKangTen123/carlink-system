@@ -128,6 +128,10 @@ EXPECTED_PROD_NEW_ENV = {
     # nothing paused (scripts/test_measure_4c.py checks the default against
     # config.py).
     "LEARNED_LINKS_AUTO_PAUSE": "off",
+    # The L1 rule switches (app/intake/l1_switches.py): off = every rule
+    # suggested and checked as before, the profile id unchanged (scripts/
+    # test_l1_switch.py section 1 checks the default against config.py).
+    "L1_RULE_SWITCHES": "off",
     # The Telegram bot's PDF in the chat and /myreports (owner, 4 Dec 2026;
     # app/channels/tg_pdf.py), off = the chat as before
     # (scripts/test_telegram_ready.py checks the default against config.py).

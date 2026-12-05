@@ -1261,26 +1261,45 @@ async def check_gate() -> None:
     ok("linked staff: 40 updates at once on fresh buckets (a full staff draft) are all kept")
 
     # The public reply budget, and PUBLIC_IN_FLIGHT, with 40 new strangers
-    # at once: every welcome waits its turn.
+    # at once: every welcome waits its turn. Each one let in holds its slot
+    # until all 40 have been through the gate -- let in (here, at the
+    # welcome) or dropped (_slow_down) -- counted, not timed: it held its
+    # slot for 0.3 s of real time, and under CPU load the 40 lookups (worker
+    # threads) took longer, so the first welcomes gave their slots back
+    # before the last strangers reached the gate and more got in (one run
+    # in 120: 34 welcomed).
     tp.replies.rate, tp.replies.burst = tp.REPLIES_PER_SECOND, tp.REPLY_BURST
     tp.replies.reset()
     crowd = [Person(f"Crowd {i}", f"+659999{i:04d}") for i in range(40)]
     SENT_AT.clear()
     peak = [0]
-    real = tp._welcome
+    through = {"in": 0, "dropped": 0}
+    everyone = asyncio.Event()
+    real, real_drop = tp._welcome, tg._slow_down
+
+    def passed(how: str) -> None:
+        through[how] += 1
+        if sum(through.values()) == len(crowd):
+            everyone.set()
 
     async def counting(*args, **kwargs):
         peak[0] = max(peak[0], tg._public_in_flight[0])
-        await asyncio.sleep(0.3)  # holds its slot until every one has been through the gate
+        passed("in")
+        await asyncio.wait_for(everyone.wait(), 10)  # its slot held until every one has been through the gate
         await real(*args, **kwargs)
 
-    with mock.patch.object(tp, "_welcome", counting):
+    async def dropping(*args, **kwargs):
+        passed("dropped")
+        await real_drop(*args, **kwargs)
+
+    with mock.patch.object(tp, "_welcome", counting), mock.patch.object(tg, "_slow_down", dropping):
         t0 = time.monotonic()
         await asyncio.gather(*(c.command(tg.start, "/start") for c in crowd))
     times = sorted(t for chat, t in SENT_AT if chat in {c.uid for c in crowd})
     welcomed = sum(1 for c in crowd if any("Do you agree?" in t for t in c.out.texts))
     slowed = sum(1 for c in crowd if tp.SLOW_DOWN in c.out.texts)
     assert peak[0] <= tg.PUBLIC_IN_FLIGHT and welcomed == tg.PUBLIC_IN_FLIGHT, (peak[0], welcomed, slowed)
+    assert through == {"in": tg.PUBLIC_IN_FLIGHT, "dropped": len(crowd) - tg.PUBLIC_IN_FLIGHT}, through
     worst = max(j - i + 1 - (tp.REPLY_BURST + tp.REPLIES_PER_SECOND * (times[j] - times[i]))
                 for i in range(len(times)) for j in range(i, len(times)))
     assert worst <= 1, worst

@@ -907,8 +907,20 @@ class Settings(BaseSettings):
     # alone -- one failed call no longer ends the step for the others.
     # "off": one after the other, a failure ending the step, as before.
     intake_link_check_parallel: str = "off"
+    # The L1 rule switches (plans/2026-11-23-report-and-parts/L1-switch-plan.md;
+    # app/intake/l1_switches.py): an admin switches one rule of the L1 link
+    # table off -- or back on -- with a reason (Settings > AI accuracy >
+    # Measure), stored as data (l1_rule_switches rows, never deleted). "on":
+    # a rule off now is no longer suggested on a new reading or a re-link,
+    # nor sent in the linked check, and each AI run's stamp names the rules
+    # off (knowledge "l1_off"). "off" (the default; new behaviour ships
+    # off): the table is never read and every suggestion, request and stamp
+    # is byte for byte as before; an admin can't switch a rule (409). In the
+    # detection profile only once on (profile.INCLUDED_WHEN_ON): off keeps
+    # every id made before it.
+    l1_rule_switches: str = "off"
 
-    @field_validator("intake_keep_cut", "intake_link_check_parallel")
+    @field_validator("intake_keep_cut", "intake_link_check_parallel", "l1_rule_switches")
     @classmethod
     def _keep_cut(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)

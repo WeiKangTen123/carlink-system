@@ -57,7 +57,9 @@ in EXCLUDED with the reason it is not, and scripts/test_detection_profile.py
 fails when a setting is in neither -- a new switch can't silently stay out of
 the profile. Never in it: keys, tokens, secrets, URLs, folders, and settings
 that only pace or cap the calls (the same requests, sent sooner or later) or
-belong to sign-in, storage or housekeeping.
+belong to sign-in, storage or housekeeping. INCLUDED_WHEN_ON holds the
+switches added since that join the values only once they are on (the L1
+rule switches): off, the id is the one made before they existed.
 
 Where it goes (app/reports/knowledge.py): each AI run's stamp (AiRun.
 knowledge["profile"], with "lane" and "release"), the case's stamp at filing
@@ -186,6 +188,20 @@ INCLUDED = (
     "intake_keep_cut",
 )
 
+# Switches that join the profile only once they are on: {name: its off
+# value}. Off, the setting is not in the values at all, so every id made
+# before it existed -- production's today included -- stays as it was; on,
+# it joins the values under its name (after INCLUDED's) and the id is new.
+# A switch belongs here only when its off value is today's behaviour byte
+# for byte (its own test proves it). What it reads from the database (which
+# rules are off) is not in the id -- the profile reads no database -- but in
+# the knowledge stamp beside it (app/reports/knowledge.py).
+INCLUDED_WHEN_ON = {
+    # The L1 rule switches (app/intake/l1_switches.py): a rule an admin
+    # switched off is no longer suggested nor sent in the linked check.
+    "l1_rule_switches": "off",
+}
+
 # Pacing and quota caps never change what a request asks; they can change
 # whether it is sent in time (see "What the id does not promise").
 _PACING = "pacing: when a request is sent, not what it asks"
@@ -275,9 +291,15 @@ def _value(name: str, value):
 
 def values(source=None) -> dict:
     """{name: value} of every INCLUDED setting, in INCLUDED's order, from
-    `source` (default: the app's settings)."""
+    `source` (default: the app's settings); then each INCLUDED_WHEN_ON one
+    that is not off."""
     source = settings if source is None else source
-    return {name: _value(name, getattr(source, name, None)) for name in INCLUDED}
+    out = {name: _value(name, getattr(source, name, None)) for name in INCLUDED}
+    for name, off in INCLUDED_WHEN_ON.items():
+        value = getattr(source, name, off)
+        if value is not None and value != off:
+            out[name] = _value(name, value)
+    return out
 
 
 def lane(source=None) -> str:

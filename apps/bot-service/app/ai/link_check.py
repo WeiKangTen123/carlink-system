@@ -747,8 +747,14 @@ def _check_run(status: str, note: str | None = None, **fields) -> dict:
 def _plan(report_id: str, mode: str, max_calls: int) -> Plan | None:
     """What to ask, from the draft as the linked parts left it. None when
     there is nothing to say: the draft is gone or filed, or has no open
-    linked part."""
-    from app.intake.links import TABLE
+    linked part. The L1 rule switches (settings.l1_rule_switches "on",
+    intake/l1_switches.py): an open linked part of a rule an admin switched
+    off now is never asked about -- the store built none, and one stored
+    before the switch is left out here unless a rule still on links it
+    (l1_switches.drop_off) -- and the areas come from the table without
+    those rules; off, nothing of it is read."""
+    from app.intake import l1_switches
+    from app.intake.links import TABLE, without_rules
     from app.intake.photos import ordered_photos
     from app.reports.db import SessionLocal
     from app.reports.models import IntakeSession, Report
@@ -765,16 +771,20 @@ def _plan(report_id: str, mode: str, max_calls: int) -> Plan | None:
             session = db.get(IntakeSession, report_id)
             items = ((session.ai_draft if session else None) or {}).get("link_suggestions") or []
         items = open_link_items(list(items), data, mode)
+        # Empty -- nothing read -- while the switches are off.
+        off = l1_switches.off_now()
+        if off:
+            items = l1_switches.drop_off(items, data, off)
         if not items:
             return None
-        table = TABLE
+        table = without_rules(TABLE, off)
         if getattr(settings, "intake_car_map", "off") == "on":
             # The car map (K4): the areas are those of the table the linked
             # parts were built from (L1 when the map can't be used).
             from app.intake import car_map
 
             vehicle = data.get("vehicle_info") if isinstance(data.get("vehicle_info"), dict) else {}
-            table = car_map.link_tables(TABLE, vehicle, mode="on").shown
+            table = car_map.link_tables(table, vehicle, mode="on").shown
         return plan_groups(items, data, ordered_photos(db, report_id), table, max_calls)
     finally:
         db.close()

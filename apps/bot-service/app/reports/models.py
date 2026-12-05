@@ -1345,3 +1345,39 @@ class LinkSwitch(Base):
     # The auto-pause's numbers (showings, hits, rate, level, hit band, the
     # build's fingerprint): counts and keys only.
     detail: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+
+class L1RuleSwitch(Base):
+    """The L1 rule switches (plans/2026-11-23-report-and-parts/L1-switch-
+    plan.md; app/intake/l1_switches.py): one rule of the L1 link table
+    (intake/link_table.json) switched off by an admin, or back on. One row
+    per change, never updated or deleted: the row history says who, when and
+    why. A rule's state is its newest row's; a rule with no row is on.
+
+    Read only while settings.l1_rule_switches is "on": then a rule off now
+    is no longer suggested on a new reading or a re-link, nor sent in the
+    linked check. Off, nothing reads the table. A sibling of LinkSwitch (the
+    learned links' trigger/companion pairs), not rows in it: its readers
+    must never see an L1 rule.
+
+    Holds no case data: the rule ("<table version>:<link id>", the
+    link_rule a suggestion carries), who (users.id, never a name), when and
+    a fixed reason code. New table, made by create_all: nothing in
+    db._ADDED_COLUMNS, no one-time data step; an older release ignores it."""
+    __tablename__ = "l1_rule_switches"
+    __table_args__ = (
+        # Also in db._ADDED_INDEXES (create_all adds each index on its own).
+        Index("ix_l1_rule_switches_rule", "rule", "id"),
+        # An id is never given twice: "newest row" stays the newest.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # "L1:rear-bumper>beam": the table's version, a colon, the link's id.
+    rule: Mapped[str] = mapped_column(String, nullable=False)
+    # off | on
+    state: Mapped[str] = mapped_column(String, nullable=False)
+    changed_by: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utc_now)
+    # A fixed code (l1_switches.REASONS), never free text.
+    reason: Mapped[str] = mapped_column(String, nullable=False)
