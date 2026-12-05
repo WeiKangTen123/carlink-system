@@ -237,6 +237,8 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
     void getL1RulesAction()
       .then((res) => {
         if (cancelled) return;
+        // A Reload's answer replaces the last switch's "Nothing changed".
+        setNote(null);
         if ("error" in res) setError(res.error);
         else {
           setError(null);

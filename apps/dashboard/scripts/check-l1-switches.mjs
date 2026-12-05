@@ -300,6 +300,8 @@ check("after a switch the row's control starts again: no reason kept for the oth
   assert.match(card, /<SwitchControl\s+key=\{to\}\s+to=\{to\}/, "the row's control is keyed by its direction");
   assert.match(section, /const \[reason, setReason\] = useState\(""\);/, "a new control starts with no reason");
   assert.match(card, /if \(!res\.changed\) setNote\(unchangedText\(state\)\);/, "a switch that changed nothing says so");
+  // Review-l1 N6: a Reload's answer clears that note.
+  assert.match(card, /\.then\(\(res\) => \{\s*if \(cancelled\) return;\s*(?:\/\/[^\n]*\n\s*)*setNote\(null\);/, "a Reload clears it");
 });
 
 check("it waits while it loads or switches: no switch offered mid-reload (review-l1 N4)", () => {
