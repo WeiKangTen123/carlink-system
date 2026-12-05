@@ -232,6 +232,11 @@ EXCLUDED = {
     # an admin preview. When it is used (5A) its own switch joins INCLUDED.
     "learned_links_rebuild": "step 4B's daily learned-links table, in shadow: no request, suggestion or case reads it",
     "learned_links_exclude": "step 4B: cases left out of the shadow learned-links counts; no request reads them",
+    # Step 4C (app/parts/link_switches.py): pauses learned links, which are
+    # in shadow -- only the admin pages read the switches. When learned
+    # suggestions are used (5A), their stamp names the switches' state.
+    "learned_links_auto_pause": "step 4C: pauses weak shadow learned links (admin pages only); no request, "
+                                "suggestion or case reads them",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the

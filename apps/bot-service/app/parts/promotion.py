@@ -55,6 +55,10 @@ The bars:
                  (Stage 5 starts after them, review-4d L1): below that, at
                  most "waiting".
 
+Step 4C: a learned link switched off (app/parts/link_switches.py) is never
+P2 "qualifies" -- it would not be suggested -- and a component's best link
+is one still switched on when it has one.
+
 "Signed-off cases" are 4B's sources, by 4B's own rules and helpers: cases
 still signed off whose observations say a person confirmed the car and the
 point of impact; never a practice case or one on LEARNED_LINKS_EXCLUDE;
@@ -227,8 +231,12 @@ def _sign_offs_waiting(sign_offs: int, bars: Bars) -> list[dict]:
 def p2_link(row: dict, *, sign_offs: int, bars: Bars = BARS) -> dict:
     """A learned link (4B's counts: trigger_weight, companion_weight,
     signers, kind, passes) against P2: {status, missing}. 4B's own pass /
-    why-not decides; this only says by how much."""
+    why-not decides; this only says by how much. Step 4C: a link switched
+    off (an admin's or the auto-pause's switch) never qualifies."""
     missing: list[dict] = []
+    if row.get("switched_off") is True:
+        missing.append(_miss("switched_off", None, "this learned link is switched off (Settings > AI accuracy > "
+                                                   "Measure): it would not be suggested"))
     if row.get("kind") == LL.FITTING:
         missing.append(_miss("fitting_unguarded", None, "a fitting ticked from the checklist isn't recorded apart "
                                                         "from a typed one yet, so a fitting link can't pass"))
@@ -573,8 +581,9 @@ def p2_links(rows: list, *, sign_offs_counted: int, bars: Bars = BARS) -> list:
 
 def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
     """For each component key: its best learned link as the companion (4B's
-    build `build_id`, at the level the back-off uses; passing first, then
-    the Wilson bound), the trigger labelled by 4B's own rules."""
+    build `build_id`, at the level the back-off uses; one not switched off
+    first (step 4C), then passing, then the Wilson bound), the trigger
+    labelled by 4B's own rules."""
     if not build_id or not keys:
         return {}
     by_key = {f"component:{k}": k for k in keys}
@@ -583,9 +592,14 @@ def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
                     LearnedLink.companion_cases > 0, LearnedLink.companion.in_(sorted(by_key)))
             .order_by(LearnedLink.passes.desc(), LearnedLink.wilson_low.desc(), LearnedLink.companion_weight.desc(),
                       LearnedLink.trigger_cases.desc(), LearnedLink.id))
-    best: dict[str, LearnedLink] = {}
+    off = LL._switched_off(db)
+    picked: dict[str, tuple[LearnedLink, bool]] = {}
     for r in rows:
-        best.setdefault(by_key[r.companion], r)
+        is_off = (r.trigger, r.companion) in off
+        have = picked.get(by_key[r.companion])
+        if have is None or (have[1] and not is_off):
+            picked[by_key[r.companion]] = (r, is_off)
+    best = {key: r for key, (r, _) in picked.items()}
     triggers = {r.trigger for r in best.values()}
     names, wordings = LL._live_texts(db, triggers)
     prints = LL._removed_prints(db) if triggers else set()
@@ -602,6 +616,7 @@ def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
         "passes": bool(r.passes),
         "kind": r.kind,
         "why_not": list(r.why_not or []),
+        "switched_off": picked[key][1],
     } for key, r in best.items()}
 
 

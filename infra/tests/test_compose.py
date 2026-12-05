@@ -124,6 +124,10 @@ EXPECTED_PROD_NEW_ENV = {
     # the default against config.py).
     "LEARNED_LINKS_REBUILD": "off",
     "LEARNED_LINKS_EXCLUDE": "",
+    # Step 4C, the learned-link auto-pause (app/parts/link_switches.py): off =
+    # nothing paused (scripts/test_measure_4c.py checks the default against
+    # config.py).
+    "LEARNED_LINKS_AUTO_PAUSE": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
