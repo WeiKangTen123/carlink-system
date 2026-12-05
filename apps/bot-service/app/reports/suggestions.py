@@ -167,7 +167,10 @@ def relinked(item: dict, data: dict, look: dict, ai_draft: dict | None = None, c
     the assembly walk on, its stored walk (ai_draft["assembly_walk"]) acts
     on the re-link as on the read's (assembly_walk.from_settings); None,
     or the walk off: as before. cut (F2/F5): when a list is given, what
-    for_parent's caps cut is added to it, named the same way."""
+    for_parent's caps cut is added to it, named the same way. The L1 rule
+    switches (settings.l1_rule_switches "on"): built from the L1 table
+    without the rules an admin switched off now (l1_switches.table_now);
+    off, the table as loaded."""
     from app.config import settings
     from app.intake import links
 
@@ -176,6 +179,10 @@ def relinked(item: dict, data: dict, look: dict, ai_draft: dict | None = None, c
         if opts.mode != "on" or links.TABLE is None:
             return []
         from app.ai.second_look import other_side_listed
+        from app.intake import l1_switches
+
+        # links.TABLE itself while the switches are off: nothing read.
+        l1 = l1_switches.table_now()
 
         vehicle = data.get("vehicle_info") if isinstance(data.get("vehicle_info"), dict) else {}
         case = {**data, "second_look": look}
@@ -191,7 +198,7 @@ def relinked(item: dict, data: dict, look: dict, ai_draft: dict | None = None, c
             # group fields; "shadow" relinks from L1 as when off.
             from app.intake import car_map
 
-            tables = car_map.link_tables(links.TABLE, vehicle, mode="on")
+            tables = car_map.link_tables(l1, vehicle, mode="on")
             found = links.for_parent(item, case, [], tables.shown, opts, info=tables.shown_info, **extra,
                                      **({"cut": mine} if mine is not None else {}))
             if tables.shown_info is not None:
@@ -199,7 +206,7 @@ def relinked(item: dict, data: dict, look: dict, ai_draft: dict | None = None, c
                 car_map.add_also_check(found, tables.car_map, links.levels_of(listed_items, [], opts, **extra),
                                        body_type=tables.body_type)
         else:
-            found = links.for_parent(item, case, [], links.TABLE, opts, **extra,
+            found = links.for_parent(item, case, [], l1, opts, **extra,
                                      **({"cut": mine} if mine is not None else {}))
         listed = {str(it.get("part")) for it in data.get("damage_summary") or [] if isinstance(it, dict)}
         out = []
