@@ -67,6 +67,17 @@ reads any of it:
 A stamp from before 4C has no learned_links or kits key and reads back
 without them (clean); its library stays None.
 
+The L1 rule switches (plans/2026-11-23-report-and-parts/L1-switch-plan.md,
+app/intake/l1_switches.py) add one key, only while settings.
+l1_rule_switches is "on" -- recording only, like the rest:
+
+  l1_off   the rules of the L1 link table an admin had switched off when the
+           run started ("L1:rear-bumper>beam", sorted; [] for none). With
+           the switch off the key is not there at all, so the stamp is
+           byte for byte as before; a stamp without it reads back without
+           it (clean). The switch's on-state is in the profile (profile.
+           INCLUDED_WHEN_ON); the set is here, as the library's version is.
+
 Two kinds of stamp:
 
   stamp()       the versions loaded NOW: what an AI run is working with.
@@ -115,6 +126,11 @@ C1_TEXT_KEYS = (PROFILE_KEY, LANE_KEY, RELEASE_KEY)
 # Step 4C's keys, kept only when there (clean): None or a short string.
 C4_KEYS = ("learned_links", "kits")
 PROMPTS_KEY = "prompts"
+# The L1 rule switches' key (l1_switches.STAMP_KEY), kept only when there;
+# at most this many rules (the L1 table has 95), each a short string.
+L1_OFF_KEY = "l1_off"
+MAX_L1_OFF = 120
+MAX_RULE = 101
 # The hashes kept per step (a zone stage's five zones, a tools try's note,
 # the sort's rescue call), and the steps kept.
 MAX_PROMPTS = 8
@@ -186,6 +202,7 @@ def stamp(models=(), kind: str | None = "read") -> dict | None:
             "models": _models(models),
             PROFILE_KEY: profile_now(),
             **lane_release_now(),
+            **l1_off_now(),
         }
     except Exception as exc:
         logger.warning("Knowledge stamp: none this time (%s)", type(exc).__name__)
@@ -239,6 +256,30 @@ def profile_now() -> str | None:
     except Exception as exc:
         logger.warning("Knowledge stamp: no detection profile (%s)", type(exc).__name__)
         return None
+
+
+def l1_off_now() -> dict:
+    """{"l1_off": [the L1 rules switched off now]} while the L1 rule switches
+    are on (app/intake/l1_switches.stamp); {} while they are off -- nothing
+    read, the stamp as before -- or when it can't be made (logged)."""
+    if getattr(settings, "l1_rule_switches", "off") != "on":
+        return {}
+    try:
+        from app.intake import l1_switches
+
+        return l1_switches.stamp()
+    except Exception as exc:
+        logger.warning("Knowledge stamp: no L1 rule switches (%s)", type(exc).__name__)
+        return {}
+
+
+def _rules(value) -> list[str]:
+    """A stored l1_off read back: the rules, sorted, once each; [] when it
+    isn't a list."""
+    if not isinstance(value, list):
+        return []
+    kept = {r.strip()[:MAX_RULE] for r in value if isinstance(r, str) and r.strip()}
+    return sorted(kept)[:MAX_L1_OFF]
 
 
 def lane_release_now() -> dict:
@@ -341,9 +382,9 @@ def case_stamp(db, report_id: str | None) -> dict | None:
 
 def clean(value) -> dict | None:
     """A stored stamp read back: the known keys only, short strings; None
-    when it isn't one. C1's profile, lane, release and prompts, and 4C's
-    learned_links and kits, only when the stamp has them, so one from
-    before reads back as it was."""
+    when it isn't one. C1's profile, lane, release and prompts, 4C's
+    learned_links and kits, and the L1 rule switches' l1_off, only when the
+    stamp has them, so one from before reads back as it was."""
     if not isinstance(value, dict):
         return None
     out: dict = {}
@@ -366,4 +407,6 @@ def clean(value) -> dict | None:
     prompts = _prompts(value.get(PROMPTS_KEY))
     if prompts:
         out[PROMPTS_KEY] = prompts
+    if L1_OFF_KEY in value:
+        out[L1_OFF_KEY] = _rules(value.get(L1_OFF_KEY))
     return out

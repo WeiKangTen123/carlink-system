@@ -303,6 +303,9 @@ DECISIONS = {
     # Step 4C (app/api/measure.py; tested in scripts/test_measure_4c.py).
     ("GET", "/admin/ai-accuracy/measure"): ("admin", "4C: learned-link hit rates and switches, per-component rates, versions side by side; counts and keys only"),
     ("POST", "/admin/link-switches"): ("admin", "4C: a learned link off or back on with a reason code; one row per change, never a delete"),
+    # The L1 rule switches (app/api/l1_rules.py; tested in scripts/test_l1_switch.py).
+    ("GET", "/admin/l1-rules"): ("admin", "the L1 link table's rules with their counts and switches; rules, part names, counts and days only"),
+    ("POST", "/admin/l1-rule-switches"): ("admin", "an L1 rule off or back on with a reason code (409 while L1_RULE_SWITCHES is off); one row per change, never a delete"),
     # The data retention clean-up (app/api/retention.py; tested in scripts/test_retention.py).
     ("GET", "/admin/retention"): ("admin", "mode, periods, caps and the last run's counts only: never an id, plate or name"),
     ("PUT", "/reports/{report_id}/retention-hold"): ("admin", "an admin's hold: the clean-up leaves the case; 404 no case, 409 a draft"),
@@ -713,6 +716,8 @@ def temp_password() -> None:
 ADMIN_BODIES = {
     ("POST", "/admin/link-switches"): lambda: {"json": {"trigger": "Rear Bumper", "companion": "Tail Lamp", "state": "off",
                                                         "reason": "wrong_pair"}},
+    ("POST", "/admin/l1-rule-switches"): lambda: {"json": {"rule": "L1:rear-bumper>beam", "state": "off",
+                                                           "reason": "wrong_pair"}},
     ("PATCH", "/reports/{}/owner"): lambda: {"json": {"owner_id": None}},
     ("POST", "/reports/reassign"): lambda: {"json": {"from_user_id": W.B.id, "to_user_id": None, "include_signed": True}},
     ("POST", "/users"): lambda: {"json": {"email": "nope@example.com", "name": "Nope Person", "role": "admin"}},

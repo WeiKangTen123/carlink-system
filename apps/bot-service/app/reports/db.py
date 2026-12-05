@@ -204,6 +204,9 @@ _ADDED_INDEXES = [
     # Step 4C: the learned-link switches' history (models.LinkSwitch); new
     # table, the same name as its __table_args__.
     "CREATE INDEX IF NOT EXISTS ix_link_switches_pair ON link_switches (pair, id)",
+    # The L1 rule switches' history (models.L1RuleSwitch; L1-switch-plan.md);
+    # new table, the same name as its __table_args__.
+    "CREATE INDEX IF NOT EXISTS ix_l1_rule_switches_rule ON l1_rule_switches (rule, id)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

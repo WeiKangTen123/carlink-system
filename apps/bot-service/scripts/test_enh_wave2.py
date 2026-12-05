@@ -28,8 +28,9 @@ made-up cases only.
      sorter's counts (E10), the linked check's verdict metrics (E9);
   6. replay_link_check.py with the fake client: production's linked parts
      and linked check on a stored run's reads, through the rate limiter,
-     the arms (E9a's third area, E9b's L2 skill), the output compare.py and
-     gate.py --suggestions read, the list untouched.
+     the arms (E9a's third area, E9b's L2 skill, --l1-off's L1 rule switched
+     off), the output compare.py and gate.py --suggestions read, the list
+     untouched.
 
     python scripts/test_enh_wave2.py
     python scripts/test_enh_wave2.py --probe OUT.json   (section 1's
@@ -41,6 +42,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -1158,7 +1160,8 @@ def replay_section() -> None:
     os.environ["BENCHMARK_SCRATCH"] = "1"
     keep = {k: getattr(settings, k) for k in ("intake_links", "intake_link_check", "intake_link_check_max_calls",
                                               "intake_link_skill", "second_look_enabled", "intake_check_mode",
-                                              "intake_links_stripdown_cap", "intake_links_order")}
+                                              "intake_links_stripdown_cap", "intake_links_order",
+                                              "l1_rule_switches")}
     try:
         t.REQUESTS.clear()
         out = folder / "base.json"
@@ -1186,6 +1189,27 @@ def replay_section() -> None:
         replay.main([str(folder / "stored2.json"), "--cases", str(folder / "cases"), "--key", str(key),
                      "--out", str(folder / "again.json"), "--rep", "1"])
         doc_again = json.loads((folder / "again.json").read_text(encoding="utf-8"))
+        # The L1 rule switches' gate arm: the beam's rule switched off.
+        for k, v in keep.items():
+            setattr(settings, k, v)
+        t.REQUESTS.clear()
+        replay.main([str(stored), "--cases", str(folder / "cases"), "--key", str(key), "--out", str(folder / "l1.json"),
+                     "--rep", "1", "--l1-off", "L1:rear-bumper>beam"])
+        doc_l1 = json.loads((folder / "l1.json").read_text(encoding="utf-8"))
+        reqs_l1 = list(t.REQUESTS)
+        l1_setting = settings.l1_rule_switches
+        for k, v in keep.items():
+            setattr(settings, k, v)
+        t.REQUESTS.clear()
+        replay.main([str(stored), "--cases", str(folder / "cases"), "--key", str(key), "--out", str(folder / "l1b.json"),
+                     "--rep", "1"])
+        doc_l1b = json.loads((folder / "l1b.json").read_text(encoding="utf-8"))
+        try:
+            replay.main([str(stored), "--cases", str(folder / "cases"), "--key", str(key),
+                         "--out", str(folder / "l1x.json"), "--l1-off", "L1:no-such-rule"])
+            l1_refused = False
+        except SystemExit:
+            l1_refused = True
     finally:
         structured.acquire = real_acquire
         os.environ.pop("BENCHMARK_SCRATCH", None)
@@ -1220,6 +1244,15 @@ def replay_section() -> None:
     check(not links["links_match"] and links["links_stored"] == 0, "links_match says the stored run had no linked parts")
     check(len(doc_again["runs"]) == 1 and doc_again["links_match"] and doc_again["runs"][0]["links"]["links_match"],
           "... and true when the stored run's linked parts are the ones rebuilt (--rep 1: one run)")
+    l1_parts = [r["part"] for r in doc_l1["runs"][0]["link_suggestions"]]
+    l1_text = json.dumps([r["input"] for r in reqs_l1], ensure_ascii=False)
+    check(doc_l1.get("l1_off") == ["L1:rear-bumper>beam"] and l1_setting == "on" and "Rear Bumper Beam" not in l1_parts
+          and reqs_l1 and not re.search(r"- C\d+: Rear Bumper Beam\b", l1_text) and doc_l1["damage_list_identical"],
+          "--l1-off: the L1 rule switches on with that rule off -- its part not built, not asked about; recorded",
+          (doc_l1.get("l1_off"), l1_parts))
+    check("Rear Bumper Beam" in [r["part"] for r in doc_l1b["runs"][0]["link_suggestions"]] and "l1_off" not in doc_l1b,
+          "... and the next arm without it (the same scratch database): the switches off, the beam back")
+    check(l1_refused, "--l1-off with a rule not in today's table is refused")
     zone_row = next((r for r in run["suggestions"] if r["part"] == "Left Tail Lamp"), None)
     check(zone_row and zone_row.get("source") == "zone", "the zone suggestion is replayed as the reading stored it")
     # The arms.

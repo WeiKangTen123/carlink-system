@@ -358,7 +358,7 @@ check("the section sits on the admin-only AI accuracy page", () => {
 check("it loads and switches through the server actions, never the browser to the API", () => {
   const section = read("../app/settings/MeasureSection.tsx");
   assert.match(section, /^"use client";/);
-  assert.match(section, /import \{ getMeasureAction, setLinkSwitchAction \} from "\.\/ai-accuracy\/actions";/);
+  assert.match(section, /import \{ getL1RulesAction, getMeasureAction, setL1RuleSwitchAction, setLinkSwitchAction \} from "\.\/ai-accuracy\/actions";/);
   assert.doesNotMatch(section, /apiFetch|fetch\(/, "the browser never calls the API itself");
   const actions = read("../app/settings/ai-accuracy/actions.ts");
   assert.match(actions, /^"use server";/);
@@ -386,6 +386,9 @@ check("counts only: the section links to no case and names no one; a switch need
   assert.match(section, /weak here; passes in Learned links, left on/);
   assert.match(section, /releasesLabel\(g\.releases\)/);
   assert.match(section, /can&apos;t be switched/);
+  // Review-l1 L2: keyed by its direction, a row's control starts again (no
+  // reason kept for the other change) once the link is switched.
+  assert.match(section, /<SwitchControl\s+key=\{offer\}\s+to=\{offer\}/);
 });
 
 if (failed) {
