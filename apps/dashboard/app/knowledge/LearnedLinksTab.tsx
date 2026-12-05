@@ -148,8 +148,8 @@ export function LearnedLinksTab() {
               {left.after_as_of ? `, ${left.after_as_of} after the as-of date` : ""}.
             </div>
             <div>
-              {plural(build.links, "link")} kept (only those near the bar), <strong>{build.passing}</strong> passing at the
-              level used for each car. A link passes with at least{" "}
+              {plural(build.links, "link")} kept (only those near the bar), <strong>{view?.passing ?? build.passing}</strong> passing at the
+              level used for each car{view?.switched_off ? ` (${view.switched_off} more switched off)` : ""}. A link passes with at least{" "}
               {th.min_trigger_cases} cases with the first part, {th.min_companion_cases} with both, {th.min_signers} different
               people signing, and a 95% lower bound of {percent(th.min_wilson)} or more.
             </div>
@@ -215,7 +215,15 @@ export function LearnedLinksTab() {
                       {l.dismissed_cases}
                     </td>
                     <td>
-                      {l.passes ? (
+                      {l.switched_off ? (
+                        <span
+                          className="chip-severity unrated"
+                          style={{ fontSize: 10 }}
+                          title="Switched off on Settings > AI accuracy > Measure: it would not be suggested"
+                        >
+                          switched off
+                        </span>
+                      ) : l.passes ? (
                         <span className="chip-severity minor" style={{ fontSize: 10 }}>passes</span>
                       ) : (
                         <>

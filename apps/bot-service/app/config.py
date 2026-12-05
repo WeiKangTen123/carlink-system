@@ -511,6 +511,19 @@ class Settings(BaseSettings):
     # them: e.g. a staging re-entry of a practice case under another Our
     # Ref. Ids only, never a plate or a name.
     learned_links_exclude: str = ""
+    # Step 4C "Measure" (plans/2026-11-23-report-and-parts/4C-plan.md): the
+    # auto-pause. Once per learned-links build (the daily rebuild, or one
+    # after a case left) it switches off every learned link whose counts
+    # show at least 10 showings and a hit rate under 20%, unless the same
+    # parts pass at another level or hit band the cars use (as 4B counts
+    # passing; app/parts/link_switches.py),
+    # recorded as an admin's off is (link_switches rows, never deleted). It
+    # never touches a link an admin switched, and never switches one back
+    # on. Learned links are in shadow (nobody sees them), so it changes only
+    # the admin pages; no AI call, request or suggestion. "off" (the
+    # default; new behaviour ships off): nothing is paused. "on": turned on
+    # in staging first.
+    learned_links_auto_pause: str = "off"
 
     # The shared quota guard's settings: a typo stops the app at start-up --
     # a staging stack that quietly ran in the production lane would take
@@ -1077,6 +1090,11 @@ class Settings(BaseSettings):
     @classmethod
     def _learned_links_rebuild(cls, value):
         return _one_of(value, OFF_ON, "learned_links_rebuild")
+
+    @field_validator("learned_links_auto_pause")
+    @classmethod
+    def _learned_links_auto_pause(cls, value):
+        return _one_of(value, OFF_ON, "learned_links_auto_pause")
 
     @field_validator("learned_links_exclude")
     @classmethod

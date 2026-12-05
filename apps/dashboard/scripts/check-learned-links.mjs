@@ -9,6 +9,8 @@
  *     the count and the minimum), none passing, ready, switch off -- and
  *     never a word that the links are used;
  *   - the context, hit band, reasons, percent and weighted-count labels;
+ *   - step 4C: a link switched off says so, and "passing" leaves it out
+ *     (an older server: the build's own count);
  * and, from the source, that the tab is admin only in the Knowledge tabs
  * and rendered only for admins, loads through the server action (never the
  * browser to the API), and shows no case link, id or name.
@@ -84,7 +86,26 @@ check("a full answer is read as sent", () => {
   assert.equal(v.build.built_at, BUILD.built_at);
   assert.deepEqual([v.build.links, v.build.passing, v.build.triggers], [30, 2, 12]);
   assert.equal(v.top.length, 1);
-  assert.deepEqual(v.top[0], LINK);
+  // Step 4C's switched_off: false when the server doesn't say (only a real true).
+  assert.deepEqual(v.top[0], { ...LINK, switched_off: false });
+});
+
+check("4C: a link switched off says so; passing leaves it out", () => {
+  const v = L.normalizeLearnedLinks({ ...ANSWER, passing: 1, switched_off: 1, top: [{ ...LINK, switched_off: true }] });
+  assert.equal(v.top[0].switched_off, true);
+  assert.equal(v.passing, 1);
+  assert.equal(v.switched_off, 1);
+  const s = L.stateText(v);
+  assert.equal(s.title, "1 link pass every rule");
+  assert.match(s.body, /1 passing link switched off \(Settings > AI accuracy > Measure\) not counted/);
+  assert.equal(L.normalizeLearnedLinks({ ...ANSWER, top: [{ ...LINK, switched_off: "true" }] }).top[0].switched_off, false);
+  const old = L.normalizeLearnedLinks(ANSWER);
+  assert.equal(old.passing, 2, "an older server: the build's own count");
+  assert.equal(old.switched_off, 0);
+  assert.doesNotMatch(L.stateText(old).body, /switched off/);
+  const tab = readFileSync(new URL("../app/knowledge/LearnedLinksTab.tsx", import.meta.url), "utf8");
+  assert.match(tab, /view\?\.passing \?\? build\.passing/);
+  assert.match(tab, /switched off/);
 });
 
 check("an empty or odd answer is 'not built', empty lists, never an error", () => {

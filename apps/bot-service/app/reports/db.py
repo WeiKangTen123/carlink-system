@@ -201,6 +201,9 @@ _ADDED_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_learned_links_build_trigger ON learned_links (build_id, trigger, hit)",
     "CREATE INDEX IF NOT EXISTS ix_learned_links_build_context"
     " ON learned_links (build_id, level, make, model_key, body_type, impact_end)",
+    # Step 4C: the learned-link switches' history (models.LinkSwitch); new
+    # table, the same name as its __table_args__.
+    "CREATE INDEX IF NOT EXISTS ix_link_switches_pair ON link_switches (pair, id)",
 ]
 
 # One-off data changes, each safe to run on every start-up.

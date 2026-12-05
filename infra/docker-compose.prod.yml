@@ -199,6 +199,11 @@ x-bot-service: &bot-service
     # (comma-separated, ids only) never counted, besides the practice cases.
     - LEARNED_LINKS_REBUILD=${LEARNED_LINKS_REBUILD:-off}
     - LEARNED_LINKS_EXCLUDE=${LEARNED_LINKS_EXCLUDE:-}
+    # Step 4C (app/parts/link_switches.py): the auto-pause of weak learned
+    # links (shadow: only admin pages read the switches), once per 4B build.
+    # Only the api runs it. Default off = config.py's: nothing paused
+    # (staging: on first).
+    - LEARNED_LINKS_AUTO_PAUSE=${LEARNED_LINKS_AUTO_PAUSE:-off}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 

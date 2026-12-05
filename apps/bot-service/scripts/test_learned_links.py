@@ -1759,7 +1759,8 @@ def admin_api() -> None:
     first = top[0]
     check(set(first) == {"level", "context", "trigger", "hit", "companion", "kind", "trigger_cases", "companion_cases",
                          "trigger_weight", "companion_weight", "prompted_cases", "dismissed_cases", "signers", "rate",
-                         "wilson_low", "passes", "why_not", "last_seen"}, "each link: labels, counts, rate, bound, pass",
+                         "wilson_low", "passes", "why_not", "last_seen", "switched_off"},
+          "each link: labels, counts, rate, bound, pass (and step 4C's switched_off)",
           sorted(first))
     check(re.fullmatch(r"\d{4}-\d{2}-\d{2}", first["last_seen"] or ""), "last seen as a date", first["last_seen"])
     labels = {t["companion"] for t in top} | {t["trigger"] for t in top}
@@ -1805,7 +1806,13 @@ def only_the_preview() -> None:
                # Step 4D's read-only admin report (promotion candidates) and its
                # API: reads the current build, never writes it, and changes no
                # suggestion.
-               "app/parts/promotion.py", "app/api/promotion.py"}
+               "app/parts/promotion.py", "app/api/promotion.py",
+               # Step 4C: the learned-link switches and the Measure page (read
+               # the current build, write only link_switches rows) -- and the
+               # knowledge stamp's "learned_links" key (null: nothing reads
+               # the table there).
+               "app/parts/link_switches.py", "app/api/measure.py", "app/reports/measure.py",
+               "app/reports/knowledge.py"}
     users = set()
     for path in (ROOT / "app").rglob("*.py"):
         body = path.read_text(encoding="utf-8")

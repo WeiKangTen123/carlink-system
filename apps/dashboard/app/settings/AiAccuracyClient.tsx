@@ -16,6 +16,7 @@ import {
 import { formatSgtDate } from "@/lib/caseFields";
 import { getAiAccuracyAction } from "./ai-accuracy/actions";
 import { PeopleChangedSection } from "./PeopleChangedSection";
+import { MeasureSection } from "./MeasureSection";
 
 const ALL = "all";
 
@@ -708,6 +709,7 @@ export function AiAccuracyClient({ initial, initialError }: { initial: AiAccurac
       )}
 
       <PeopleChangedSection />
+      <MeasureSection />
     </>
   );
 }

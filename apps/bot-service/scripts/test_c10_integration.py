@@ -864,6 +864,9 @@ def _without_2b(o):
 # C1's additions (the detection profile, plans/2026-11-26-system-check A1):
 # a knowledge stamp's keys, and each run-log try's hashes of what it sent.
 C1_STAMP_KEYS = ("profile", "lane", "release", "prompts")
+# Step 4C's (plans/2026-11-23-report-and-parts/4C-plan.md): a stamp's
+# learned_links and kits; scripts/test_measure_4c.py checks them.
+C4_STAMP_KEYS = ("learned_links", "kits")
 C1_TRY_KEYS = ("prompt_sha", "schema_sha")
 
 
@@ -1040,6 +1043,10 @@ def everything_off() -> None:
                 "models": KNOWLEDGE_SEEN.get(f"{mode}:models")}
         seen = {m: dict(KNOWLEDGE_SEEN.get(m) or {}) for m in (mode, f"{mode}:filed")}
         c1 = {m: {k: seen[m].pop(k, None) for k in C1_STAMP_KEYS} for m in seen}
+        # Step 4C's keys (learned_links, kits: null today) compared apart too.
+        c4 = {m: {k: seen[m].pop(k, "absent") for k in C4_STAMP_KEYS} for m in seen}
+        check(all(v == {"learned_links": None, "kits": None} for v in c4.values()),
+              f"{mode}: 4C -- the stamp has learned_links and kits (null: nothing to version yet), at filing too", c4)
         from app.ai.profile import profile_id
 
         # The profile of the settings the scenario ran under (zone mode's).

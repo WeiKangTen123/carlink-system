@@ -3,6 +3,7 @@
 import { unstable_rethrow } from "next/navigation";
 import { API_BASE_URL, apiError, apiFetch, getAiAccuracy, NO_PROFILE, type AiAccuracy } from "@/lib/api";
 import { normalizeObservationSummary, rangeQuery, type ObservationSummary } from "@/lib/observations";
+import { normalizeMeasure, type Measure } from "@/lib/measure";
 
 /** GET /admin/ai-accuracy for the tab's Try again and its profile picker
  * (admins only; contract 8 L, C1). A server action so the browser never
@@ -41,5 +42,54 @@ export async function getObservationSummaryAction(from?: string, to?: string): P
     // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
     unstable_rethrow(err);
     return { error: err instanceof Error ? err.message : "Failed to load what people changed" };
+  }
+}
+
+/** GET /admin/ai-accuracy/measure for "Measure" (step 4C; admins only --
+ * the API refuses anyone else): the learned links' hit rates and switches,
+ * per-component hit rates and the versions side by side. Counts and keys
+ * only. */
+export async function getMeasureAction(): Promise<Measure | { error: string }> {
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/ai-accuracy/measure`, { cache: "no-store" }, { timeoutMs: 20000 });
+    if (res.status === 404) return { error: "This server doesn't measure learned links yet." };
+    if (!res.ok) throw await apiError(res, "Failed to load the measures");
+    return normalizeMeasure(await res.json());
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to load the measures" };
+  }
+}
+
+/** POST /admin/link-switches (step 4C; admins only): one learned link
+ * switched off or back on, with a reason code. The keys and the code are
+ * checked here and sent as JSON only; the API checks them again (only a
+ * pair of the current counts can go off). Returns the learned links as they
+ * now are. */
+export async function setLinkSwitchAction(
+  trigger: string,
+  companion: string,
+  state: "off" | "on",
+  reason: string
+): Promise<{ changed: boolean; learned_links: Measure["learned_links"] } | { error: string }> {
+  const ok = (key: unknown) => typeof key === "string" && key.length > 0 && key.length <= 120 && !key.includes(">");
+  if (!ok(trigger) || !ok(companion) || (state !== "off" && state !== "on") || typeof reason !== "string" || !/^[a-z_]{1,40}$/.test(reason)) {
+    return { error: "That switch can't be sent." };
+  }
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/admin/link-switches`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trigger, companion, state, reason }),
+    });
+    if (!res.ok) throw await apiError(res, "Failed to switch the link");
+    const body: unknown = await res.json().catch(() => null);
+    const raw = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    return { changed: raw.changed === true, learned_links: normalizeMeasure({ learned_links: raw.learned_links }).learned_links };
+  } catch (err) {
+    // A redirect to sign-in (lib/api.ts) must reach Next, not become an error message.
+    unstable_rethrow(err);
+    return { error: err instanceof Error ? err.message : "Failed to switch the link" };
   }
 }
