@@ -162,6 +162,7 @@ from sqlalchemy import event, inspect, text  # noqa: E402
 import app.api.main as main  # noqa: E402
 from app import config as config_module  # noqa: E402
 from app.ai import allowance, profile  # noqa: E402
+from app.ai import check as ck  # noqa: E402
 from app.ai import link_check as lc  # noqa: E402
 from app.ai import second_look as sl  # noqa: E402
 from app.ai.keys import AiActor  # noqa: E402
@@ -649,6 +650,8 @@ def on_with_rules_off() -> None:
           == [it["part"] for it in stored["data"]["second_look"]["items"]],
           "... and it stays on the case as it was (nothing removed from a saved draft)")
 
+    two_rules_one_part()
+
     # A saved case is never changed by a switch.
     before = saved(a["rid"])
     with flags(**LINKS_ON, l1_rule_switches="on"):
@@ -664,6 +667,66 @@ def on_with_rules_off() -> None:
     check(e["store"] == a["store"] and e["sent"] == a["sent"] and "Rear Bumper Beam" in e["parts"],
           "switched back on: suggested and asked about again, byte for byte as before")
     check(all((k or {}).get("l1_off") == [] for k in e["stamps"].values()), "... and the stamps say none is off")
+    wipe_switches()
+
+
+def recheck(rid: str) -> tuple[int, list[str]]:
+    """(how many open suggestions the re-check would weigh, the keys it
+    would ask or leave unasked) -- check._plan, no call."""
+    plan = ck._plan(rid)
+    return (plan.total, sorted([x.key for x in plan.asks] + list(plan.unasked))) if plan else (0, [])
+
+
+def link_lines(rid: str) -> list[str]:
+    """The candidate lines the linked check would send (its _plan, no call)."""
+    plan = lc._plan(rid, "on", 9)
+    return [c.line for g in (plan.groups if plan else []) for c in g.candidates]
+
+
+def two_rules_one_part() -> None:
+    """Two rules link one part: one item keeping the first rule's link_rule
+    (links._join; review-l1 L1). One rule switched off between the store and
+    the checks: the part is still asked about while the other rule is on --
+    by the linked check and the re-check alike, as a fresh build keeps it --
+    and a part only the switched rule links is asked about by neither. Off,
+    the re-check is the same with or without switches (nothing read)."""
+    wipe_switches()
+    rid = f"l1-two-{gen_id()[:6]}"
+    make_case(rid)
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        sl._store(rid, sl._result("skipped", "off"))
+    items = saved(rid)["data"]["second_look"]["items"]
+    camera = next((it for it in items if it["part"] == "Reversing Camera"), {})
+    areas = {rule: link.get("area") for rule, link in S.table_rules().items()}
+    lone = next((it for it in items if it.get("source") == "link" and not it.get("hidden")
+                 and len(it.get("linked_from") or []) == 1 and areas.get(it.get("link_rule")) == "rear"
+                 and it["part"] != "Reversing Camera"), {})
+    check(camera.get("link_rule") == CAMERA and set(camera.get("linked_from") or []) >= {"Rear Bumper", "Boot Lid"}
+          and lone, "(the camera: one item, the Rear Bumper's rule, linked from the Boot Lid too; a rear part only one "
+          "rule links)", (camera.get("link_rule"), camera.get("linked_from"), lone.get("link_rule")))
+    with flags(**LINKS_ON):
+        off_before = recheck(rid), link_lines(rid)
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        on_before = recheck(rid), link_lines(rid)
+    put_switch(CAMERA, "off")
+    put_switch(lone["link_rule"], "off")
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        (total, keys), lines = recheck(rid), link_lines(rid)
+    with flags(**LINKS_ON):
+        with table_reads() as reads:
+            off_after = recheck(rid), link_lines(rid)
+    asked_camera = [ln for ln in lines if re.match(r"- C\d+: Reversing Camera\b", ln)]
+    asked_lone = [ln for ln in lines if re.match(rf"- C\d+: {re.escape(lone['part'])}\b", ln)]
+    check(asked_camera and any(re.match(r"- C\d+: Reversing Camera\b", ln) for ln in on_before[1]),
+          "the linked check still asks about a part another rule still on links (the camera from the Boot Lid)",
+          lines)
+    check(not asked_lone and any(re.match(rf"- C\d+: {re.escape(lone['part'])}\b", ln) for ln in on_before[1]),
+          "... and not about a part only the switched rule links", lone["part"])
+    check(total == on_before[0][0] - 1 and lone["key"] not in keys and ("Reversing Camera" in keys)
+          == ("Reversing Camera" in on_before[0][1]),
+          "the re-check the same: the camera still weighed, the lone part not", (on_before[0][0], total))
+    check(off_after == off_before and not reads, "off: the re-check and the linked check as with no switch, the table "
+          "never read", reads[:1])
     wipe_switches()
 
 
@@ -801,11 +864,58 @@ def switches() -> None:
         r = post(W.admin, GRILLE, "off", "other")
         check(r.status_code == 200 and r.json()["changed"] and len(switch_rows()) == 3, "'other' fits either change")
         check(S.off_now() == frozenset({GRILLE}), "its state is its newest row", sorted(S.off_now()))
+        two_admins_at_once()
     src = (ROOT / "app" / "intake" / "l1_switches.py").read_text(encoding="utf-8")
     deletes = re.findall(r"query\(L1RuleSwitch\)[^\n]*\.delete\(|delete\(L1RuleSwitch\)", src)
     updates = re.findall(r"update\(L1RuleSwitch\)[^\n]*", src)
     check(not deletes and updates == ["update(L1RuleSwitch).where(L1RuleSwitch.id == -1).values(state=L1RuleSwitch.state)"],
           "the switches are never deleted or updated (the one UPDATE is the write lock, matching no row)", updates)
+
+
+def two_admins_at_once(rounds: int = 10) -> None:
+    """Two admins switch the same rule the same way at the same moment
+    (a barrier, two sessions), `rounds` times, off then on: each round one
+    change and one "unchanged", exactly one row and one audit entry -- the
+    write lock (l1_switches._write_lock) makes the second wait and read the
+    first's row (review-l1 L4)."""
+    rule = f"{V}:rear-bumper>parking-sensor"
+    bad = []
+    for n in range(rounds):
+        state = "off" if n % 2 == 0 else "on"
+        reason = "checking" if state == "off" else "checked_fine"
+        rows_before, audits_before = len(switch_rows()), audit_count("l1_rule_")
+        barrier = threading.Barrier(2)
+        results: list = []
+
+        def admin_clicks():
+            db = SessionLocal()
+            try:
+                admin = db.get(User, W.admin_id)
+                barrier.wait(timeout=30)
+                results.append(S.set_switch(db, admin, rule, state, reason)["changed"])
+            except Exception as exc:  # noqa: BLE001 -- reported as a failed round
+                results.append(type(exc).__name__)
+            finally:
+                db.close()
+
+        threads = [threading.Thread(target=admin_clicks) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        rows = [r for r in switch_rows()[rows_before:] if r.rule == rule]
+        if (sorted(results, key=str) != [False, True] or len(switch_rows()) - rows_before != 1 or len(rows) != 1
+                or rows[0].state != state or audit_count("l1_rule_") - audits_before != 1):
+            bad.append((n, state, results, len(switch_rows()) - rows_before))
+    check(not bad, f"two admins switching one rule at once, {rounds} rounds: each round one change, one row, one "
+          "audit entry (the write lock)", bad[:3])
+    # The test's own rows out of the way of the next sections' history.
+    db = SessionLocal()
+    try:
+        db.query(L1RuleSwitch).filter(L1RuleSwitch.rule == rule).delete()
+        db.commit()
+    finally:
+        db.close()
 
 
 # ============================== 8. the API
@@ -961,9 +1071,10 @@ def readers() -> None:
     uses_module = re.compile(r"(?m)^\s*from\s+app\.intake\s+import\s+.*\bl1_switches\b|app\.intake\.l1_switches\b")
     module_users = sorted(str(p.relative_to(app_dir)).replace("\\", "/") for p in app_dir.rglob("*.py")
                           if uses_module.search(p.read_text(encoding="utf-8")))
-    check(module_users == ["ai/link_check.py", "ai/second_look.py", "api/l1_rules.py", "reports/knowledge.py",
-                           "reports/measure.py", "reports/suggestions.py"],
-          "the builds (the store, the re-link, the linked check), the stamp, Measure and its API use it", module_users)
+    check(module_users == ["ai/check.py", "ai/link_check.py", "ai/second_look.py", "api/l1_rules.py",
+                           "reports/knowledge.py", "reports/measure.py", "reports/suggestions.py"],
+          "the builds (the store, the re-link), the checks (linked check, re-check), the stamp, Measure and its API "
+          "use it", module_users)
     links_src = (app_dir / "intake" / "links.py").read_text(encoding="utf-8")
     imports = "\n".join(re.findall(r"(?m)^\s*(?:from|import)\s+.*$", links_src))
     check(not re.search(r"l1_switches|sqlalchemy|app\.reports\.(db|models)\b|SessionLocal", imports),

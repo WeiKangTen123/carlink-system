@@ -408,6 +408,33 @@ def without_rules(table: dict | None, off) -> dict | None:
 # ------------------------------------------------------------ words
 
 
+def linked_by(item: dict, listed: list[dict], table: dict | None) -> bool:
+    """True when a link of `table` from one of the listed parts the item
+    hangs off (linked_from, by key) names the item's part: a plain child,
+    either side of a "{side}" child, or its "(side undetermined)" name. For
+    the L1 rule switches (intake/l1_switches.py): two links to one part make
+    one item that keeps the first's link_rule (_join), so an item whose rule
+    is switched off is still linked while another rule from its parents is
+    on -- as a fresh build from the table without the rule would keep it.
+    No gate (the hit, the walk): a parent in linked_from passed it."""
+    if not isinstance(table, dict) or not isinstance(item, dict):
+        return False
+    part = str(item.get("part") or "")
+    keys = {k for k in item.get("linked_from") or [] if isinstance(k, str)}
+    table_links = [link for link in table.get("links") or [] if isinstance(link, dict)]
+    for parent in listed:
+        if not isinstance(parent, dict) or (item_key(parent) or parent.get("part")) not in keys:
+            continue
+        for link, _side in _parent_links(parent, table_links):
+            child = str(link.get("child") or "")
+            names = {name for name, _ in _expand(child)}
+            if SIDE in child:
+                names.add(unsided_part(child.replace(SIDE, "Left")))
+            if part in names:
+                return True
+    return False
+
+
 def _get(obj, name: str, default=None):
     """A field of a dict or of an object (an IntakePhoto row)."""
     if isinstance(obj, dict):

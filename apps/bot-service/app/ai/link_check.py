@@ -750,8 +750,9 @@ def _plan(report_id: str, mode: str, max_calls: int) -> Plan | None:
     linked part. The L1 rule switches (settings.l1_rule_switches "on",
     intake/l1_switches.py): an open linked part of a rule an admin switched
     off now is never asked about -- the store built none, and one stored
-    before the switch is left out here -- and the areas come from the
-    table without those rules; off, nothing of it is read."""
+    before the switch is left out here unless a rule still on links it
+    (l1_switches.drop_off) -- and the areas come from the table without
+    those rules; off, nothing of it is read."""
     from app.intake import l1_switches
     from app.intake.links import TABLE, without_rules
     from app.intake.photos import ordered_photos
@@ -773,7 +774,7 @@ def _plan(report_id: str, mode: str, max_calls: int) -> Plan | None:
         # Empty -- nothing read -- while the switches are off.
         off = l1_switches.off_now()
         if off:
-            items = [it for it in items if str(it.get("link_rule") or "") not in off]
+            items = l1_switches.drop_off(items, data, off)
         if not items:
             return None
         table = without_rules(TABLE, off)
