@@ -10,8 +10,10 @@
  *     data, ready -- always "in shadow", never a word that they are used;
  *   - the auto-pause line (off by default, its rule, once per learned-links
  *     build, its last run's Malaysia day, links left on because they pass
- *     elsewhere), who switched ("an admin" / "auto-pause", never a name),
- *     the reasons an admin may pick for each change (the API's list), which
+ *     at another level or hit band the cars use, as Knowledge > Learned
+ *     links counts passing), who switched ("an admin" / "auto-pause", never
+ *     a name), the reasons an admin may pick for each change (the API's
+ *     list), which
  *     switch a row offers, the version (with what the read sent), release
  *     and library labels, percent (never rounded up to the 20% bar);
  * and, from the source, that the section sits on the admin-only AI accuracy
@@ -281,7 +283,7 @@ check("the auto-pause line: off by default, its rule, once per build, what it wo
   const off = M.autoPauseText(links({}).auto_pause);
   assert.match(off, /^The auto-pause is off \(LEARNED_LINKS_AUTO_PAUSE\)/);
   assert.match(off, /at least 10 showings and a hit rate under 20%, once per learned-links build\./);
-  assert.match(off, /leaves a link on when the same parts pass at another level or hit band/);
+  assert.match(off, /leaves a link on when the same parts pass at another level or hit band the cars use \(a passing link in Knowledge > Learned links\)/);
   assert.match(off, /It would pause 3 links now\./);
   assert.doesNotMatch(off, /once a day|nightly/);
   const on = M.autoPauseText({
@@ -294,7 +296,7 @@ check("the auto-pause line: off by default, its rule, once per build, what it wo
   assert.match(on, /^The auto-pause is on/);
   assert.match(on, /never touches a link an admin switched/);
   assert.match(on, /Last run 2026-12-01 \(Malaysia time\): 1 link paused, 1 left to an admin's switch\./, "the Malaysia day, not the UTC one");
-  assert.match(on, /It would pause nothing now\. 2 weak links left on: the same parts pass at another level or hit band\./);
+  assert.match(on, /It would pause nothing now\. 2 weak links left on: the same parts pass at another level or hit band the cars use\./);
   assert.doesNotMatch(on, /once a day|nightly/);
   assert.match(M.autoPauseText({ ...links({}).auto_pause, switch: "on" }), /It hasn't run yet\./);
 });
@@ -381,7 +383,7 @@ check("counts only: the section links to no case and names no one; a switch need
   assert.match(section, /reasonChoices\(to, reasons, reasonsFor\)/, "the reasons the API takes for each change");
   assert.match(section, /Day \(MYT\)/);
   assert.match(section, /days in Malaysia time/);
-  assert.match(section, /passes elsewhere, left on/);
+  assert.match(section, /weak here; passes in Learned links, left on/);
   assert.match(section, /releasesLabel\(g\.releases\)/);
   assert.match(section, /can&apos;t be switched/);
 });

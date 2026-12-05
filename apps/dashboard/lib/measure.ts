@@ -446,10 +446,11 @@ export function autoPauseText(ap: AutoPause): string {
   const rule = ruleText(ap.rule);
   const now = ap.would_pause ? ` It would pause ${plural(ap.would_pause, "link")} now.` : " It would pause nothing now.";
   const kept = ap.passing_elsewhere
-    ? ` ${plural(ap.passing_elsewhere, "weak link")} left on: the same parts pass at another level or hit band.`
+    ? ` ${plural(ap.passing_elsewhere, "weak link")} left on: the same parts pass at another level or hit band the cars use.`
     : "";
   const when = "once per learned-links build";
-  const spares = "It leaves a link on when the same parts pass at another level or hit band.";
+  const spares =
+    "It leaves a link on when the same parts pass at another level or hit band the cars use (a passing link in Knowledge > Learned links).";
   if (ap.switch !== "on") {
     return `The auto-pause is off (LEARNED_LINKS_AUTO_PAUSE). When on, it switches off learned links with ${rule}, ${when}. ${spares}${now}${kept}`;
   }

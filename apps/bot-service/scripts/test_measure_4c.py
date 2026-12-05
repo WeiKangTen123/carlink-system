@@ -39,7 +39,9 @@ Checked:
      back on; a typed name or fitting counted, never switched; the cleanup
      sweep runs it after the rebuild, and a failure never stops the sweep
      and logs no value; 6c. a pair that passes at another level or hit
-     band is never paused (review-4c L1)
+     band is never paused (review-4c L1); 6d. but only passing as 4B
+     counts it: a passing row at a level no counted car uses (not chosen,
+     R-L1) or from an old build (R-N3) leaves a weak pair to be paused
   7. GET /admin/ai-accuracy/measure and POST /admin/link-switches: admins
      only (staff and plain 403, signed out 401); the honest states (off,
      not built, no showings, ready); per-link and per-component rates;
@@ -461,20 +463,23 @@ def with_db(fn, *args, **kw):
         db.close()
 
 
-def add_links(m: dict, rows) -> None:
-    """Learned links written into the build `m` (chosen, at all cars):
-    (trigger, companion, kind, showings, hits[, passes[, hit band]])."""
+def add_links(m: dict, rows, *, chosen: bool = True, level: str = "all", build_id: str | None = None,
+              make=None, model_key=None, body_type=None) -> None:
+    """Learned links written into the build `m` (by default chosen, at all
+    cars; `build_id`: another build's): (trigger, companion, kind,
+    showings, hits[, passes[, hit band]])."""
     db = SessionLocal()
     try:
         for trig, comp, kind, n, k, *more in rows:
             passes = bool(more and more[0])
             hit = more[1] if len(more) > 1 else "any"
             db.add(LearnedLink(
-                build_id=m["build_id"], level="all", make=None, model_key=None, body_type=None, impact_end=None,
+                build_id=build_id or m["build_id"], level=level, make=make, model_key=model_key,
+                body_type=body_type, impact_end=None,
                 trigger=trig, hit=hit, companion=comp, kind=kind, context_cases=n, context_weight=float(n),
                 trigger_cases=n, trigger_weight=float(n), companion_cases=k, companion_weight=float(k),
                 prompted_cases=0, dismissed_cases=2, dismissed_weight=2.0, signers=2, rate=k / n,
-                wilson_low=L.wilson_lower(k, n), passes=passes, chosen=True, why_not=[] if passes else ["wilson"],
+                wilson_low=L.wilson_lower(k, n), passes=passes, chosen=chosen, why_not=[] if passes else ["wilson"],
                 last_seen=NOW, fingerprint=m["fingerprint"], built_at=NOW))
         db.commit()
     finally:
@@ -1072,6 +1077,56 @@ def passing_elsewhere() -> None:
           "the run's facts on the page: passing elsewhere 1, its Malaysia day", last)
 
 
+# ============== 6d. "passes elsewhere" is 4B's passing: a level the cars use, this build
+def passing_as_4b_counts() -> None:
+    """review-4c R-L1 and R-N3: a pair is "passing elsewhere" only by a row
+    4B itself counts as passing -- at a level the back-off uses (chosen),
+    in the current build. A passing row at a level no counted car uses, or
+    one an interrupted clean-up left from an old build, doesn't keep a weak
+    pair on. (5927c27 left the first pair on, saying "passes elsewhere".)"""
+    m = fixture()
+    unused, old = ("Bonnet", "Windscreen"), ("Bonnet", "Wiper")
+    old_build = "old-build-made-up-0001"
+    # R-L1: all cars, 9 of 10, passes -- but no counted car uses that level
+    # (not chosen); the model's level, the one the cars use: 1 of 15, weak.
+    add_links(m, [(*unused, L.PART, 10, 9, True)], chosen=False)
+    add_links(m, [(*unused, L.PART, 15, 1, False)], level="make_model_body", make=MAKE, model_key=MODEL_KEY,
+              body_type=BODY)
+    # R-N3: weak in this build; passing (chosen) only in an old build's row.
+    add_links(m, [(*old, L.PART, 12, 1, False)])
+    add_links(m, [(*old, L.PART, 10, 9, True)], build_id=old_build)
+    pairs = {S.pair_key(*unused), S.pair_key(*old)}
+    found = with_db(lambda db: db.query(LearnedLink.id).filter(LearnedLink.build_id == old_build,
+                                                               LearnedLink.passes.is_(True)).count())
+    check(found == 1 and S.pair_key(*old) in with_db(S._passing_pairs, old_build),
+          "the old build's passing row is there (it would count if any build's rows did)", found)
+    check(not (pairs & with_db(S._passing_pairs, m["build_id"])),
+          "neither pair passes in this build as 4B counts passing", sorted(with_db(S._passing_pairs, m["build_id"])))
+    pv = with_db(L.preview)
+    check(not any((x["trigger"], x["companion"]) in (unused, old) and x["passes"] for x in pv["top"]),
+          "the 4B preview shows no passing row for either", [x for x in pv["top"] if x["trigger"] == "Bonnet"])
+    view = with_db(S.measure)
+    rows = {pair: links_of(view, *pair) for pair in (unused, old)}
+    check(len(rows[unused]) == 1 and rows[unused][0]["level"] == "make_model_body" and rows[unused][0]["weak"]
+          and rows[unused][0]["passing_elsewhere"] is False,
+          "R-L1: the page shows the level the cars use, weak, and never 'passes elsewhere'", rows[unused])
+    check(len(rows[old]) == 1 and rows[old][0]["weak"] and rows[old][0]["passing_elsewhere"] is False,
+          "R-N3: an old build's passing row doesn't make it 'pass elsewhere'", rows[old])
+    check(view["auto_pause"]["would_pause"] == len(WEAK_PAIRS) + 2 and view["auto_pause"]["passing_elsewhere"] == 0,
+          "it would pause both, and counts none as passing elsewhere", view["auto_pause"])
+    with flags(learned_links_auto_pause="on"):
+        facts = S.run_due(NOW)
+    check(facts and facts["paused"] == len(WEAK_PAIRS) + 2 and facts["passing_elsewhere"] == 0
+          and facts["weak"] == len(WEAK_PAIRS) + NOT_SWITCHABLE + 2,
+          "the auto-pause pauses both with the fixture's weak pairs", facts)
+    autos = {x.pair: x for x in switch_rows() if x.source == "auto_pause"}
+    check(all(state_of(p) == "off" and p in autos for p in pairs)
+          and autos[S.pair_key(*unused)].detail.get("level") == "make_model_body"
+          and autos[S.pair_key(*old)].detail.get("level") == "all",
+          "both off, each recorded with the weak row it was paused for",
+          {p: (state_of(p), autos[p].detail if p in autos else None) for p in pairs})
+
+
 def the_sweep() -> None:
     wipe()
     for i in range(12):
@@ -1388,6 +1443,7 @@ def main_() -> int:
         ("6. the auto-pause", auto_pause),
         ("6b. the cleanup sweep runs it", the_sweep),
         ("6c. a pair that passes elsewhere is never paused (review-4c L1)", passing_elsewhere),
+        ("6d. passing elsewhere is 4B's passing (review-4c R-L1, R-N3)", passing_as_4b_counts),
         ("7. GET /admin/ai-accuracy/measure", measure_api),
         ("8. the migration, run twice", migration),
         ("9. nothing else reads the switches", readers),

@@ -122,7 +122,7 @@ function LearnedLinksCard({
                     <td style={right}>{num(l.hits)}</td>
                     <td style={{ ...right, color: l.weak ? "var(--badge-red-text)" : undefined }}>
                       {percent(l.hit_rate)}
-                      {l.weak && <div style={muted}>{l.passing_elsewhere ? "weak here; passes elsewhere, left on" : "weak"}</div>}
+                      {l.weak && <div style={muted}>{l.passing_elsewhere ? "weak here; passes in Learned links, left on" : "weak"}</div>}
                     </td>
                     <td>
                       {l.switch === "off" ? (

@@ -515,7 +515,8 @@ class Settings(BaseSettings):
     # auto-pause. Once per learned-links build (the daily rebuild, or one
     # after a case left) it switches off every learned link whose counts
     # show at least 10 showings and a hit rate under 20%, unless the same
-    # parts pass at another level or hit band (app/parts/link_switches.py),
+    # parts pass at another level or hit band the cars use (as 4B counts
+    # passing; app/parts/link_switches.py),
     # recorded as an admin's off is (link_switches rows, never deleted). It
     # never touches a link an admin switched, and never switches one back
     # on. Learned links are in shadow (nobody sees them), so it changes only

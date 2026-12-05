@@ -35,9 +35,11 @@ deleted: who, when, why. A pair's state is its newest row's; no row is on.
   auto-pause  a pair is weak when a row the back-off uses (chosen) has at
               least MIN_SHOWINGS showings and a hit rate under MAX_RATE
               ("under 20% after 10 showings", D.5) -- and NO row of the
-              pair in the build passes: a pair that passes at another level
-              or hit band (rare on any hit, common on a heavy one) is left
-              on, counted as passing_elsewhere (review-4c L1). After each
+              pair in the build passes as 4B counts passing (chosen): a
+              pair that passes at another level or hit band the cars use
+              (rare on any hit, common on a heavy one) is left on, counted
+              as passing_elsewhere (review-4c L1); a passing row at a level
+              no counted car uses doesn't save it (R-L1). After each
               new learned-links build -- once per build -- every weak,
               switchable pair that is on and that no admin ever switched is
               switched off, recorded as an admin's off is (source
@@ -262,10 +264,14 @@ def _chosen_rows(db: Session, build_id: str):
 
 
 def _passing_pairs(db: Session, build_id: str) -> set[str]:
-    """The pairs with at least one passing row in the build, at any level
-    or hit band (chosen or not)."""
+    """The pairs passing in the build as 4B and 4D count passing
+    (Build.passing, the preview, the P2 report): a passing row at a level
+    the back-off uses (chosen), at any level or hit band. A passing row at
+    a level no counted car uses is not counted (review-4c R-L1); nor is a
+    row of another build (one an interrupted clean-up left)."""
     return {pair_key(t, c) for t, c in db.query(LearnedLink.trigger, LearnedLink.companion).filter(
-        LearnedLink.build_id == build_id, LearnedLink.kind != LL.TRIGGER, LearnedLink.passes.is_(True)).distinct()}
+        LearnedLink.build_id == build_id, LearnedLink.kind != LL.TRIGGER, LearnedLink.passes.is_(True),
+        LearnedLink.chosen.is_(True)).distinct()}
 
 
 def weak_pairs(db: Session, build_id: str | None) -> tuple[dict[str, dict], int, int]:
@@ -274,8 +280,9 @@ def weak_pairs(db: Session, build_id: str | None) -> tuple[dict[str, dict], int,
     typed name or a fitting --, how many weak pairs are left on because
     another row of the pair passes). A pair's numbers: its weak row with
     the most showings. One switch stops a pair at every level and hit band
-    (FLAG 2), so a pair that passes anywhere is never paused (review-4c
-    L1): a weak any-hit row must not stop its passing heavy-hit row."""
+    (FLAG 2), so a pair that passes at a level the cars use is never
+    paused (review-4c L1): a weak any-hit row must not stop its passing
+    heavy-hit row. Passing is 4B's (_passing_pairs, R-L1)."""
     out: dict[str, dict] = {}
     not_switchable = 0
     if not build_id:
@@ -481,8 +488,9 @@ def measure(db: Session, top: int = TOP) -> dict:
             "dismissed": r.dismissed_cases,
             "passes": bool(r.passes),
             "weak": weak(r.trigger_cases, r.companion_cases),
-            # The pair passes at another level or hit band: the auto-pause
-            # leaves it on (review-4c L1).
+            # The pair passes at another level or hit band the cars use
+            # (as 4B counts passing): the auto-pause leaves it on
+            # (review-4c L1, R-L1).
             "passing_elsewhere": pair in passing,
             "switchable": can,
             "switch": now_row.state if now_row is not None else ON,
