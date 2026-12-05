@@ -44,7 +44,9 @@ Checked:
      visible main part never "qualifies" for P4 (M1); a right-side read
      doesn't count for a left-side part, a part of unknown side not at all
      (M2), a part with no side counted where both sides were read and its
-     Sides named as what is missing (re-review R-L2); under 30 sign-offs
+     Sides named as what is missing (re-review R-L2), a wheels-area part
+     read by a wheel / tyre find or a zone read of its side (C-L1); under
+     30 sign-offs
      nothing "qualifies" (L1); and the edges a
      mutation slipped past: the exact 18-month boundary, a learned link at
      a level 4B wouldn't use, a seed merged into a person's component, a
@@ -517,10 +519,20 @@ def p4_bars() -> None:
     check([c["key"] for c in ready][:2] == ["k2", "k5"], "in order of evidence", [c["key"] for c in ready])
 
     # review-4d M2: on the car's side the read must be of the same side.
-    def row(area, side, outcome="kept", found_by=()):
-        return SimpleNamespace(ai_drafted=True, area=area, side=side, outcome=outcome, found_by=list(found_by))
+    def row(area, side, outcome="kept", found_by=(), family=None):
+        return SimpleNamespace(ai_drafted=True, area=area, side=side, outcome=outcome, found_by=list(found_by),
+                               family=family)
     read = P.areas_read([row("side", "Right", found_by=["zone:right"])])
-    check(read == {("side", "right")}, "a right door found, a right zone read: the right side read", read)
+    check(read == {("side", "right"), ("wheel", "right")},
+          "a right door found, a right zone read: the right side read (and its wheels)", read)
+    # Check 5c6a835 C-L1: a wheel or tyre names the end as its area; found on a side, it reads that wheel.
+    wheels = P.areas_read([row("front", "Left", family="Front Wheel"), row("rear", "Right", family="Rear Tyre")])
+    check(wheels == {("front", "left"), ("rear", "right"), ("wheel", "left"), ("wheel", "right")},
+          "C-L1: a left front wheel and a right rear tyre found: both wheels read", wheels)
+    wheels = P.areas_read([row("front", "Left", family="Front Wheel Arch Liner"),
+                           row("front", None, found_by=["zone:front"], family="Front Wheel")])
+    check(not any(a == "wheel" for a, _ in wheels),
+          "C-L1: an arch liner, a wheel of unknown side, a front zone read: no wheel read (stricter)", wheels)
     check(not P.area_was_read(read, "side", {"left"}), "a right-side read: no chance at a left-side part")
     check(P.area_was_read(read, "side", {"right"}), "the same side: counts")
     check(not P.area_was_read(read, "side", {None}), "a part added with no side, one side read: not counted")
@@ -943,6 +955,30 @@ def review_fixes() -> None:
     check(r["added"]["cases"] == 23 and r["P4"]["cases"] == 7 and "side" not in codes(r["P4"]),
           "R-L2: added with no side said, both sides read: counted (LH and RH set: no side line)",
           (r["added"], r["P4"]))
+
+    # Check 5c6a835 C-L1: a wheels-area part. Wheel and tyre finds name the end
+    # as their area, so only a wheel / tyre found on its side or that side's
+    # zone read is a chance at it.
+    wipe()
+    cap = "c-0a1b2c3d4e5f6c07"
+    component(cap, "Wheel Centre Cap", parent="front-wheel", area="wheels", side_rule="sided")
+    lh_cap = comp(cap, name="wheel centre cap lh")
+    check(lh_cap["side"] == "Left" and part("Left Front Wheel")["area"] == "front",
+          "(as observe makes them: the cap on the left, a wheel's area is its end)")
+    for i in range(3):
+        add_case([part("Left Front Wheel", "kept"), lh_cap], signer=f"acct-{i}", make=MAKES[i % 2])
+    for i in range(2):
+        add_case([part("Left Front Door", "dismissed", found_by=["zone:left"]), lh_cap], signer=f"acct-{i}")
+    add_case([part("Right Front Wheel", "kept"), lh_cap])                              # the other side
+    add_case([part("Bonnet", "kept", found_by=["zone:front"]), lh_cap])               # an end read
+    add_case([part("Left Front Wheel Arch Liner", "kept"), lh_cap])                   # its arch, not the wheel
+    add_case([part("Left Front Wheel", "kept"), part("Right Rear Tyre", "kept"),
+              comp(cap, name="wheel centre cap")])                                    # no side, both wheels read
+    add_case([part("Left Front Wheel", "kept"), comp(cap, name="wheel centre cap")])  # no side, one wheel read
+    r = row_of(report(), cap)
+    check(r and r["added"]["cases"] == 10 and r["P4"]["cases"] == 6 and codes(r["P4"]) == {"cases": 9},
+          "C-L1: a wheel part counts a same-side wheel / tyre find (3) or zone read (2), both wheels for no side "
+          "(1); not the other side, an end read, its arch or one wheel for no side", r and (r["added"], r["P4"]))
 
     # Re-review R-L2, the reviewer's probe: a door moulding with no LH / RH
     # (capture writes its name with no side), 15 cases where the AI read both sides.

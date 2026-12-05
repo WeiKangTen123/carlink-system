@@ -74,7 +74,12 @@ Door") or a zone read of it ("zone:left"); a find whose side isn't known
 doesn't count there. A part people added with no side (its Sides "no side":
 capture then writes its name with no LH / RH) counts only where the AI read
 BOTH sides of that area (re-review R-L2), and P4 says how to fix it: an
-admin sets its Sides to "LH and RH" in the queue (Edit).
+admin sets its Sides to "LH and RH" in the queue (Edit). A wheel or tyre
+find names the END as its area ("Left Front Wheel" is front), so for a part
+in the wheels area the read of a side is a wheel or tyre itself found on
+that side (by its family: not its arch, not a front / rear zone read) or a
+zone read of that side (a side photo shows its wheels) -- check 5c6a835
+C-L1; still stricter, never looser.
 
 Fittings: a fitting ticked from 4A's checklist is stored as a person's
 typed line (4B's FLAG), so the echo guard can't tell them apart. A fitting
@@ -120,9 +125,15 @@ SIGNED_OFF = LL.SIGNED_OFF
 # (observations.AREAS).
 _AREA = {"front": "front", "rear": "rear", "side": "side", "roof": "roof", "under": "underbody",
          "wheels": "wheel", "inside": "cabin"}
-# A zone read's name ("zone:rear", "zone:left") -> (the observations' area,
-# the side it saw: None at an end, which shows both corners).
-_ZONE_AREA = {"front": ("front", None), "rear": ("rear", None), "left": ("side", "left"), "right": ("side", "right")}
+# A zone read's name ("zone:rear", "zone:left") -> the (observations' area,
+# the side it saw) it reads: side None at an end, which shows both corners;
+# a side photo shows that side's wheels too (C-L1).
+_ZONE_AREA = {"front": (("front", None),), "rear": (("rear", None),),
+              "left": (("side", "left"), ("wheel", "left")), "right": (("side", "right"), ("wheel", "right"))}
+# The wheel and tyre themselves, as the observations name their family. Their
+# area is the end ("Left Front Wheel": front); found on a side, they are a
+# read of that side's wheel (C-L1). Not the arch liner or trim.
+WHEEL_FAMILIES = frozenset({"Front Wheel", "Rear Wheel", "Front Tyre", "Rear Tyre", "Wheel", "Tyre"})
 # Areas where a read sees one side of the car only (review-4d M2): there the
 # AI had a chance only when it read the same side as the part.
 SIDED_AREAS = ("side", "wheel")
@@ -421,16 +432,22 @@ def areas_read(rows) -> set[tuple[str, str | None]]:
     """(area, side) the AI read a photo of, as far as the case's rows tell:
     none without an AI draft; else the area and side of what its reads
     found (kept or taken off) and of the zone reads named in found_by. side
-    None: not known, or an end read (it shows both corners)."""
+    None: not known, or an end read (it shows both corners). A wheel or
+    tyre found on a side, or a side's zone read, is also ("wheel", that
+    side) (C-L1)."""
     if not rows or not all(r.ai_drafted for r in rows):
         return set()
-    out = {(r.area, side_key(r.side)) for r in rows if r.outcome in ("kept", "removed") and r.area}
+    out = set()
     for r in rows:
+        if r.outcome in ("kept", "removed") and r.area:
+            side = side_key(r.side)
+            out.add((r.area, side))
+            if side and r.family in WHEEL_FAMILIES:
+                out.add(("wheel", side))
         for read in r.found_by or []:
             if isinstance(read, str) and read.startswith("zone:"):
                 name = read[len("zone:"):].split("_")[0]
-                if name in _ZONE_AREA:
-                    out.add(_ZONE_AREA[name])
+                out |= set(_ZONE_AREA.get(name, ()))
     return out
 
 
