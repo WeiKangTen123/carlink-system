@@ -99,7 +99,10 @@ more, or 3C removed it).
 """
 from __future__ import annotations
 
+import copy
 import math
+import threading
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -141,6 +144,10 @@ WHEEL_FAMILIES = frozenset({"Front Wheel", "Rear Wheel", "Front Tyre", "Rear Tyr
 # Areas where a read sees one side of the car only (review-4d M2): there the
 # AI had a chance only when it read the same side as the part.
 SIDED_AREAS = ("side", "wheel")
+# Values in one IN (...) at most (review-4d L3): SQLite takes 32,766 bound
+# values in a statement (999 before 3.32); 4B's _live_texts reads 500 at a
+# time too.
+IN_CHUNK = 500
 
 # Statuses of a rung, for a link or a component:
 QUALIFIES = "qualifies"      # every bar met
@@ -411,22 +418,44 @@ _COLUMNS = (
 )
 
 
-def _cases_with(db: Session, keys: list[str]):
-    """Each signed-off case holding one of these component keys: its rows,
-    one case at a time."""
-    signed = select(Report.id).where(Report.status == SIGNED_OFF)
-    holding = select(PartObservation.report_id).where(PartObservation.component_key.in_(keys)).distinct()
+def _chunks(values: Iterable[str]) -> Iterator[list[str]]:
+    """The values sorted, IN_CHUNK at a time (one IN (...) each)."""
+    ordered = sorted(values)
+    for start in range(0, len(ordered), IN_CHUNK):
+        yield ordered[start:start + IN_CHUNK]
+
+
+def _by_case(query):
+    """The rows of `query` (ordered by report id), one case at a time."""
     rows: list = []
-    query = (db.query(*_COLUMNS)
-             .filter(PartObservation.report_id.in_(signed), PartObservation.report_id.in_(holding))
-             .order_by(PartObservation.report_id, PartObservation.id).yield_per(LL.READ_CHUNK))
-    for row in query:
+    for row in query.order_by(PartObservation.report_id, PartObservation.id).yield_per(LL.READ_CHUNK):
         if rows and row.report_id != rows[0].report_id:
             yield rows
             rows = []
         rows.append(row)
     if rows:
         yield rows
+
+
+def _cases_with(db: Session, keys: list[str]):
+    """Each signed-off case holding one of these component keys: its rows,
+    one case at a time, in report id order. More keys than one IN (...)
+    takes (IN_CHUNK): the cases holding them first, a chunk of keys at a
+    time, then their rows, a chunk of cases at a time -- the same cases and
+    rows, in the same order."""
+    signed = select(Report.id).where(Report.status == SIGNED_OFF)
+    if len(keys) <= IN_CHUNK:
+        holding = select(PartObservation.report_id).where(PartObservation.component_key.in_(keys)).distinct()
+        yield from _by_case(db.query(*_COLUMNS).filter(PartObservation.report_id.in_(signed),
+                                                       PartObservation.report_id.in_(holding)))
+        return
+    ids: set[str] = set()
+    for chunk in _chunks(keys):
+        ids |= {rid for (rid,) in db.query(PartObservation.report_id)
+                .filter(PartObservation.component_key.in_(chunk)).distinct()}
+    for chunk in _chunks(ids):
+        yield from _by_case(db.query(*_COLUMNS).filter(PartObservation.report_id.in_(signed),
+                                                       PartObservation.report_id.in_(chunk)))
 
 
 def side_key(value) -> str | None:
@@ -587,23 +616,28 @@ def component_links(db: Session, build_id: str | None, keys) -> dict[str, dict]:
     if not build_id or not keys:
         return {}
     by_key = {f"component:{k}": k for k in keys}
-    rows = (db.query(LearnedLink)
-            .filter(LearnedLink.build_id == build_id, LearnedLink.kind == LL.PART, LearnedLink.chosen.is_(True),
-                    LearnedLink.companion_cases > 0, LearnedLink.companion.in_(sorted(by_key)))
-            .order_by(LearnedLink.passes.desc(), LearnedLink.wilson_low.desc(), LearnedLink.companion_weight.desc(),
-                      LearnedLink.trigger_cases.desc(), LearnedLink.id))
     off = LL._switched_off(db)
     picked: dict[str, tuple[LearnedLink, bool]] = {}
-    for r in rows:
-        is_off = (r.trigger, r.companion) in off
-        have = picked.get(by_key[r.companion])
-        if have is None or (have[1] and not is_off):
-            picked[by_key[r.companion]] = (r, is_off)
+    # IN_CHUNK companions at a time: each one's rows all come in its chunk,
+    # in the same order, so its pick is the same.
+    for chunk in _chunks(by_key):
+        rows = (db.query(LearnedLink)
+                .filter(LearnedLink.build_id == build_id, LearnedLink.kind == LL.PART, LearnedLink.chosen.is_(True),
+                        LearnedLink.companion_cases > 0, LearnedLink.companion.in_(chunk))
+                .order_by(LearnedLink.passes.desc(), LearnedLink.wilson_low.desc(),
+                          LearnedLink.companion_weight.desc(), LearnedLink.trigger_cases.desc(), LearnedLink.id))
+        for r in rows:
+            is_off = (r.trigger, r.companion) in off
+            have = picked.get(by_key[r.companion])
+            if have is None or (have[1] and not is_off):
+                picked[by_key[r.companion]] = (r, is_off)
     best = {key: r for key, (r, _) in picked.items()}
     triggers = {r.trigger for r in best.values()}
     names, wordings = LL._live_texts(db, triggers)
     prints = LL._removed_prints(db) if triggers else set()
-    comps = LL._component_names(db, {t[len("component:"):] for t in triggers if t.startswith("component:")})
+    comps: dict[str, str] = {}
+    for chunk in _chunks({t[len("component:"):] for t in triggers if t.startswith("component:")}):
+        comps |= LL._component_names(db, set(chunk))
     return {key: {
         "level": r.level,
         "context": {"make": r.make, "model_key": r.model_key, "body_type": r.body_type, "impact_end": r.impact_end},
@@ -649,15 +683,23 @@ def _candidates_rows(db: Session):
 
 def _folds(db: Session, keys: set[str]) -> dict[str, str]:
     """A merged component's key -> the approved learned one it was merged
-    into, while the merge stands (its active "merged" other name)."""
+    into, while the merge stands (its active "merged" other name). The
+    merged ones' statuses in one statement, not one per merge (review-4d
+    L3: 1,500 merges were 1,500 more statements); IN_CHUNK keys at a time."""
     from app.reports.models import ComponentAlias
 
+    pairs: list[tuple[str, str]] = []
+    for chunk in _chunks(keys):
+        pairs += (db.query(ComponentAlias.source_key, ComponentAlias.target_key)
+                  .filter(ComponentAlias.kind == "merged", ComponentAlias.active.is_(True),
+                          ComponentAlias.target_key.in_(chunk), ComponentAlias.source_key.isnot(None)).all())
+    merged: set[str] = set()
+    for chunk in _chunks({source for source, _ in pairs if source not in keys}):
+        merged |= {key for (key,) in db.query(Component.key).filter(Component.key.in_(chunk),
+                                                                     Component.status == C.MERGED)}
     out = {}
-    for source, target in (db.query(ComponentAlias.source_key, ComponentAlias.target_key)
-                           .filter(ComponentAlias.kind == "merged", ComponentAlias.active.is_(True),
-                                   ComponentAlias.target_key.in_(sorted(keys)), ComponentAlias.source_key.isnot(None))):
-        merged = db.query(Component.status).filter(Component.key == source).scalar()
-        if merged == C.MERGED and source not in keys:
+    for source, target in pairs:
+        if source in merged:
             out[source] = target
     return out
 
@@ -761,3 +803,71 @@ def candidates(db: Session, *, now: datetime | None = None, bars: Bars = BARS, t
         "components_total": len(components),
         "links": links,
     }
+
+
+# ---------------------------------------------------------------- one at a time
+
+
+class _Run:
+    """One run of the report, shared by everyone waiting on it."""
+
+    def __init__(self) -> None:
+        self.go = threading.Event()  # its turn: the run before it has ended
+        self.done = threading.Event()
+        self.result: dict | None = None
+        self.error: BaseException | None = None
+
+
+class OneAtATime:
+    """compute() -- GET /admin/promotion-candidates' whole report -- never
+    two at once (review-4d L3: it runs in a sync handler, and each Reload
+    click started another, piling pure-Python work onto the API's threads).
+    Call the instance:
+      - Nothing running: the caller runs it.
+      - A run going: the caller waits for the NEXT run, which starts when
+        the one going ends and is shared by every caller who came
+        meanwhile. Not the run going: it started before the click and could
+        miss a sign-off saved just before it. So no answer is older than
+        its click, and any number of clicks during a run make one more run.
+    No cache: a click after a run has ended starts a new one. Every caller
+    -- the one who ran it too -- gets its own copy of the answer, so none
+    can change another's (review-sb4 N1); an error reaches everyone who
+    waited on that run. One instance per report, its runs its own: another
+    report never gets this one's answer, nor waits on its runs (review-sb4
+    N2). The lock only hands the runs out -- it is never held while
+    compute() reads the database -- and nothing here writes."""
+
+    def __init__(self, compute: Callable[[], dict]) -> None:
+        self.compute = compute
+        self.lock = threading.Lock()
+        self.running: _Run | None = None
+        self.next: _Run | None = None
+
+    def __call__(self) -> dict:
+        with self.lock:
+            if self.running is None:
+                run = self.running = _Run()
+                run.go.set()
+                lead = True
+            elif self.next is None:
+                run = self.next = _Run()
+                lead = True
+            else:
+                run, lead = self.next, False
+        if lead:
+            run.go.wait()
+            try:
+                run.result = self.compute()
+            except BaseException as exc:
+                run.error = exc
+            finally:
+                with self.lock:
+                    self.running, self.next = self.next, None
+                    if self.running is not None:
+                        self.running.go.set()
+                run.done.set()
+        else:
+            run.done.wait()
+        if run.error is not None:
+            raise run.error
+        return copy.deepcopy(run.result)
