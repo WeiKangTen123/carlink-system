@@ -37,7 +37,10 @@ price" row, never a hidden one.
      typed or looked-up row deleted or re-priced at any step (by line id);
      a staff sync after an admin one changes nothing; the case page;
   7. what a saved case sees on its next sync: the second bracket's own
-     "needs price" row, nothing else touched.
+     "needs price" row, nothing else touched;
+  8. the rows still print in the damage list's order (as on master): only
+     which line a part claims follows _fold_rank -- checked on every sync
+     in this file (CI on PR #93: test_carmap_names; review-sb5 M2).
 
     python scripts/test_small_batch_5.py
 
@@ -58,6 +61,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.api.main import app  # noqa: E402
 from app.parts import prefill  # noqa: E402
 from app.parts.history import family_of, normalise_item  # noqa: E402
+from app.reports.annex_lines import ensure_line_ids  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import PastAnnexLine  # noqa: E402
 
@@ -164,6 +168,50 @@ def every_order(model: str, combo) -> dict:
         for order in ORDERS:
             out[(order, listed != tuple(combo))] = filed(model, listed, order)
     return out
+
+
+def out_of_list_order(before: list[dict], case: "S.Case") -> list | None:
+    """None if the table the last sync made from `before` is in the
+    order master printed it: the rows kept from `before` first, as they
+    were, then the new rows -- List, then S/Nett -- by their part's place:
+    canonical parts, then car map parts, each in the damage list's order
+    (prefill.sync_annex_a, _in_list_order). Which line a car map part
+    claims follows _fold_rank; where its row prints must not (CI on PR
+    #93: test_carmap_names). Else what is out of order."""
+    names = [d["part"] for d in case.damage]
+    kept = [r["line_id"] for r in ensure_line_ids([dict(r) for r in before])
+            if not prefill._machine_owned(r, set(names))]
+    ids = [r.get("line_id") for r in case.items]
+    if ids[:len(kept)] != kept:
+        return ["kept rows moved", kept, ids]
+
+    def place(r: dict) -> tuple:
+        part = r.get("source_part")
+        return (bool(r.get("is_net_item")), part not in names, part in prefill.CAR_MAP_PARTS,
+                names.index(part) if part in names else 0)
+
+    new = case.items[len(kept):]
+    if [place(r) for r in new] != sorted(place(r) for r in new):
+        return [(r["part_name"], r.get("source_part")) for r in new]
+    return None
+
+
+SYNCS = {"checked": 0, "out of order": []}
+_sync = S.Case.sync
+
+
+def _checked_sync(self, price_book: bool = True) -> list[dict]:
+    """S.Case.sync, every one in this file checked by out_of_list_order."""
+    before = [dict(r) for r in self.items]
+    out = _sync(self, price_book)
+    SYNCS["checked"] += 1
+    wrong = out_of_list_order(before, self)
+    if wrong:
+        SYNCS["out of order"].append((self.model, [d["part"] for d in self.damage], price_book, wrong))
+    return out
+
+
+S.Case.sync = _checked_sync
 
 
 def kit(model: str) -> tuple:
@@ -384,6 +432,52 @@ def section_saved() -> None:
     check(brackets(again) == brackets(rows), "the next sync: the same", brackets(again))
 
 
+# ============================================================ 8 (row order)
+
+
+def section_row_order() -> None:
+    print("\n8. the rows print in the damage list's order; only which line a part claims follows the surest side")
+    def sources(rows) -> list:
+        return [r.get("source_part") for r in rows]
+
+    def shown(rows) -> list[tuple]:
+        return [(r["part_name"], r.get("source_part")) for r in rows]
+
+    def staff_sync(damage: list[dict]) -> list[dict]:
+        """A first sync without the price book: every row new, none priced."""
+        case = S.Case(TARSA, [])
+        case.damage = damage
+        return case.sync(price_book=False)
+
+    # Shapes master printed a row for each part in: the same order as master.
+    strut = "Right Boot Lid Strut"
+    for listed in ((RBRACKET, LBRACKET), (LBRACKET, RBRACKET)):
+        case = S.Case(TARSA, [S.item(p) for p in listed])
+        check(sources(case.items) == list(listed),
+              f"no bumper, two confirmed brackets, {' then '.join(listed)}: each row where the list has it, as on "
+              "master (32e05b1: by name)", shown(case.items))
+    for first, then in ((unconfirmed(LBRACKET), S.item(strut)), (S.item(strut), unconfirmed(LBRACKET))):
+        rows = staff_sync([S.item(BUMPER, "Torn"), first, then])
+        check(sources(rows) == [BUMPER, first["part"], then["part"]],
+              f"staff sync: the bumper, then {first['part']}, then {then['part']} (the bracket placed, not "
+              "confirmed): the damage list's order, as on master (the shape test_carmap_names caught on PR #93: "
+              "the strut's RH row first)", shown(rows))
+    rows = staff_sync([unconfirmed(LBRACKET), S.item(BUMPER, "Torn"), S.item(S.ABSORBER)])
+    check(sources(rows) == [BUMPER, LBRACKET, S.ABSORBER],
+          "staff sync, a bracket placed left listed before the bumper, the absorber after: the bumper's row first "
+          "(canonical parts before car map parts), then the bracket, then the absorber, as on master (32e05b1: the "
+          "absorber before the bracket)", shown(rows))
+    # Shapes master gave one row for two (fix 1): each row where the list has it.
+    for listed in (("Lu", "Rc"), ("Rc", "Lu"), ("Ru", "U"), ("U", "Ru")):
+        case = S.Case(TARSA, [BRACKET[c]() for c in listed])
+        check(sources(case.items) == [PART[c] for c in listed],
+              f"no bumper, {'+'.join(listed)}: each bracket's row where the list has it (32e05b1: the surer side's "
+              "first; master: one row)", shown(case.items))
+    check(SYNCS["checked"] > 300 and not SYNCS["out of order"],
+          f"every sync in this file ({SYNCS['checked']}: every order of sections 1-7, each step): kept rows first "
+          "as they were, then the new rows by their part's place in the damage list", SYNCS["out of order"][:3])
+
+
 def main() -> int:
     from app.api import limits
 
@@ -395,7 +489,7 @@ def main() -> int:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_five), ("2", section_no_bumper), ("3", section_one_part),
                          ("4", section_list_order), ("5", section_hand_line), ("6", section_rules),
-                         ("6b", lambda: section_case_page(admin)), ("7", section_saved)):
+                         ("6b", lambda: section_case_page(admin)), ("7", section_saved), ("8", section_row_order)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

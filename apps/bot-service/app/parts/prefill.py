@@ -361,6 +361,21 @@ def _fold_rank(part: dict) -> tuple:
     return (1 if side_of(part["part"]) else 2), part["part"]
 
 
+def _in_list_order(rows: list[dict], turns: list[tuple[int, tuple]]) -> list[dict]:
+    """sync_annex_a's new rows, made part by part in the order the parts
+    claim their lines (_fold_rank), put back in the order the parts take
+    on Annex A -- canonical parts, then car map parts, then named
+    unlisted ones, each in the damage list's order -- each part's rows in
+    the order made. turns: per part, in the order taken, (rows made
+    before its turn, its place). Which line a part claims follows the
+    rank; where its row prints does not (CI, PR #93)."""
+    place = []
+    for i, (start, at) in enumerate(turns):
+        end = turns[i + 1][0] if i + 1 < len(turns) else len(rows)
+        place += [at] * (end - start)
+    return [row for _, row in sorted(zip(place, rows), key=lambda pr: pr[0])]
+
+
 def _line_standing_for(name: str, part_name: str, rows: list[dict], car_map: set, taken: set) -> dict | None:
     """For a car map part with no row of its own whose row would be `name`:
     the first live row already in the table that is its line -- the same
@@ -950,9 +965,15 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                                if p["part"] in car_map and not _row_has_no_side(p) and p["key"] not in dismissed}
     # Named unlisted parts last, so one that a listed part's past lines
     # already hold (a "Rear air vent" in the Civic's bumper kit) isn't
-    # printed twice; car map parts just before them (above).
-    for part in sorted(damaged, key=lambda p: (p["other"] is not None, p["part"] in car_map,
-                                               _fold_rank(p) if p["part"] in car_map else ())):
+    # printed twice; car map parts just before them (above), the surest
+    # side first (_fold_rank) -- only for which line each claims: the new
+    # rows still print in that order with the damage list's order within
+    # (_in_list_order, after the loop).
+    places = {n: (p["other"] is not None, p["part"] in car_map, n) for n, p in enumerate(damaged)}
+    turns: list[tuple[int, tuple]] = []  # (new rows made before the part's turn, its place)
+    for n in sorted(places, key=lambda n: (*places[n][:2], _fold_rank(damaged[n]) if places[n][1] else (), n)):
+        part = damaged[n]
+        turns.append((len(new_rows), places[n]))
         key = part["key"]
         if key in dismissed:
             continue
@@ -1087,6 +1108,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 continue
             seen.add(owner)
             new_rows.append(row)
+    new_rows = _in_list_order(new_rows, turns)
 
     # The new rows' prices: the person's own first, then an approved one
     # (prices.choose_prices); the book's are on them already (_rows_for).
