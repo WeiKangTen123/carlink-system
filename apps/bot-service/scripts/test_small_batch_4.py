@@ -44,6 +44,18 @@ Fix 3, review-4d L3: GET /admin/promotion-candidates.
      click; an error reaches everyone who waited; through the endpoint:
      admins only, and the same answer.
 
+Review-sb4 L1, L2: the hold still disagreed with the sync's fold (a kit
+line already in the table standing for the car map part) in two places,
+so the order things were filed in changed the lines:
+  9. L1, "Fog Lamp Cover (side undetermined)" priced before the left fog
+     lamp came: its row held the lamp's own "Fog lamp cover LH" (one line,
+     148.00; the lamp first, or both together, two, 180.00) -- now two in
+     every order, and the lamp's checklist offers the line again; L2, a
+     CONFIRMED bracket priced before the bumper came didn't hold the kit's
+     bracket line with no side (the bracket charged twice, 50.00 + 58.00;
+     the bumper first, or both together, one line) -- now one line in
+     every order, and the bumper's checklist doesn't offer it.
+
     python scripts/test_small_batch_4.py
 
 Makes, models, references, plates and names are made up.
@@ -81,11 +93,15 @@ check = T.check
 TARSA, BUMPER, LBRACKET, RBRACKET, ABSORBER = S.TARSA, S.BUMPER, S.LBRACKET, S.RBRACKET, S.ABSORBER
 LH_LINE, RH_LINE, UNSIDED_LINE, ABS_LINE = S.LH_LINE, S.RH_LINE, S.UNSIDED_LINE, S.ABS_LINE
 UNDET_BRACKET = "Front Bumper Bracket (side undetermined)"
-# Two more made-up Zentoro books (2 past cases each): Vira's bumper kit has
-# the right side bracket only ("... RH", 62); Oslo's a bracket line with no
-# side (58). (A book with both sides gives the side-less bumper ONE line, on
-# the side most cases had: the history merges them -- review-sb3 L1.)
-VIRA, OSLO = "Vira", "Oslo"
+# Three more made-up Zentoro books (2 past cases each): Vira's bumper kit
+# has the right side bracket only ("... RH", 62); Oslo's a bracket line with
+# no side (58); Fenwa's left fog lamp kit its own cover line ("Fog lamp
+# cover LH", 40). (A book with both sides gives the side-less bumper ONE
+# line, on the side most cases had: the history merges them -- review-sb3
+# L1.)
+VIRA, OSLO, FENWA = "Vira", "Oslo", "Fenwa"
+LAMP, UNDET_COVER, LCOVER = "Left Fog Lamp", "Fog Lamp Cover (side undetermined)", "Left Fog Lamp Cover"
+COVER_LINE, COVER_LH = "Fog lamp cover", "Fog lamp cover LH"
 
 
 def unconfirmed(part: str = RBRACKET, condition: str = "Cracked") -> dict:
@@ -112,11 +128,12 @@ def total(case: "S.Case"):
 def add_more_books() -> None:
     db = SessionLocal()
     try:
-        if db.query(PastAnnexLine).filter(PastAnnexLine.model.in_((VIRA, OSLO))).first() is not None:
+        if db.query(PastAnnexLine).filter(PastAnnexLine.model.in_((VIRA, OSLO, FENWA))).first() is not None:
             return
         books = {
             VIRA: (("Front bumper", "Torn", 1, "list", 400.0), (RH_LINE, "Necessary", 1, "list", 62.0)),
             OSLO: (("Front bumper", "Torn", 1, "list", 400.0), (UNSIDED_LINE, "Necessary", 1, "list", 58.0)),
+            FENWA: (("Fog lamp LH", "Cracked", 1, "list", 150.0), (COVER_LH, "Necessary", 1, "list", 40.0)),
         }
         for model, lines in books.items():
             for ref in (f"CL 98{model[:1]}01", f"CL 98{model[:1]}02"):
@@ -341,7 +358,11 @@ def section_unit() -> None:
         (ABS_LINE, ABSORBER, ABS_LINE, True),
         (RH_LINE, RBRACKET, RH_LINE, True),
         (RH_LINE, RBRACKET, LH_LINE, False),
-        (RH_LINE, RBRACKET, UNSIDED_LINE, False),
+        # review-sb4 L2 (was False): a live line with no side stands for a
+        # part on a confirmed side (the sync's fold, _covered), so the
+        # part's row with a side holds that line too, or the order filed
+        # decides whether the bracket is charged once or twice.
+        (RH_LINE, RBRACKET, UNSIDED_LINE, True),
         (LH_LINE, RBRACKET, LH_LINE, True),  # a person's own wording wins (review-sb3 N4's row)
         (UNSIDED_LINE, BUMPER, LH_LINE, False),  # not a car map part's row
         (UNSIDED_LINE, None, LH_LINE, False),  # a hand line
@@ -349,10 +370,105 @@ def section_unit() -> None:
     wrong = [(w, src, line, want) for w, src, line, want in cases
              if prefill.car_map_covers(line, prefill.car_map_holds([row(w, src)])) is not want]
     check(not wrong, f"{len(cases)} rows: held on the part's side or no side; either side for a part with no side; "
-                     "a row with a side, its side only; another part's row or a hand line never", wrong)
+                     "a row with a side, its side and no side; another part's row or a hand line never", wrong)
+    # review-sb4 L1: the panel's side (car_map_covers' panel_side). A part
+    # with no side holds a line on either side of a panel with no side (the
+    # bumper's), never a sided panel's own line on a side.
+    panel = [
+        # (row wording, its part, line asked, the panel's side, held?)
+        (COVER_LINE, UNDET_COVER, COVER_LH, "Left", False),  # the left lamp's own cover line
+        (COVER_LINE, UNDET_COVER, COVER_LH, None, True),  # a panel with no side
+        (COVER_LINE, UNDET_COVER, COVER_LINE, "Left", True),  # a line with no side
+        (UNSIDED_LINE, UNDET_BRACKET, LH_LINE, None, True),  # the bumper's "... LH"
+        (COVER_LINE, LCOVER, COVER_LH, "Left", True),  # placed left: its side's line, whatever the panel
+        (COVER_LH, LCOVER, COVER_LH, "Left", True),
+        (COVER_LH, LCOVER, COVER_LINE, "Left", True),
+        (ABS_LINE, ABSORBER, ABS_LINE, None, True),
+    ]
+    wrong = [(w, src, line, side, want) for w, src, line, side, want in panel
+             if prefill.car_map_covers(line, prefill.car_map_holds([row(w, src)]), side) is not want]
+    check(not wrong, f"{len(panel)} rows with the panel's side: a part with no side never holds a sided panel's own "
+                     "line on a side (review-sb4 L1); everything else as above", wrong)
     held = prefill.car_map_holds([row(UNSIDED_LINE, RBRACKET), row(UNSIDED_LINE, LBRACKET)])
     check(prefill.car_map_covers(LH_LINE, held) and prefill.car_map_covers(RH_LINE, held),
           "two brackets' rows with no side, left and right: each side's line held by its own", sorted(held, key=str))
+
+
+# ============================================================ 9 (review-sb4 L1, L2: hold and fold agree)
+
+
+def covers(items) -> list[tuple]:
+    """(wording, source part, estimate, stale) of every fog lamp cover line."""
+    return sorted((r["part_name"], r.get("source_part"), r.get("workshop_est"), bool(r.get("stale"))) for r in items
+                  if prefill.line_key(r.get("part_name") or "")[0] == prefill.line_key(COVER_LINE)[0])
+
+
+def section_hold_and_fold(admin) -> None:
+    print("\n9. review-sb4 L1, L2: the hold mirrors the fold -- the same lines in every order")
+    add_more_books()
+    # L1: "Fog Lamp Cover (side undetermined)" (a part with no side) and the
+    # left fog lamp, whose kit has its own "Fog lamp cover LH" (Fenwa).
+    mine = (COVER_LINE, UNDET_COVER, 35.0, False)
+    kit = (COVER_LH, LAMP, 40.0, False)
+    a = S.Case(FENWA, [S.item(UNDET_COVER)])
+    a.type_price(COVER_LINE, 35.0)
+    rows = a.add(S.item(LAMP))
+    check(covers(rows) == sorted([mine, kit]),
+          "L1 A. the undetermined cover priced 35.00, then the left fog lamp: its row AND the lamp's own 'Fog lamp "
+          "cover LH' (was: one line, 148.00 -- the undetermined cover's row held the left lamp's cover line)",
+          (covers(rows), total(a)))
+    b = S.Case(FENWA, [S.item(LAMP)])
+    b.add(S.item(UNDET_COVER))
+    b.type_price(COVER_LINE, 35.0)
+    c = S.Case(FENWA, [S.item(LAMP), S.item(UNDET_COVER)])
+    c.type_price(COVER_LINE, 35.0)
+    check(covers(b.items) == covers(c.items) == sorted([mine, kit]) and total(a) == total(b) == total(c) == 180.0,
+          "L1 B. the lamp first, C. filed together: the same two lines; 180.00 in every order",
+          (covers(b.items), covers(c.items), total(a), total(b), total(c)))
+    rows = a.sync()
+    check(covers(rows) == sorted([mine, kit]) and total(a) == 180.0, "L1 A, the next sync: the same",
+          covers(rows))
+
+    # The checklist (the case page): the undetermined cover's row no longer
+    # hides the left lamp's cover line.
+    rid = S.filed(admin, FENWA, [S.item(UNDET_COVER)])
+    S.api_price(admin, rid, COVER_LINE, 35.0)
+    rows = S.api_add(admin, rid, LAMP)
+    found = sorted(x[:2] for x in covers(rows) if not x[3])
+    check(found == sorted([mine[:2], kit[:2]]), "L1 through the case page: the same two lines", covers(rows))
+    rows = untick(admin, rid, COVER_LH, part=LAMP)
+    names = S.offered(admin, rid, part=LAMP)
+    check(sorted(x[:2] for x in covers(rows) if not x[3]) == [mine[:2]] and COVER_LH in names,
+          "L1, the lamp's 'Fog lamp cover LH' unticked: offered again on the lamp's checklist (was: hidden while the "
+          "undetermined cover's row existed)", (covers(rows), names))
+
+    # L2: a CONFIRMED bracket and the bumper kit's bracket line with no
+    # side (Oslo, 58.00): the sync's fold lets that line stand for the
+    # bracket, so the bracket's row holds it too.
+    for part, wording in ((RBRACKET, RH_LINE), (LBRACKET, LH_LINE)):
+        own = (wording, part, 50.0, False)
+        kit_line = (UNSIDED_LINE, BUMPER, 58.0, False)
+        a = S.Case(OSLO, [S.item(part)])
+        a.type_price(wording, 50.0)
+        rows_a = a.add(S.item(BUMPER, "Torn"))
+        b = S.Case(OSLO, [S.item(BUMPER, "Torn")])
+        rows_b = b.add(S.item(part))
+        c = S.Case(OSLO, [S.item(BUMPER, "Torn"), S.item(part)])
+        check(live_brackets(rows_a) == [own] and live_brackets(rows_b) == live_brackets(c.items) == [kit_line],
+              f"L2, {part} confirmed: ONE bracket line in every order -- priced first, its own 50.00 holds the kit's "
+              "'Front bumper side bracket' (was: both, the bracket charged twice: 50.00 + 58.00); the bumper first "
+              "or filed together, the kit's line stands for it", (brackets(rows_a), brackets(rows_b),
+                                                                  brackets(c.items)))
+        rows_a = a.sync()
+        check(live_brackets(rows_a) == [own], f"L2, {part}: the next sync, the same one line", brackets(rows_a))
+
+    rid = S.filed(admin, OSLO, [S.item(RBRACKET)])
+    S.api_price(admin, rid, RH_LINE, 50.0)
+    rows = S.api_add(admin, rid, BUMPER, "Torn")
+    names = S.offered(admin, rid)
+    check(lines(rows) == [(RH_LINE, RBRACKET)] and UNSIDED_LINE not in names and len(names) > 0,
+          "L2 through the case page: one bracket line, and the bumper's checklist doesn't offer the kit's bracket "
+          "line (ticked, it charged the bracket twice); its other lines still", (brackets(rows), names))
 
 
 # ============================================================ fix 3: the old code, as the reference
@@ -784,7 +900,8 @@ def main() -> int:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_q8), ("2", section_kept), ("3", section_removed),
                          ("4", lambda: section_checklist(admin)), ("5", section_unit), ("6", section_same_answer),
-                         ("7", section_statements), ("8", lambda: section_one_at_a_time(admin))):
+                         ("7", section_statements), ("8", lambda: section_one_at_a_time(admin)),
+                         ("9", lambda: section_hold_and_fold(admin))):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

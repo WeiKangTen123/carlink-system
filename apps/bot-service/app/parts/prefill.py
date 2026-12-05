@@ -265,7 +265,16 @@ def car_map_holds(rows: list[dict]) -> set:
     part's own again when the part is back. The panel's kit prints none of
     them again (sync_annex_a) and the panel's fittings checklist offers none
     (fittings.suggestions, review-sb2 N1). Test a line with car_map_covers.
-      - A row with a side holds that side's line (line_key).
+    Each rule mirrors the sync's fold the other way (a kit line already in
+    the table standing for the car map part), so the order things were
+    filed in never changes the lines:
+      - A row with a side holds that side's line (line_key) and the line
+        with no side -- as a live line with no side stands for the part on
+        a confirmed side (_covered). It held its side's line only, so a
+        confirmed right bracket priced before the bumper came printed the
+        kit's "Front bumper side bracket" beside it, charged twice; the
+        bumper first, or both filed together, printed one line (review-sb4
+        L2).
       - A row with no side (its side never confirmed, or a person's
         wording) of a part placed on a side ("Right Front Bumper Bracket"):
         that side's line and the line with no side -- never the other
@@ -277,7 +286,12 @@ def car_map_holds(rows: list[dict]) -> set:
         printed it beside the row (two).
       - A row with no side of a part with no side ("Front Bumper Bracket
         (side undetermined)", "Front Bumper Absorber"): its wording's line
-        on either side (EITHER_SIDE), as before."""
+        on either side (EITHER_SIDE) -- but never a sided panel's own line
+        on a side (car_map_covers' panel_side): the left fog lamp's "Fog
+        lamp cover LH" is the left lamp's cover, never an undetermined
+        one's (_kit_line_for_unsided). Held, the undetermined cover's row
+        priced before the left lamp came hid it (one line); the lamp
+        first, or both filed together, printed two (review-sb4 L1)."""
     car_map = set(CAR_MAP_PARTS)
     held = set()
     for r in rows:
@@ -285,21 +299,24 @@ def car_map_holds(rows: list[dict]) -> set:
         if source not in car_map:
             continue
         norm, side = line_key(r.get("part_name") or "")
-        placed = side_of(source)
+        side = side or side_of(source)  # the row's own side, else where its part was placed
         if side is not None:
-            held.add((norm, side))
-        elif placed is not None:
-            held.update({(norm, placed), (norm, None)})
+            held.update({(norm, side), (norm, None)})
         else:
             held.add((norm, EITHER_SIDE))
     return held
 
 
-def car_map_covers(name: str, held: set) -> bool:
-    """Whether a car map part's row already holds the line `name`
-    (car_map_holds): its wording on its side, or on either side."""
+def car_map_covers(name: str, held: set, panel_side: str | None = None) -> bool:
+    """Whether a car map part's row already holds the line `name`, a line
+    of the panel whose side is `panel_side` (side_of its part; None for a
+    panel with no side, or a hand line) -- car_map_holds: its wording on
+    its side, or with no side; or on either side, unless it is a sided
+    panel's own line on a side."""
     norm, side = line_key(name)
-    return (norm, side) in held or (norm, EITHER_SIDE) in held
+    if (norm, side) in held:
+        return True
+    return (norm, EITHER_SIDE) in held and (side is None or panel_side is None)
 
 
 def _row_has_no_side(part: dict) -> bool:
@@ -836,7 +853,8 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # Replace) and never followed the part again (review-sb2 M1). A row with
     # no side (the part's side never confirmed) holds the sided kit line as
     # a live one does (review-sb2 M2) -- on the side the part was placed, or
-    # either side for a part with no side (car_map_holds, review-sb3 N5).
+    # either side for a part with no side, never a sided panel's own line
+    # (car_map_holds, review-sb3 N5, review-sb4 L1, L2).
     car_map = set(CAR_MAP_PARTS)
     car_map_held = car_map_holds(kept)
     # The other way, a line kept under a part no longer damaged (stale) moves
@@ -959,7 +977,8 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # _rows_for gives one row per past line, in order.
         floor = row_name(None, part["part"], vehicle, unsided=part["unsided"])
         for ln, row in zip(found["lines"], _rows_for(part, suggestion, found, floor)):
-            if _covered(row["part_name"], own_keys) or car_map_covers(row["part_name"], car_map_held):
+            if _covered(row["part_name"], own_keys) or car_map_covers(row["part_name"], car_map_held,
+                                                                       side_of(part["part"])):
                 continue
             if (key, *line_key(row["part_name"])) in dismissed_lines:
                 continue
