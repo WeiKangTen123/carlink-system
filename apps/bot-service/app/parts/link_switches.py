@@ -22,6 +22,9 @@ deleted: who, when, why. A pair's state is its newest row's; no row is on.
               links reach no suggestion yet (4B is shadow), so intake/
               links.build -- the L1 link table's builder -- has nothing to
               drop (FLAG 1); 5A must call off_pairs where it builds them.
+              An off switch for an L1 link-table rule is NOT here: it
+              changes live suggestions and the linked check's input, so it
+              is its own step, with its own switch and the AI gate.
   showing     in shadow (FLAG 4): a counted signed-off case with the trigger
               on the list at the row's hit band -- the link would have been
               shown -- is a showing (LearnedLink.trigger_cases: the echo
@@ -31,12 +34,17 @@ deleted: who, when, why. A pair's state is its newest row's; no row is on.
               real suggestion: that comes with 5A.
   auto-pause  a pair is weak when a row the back-off uses (chosen) has at
               least MIN_SHOWINGS showings and a hit rate under MAX_RATE
-              ("under 20% after 10 showings", D.5). After each new 4B build
-              -- once per build, so nightly -- every weak, switchable pair
-              that is on and that no admin ever switched is switched off,
-              recorded as an admin's off is (source auto_pause, reason
-              AUTO_REASON, the numbers in detail). It never switches a pair
-              back on: only an admin does (FLAG 5).
+              ("under 20% after 10 showings", D.5) -- and NO row of the
+              pair in the build passes: a pair that passes at another level
+              or hit band (rare on any hit, common on a heavy one) is left
+              on, counted as passing_elsewhere (review-4c L1). After each
+              new learned-links build -- once per build -- every weak,
+              switchable pair that is on and that no admin ever switched is
+              switched off, recorded as an admin's off is (source
+              auto_pause, reason AUTO_REASON, the numbers in detail). It
+              never switches a pair back on: only an admin does (FLAG 5).
+  reasons     per state (review-4c L4): off -- wrong_pair, rarely_right,
+              checking, other; on -- checked_fine, other.
 
 Privacy: a row holds the pair's keys, the account id of who switched it
 (the page says only "an admin"), when, a fixed reason code (never free
@@ -48,7 +56,7 @@ import json
 import logging
 import re
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -75,6 +83,14 @@ REASONS = {
     "checked_fine": "Checked: it is fine",
     "other": "Another reason",
 }
+# The reasons that fit each change (review-4c L4): why a link goes off, why
+# it comes back on; "other" for either.
+REASONS_FOR = {
+    "off": ("wrong_pair", "rarely_right", "checking", "other"),
+    "on": ("checked_fine", "other"),
+}
+# The day a switch was made, as the firm reads it: Malaysia time (UTC+8).
+MYT = timezone(timedelta(hours=8))
 # app_settings: the last auto-pause run's facts (counts only).
 RUN_KEY = "link_switches_auto_pause"
 SEP = ">"
@@ -115,6 +131,16 @@ def weak(showings: int, hits: int) -> bool:
     under MAX_RATE (exactly 20% is not under it)."""
     rate = hit_rate(showings, hits)
     return showings >= MIN_SHOWINGS and rate is not None and rate < MAX_RATE
+
+
+def rate_shown(showings: int, hits: int) -> float | None:
+    """The hit rate as the page shows it (4 decimals), never rounded up to
+    the bar: a rate under MAX_RATE stays under it (review-4c N3)."""
+    rate = hit_rate(showings, hits)
+    if rate is None:
+        return None
+    shown = round(rate, 4)
+    return round(MAX_RATE - 0.0001, 4) if rate < MAX_RATE <= shown else shown
 
 
 # ---------------------------------------------------------------- keys
@@ -198,8 +224,8 @@ def set_switch(db: Session, admin, trigger, companion, state, reason) -> dict:
 
     if state not in STATES:
         raise Refused("Say off or on.", "bad_state")
-    if reason not in REASONS:
-        raise Refused("Pick a reason from the list.", "bad_reason")
+    if reason not in REASONS or reason not in REASONS_FOR[state]:
+        raise Refused(f"Pick a reason from the list for switching it {state}.", "bad_reason")
     if not (switchable(trigger) and switchable(companion)) or trigger == companion:
         raise Refused("Only links between library parts can be switched: a typed name or a fitting's wording "
                       "can't be.", "not_switchable")
@@ -235,15 +261,27 @@ def _chosen_rows(db: Session, build_id: str):
             .order_by(LearnedLink.id))
 
 
-def weak_pairs(db: Session, build_id: str | None) -> tuple[dict[str, dict], int]:
+def _passing_pairs(db: Session, build_id: str) -> set[str]:
+    """The pairs with at least one passing row in the build, at any level
+    or hit band (chosen or not)."""
+    return {pair_key(t, c) for t, c in db.query(LearnedLink.trigger, LearnedLink.companion).filter(
+        LearnedLink.build_id == build_id, LearnedLink.kind != LL.TRIGGER, LearnedLink.passes.is_(True)).distinct()}
+
+
+def weak_pairs(db: Session, build_id: str | None) -> tuple[dict[str, dict], int, int]:
     """({pair: its weakest-looking row's numbers} of the switchable weak
     pairs of this build, how many weak rows could not be switched -- a
-    typed name or a fitting). A pair's numbers: its weak row with the most
-    showings."""
+    typed name or a fitting --, how many weak pairs are left on because
+    another row of the pair passes). A pair's numbers: its weak row with
+    the most showings. One switch stops a pair at every level and hit band
+    (FLAG 2), so a pair that passes anywhere is never paused (review-4c
+    L1): a weak any-hit row must not stop its passing heavy-hit row."""
     out: dict[str, dict] = {}
     not_switchable = 0
     if not build_id:
-        return out, 0
+        return out, 0, 0
+    passing = _passing_pairs(db, build_id)
+    passing_elsewhere: set[str] = set()
     for r in _chosen_rows(db, build_id):
         if not weak(r.trigger_cases, r.companion_cases):
             continue
@@ -251,12 +289,15 @@ def weak_pairs(db: Session, build_id: str | None) -> tuple[dict[str, dict], int]
             not_switchable += 1
             continue
         pair = pair_key(r.trigger, r.companion)
+        if pair in passing:
+            passing_elsewhere.add(pair)
+            continue
         have = out.get(pair)
         if have is None or r.trigger_cases > have["showings"]:
             out[pair] = {"trigger": r.trigger, "companion": r.companion, "showings": r.trigger_cases,
-                         "hits": r.companion_cases, "rate": round(hit_rate(r.trigger_cases, r.companion_cases), 4),
+                         "hits": r.companion_cases, "rate": rate_shown(r.trigger_cases, r.companion_cases),
                          "level": r.level, "hit": r.hit}
-    return out, not_switchable
+    return out, not_switchable, len(passing_elsewhere)
 
 
 def last_run(db: Session) -> dict | None:
@@ -274,11 +315,12 @@ def pause_weak(db: Session, meta: dict, now: datetime | None = None) -> dict:
     state read inside it), then records the run's facts. Returns them."""
     now = LL._naive(now) or _now()
     build_id = str(meta.get("build_id") or "")
-    found, not_switchable = weak_pairs(db, build_id)
+    found, not_switchable, passing_elsewhere = weak_pairs(db, build_id)
     db.rollback()
     facts = {"at": iso_utc(now), "build_id": build_id, "fingerprint": meta.get("fingerprint"),
-             "rule": {"min_showings": MIN_SHOWINGS, "max_rate": MAX_RATE}, "weak": len(found) + not_switchable,
-             "paused": 0, "already_off": 0, "admin_set": 0, "not_switchable": not_switchable}
+             "rule": {"min_showings": MIN_SHOWINGS, "max_rate": MAX_RATE},
+             "weak": len(found) + not_switchable + passing_elsewhere, "paused": 0, "already_off": 0, "admin_set": 0,
+             "not_switchable": not_switchable, "passing_elsewhere": passing_elsewhere}
     items = sorted(found.items())
     for start in range(0, len(items), BATCH):
         chunk = items[start:start + BATCH]
@@ -335,8 +377,9 @@ def run_due(now: datetime | None = None, *, force: bool = False) -> dict | None:
     finally:
         db.close()
     logger.info("Learned-link auto-pause: %d weak link(s) in build %s; %d paused, %d already off, %d left to the "
-                "admin's switch, %d not switchable", facts["weak"], facts["fingerprint"], facts["paused"],
-                facts["already_off"], facts["admin_set"], facts["not_switchable"])
+                "admin's switch, %d passing elsewhere, %d not switchable", facts["weak"], facts["fingerprint"],
+                facts["paused"], facts["already_off"], facts["admin_set"], facts["passing_elsewhere"],
+                facts["not_switchable"])
     return facts
 
 
@@ -371,8 +414,18 @@ def _by(row: LinkSwitch) -> str:
     return AUTO if row.source == AUTO else ADMIN
 
 
-def _day(value: datetime | None) -> str | None:
-    return iso_utc(value)[:10] if value else None
+def _day(value) -> str | None:
+    """A stored time (naive UTC, or an ISO string) as its day in Malaysia
+    time, YYYY-MM-DD (review-4c N4); None when there is none."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return aware.astimezone(MYT).strftime("%Y-%m-%d")
 
 
 def measure(db: Session, top: int = TOP) -> dict:
@@ -391,7 +444,8 @@ def measure(db: Session, top: int = TOP) -> dict:
     if build_id:
         rows = [r for r in _chosen_rows(db, build_id) if r.trigger_cases > 0]
     rows.sort(key=lambda r: (not weak(r.trigger_cases, r.companion_cases), -r.trigger_cases, -r.companion_cases, r.id))
-    found, not_switchable = weak_pairs(db, build_id)
+    found, not_switchable, passing_elsewhere = weak_pairs(db, build_id)
+    passing = _passing_pairs(db, build_id) if build_id else set()
     would = sum(1 for p in found if p not in by_admin and not (p in now_rows and now_rows[p].state == OFF))
     shown = rows[:max(1, min(int(top), 200))]
     off_now = [r for r in now_rows.values() if r.state == OFF]
@@ -423,10 +477,13 @@ def measure(db: Session, top: int = TOP) -> dict:
             "hit": r.hit,
             "showings": r.trigger_cases,
             "hits": r.companion_cases,
-            "hit_rate": None if (rate := hit_rate(r.trigger_cases, r.companion_cases)) is None else round(rate, 4),
+            "hit_rate": rate_shown(r.trigger_cases, r.companion_cases),
             "dismissed": r.dismissed_cases,
             "passes": bool(r.passes),
             "weak": weak(r.trigger_cases, r.companion_cases),
+            # The pair passes at another level or hit band: the auto-pause
+            # leaves it on (review-4c L1).
+            "passing_elsewhere": pair in passing,
             "switchable": can,
             "switch": now_row.state if now_row is not None else ON,
             "switched_by": _by(now_row) if now_row is not None else None,
@@ -451,19 +508,22 @@ def measure(db: Session, top: int = TOP) -> dict:
                 for r in sorted(off_now, key=lambda r: -r.id)],
         "history": [change(r) for r in history],
         "reasons": dict(REASONS),
+        "reasons_for": {state_: list(codes) for state_, codes in REASONS_FOR.items()},
         "auto_pause": {
             "switch": settings.learned_links_auto_pause,
             "rule": {"min_showings": MIN_SHOWINGS, "max_rate": MAX_RATE},
             "last_run": _public_run(last_run(db)),
             "would_pause": would,
+            "passing_elsewhere": passing_elsewhere,
             "not_switchable": not_switchable,
         },
     }
 
 
 def _public_run(run: dict | None) -> dict | None:
-    """The last run's facts as the page shows them: no build id."""
+    """The last run's facts as the page shows them: no build id; "on" its
+    day in Malaysia time."""
     if not run:
         return None
-    keep = ("at", "fingerprint", "weak", "paused", "already_off", "admin_set", "not_switchable")
-    return {k: run.get(k) for k in keep}
+    keep = ("at", "fingerprint", "weak", "paused", "already_off", "admin_set", "passing_elsewhere", "not_switchable")
+    return {**{k: run.get(k) for k in keep}, "on": _day(run.get("at"))}

@@ -512,9 +512,10 @@ class Settings(BaseSettings):
     # Ref. Ids only, never a plate or a name.
     learned_links_exclude: str = ""
     # Step 4C "Measure" (plans/2026-11-23-report-and-parts/4C-plan.md): the
-    # auto-pause. After each learned-links build (so at most once a day) it
-    # switches off every learned link whose counts show at least 10
-    # showings and a hit rate under 20% (app/parts/link_switches.py),
+    # auto-pause. Once per learned-links build (the daily rebuild, or one
+    # after a case left) it switches off every learned link whose counts
+    # show at least 10 showings and a hit rate under 20%, unless the same
+    # parts pass at another level or hit band (app/parts/link_switches.py),
     # recorded as an admin's off is (link_switches rows, never deleted). It
     # never touches a link an admin switched, and never switches one back
     # on. Learned links are in shadow (nobody sees them), so it changes only

@@ -25,28 +25,32 @@ Checked:
      FLAG 1: learned links never reach it)
   4. the switches: an admin's off and on, one row per change (who, when, a
      reason code), never a delete or an update, an audit entry; unchanged
-     twice; refused: a bad reason, a bad state, a typed name, a fitting, a
-     pair not in the build; respected by the 4B preview (switched_off, not
+     twice; refused: a bad reason, a reason for the other change (review-
+     4c L4), a bad state, a typed name, a fitting, a pair not in the build;
+     respected by the 4B preview (switched_off, not
      passing), the 4D report (P2 never "qualifies"; a component's best link
      one still on) and off_pairs; nothing of the learned-link table deleted
   5. the auto-pause's maths at and around the bar (under 20% after 10
-     showings)
+     showings); the rate shown never rounded up to the bar (review-4c N3);
+     a switch's day in Malaysia time (N4)
   6. the auto-pause: off does nothing; on pauses exactly the weak,
      switchable pairs, recorded as an admin's off is (source auto_pause,
      its numbers); once per build; never a pair an admin switched; never
      back on; a typed name or fitting counted, never switched; the cleanup
      sweep runs it after the rebuild, and a failure never stops the sweep
-     and logs no value
+     and logs no value; 6c. a pair that passes at another level or hit
+     band is never paused (review-4c L1)
   7. GET /admin/ai-accuracy/measure and POST /admin/link-switches: admins
      only (staff and plain 403, signed out 401); the honest states (off,
      not built, no showings, ready); per-link and per-component rates;
-     versions side by side; no case id, Our Ref, plate, VIN, name, account
+     versions side by side, split on what the read sent (review-4c L3),
+     with their releases; no case id, Our Ref, plate, VIN, name, account
      id or typed text anywhere in the output
   8. the migration run twice: init_db again keeps the rows; an older
      database (no table) gains the table and its index, with no one-time
      data step
   9. nothing else reads the switches: no AI module, not the stamp, not the
-     L1 link builder
+     L1 link builder (the 5A tripwire names link_switches.off_pairs)
   and no Gemini call anywhere: the requests in 3 go to a fake client that
   only records them; every outside connection is refused.
 
@@ -458,14 +462,16 @@ def with_db(fn, *args, **kw):
 
 
 def add_links(m: dict, rows) -> None:
-    """Learned links written into the build `m` (chosen, at all cars)."""
+    """Learned links written into the build `m` (chosen, at all cars):
+    (trigger, companion, kind, showings, hits[, passes[, hit band]])."""
     db = SessionLocal()
     try:
         for trig, comp, kind, n, k, *more in rows:
             passes = bool(more and more[0])
+            hit = more[1] if len(more) > 1 else "any"
             db.add(LearnedLink(
                 build_id=m["build_id"], level="all", make=None, model_key=None, body_type=None, impact_end=None,
-                trigger=trig, hit="any", companion=comp, kind=kind, context_cases=n, context_weight=float(n),
+                trigger=trig, hit=hit, companion=comp, kind=kind, context_cases=n, context_weight=float(n),
                 trigger_cases=n, trigger_weight=float(n), companion_cases=k, companion_weight=float(k),
                 prompted_cases=0, dismissed_cases=2, dismissed_weight=2.0, signers=2, rate=k / n,
                 wilson_low=L.wilson_lower(k, n), passes=passes, chosen=True, why_not=[] if passes else ["wilson"],
@@ -848,17 +854,32 @@ def switches() -> None:
           brief(r))
     r = switch(W.admin, RB, "x" * 121, "off", "wrong_pair")
     check(r.status_code == 422, "a key over 120 characters: 422", brief(r))
+    # The reason must fit the change (review-4c L4).
+    for state, reason in (("on", "wrong_pair"), ("on", "rarely_right"), ("on", "checking"), ("on", "auto_pause"),
+                          ("off", "checked_fine"), ("off", "auto_pause")):
+        r = switch(W.admin, RB, BOOT, state, reason)
+        check(r.status_code == 400 and code_of(r) == "bad_reason",
+              f"switching it {state} because '{reason}': 400 bad_reason (a reason for the other change)", brief(r))
+    check(S.REASONS_FOR == {"off": ("wrong_pair", "rarely_right", "checking", "other"), "on": ("checked_fine", "other")}
+          and set(S.REASONS_FOR["off"]) | set(S.REASONS_FOR["on"]) == set(S.REASONS),
+          "the reasons per change: off -- wrong pair, rarely right, checking, other; on -- checked fine, other")
     check(len(switch_rows()) == 1, "no refused switch wrote a row")
-    # Back on.
+    # Back on ("other" fits either change).
+    r = switch(W.admin, RB, BOOT, "on", "other")
+    check(r.status_code == 200 and r.json()["changed"] is True, "'other' switches it on", brief(r))
+    r = switch(W.admin, RB, BOOT, "off", "other")
+    check(r.status_code == 200 and r.json()["changed"] is True, "... and off", brief(r))
     r = switch(W.admin, RB, BOOT, "on", "checked_fine")
     check(r.status_code == 200 and r.json()["changed"] is True and state_of(f"{RB}>{BOOT}") == "on",
           "back on, with its reason", brief(r))
     r = switch(W.admin, RB, "Bonnet", "on", "checked_fine")
     check(r.status_code == 200 and r.json()["changed"] is False, "on for a pair never switched: unchanged", brief(r))
     rows = switch_rows()
-    check([(x.state, x.reason) for x in rows] == [("off", "wrong_pair"), ("on", "checked_fine")]
-          and rows[0].id < rows[1].id, "the history: the off row kept as it was, the on row after it (never an "
-          "update, never a delete)", [(x.id, x.state) for x in rows])
+    check([(x.state, x.reason) for x in rows] == [("off", "wrong_pair"), ("on", "other"), ("off", "other"),
+                                                  ("on", "checked_fine")]
+          and [x.id for x in rows] == sorted(x.id for x in rows),
+          "the history: each row kept as it was, the newest last (never an update, never a delete)",
+          [(x.id, x.state, x.reason) for x in rows])
     check(with_db(S.off_pairs) == set() and learned_rows() == rows_before,
           "nothing switched off now; the learned-link table untouched (off only removes suggestions)",
           learned_rows())
@@ -931,6 +952,15 @@ def maths() -> None:
         check(S.weak(n, k) is want, f"{k} hits in {n} showings: {'weak' if want else 'not weak'}")
     check(S.hit_rate(0, 0) is None and S.hit_rate(10, 2) == 0.2 and S.hit_rate(10, 12) == 1.0
           and S.hit_rate(10, -1) == 0.0, "the hit rate: none with no showing; hits never above the showings")
+    # As the page shows it: never rounded up to the bar (review-4c N3).
+    check(S.weak(25000, 4999) and S.rate_shown(25000, 4999) == 0.1999 and S.rate_shown(10, 2) == 0.2
+          and S.rate_shown(12, 2) == 0.1667 and S.rate_shown(0, 0) is None,
+          "the rate shown: 4,999 of 25,000 (19.996%, weak) is 0.1999, never 0.2; 2 of 10 is 0.2",
+          (S.rate_shown(25000, 4999), S.rate_shown(10, 2)))
+    # The day a switch was made, in Malaysia time (review-4c N4).
+    check(S._day(datetime(2026, 11, 30, 17, 30)) == "2026-12-01" and S._day(datetime(2026, 11, 30, 15, 59)) == "2026-11-30"
+          and S._day("2026-11-30T16:00:00+00:00") == "2026-12-01" and S._day(None) is None and S._day("x") is None,
+          "a switch's day is the Malaysia day (17:30 UTC on 30 Nov is 1 Dec, 01:30 MYT)")
 
 
 # ============================================= 6. the auto-pause
@@ -1006,6 +1036,42 @@ def auto_pause() -> None:
         check(S.run_due(NOW) is None, "no build: no run")
 
 
+# ============== 6c. a pair that passes elsewhere is never paused
+def passing_elsewhere() -> None:
+    """review-4c L1: one switch stops a pair at every level and hit band
+    (FLAG 2), so a weak any-hit row must not stop the same pair's passing
+    heavy-hit row. (58758d4 paused the pair.)"""
+    m = fixture()
+    hinge = "Bonnet>Hinge"
+    add_links(m, [("Bonnet", "Hinge", L.PART, 10, 9, True, "heavy"),   # 9 of 10 on a heavy hit: passes
+                  ("Bonnet", "Hinge", L.PART, 12, 2, False, "any")])   # 2 of 12 on any hit: weak
+    view = with_db(S.measure)
+    rows = links_of(view, "Bonnet", "Hinge")
+    weak_row = next((x for x in rows if x["hit"] == "any"), None)
+    check(weak_row and weak_row["weak"] and weak_row.get("passing_elsewhere") is True
+          and all(x.get("passing_elsewhere") for x in rows),
+          "the page: the any-hit row is weak, and its pair passes elsewhere", rows)
+    check(view["auto_pause"]["would_pause"] == len(WEAK_PAIRS) and view["auto_pause"].get("passing_elsewhere") == 1,
+          "it would not pause that pair (counted as passing elsewhere)", view["auto_pause"])
+    with flags(learned_links_auto_pause="on"):
+        facts = S.run_due(NOW)
+    check(facts and facts.get("passing_elsewhere") == 1 and facts["paused"] == len(WEAK_PAIRS)
+          and facts["weak"] == len(WEAK_PAIRS) + NOT_SWITCHABLE + 1,
+          "the auto-pause leaves it on; the other weak pairs paused", facts)
+    check(state_of(hinge) == "on" and (("Bonnet", "Hinge") not in with_db(S.off_pairs))
+          and not any(x.pair == hinge for x in switch_rows()), "no row for it: Bonnet -> Hinge stays on")
+    pv = with_db(L.preview)
+    top = [x for x in pv["top"] if (x["trigger"], x["companion"]) == ("Bonnet", "Hinge")]
+    passing_row = next((x for x in top if x["passes"]), None)
+    check(passing_row and not passing_row["switched_off"]
+          and "switched_off" not in [y["code"] for y in P.p2_link(passing_row, sign_offs=30)["missing"]],
+          "the 4B preview still shows its heavy-hit link passing, and the 4D report never says 'switched off'",
+          passing_row)
+    last = with_db(S.measure)["auto_pause"]["last_run"]
+    check(last and last.get("passing_elsewhere") == 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", last.get("on") or ""),
+          "the run's facts on the page: passing elsewhere 1, its Malaysia day", last)
+
+
 def the_sweep() -> None:
     wipe()
     for i in range(12):
@@ -1043,17 +1109,30 @@ def the_sweep() -> None:
 
 
 # ================================== 7. GET /admin/ai-accuracy/measure
+# C1's "<prompt_sha>/<schema_sha>" of a read (made up): A, then B -- the
+# prompt's text changed in code under the same label "v1".
+READ_A = ["1111111111111111/2222222222222222"]
+READ_B = ["3333333333333333/2222222222222222"]
+
+
 def _accuracy_rows() -> dict:
     """Signed-off cases' AI-accuracy rows with made-up stamps: two of
-    version A (one from before 4C, one after: the same AI-facing keys),
-    one of version B (another link table), one from before 2B (no stamp),
-    and one of a case no longer signed off (not counted)."""
+    version A (one from before 4C, one after: the same AI-facing keys and
+    read; the sort's hashes differ, which the read hash leaves out), one of
+    version B (another link table), one of version C (A's keys and label,
+    but the read sent another prompt: review-4c L3), one from before 2B (no
+    stamp), and one of a case no longer signed off (not counted)."""
     a_old = {"library": 1, "links": "L1:aaaaaaaa", "car_map": None, "prompt": "v1", "models": ["m-1"],
-             "profile": "aaaaaaaaaaaa", "lane": "prod", "release": "v2026.12.01"}
-    a_new = {**a_old, "library": 4, "learned_links": None, "kits": None, "release": "v2026.12.05"}
+             "profile": "aaaaaaaaaaaa", "lane": "prod", "release": "v2026.12.01",
+             "prompts": {"sort": ["9999999999999999/8888888888888888"], "read": READ_A}}
+    a_new = {**a_old, "library": 4, "learned_links": None, "kits": None, "release": "v2026.12.05",
+             "prompts": {"read": READ_A, "redraft": READ_A}}
     b = {**a_new, "library": 5, "links": "L1:bbbbbbbb"}
+    c = {**a_new, "release": "v2026.12.06", "prompts": {"read": READ_B}}
     out = {}
     for name, stamp, days, damage, sugg, status in (
+            ("c", c, 2, {"kept": 4, "removed": 0, "added": 0}, {"shown": 1, "added": 1, "dismissed": 0},
+             "Signed Off"),
             ("a_old", a_old, 40, {"kept": 3, "removed": 1, "added": 1}, {"shown": 4, "added": 1, "dismissed": 2},
              "Signed Off"),
             ("a_new", a_new, 5, {"kept": 2, "removed": 0, "added": 2}, {"shown": 2, "added": 1, "dismissed": 1},
@@ -1169,17 +1248,27 @@ def measure_api() -> None:
     check(comps["cases"] == 14, "the cases counted: the 14 signed off with observations", comps["cases"])
 
     groups = vers["groups"]
-    check(vers["cases"] == 4 and vers["groups_total"] == 3 and len(groups) == 3,
-          "versions: 4 signed-off cases in 3 groups (the reopened case left out)",
+    check(vers["cases"] == 5 and vers["groups_total"] == 4 and len(groups) == 4,
+          "versions: 5 signed-off cases in 4 groups (the reopened case left out)",
           {k: vers[k] for k in ("cases", "groups_total")})
-    g_b, g_a, g_none = groups if len(groups) == 3 else (None, None, None)
-    check(g_b and g_b["version"]["links"] == "L1:bbbbbbbb" and g_b["cases"] == 1, "the newest version first", g_b)
+    g_c, g_b, g_a, g_none = groups if len(groups) == 4 else (None, None, None, None)
+    hash_a = hashlib.sha256("|".join(READ_A).encode()).hexdigest()[:8]
+    hash_b = hashlib.sha256("|".join(READ_B).encode()).hexdigest()[:8]
+    check(g_c and g_c["cases"] == 1 and g_c["version"]["prompt"] == "v1" and g_c["version"]["read_hash"] == hash_b
+          and g_c["releases"] == ["v2026.12.06"],
+          "the newest first: a prompt changed in code under the same label 'v1' is its own version (the read's "
+          "hash, 8 hex), with its release", g_c)
+    check(g_b and g_b["version"]["links"] == "L1:bbbbbbbb" and g_b["cases"] == 1, "another link table: its own", g_b)
     check(g_a and g_a["cases"] == 2 and g_a["library"] == {"from": 1, "to": 4}
           and g_a["version"] == {"profile": "aaaaaaaaaaaa", "links": "L1:aaaaaaaa", "car_map": None, "prompt": "v1",
-                                 "learned_links": None, "kits": None}
-          and (g_a["first_month"], g_a["last_month"]) == ("2026-10", "2026-11"),
-          "a stamp from before 4C groups with one after it when nothing the AI sees changed; the library shown as "
-          "a range, never split on", g_a)
+                                 "read_hash": hash_a, "learned_links": None, "kits": None}
+          and (g_a["first_month"], g_a["last_month"]) == ("2026-10", "2026-11")
+          and g_a["releases"] == ["v2026.12.05", "v2026.12.01"],
+          "a stamp from before 4C groups with one after it when nothing the AI sees changed (a redraft sending the "
+          "same, another sort: the same read); the library a range, the releases listed, neither split on", g_a)
+    check(M.read_hash({"prompts": {"read": READ_A + READ_A}}) == hash_a and M.read_hash({}) is None
+          and M.read_hash({"prompts": {"sort": READ_B}}) is None,
+          "the read hash: the reading steps' entries once each; none from before C1")
     check(g_a and g_a["damage"] == {"kept": 5, "removed": 1, "added": 3} and g_a["rates"]["parts_kept"] == round(5 / 9, 4)
           and g_a["suggestions"] == {"shown": 6, "added": 2, "dismissed": 3, "hit_rate": round(2 / 6, 4)},
           "each group's counts and rates", g_a)
@@ -1199,7 +1288,7 @@ def measure_api() -> None:
           "output", leaks)
     blob = json.dumps(with_db(S.last_run)) + json.dumps([x.detail for x in switch_rows()])
     check(not any(s in blob for s in (PLATE, VIN, *report_ids, *TYPED)), "nor in the run's facts or the rows' numbers")
-    check(set(ids) == {"a_old", "a_new", "b", "none", "reopened"}, "(the accuracy rows)")
+    check(set(ids) == {"a_old", "a_new", "b", "c", "none", "reopened"}, "(the accuracy rows)")
 
 
 # ================================== 8. the migration, run twice
@@ -1272,8 +1361,11 @@ def readers() -> None:
                        r"|\bLinkSwitch\b|\bLearnedLink\b")
     readers_ = [rel for rel in ("intake/links.py", *(f"ai/{p.name}" for p in sorted((app_dir / "ai").glob("*.py"))))
                 if reads.search((app_dir / rel).read_text(encoding="utf-8"))]
+    # The 5A tripwire (review-4c L2): when learned links reach suggestions,
+    # whatever builds them must leave out the pairs switched off.
     check(not readers_, "no AI module, nor the L1 link builder (intake/links.py), reads a switch, a learned link or "
-          "the Measure page", readers_)
+          "the Measure page -- 5A: whatever builds learned suggestions MUST leave out the pairs switched off by "
+          "calling link_switches.off_pairs(db) (test that here before widening this check)", readers_)
     knowledge_src = (app_dir / "reports" / "knowledge.py").read_text(encoding="utf-8")
     check(not re.search(r"link_switches|LinkSwitch|LearnedLink|import learned_links", knowledge_src),
           "the stamp reads no switch and no learned link")
@@ -1295,6 +1387,7 @@ def main_() -> int:
         ("5. the auto-pause's maths", maths),
         ("6. the auto-pause", auto_pause),
         ("6b. the cleanup sweep runs it", the_sweep),
+        ("6c. a pair that passes elsewhere is never paused (review-4c L1)", passing_elsewhere),
         ("7. GET /admin/ai-accuracy/measure", measure_api),
         ("8. the migration, run twice", migration),
         ("9. nothing else reads the switches", readers),

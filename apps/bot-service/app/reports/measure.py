@@ -16,29 +16,36 @@ switches (app/parts/link_switches.py). Reads only; no AI call.
   versions    the AI-accuracy rows (accuracy.record, one per signed-off
               case) grouped by their knowledge stamp's AI-facing keys
               (VERSION_KEYS: the detection profile, the link table, the car
-              map, the reading prompt, the learned links, the kits) -- the
+              map, the reading prompt's label, what the read step sent --
+              read_hash, 8 hex of C1's prompt and schema hashes, so a
+              prompt or schema change in code under the same label splits
+              (review-4c L3) --, the learned links, the kits) -- the
               "before" and "after" of a change side by side. The library
               never reaches the AI: shown as the lowest and highest version
-              in a group, not split on (FLAG 8). A row with no stamp (from
-              before step 2B) is its own group.
+              in a group, not split on (FLAG 8); the releases the group's
+              cases were read on are listed, not split on. A row with no
+              stamp (from before step 2B) is its own group.
 
 Counts, part family names, library names and version strings only: no case
 id, Our Ref, plate, VIN, anyone's name, typed text or photo.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.parts.history import family_and_side
-from app.reports.knowledge import clean
+from app.reports.knowledge import PROMPTS_KEY, READ_KINDS, RELEASE_KEY, clean
 from app.reports.models import AiAccuracy, PartObservation, Report
 from app.reports.taxonomy import OTHER_PART
 
 SIGNED_OFF = "Signed Off"
-VERSION_KEYS = ("profile", "links", "car_map", "prompt", "learned_links", "kits")
+VERSION_KEYS = ("profile", "links", "car_map", "prompt", "read_hash", "learned_links", "kits")
+# The releases listed per group (newest first).
+MAX_RELEASES = 5
 TOP_COMPONENTS = 50
 MAX_GROUPS = 20
 MAX_CASES = 1000
@@ -146,13 +153,25 @@ def _int(value) -> int:
         return 0
 
 
+def read_hash(st: dict) -> str | None:
+    """What the read step sent, in 8 hex: a sha256 of the reading runs'
+    C1 "<prompt_sha>/<schema_sha>" entries (prompts.read, .redraft,
+    .redetect), sorted, once each. None for a stamp from before C1."""
+    prompts = st.get(PROMPTS_KEY) if isinstance(st.get(PROMPTS_KEY), dict) else {}
+    entries = sorted({e for kind in READ_KINDS for e in (prompts.get(kind) or []) if isinstance(e, str)})
+    if not entries:
+        return None
+    return hashlib.sha256("|".join(entries).encode("utf-8")).hexdigest()[:8]
+
+
 def version_of(stamp) -> tuple | None:
     """A stamp's AI-facing version (VERSION_KEYS' values, short strings),
     or None for a row with no stamp."""
     st = clean(stamp)
     if st is None:
         return None
-    return tuple((v if isinstance(v, str) else None) for v in (st.get(k) for k in VERSION_KEYS))
+    values = {**st, "read_hash": read_hash(st)}
+    return tuple((v if isinstance(v, str) else None) for v in (values.get(k) for k in VERSION_KEYS))
 
 
 def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROUPS) -> dict:
@@ -172,7 +191,7 @@ def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROU
         key = version_of(stamp)
         g = groups.get(key)
         if g is None:
-            g = groups[key] = {"cases": 0, "first": at, "last": at, "libraries": [],
+            g = groups[key] = {"cases": 0, "first": at, "last": at, "libraries": [], "releases": [],
                                "damage": {"kept": 0, "removed": 0, "added": 0},
                                "suggestions": {"shown": 0, "added": 0, "dismissed": 0}}
             order.append(key)
@@ -183,6 +202,10 @@ def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROU
         library = st.get("library")
         if isinstance(library, int) and not isinstance(library, bool):
             g["libraries"].append(library)
+        release = st.get(RELEASE_KEY)
+        if isinstance(release, str) and release not in g["releases"] and len(g["releases"]) < MAX_RELEASES:
+            # The rows come newest first: so do the releases.
+            g["releases"].append(release)
         m = metrics if isinstance(metrics, dict) else {}
         damage = m.get("damage") if isinstance(m.get("damage"), dict) else {}
         for k in g["damage"]:
@@ -199,6 +222,7 @@ def versions(db: Session, max_cases: int = MAX_CASES, max_groups: int = MAX_GROU
             "stamped": key is not None,
             "version": dict(zip(VERSION_KEYS, key)) if key is not None else None,
             "library": {"from": min(g["libraries"]), "to": max(g["libraries"])} if g["libraries"] else None,
+            "releases": g["releases"],
             "first_month": _month(g["first"]),
             "last_month": _month(g["last"]),
             "cases": g["cases"],
