@@ -388,12 +388,17 @@ class AlbumClock:
     own, but no timer runs out until time_up() -- however slow a photo's
     save is. With the 2 s cut to 0.05 s, a save slower than 50 ms (CPU
     load) let "Got 1 photo" out before the next photo came, and the check
-    failed (a save made 60 ms slower failed it every run)."""
+    failed (a save made 60 ms slower failed it every run).
+    `waited`: how long the real _ack_later took once let go, on the event
+    loop's own clock (the one its timers keep) -- its own wait still
+    checked: a reply with no wait (sleep(0)) took microseconds (review-sb4
+    L3)."""
 
     def __init__(self):
         self.real = tp._ack_later
         self.up = asyncio.Event()
         self.started = self.cancelled = 0
+        self.waited: float | None = None
         self.patch = mock.patch.object(tp, "_ack_later", self._ack_later)
 
     async def _ack_later(self, *args):
@@ -403,7 +408,10 @@ class AlbumClock:
         except asyncio.CancelledError:
             self.cancelled += 1  # a newer photo restarted the wait
             return
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
         await self.real(*args)
+        self.waited = loop.time() - t0
 
     def __enter__(self):
         self.patch.start()
@@ -633,11 +641,15 @@ async def check_happy_path() -> None:
         await album.time_up(p.form)
     assert p.out.texts[sent:] == ["Got 3 photos (20 max). Send more, or tap Done."], p.out.texts[sent:]
     assert (album.started, album.cancelled) == (3, 2), (album.started, album.cancelled)
+    # The product's own wait still runs before the reply. A lower bound only
+    # (CPU load can only make it longer); half, as the loop may run a timer
+    # up to its clock's resolution early.
+    assert album.waited is not None and album.waited >= tp.ALBUM_SECONDS / 2, album.waited
     temp = list(p.session.photo_paths)
     assert len(temp) == 3 and all(re.fullmatch(r"tg-[0-9a-f]{32}\.jpg", Path(t).name) for t in temp)
     ok("steps 1-6: name, role buttons, 'Share my phone number' (a reply keyboard), plate, a location pin, what "
        "happened (no 'another number'), photos to tg-<hex> temp files; the album answered once, after its wait: "
-       "each photo restarted it, nothing before it ran out")
+       "each photo restarted it, nothing before it ran out, and the product's own wait still ran before the reply")
 
     await p.tap("Done")
     review = p.out.texts[-1]
