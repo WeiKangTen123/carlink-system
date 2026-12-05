@@ -183,18 +183,22 @@ def table_now() -> dict | None:
 
 def drop_off(items: list[dict], data: dict, off=None) -> list[dict]:
     """The open suggestions a check may ask about (the linked check and the
-    re-check): one whose link_rule is switched off now goes -- unless a rule
-    still on links its part from a listed part it hangs off (links.
-    linked_by, on the table without the rules off), as a fresh build would
-    keep it. `off`: the rules off now (off_now() when None). The list itself
-    -- nothing read while the switch is off -- when no rule is off."""
+    re-check): a linked part (source "link") whose link_rule is switched
+    off now goes -- unless a rule still on links its part from a listed part
+    it hangs off (links.linked_by, on the table without the rules off), as
+    a fresh build would keep it. Any other suggestion stays, even one a link
+    joined (a zone read's find carries the link's link_rule: second_look.
+    _join_twin) -- a fresh build keeps it as the read's own find. `off`: the
+    rules off now (off_now() when None). The list itself -- nothing read
+    while the switch is off -- when no rule is off."""
     off = off_now() if off is None else off
     if not off:
         return items
     kept = links.without_rules(links.TABLE, off)
     listed = [it for it in (data or {}).get("damage_summary") or [] if isinstance(it, dict)]
     return [it for it in items
-            if str(it.get("link_rule") or "") not in off or links.linked_by(it, listed, kept)]
+            if it.get("source") != "link" or str(it.get("link_rule") or "") not in off
+            or links.linked_by(it, listed, kept)]
 
 
 def stamp() -> dict:

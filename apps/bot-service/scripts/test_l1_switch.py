@@ -417,6 +417,41 @@ def without_rules() -> None:
           "a rule is '<version>:<id>', the link_rule its suggestions carry")
 
 
+# links.linked_by's branches (review-l1 L6), each case read from a fresh
+# build: (listed parts, the rule switched off, the part its item names,
+# whether a rule still on links it). Hit hard (Severe), so every gate opens.
+LINKED_BY_CASES = (
+    # A "{side}" child: the Left Front Fender's own headlamp link names the
+    # Left Headlamp once its side is put in (the side expansion).
+    (("Front Bumper", "Left Front Fender"), "front-bumper>headlamp", "Left Headlamp", True),
+    # Undetermined parents: the door glass's link names the regulator by its
+    # "(side undetermined)" name.
+    (("Door (side undetermined)", "Door Glass (side undetermined)"), "front-door>front-window-regulator",
+     "Window Regulator (side undetermined)", True),
+    # Only the parents the item hangs off: the Front Bumper is listed, but the
+    # suspension hangs off the fender alone (its linked_from).
+    (("Front Bumper", "Left Front Fender"), "front-fender>suspension-front", "Suspension - Front", False),
+)
+
+
+def linked_by_cases() -> None:
+    table = links.TABLE
+    opts = links.Options(mode="on", max_items=50, assembly_max=50)
+    for names, rule_id, part, expected in LINKED_BY_CASES:
+        listed = [{"part": p, "condition_tokens": ["Dented", "Cracked", "Crushed"], "severity": "Severe",
+                   "photo_reference": "@x-1"} for p in names]
+        built, _ = links.build_all(listed, [], [], {}, table, opts)
+        rule = f"{V}:{rule_id}"
+        item = next((it for it in built if it.get("part") == part), None)
+        kept = links.without_rules(table, {rule})
+        fresh, _ = links.build_all(listed, [], [], {}, kept, opts)
+        fresh_has = any(it.get("part") == part for it in fresh)
+        got = links.linked_by(item, listed, kept) if item else None
+        check(item is not None and item.get("link_rule") == rule and got is expected and fresh_has is expected,
+              f"linked_by: {' + '.join(names)}, {rule_id} off: {part} {'stays' if expected else 'goes'} "
+              f"(as a fresh build)", (item and (item.get("link_rule"), item.get("linked_from")), got, fresh_has))
+
+
 # ============================== 3-5. what the switch changes
 def jpeg(i: int) -> bytes:
     buf = io.BytesIO()
@@ -651,6 +686,7 @@ def on_with_rules_off() -> None:
           "... and it stays on the case as it was (nothing removed from a saved draft)")
 
     two_rules_one_part()
+    zone_find_joined_by_a_link()
 
     # A saved case is never changed by a switch.
     before = saved(a["rid"])
@@ -727,6 +763,38 @@ def two_rules_one_part() -> None:
           "the re-check the same: the camera still weighed, the lone part not", (on_before[0][0], total))
     check(off_after == off_before and not reads, "off: the re-check and the linked check as with no switch, the table "
           "never read", reads[:1])
+    wipe_switches()
+
+
+def zone_find_joined_by_a_link() -> None:
+    """A zone read's find that a link joined (second_look._join_twin: it
+    keeps source "zone" and takes the link's link_rule; review-l1 L5): that
+    rule switched off between the store and the re-check, the re-check still
+    weighs it -- a fresh build keeps it as the read's own find. Off,
+    drop_off is the list itself and reads nothing."""
+    wipe_switches()
+    rid = f"l1-zone-{gen_id()[:6]}"
+    make_case(rid)
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        sl._store(rid, sl._result("skipped", "off"))
+    state = saved(rid)
+    items = state["data"]["second_look"]["items"]
+    zone = next((it for it in items if it.get("source") == "zone" and it.get("link_rule")), {})
+    check(zone.get("part") == "Left Tail Lamp" and zone.get("link_rule") == f"{V}:rear-bumper>tail-lamp",
+          "(the zone read's Left Tail Lamp, joined by the Rear Bumper's tail-lamp link)",
+          (zone.get("part"), zone.get("source"), zone.get("link_rule")))
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        before = recheck(rid)
+    put_switch(zone["link_rule"], "off")
+    with flags(**LINKS_ON, l1_rule_switches="on"):
+        after = recheck(rid)
+        kept_items = S.drop_off(items, state["data"])
+    check(after == before and zone["key"] in after[1] and any(it is zone for it in kept_items),
+          "a zone find a link joined: still weighed by the re-check with that link's rule off", (before, after))
+    with flags(**LINKS_ON):
+        with table_reads() as reads:
+            same = S.drop_off(items, state["data"])
+    check(same is items and not reads, "off: drop_off is the list itself, nothing read", reads[:1])
     wipe_switches()
 
 
@@ -1087,6 +1155,7 @@ def main_() -> int:
         ("setup", setup),
         ("1. the switch ships off; the detection profile", switch_and_profile),
         ("2. links.without_rules", without_rules),
+        ("2b. links.linked_by: the side, the undetermined name, linked_from", linked_by_cases),
         ("3. off: byte for byte", off_is_byte_for_byte),
         ("4. on, no rule off: byte for byte but the profile", on_with_none_off),
         ("5. on, rules off: not suggested, not sent, stamped; back on", on_with_rules_off),
