@@ -14,16 +14,19 @@ damaged brackets:
   - sb3 N1 (no bumper yet): a confirmed or placed bracket's own row with no
     side stood for a second bracket too, so the brackets priced before the
     bumper came printed one row, filed with it two.
-Now (prefill.sync_annex_a) a line stands for one car map part only
-(_line_standing_for: never a car map part's own row, never a line another
-part already stands on -- `taken`), parts with the surest side claim first
-(_fold_rank: confirmed, then placed, then "(side undetermined)"; among
-equals by name), so neither the filing order nor the damage list's order
-changes the lines. When in doubt, two parts get two lines: a visible "needs
-price" row, never a hidden one.
+Now (prefill.sync_annex_a) a line stands for as many car map parts as its
+qty -- one, unless the line is priced for two (review-sb5 M1) --
+(_line_standing_for: never a car map part's own row, never a line other
+parts already fill -- `taken`, _has_room; the line on the part's own side
+first, review-sb5 L2), parts with the surest side claim first (_fold_rank:
+confirmed, then placed, then "(side undetermined)"; among equals by name),
+so neither the filing order nor the damage list's order changes the lines
+or the units charged. When in doubt, two parts get two lines: a visible
+"needs price" row, never a hidden one. The rows still print in the damage
+list's order, as on master (review-sb5 M2, CI on PR #93).
 
   1. the five cases, in the three orders and with the brackets listed both
-     ways: two lines, every order (was 1 or 2);
+     ways: two lines and two units, every order (was 1 or 2);
   2. no bumper: two brackets, two rows (was one -- review-sb3 N1, probe q2
      (a), q6 (h1)/(h2));
   3. a kit line with no side and two brackets of no confirmed side (Duna
@@ -32,15 +35,21 @@ price" row, never a hidden one.
      the list's order;
   4. the damage list's order: the kit line stands for the part with the
      surest side (probe q2 (g)/(g2));
-  5. a person's hand line with no side stands for one bracket, not two;
+  5. a person's hand line with no side stands for one bracket, not two --
+     one typed qty 2 for both (review-sb5 M1); the line on a part's own
+     side first (review-sb5 L2);
   6. the rules kept: a single bracket as before in every order; no priced,
      typed or looked-up row deleted or re-priced at any step (by line id);
-     a staff sync after an admin one changes nothing; the case page;
+     a staff sync after an admin one changes nothing; a waiting (stale)
+     line never stands for a part (review-sb5 N2); the case page;
   7. what a saved case sees on its next sync: the second bracket's own
      "needs price" row, nothing else touched;
   8. the rows still print in the damage list's order (as on master): only
      which line a part claims follows _fold_rank -- checked on every sync
-     in this file (CI on PR #93: test_carmap_names; review-sb5 M2).
+     in this file (CI on PR #93: test_carmap_names; review-sb5 M2);
+  9. a kit line priced for two (Pira's bracket line x2, Vexa's "Boot lid
+     gas stay" x2): the same UNITS in every order, every listing (review-sb5
+     M1: 32e05b1 added a third strut's row).
 
     python scripts/test_small_batch_5.py
 
@@ -48,6 +57,7 @@ Makes, models, references, plates and names are made up.
 """
 
 import sys
+from itertools import permutations
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -76,20 +86,31 @@ UNDET = "Front Bumper Bracket (side undetermined)"
 KIVO, DUNA = "Kivo", "Duna"
 KIT = {TARSA: (LH_LINE, 60.0), KIVO: (RH_LINE, 62.0), DUNA: (UNSIDED_LINE, 58.0)}
 PRICES = {RBRACKET: 50.0, LBRACKET: 45.0, UNDET: 40.0}
+# And two with a line priced for TWO (qty 2, review-sb5 M1): Pira's bumper
+# kit "Front bumper side bracket" x2 (58 each), Vexa's boot lid kit "Boot
+# lid gas stay" x2 (35 each) -- one line for both brackets / both struts.
+PIRA, VEXA = "Pira", "Vexa"
+BOOT_LID, LSTRUT, RSTRUT = "Boot Lid", "Left Boot Lid Strut", "Right Boot Lid Strut"
+USTRUT, STAY_LINE = "Boot Lid Strut (side undetermined)", "Boot lid gas stay"
+BOOKS = {
+    KIVO: (("Front bumper", "Torn", 1, 400.0), (RH_LINE, "Necessary", 1, 62.0)),
+    DUNA: (("Front bumper", "Torn", 1, 400.0), (UNSIDED_LINE, "Necessary", 1, 58.0)),
+    PIRA: (("Front bumper", "Torn", 1, 400.0), (UNSIDED_LINE, "Necessary", 2, 58.0)),
+    VEXA: (("Boot lid", "Torn", 1, 500.0), (STAY_LINE, "Necessary", 2, 35.0)),
+}
 
 
 def add_books() -> None:
     db = SessionLocal()
     try:
-        if db.query(PastAnnexLine).filter(PastAnnexLine.model.in_((KIVO, DUNA))).first() is not None:
-            return
-        for model in (KIVO, DUNA):
-            lines = (("Front bumper", "Torn", 1, "list", 400.0), (KIT[model][0], "Necessary", 1, "list", KIT[model][1]))
+        for model, book in BOOKS.items():
+            if db.query(PastAnnexLine).filter(PastAnnexLine.make == S.MAKE, PastAnnexLine.model == model).first():
+                continue
             for ref in (f"CL 99{model[:1]}01", f"CL 99{model[:1]}02"):
-                for item, cond, qty, sec, est in lines:
+                for item, cond, qty, est in book:
                     db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=S.MAKE, model=model,
                                          make_model_raw=f"{S.MAKE} {model}", item=item, item_key=normalise_item(item),
-                                         family=family_of(item), condition=cond, qty=qty, section=sec,
+                                         family=family_of(item), condition=cond, qty=qty, section="list",
                                          workshop_est=est * qty, adjusted_cost=round(est * qty * 0.8, 2),
                                          origin="import", confirmed=True))
         db.commit()
@@ -108,6 +129,12 @@ def unconfirmed(part: str, condition: str = "Cracked") -> dict:
 BRACKET = {"Ru": lambda: unconfirmed(RBRACKET), "Lu": lambda: unconfirmed(LBRACKET),
            "Rc": lambda: S.item(RBRACKET), "Lc": lambda: S.item(LBRACKET), "U": lambda: S.item(UNDET)}
 PART = {"Ru": RBRACKET, "Lu": LBRACKET, "Rc": RBRACKET, "Lc": LBRACKET, "U": UNDET}
+STRUT = {"Ru": lambda: unconfirmed(RSTRUT), "Lu": lambda: unconfirmed(LSTRUT),
+         "Rc": lambda: S.item(RSTRUT), "Lc": lambda: S.item(LSTRUT), "U": lambda: S.item(USTRUT)}
+STRUT_PART = {"Ru": RSTRUT, "Lu": LSTRUT, "Rc": RSTRUT, "Lc": LSTRUT, "U": USTRUT}
+# family: (its panel, filed "Torn"; the parts' makers; their names)
+FAMILY = {"bracket": (lambda: S.item(BUMPER, "Torn"), BRACKET, PART),
+          "strut": (lambda: S.item(BOOT_LID, "Torn"), STRUT, STRUT_PART)}
 ORDERS = ("priced first", "bumper first", "together")
 
 
@@ -129,44 +156,56 @@ def lines(items) -> list[tuple]:
     return in_order(b[:2] for b in brackets(items))
 
 
+def units(items, wording: str = UNSIDED_LINE) -> float:
+    """The units charged for `wording`'s family (any side or none): the
+    qty of every live line of it, summed -- one line x2 is two brackets
+    (review-sb5 M1: the order checks counted lines, not units)."""
+    norm = prefill.line_key(wording)[0]
+    return sum(float(r.get("qty") or 1) for r in items
+               if not r.get("stale") and prefill.line_key(r.get("part_name") or "")[0] == norm)
+
+
 def price_own(case: "S.Case", parts) -> None:
-    """A person types the price on each listed bracket's own unpriced row."""
+    """A person types the price on each listed part's own unpriced row."""
     changed = False
     for r in case.items:
         src = r.get("source_part")
         if src in parts and not r.get("stale") and not float(r.get("workshop_est") or 0):
-            r.update(workshop_est=PRICES[src], origin="typed", price_source="typed", prefilled=False)
+            r.update(workshop_est=PRICES.get(src, 44.0), origin="typed", price_source="typed", prefilled=False)
             changed = True
     if changed:
         case.sync()
 
 
-def filed(model: str, combo, order: str) -> "S.Case":
-    """The bumper and the brackets `combo` (keys of BRACKET), in `order`;
-    each bracket's own row priced by a person, if it has one."""
-    parts = [PART[c] for c in combo]
+def filed(model: str, combo, order: str, family: str = "bracket") -> "S.Case":
+    """The panel and the parts `combo` (keys of BRACKET / STRUT), in
+    `order`; each part's own row priced by a person, if it has one."""
+    panel, make, part_of = FAMILY[family]
+    parts = [part_of[c] for c in combo]
     if order == "priced first":
-        case = S.Case(model, [BRACKET[c]() for c in combo])
+        case = S.Case(model, [make[c]() for c in combo])
         price_own(case, parts)
-        case.add(S.item(BUMPER, "Torn"))
+        case.add(panel())
     elif order == "bumper first":
-        case = S.Case(model, [S.item(BUMPER, "Torn")])
+        case = S.Case(model, [panel()])
         for c in combo:
-            case.add(BRACKET[c]())
+            case.add(make[c]())
         price_own(case, parts)
     else:
-        case = S.Case(model, [S.item(BUMPER, "Torn")] + [BRACKET[c]() for c in combo])
+        case = S.Case(model, [panel()] + [make[c]() for c in combo])
         price_own(case, parts)
     return case
 
 
-def every_order(model: str, combo) -> dict:
-    """{order: the case} for the three orders, and again with the brackets
-    listed the other way round."""
+def every_order(model: str, combo, family: str = "bracket", every_list: bool = False) -> dict:
+    """{order: the case} for the three orders, and again with the parts
+    listed the other way round (every_list: in every order)."""
     out = {}
-    for listed in (tuple(combo), tuple(reversed(combo))):
+    listings = list(dict.fromkeys(permutations(combo))) if every_list else [tuple(combo), tuple(reversed(combo))]
+    for listed in listings:
         for order in ORDERS:
-            out[(order, listed != tuple(combo))] = filed(model, listed, order)
+            key = (order, listed) if every_list else (order, listed != tuple(combo))
+            out[key] = filed(model, listed, order, family)
     return out
 
 
@@ -244,6 +283,9 @@ def section_five() -> None:
         check(set(counts.values()) == {2},
               f"{finding}, {model} {'+'.join(combo)}: two bracket lines in all six orders (filed together, the "
               "bumper first, priced first; each with the brackets listed both ways)", counts)
+        check({units(c.items) for c in cases.values()} == {2},
+              f"{finding}, {model} {'+'.join(combo)}: two bracket UNITS in all six orders (review-sb5 M1)",
+              {k: units(c.items) for k, c in cases.items()})
         check(brackets(cases[("together", False)].items) == in_order(together)
               == brackets(cases[("bumper first", False)].items),
               f"{finding}, {model} {'+'.join(combo)}: filed together or the bumper first -- the kit line stands for "
@@ -281,9 +323,9 @@ def section_one_part() -> None:
     for combo, kit_for in ((("Ru", "Lu"), LBRACKET), (("Ru", "U"), RBRACKET), (("Lu", "U"), LBRACKET)):
         cases = every_order(DUNA, combo)
         counts = {k: len(brackets(c.items)) for k, c in cases.items()}
-        check(set(counts.values()) == {2},
-              f"Duna {'+'.join(combo)}: two lines in every order (was: one line for two brackets, every order)",
-              counts)
+        check(set(counts.values()) == {2} and {units(c.items) for c in cases.values()} == {2},
+              f"Duna {'+'.join(combo)}: two lines, two units, in every order (was: one line for two brackets, every "
+              "order)", (counts, {k: units(c.items) for k, c in cases.items()}))
         others = {k: [b[1] for b in brackets(c.items) if b[1] != BUMPER] for k, c in cases.items() if k[0] != ORDERS[0]}
         rest = sorted({PART[c] for c in combo} - {kit_for})
         check(all(v == rest for v in others.values()),
@@ -317,8 +359,8 @@ def section_list_order() -> None:
 # ============================================================ 5 (a hand line)
 
 
-def hand_line(wording: str, est: float) -> dict:
-    return {"part_name": wording, "condition": "", "action": "", "qty": 1.0, "workshop_est": est,
+def hand_line(wording: str, est: float, qty: float = 1.0) -> dict:
+    return {"part_name": wording, "condition": "", "action": "", "qty": qty, "workshop_est": est,
             "discount_pct": 0.2, "is_net_item": False, "origin": "typed", "source_part": None, "stale": False}
 
 
@@ -337,6 +379,31 @@ def section_hand_line() -> None:
     check(lines(rows) == in_order([(LH_LINE, None), (UNSIDED_LINE, UNDET)]),
           "a hand line '... LH' with a bracket placed left and an undetermined one: it stands for the one placed "
           "left; the undetermined one its own row (as before)", brackets(rows))
+    # A hand line typed qty 2 for both brackets (review-sb5 M1): it stands
+    # for both -- no "needs price" row beside it, sync after sync.
+    for listed in (("Lc", "Ru"), ("Ru", "Lc"), ("Lu", "U"), ("U", "Lu")):
+        case = S.Case(TARSA, [BRACKET[c]() for c in listed])
+        case.items = [hand_line(UNSIDED_LINE, 110.0, qty=2.0)]
+        rows = case.sync()
+        again = case.sync(price_book=False)
+        check(lines(rows) == [(UNSIDED_LINE, None)] and units(rows) == 2 and lines(again) == lines(rows),
+              f"a hand line 'Front bumper side bracket' typed qty 2 (110.00) with {'+'.join(listed)} and no bumper: "
+              "it stands for both, no 'needs price' row beside it, the next (staff) sync the same (32e05b1: a row "
+              "for the second bracket, every sync)", (brackets(rows), brackets(again)))
+    # The line on a part's own side first (review-sb5 L2): the bumper kit's
+    # "Front bumper side bracket" (no side) and a person's "... LH" -- the
+    # confirmed left bracket has the LH line, the right one the kit's.
+    for hand_first in (False, True):
+        case = S.Case(DUNA, [S.item(BUMPER, "Torn")])
+        hand = hand_line(LH_LINE, 55.0)
+        case.items = [hand] + case.items if hand_first else case.items + [hand]
+        case.damage += [S.item(LBRACKET), unconfirmed(RBRACKET)]
+        rows = case.sync()
+        first = "the hand line first" if hand_first else "the kit line first"
+        check(lines(rows) == in_order([(UNSIDED_LINE, BUMPER), (LH_LINE, None)]),
+              f"Duna, the kit's no-side line and a hand line '... LH' ({first}), a confirmed left and a bracket "
+              "placed right: two lines, no 'needs price' row (32e05b1, the kit line first: the left took the first "
+              "that fit, the kit's, and the right got a row of its own -- three)", brackets(rows))
 
 
 # ============================================================ 6 (rules kept)
@@ -379,6 +446,15 @@ def section_rules() -> None:
           lost)
     check(not staff_moved, "a sync without the price book after an admin one keeps the same bracket lines",
           staff_moved)
+    # The bumper removed: its priced kit line, waiting (stale), never stands
+    # for a bracket -- it moves under the bracket it stood for as that
+    # bracket's own row, live (batch 2's move, as on master; review-sb5 N2).
+    case = filed(DUNA, ("Lu",), "together")
+    case.remove(BUMPER)
+    check(brackets(case.items) == [(UNSIDED_LINE, LBRACKET, 58.0)],
+          "Duna, the bumper removed: the kit's 58.00 line is the bracket placed left's own row, live -- a waiting "
+          "line never stands for a part", (brackets(case.items), [(r["part_name"], r.get("stale"))
+                                                                  for r in case.items]))
 
 
 def section_case_page(admin) -> None:
@@ -478,6 +554,36 @@ def section_row_order() -> None:
           "as they were, then the new rows by their part's place in the damage list", SYNCS["out of order"][:3])
 
 
+# ============================================================ 9 (a line for two)
+
+
+def section_qty_two() -> None:
+    print("\n9. a kit line priced for two (qty 2) stands for two parts: the same UNITS in every order "
+          "(review-sb5 M1)")
+    for model, family, wording, combos in (
+        (PIRA, "bracket", UNSIDED_LINE, (("Lc", "Rc"), ("Lu", "Rc"), ("Lc", "Ru"), ("Ru", "Lu"), ("Lc", "U"),
+                                         ("Ru", "U"), ("Lu", "U"), ("Lc", "Rc", "U"), ("Lu", "Ru", "U"))),
+        (VEXA, "strut", STAY_LINE, (("Lc", "Rc"), ("Lu", "Ru"), ("Lc", "Ru"), ("Lc", "U"), ("Lc", "Rc", "U"))),
+    ):
+        for combo in combos:
+            cases = every_order(model, combo, family, every_list=True)
+            got = {f"{o}, {'+'.join(listed)}": units(c.items, wording) for (o, listed), c in cases.items()}
+            check(set(got.values()) == {len(combo)},
+                  f"{model} {'+'.join(combo)}: {len(combo)} units of '{wording}' in all {len(cases)} orders (filed "
+                  "together, the panel first, priced first; the parts listed every way)", got)
+    case = filed(VEXA, ("Lc", "Rc"), "together", "strut")
+    stays = [(r["part_name"], r.get("source_part"), r.get("qty"), r.get("workshop_est")) for r in case.items
+             if prefill.line_key(r["part_name"])[0] == prefill.line_key(STAY_LINE)[0]]
+    check(stays == [(STAY_LINE, BOOT_LID, 2.0, 70.0)] and case.annex.get("total_adjusted_cost") == 456.0,
+          "Vexa, the boot lid and both struts (confirmed) filed together: the kit's 'Boot lid gas stay' x2 (70.00) "
+          "stands for both -- no 'Boot lid gas stay RH' row beside it, the total 456.00 as on master (32e05b1: a "
+          "third strut's row; 482.40 with an own price)", (stays, case.annex.get("total_adjusted_cost")))
+    case = filed(PIRA, ("Lc", "Rc", "U"), "together")
+    check(lines(case.items) == in_order([(UNSIDED_LINE, BUMPER), (UNSIDED_LINE, UNDET)]),
+          "Pira, three brackets filed together: the kit's line x2 stands for the two confirmed ones (the surest "
+          "sides), the undetermined one has its own row -- never more parts than the line's qty", brackets(case.items))
+
+
 def main() -> int:
     from app.api import limits
 
@@ -489,7 +595,8 @@ def main() -> int:
         sign_in(admin, role="admin", name="Ada Admin")
         for name, fn in (("1", section_five), ("2", section_no_bumper), ("3", section_one_part),
                          ("4", section_list_order), ("5", section_hand_line), ("6", section_rules),
-                         ("6b", lambda: section_case_page(admin)), ("7", section_saved), ("8", section_row_order)):
+                         ("6b", lambda: section_case_page(admin)), ("7", section_saved), ("9", section_qty_two),
+                         ("8", section_row_order)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)

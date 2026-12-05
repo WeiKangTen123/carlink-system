@@ -376,27 +376,50 @@ def _in_list_order(rows: list[dict], turns: list[tuple[int, tuple]]) -> list[dic
     return [row for _, row in sorted(zip(place, rows), key=lambda pr: pr[0])]
 
 
-def _line_standing_for(name: str, part_name: str, rows: list[dict], car_map: set, taken: set) -> dict | None:
+def _has_room(row: dict, taken: dict) -> bool:
+    """Whether a line in the table can stand for one more car map part this
+    sync: as many as its qty, at least one (taken: id -> the parts it
+    stands for already). A past kit's "Boot lid gas stay" x2, or a hand
+    line typed qty 2 for both brackets, stands for both: one each, the
+    second part got a row of its own beside it -- three struts charged
+    (review-sb5 M1). Never more than its qty (review-sb4 N4: one line for
+    two brackets)."""
+    try:
+        room = max(1, int(float(row.get("qty") or 1)))
+    except (TypeError, ValueError):
+        room = 1
+    return taken.get(id(row), 0) < room
+
+
+def _line_standing_for(name: str, part_name: str, rows: list[dict], car_map: set, taken: dict) -> dict | None:
     """For a car map part with no row of its own whose row would be `name`:
-    the first live row already in the table that is its line -- the same
-    wording on its side, or with no side (_covered; a sided panel's line
-    with no side on the panel's side: _panel_key; a hand line also by the
-    part's own name) -- else None (sync_annex_a). A panel's kit line, a
+    a live row already in the table that is its line -- the same wording
+    on its side, or with no side (_covered; a sided panel's line with no
+    side on the panel's side: _panel_key; a hand line also by the part's
+    own name) -- else None (sync_annex_a). The first on its own side, else
+    the first with no side: a confirmed left bracket took the bumper kit's
+    "Front bumper side bracket" before a person's "... LH" line, and the
+    right one, which the LH line can't stand for, got a row of its own --
+    three lines for two brackets (review-sb5 L2). A panel's kit line, a
     hand line or another part's own row; never a car map part's own row
     (two brackets with no bumper are two lines, not one: review-sb3 N1),
-    nor a row in `taken` (ids: already another car map part's line -- a
-    line stands for one part only: review-sb4 N4)."""
+    nor a row with no room left in `taken` (_has_room: as many car map
+    parts as its qty -- review-sb4 N4, review-sb5 M1)."""
+    no_side = None
     for row in rows:
-        if row.get("stale") or row.get("source_part") in car_map or id(row) in taken:
+        if row.get("stale") or row.get("source_part") in car_map or not _has_room(row, taken):
             continue
-        key = {_panel_key(row, car_map)}
-        if _covered(name, key) or (not row.get("source_part") and _covered(part_name, key)):
-            return row
-    return None
+        key = _panel_key(row, car_map)
+        if _covered(name, {key}) or (not row.get("source_part") and _covered(part_name, {key})):
+            if key[1] is not None or side_of(name) is None:
+                return row
+            if no_side is None:
+                no_side = row
+    return no_side
 
 
 def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map: set, skip_keys: set,
-                          taken: set) -> dict | None:
+                          taken: dict) -> dict | None:
     """For a car map part whose row `name` has no side (_row_has_no_side):
     the first live row of its wording that is a panel's kit line or a hand
     line, on a side that contradicts nothing -- else None (sync_annex_a,
@@ -411,14 +434,15 @@ def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map
         own line (the left lamp's cover line is the left lamp's cover).
     A sided panel's line worded with no side is on the panel's side
     (_panel_key, review-sb4 R-L1). Never a car map part's own row, a line in `skip_keys` (the line a
-    listed car map part on a confirmed side is) or a row in `taken` (ids:
-    already another car map part's line, _line_standing_for's too)."""
+    listed car map part on a confirmed side is) or a row with no room left
+    in `taken` (_has_room: as many car map parts as its qty, counting
+    _line_standing_for's)."""
     norm = normalise_item(name)
     for row in rows:
         key = line_key(row.get("part_name") or "")
         if key[0] != norm or row.get("stale") or row.get("source_part") in car_map:
             continue
-        if key in skip_keys or id(row) in taken:
+        if key in skip_keys or not _has_room(row, taken):
             continue
         key = _panel_key(row, car_map)
         if key[1] is not None and key[1] != side and (side is not None or side_of(row.get("source_part") or "")):
@@ -952,13 +976,15 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     # filed with the bumper, "Front Bumper Bracket (side undetermined)" also
     # printed the kit's LH line and an unpriced one of its own (review-sb3
     # L2).
-    # Every line a car map part stands on this sync goes in `taken` (ids), so
-    # no other part has it too: the bumper kit's "Front bumper side bracket"
-    # (no side) stood for a confirmed left bracket AND a right one, one line
+    # Every line a car map part stands on this sync is counted in `taken`
+    # (id -> parts), so it stands for no more parts than its qty
+    # (_has_room): the bumper kit's "Front bumper side bracket" (no side,
+    # qty 1) stood for a confirmed left bracket AND a right one, one line
     # for two, when filed together or the bumper first; the brackets priced
-    # first, two (review-sb4 N4). Parts with the surest side claim first
+    # first, two (review-sb4 N4); a "Boot lid gas stay" x2 stands for both
+    # struts (review-sb5 M1). Parts with the surest side claim first
     # (_fold_rank), so the damage list's order never decides which.
-    taken: set[int] = set()
+    taken: dict[int, int] = {}
     sided_car_map_lines = set()
     if any(p["part"] in car_map and _row_has_no_side(p) and p["key"] not in dismissed for p in damaged):
         sided_car_map_lines = {line_key(row_name(db, p["part"], vehicle)) for p in damaged
@@ -1049,7 +1075,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                         line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
                                                      sided_car_map_lines, taken)
                     if line is not None:
-                        taken.add(id(line))
+                        taken[id(line)] = taken.get(id(line), 0) + 1
                         covered = True
                 # Or kept under a part no longer damaged: that row, as this
                 # part's own (stale_rows above). Also in a sync without the
