@@ -300,6 +300,9 @@ DECISIONS = {
     ("GET", "/admin/learned-links"): ("admin", "?top=1-200; the shadow learned links' last build: counts and part names only, no case, no name"),
     # Step 4D (app/api/promotion.py; tested in scripts/test_promotion_candidates.py).
     ("GET", "/admin/promotion-candidates"): ("admin", "read only: which learned links and components qualify for P2 / P3 / P4 and what is missing; counts, keys and library names only"),
+    # Step 4C (app/api/measure.py; tested in scripts/test_measure_4c.py).
+    ("GET", "/admin/ai-accuracy/measure"): ("admin", "4C: learned-link hit rates and switches, per-component rates, versions side by side; counts and keys only"),
+    ("POST", "/admin/link-switches"): ("admin", "4C: a learned link off or back on with a reason code; one row per change, never a delete"),
     # The data retention clean-up (app/api/retention.py; tested in scripts/test_retention.py).
     ("GET", "/admin/retention"): ("admin", "mode, periods, caps and the last run's counts only: never an id, plate or name"),
     ("PUT", "/reports/{report_id}/retention-hold"): ("admin", "an admin's hold: the clean-up leaves the case; 404 no case, 409 a draft"),
@@ -708,6 +711,8 @@ def temp_password() -> None:
 # A valid body for admin-only operations that need one, so the check is "a
 # real request from a plain user is refused", not "a malformed one is".
 ADMIN_BODIES = {
+    ("POST", "/admin/link-switches"): lambda: {"json": {"trigger": "Rear Bumper", "companion": "Tail Lamp", "state": "off",
+                                                        "reason": "wrong_pair"}},
     ("PATCH", "/reports/{}/owner"): lambda: {"json": {"owner_id": None}},
     ("POST", "/reports/reassign"): lambda: {"json": {"from_user_id": W.B.id, "to_user_id": None, "include_signed": True}},
     ("POST", "/users"): lambda: {"json": {"email": "nope@example.com", "name": "Nope Person", "role": "admin"}},
