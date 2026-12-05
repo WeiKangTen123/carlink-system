@@ -22,6 +22,8 @@ Deterministic and local: no Gemini call, nothing read but the case's own
 data and the past_annex_lines table (never public_submissions). A damaged
 part no past case covers stays as one unpriced row, as before.
 """
+import math
+
 from sqlalchemy.orm import Session
 
 from typing import Iterable
@@ -383,11 +385,15 @@ def _has_room(row: dict, taken: dict) -> bool:
     line typed qty 2 for both brackets, stands for both: one each, the
     second part got a row of its own beside it -- three struts charged
     (review-sb5 M1). Never more than its qty (review-sb4 N4: one line for
-    two brackets)."""
+    two brackets). A qty that is no number, or no finite one ("inf",
+    1e999, a 310-digit qty text: the schema takes them), is room for one:
+    int() of infinity raised, and every sync of the case crashed
+    (review-sb5 L4)."""
     try:
-        room = max(1, int(float(row.get("qty") or 1)))
-    except (TypeError, ValueError):
-        room = 1
+        qty = float(row.get("qty") or 1)
+    except (TypeError, ValueError, OverflowError):
+        qty = 1.0
+    room = max(1, int(qty)) if math.isfinite(qty) else 1
     return taken.get(id(row), 0) < room
 
 

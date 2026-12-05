@@ -49,7 +49,10 @@ list's order, as on master (review-sb5 M2, CI on PR #93).
      in this file (CI on PR #93: test_carmap_names; review-sb5 M2);
   9. a kit line priced for two (Pira's bracket line x2, Vexa's "Boot lid
      gas stay" x2): the same UNITS in every order, every listing (review-sb5
-     M1: 32e05b1 added a third strut's row).
+     M1: 32e05b1 added a third strut's row);
+  10. a line whose qty is no finite number ("inf", 1e999, a 310-digit qty
+      text) beside a bracket: the sync runs, the rows as with a finite qty
+      (review-sb5 L4: 999e2c8 raised OverflowError on every sync).
 
     python scripts/test_small_batch_5.py
 
@@ -584,6 +587,53 @@ def section_qty_two() -> None:
           "sides), the undetermined one has its own row -- never more parts than the line's qty", brackets(case.items))
 
 
+# ============================================================ 10 (a qty that is no number)
+
+
+def section_qty_infinite() -> None:
+    print("\n10. a line whose qty is no finite number never stops a sync (review-sb5 L4)")
+    from app.api.parts import _qty_fields
+
+    def clips(qty, qty_text=None) -> dict:
+        row = {"part_name": "Front bumper clips", "condition": "Necessary", "action": "", "qty": qty,
+               "qty_text": qty_text, "workshop_est": 18.0, "discount_pct": 0.0, "is_net_item": True,
+               "origin": "typed", "source_part": BUMPER, "stale": False}
+        if qty_text:
+            _qty_fields(row)  # as the Annex A editor saves it: an all-digit text is the qty
+        return row
+
+    def synced(row: dict, damage: list[dict]):
+        case = S.Case(TARSA, [])
+        case.damage, case.items = damage, [row]
+        try:
+            return case.sync(), case.sync(price_book=False)
+        except Exception as exc:  # noqa: BLE001 -- the check reports it
+            return exc, None
+
+    def shape(rows) -> list[tuple]:
+        """Every row but its qty: the clips' qty is the one thing that differs."""
+        return [(r.get("item_no"), r.get("line_id"), r["part_name"], r.get("source_part"), r.get("workshop_est"),
+                 r.get("condition"), r.get("discount_pct"), bool(r.get("stale"))) for r in rows]
+
+    damage = [S.item(BUMPER, "Torn"), S.item(RBRACKET)]
+    finite, _ = synced(clips(6.0), damage)
+    for label, row in (("float('inf')", clips(float("inf"))), ("'inf'", clips("inf")), ("1e999", clips(1e999)),
+                       ("a 310-digit qty text", clips(1.0, "9" * 310))):
+        rows, staff = synced(row, damage)
+        ran = not isinstance(rows, Exception)
+        check(ran and shape(rows) == shape(finite) == shape(staff) and (RH_LINE, RBRACKET) in lines(rows),
+              f"Tarsa, the bumper and a confirmed right bracket beside a typed 'Front bumper clips' of qty {label}: "
+              "the sync and the next (staff) one run, the rows as with qty 6 -- the bracket's own row, as on master "
+              "(999e2c8: OverflowError, every sync of the case)", (shape(rows), shape(finite)) if ran else rows)
+    # The same wording, qty infinite: the line stands for the bracket (room
+    # for one), as on master.
+    rows, staff = synced(hand_line(UNSIDED_LINE, 55.0, qty=float("inf")), [unconfirmed(LBRACKET)])
+    ran = not isinstance(rows, Exception)
+    check(ran and lines(rows) == lines(staff) == [(UNSIDED_LINE, None)],
+          "a hand line 'Front bumper side bracket' of qty inf and a bracket placed left (no bumper): it stands for "
+          "the bracket, no 'needs price' row, as on master", brackets(rows) if ran else rows)
+
+
 def main() -> int:
     from app.api import limits
 
@@ -596,7 +646,7 @@ def main() -> int:
         for name, fn in (("1", section_five), ("2", section_no_bumper), ("3", section_one_part),
                          ("4", section_list_order), ("5", section_hand_line), ("6", section_rules),
                          ("6b", lambda: section_case_page(admin)), ("7", section_saved), ("9", section_qty_two),
-                         ("8", section_row_order)):
+                         ("10", section_qty_infinite), ("8", section_row_order)):
             with T._section(name):
                 fn()
     check(not T.GEMINI, "no Gemini call in the whole run", T.GEMINI)
