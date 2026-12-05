@@ -32,6 +32,9 @@ export type MeasuredLink = {
   dismissed: number;
   passes: boolean;
   weak: boolean;
+  /** The pair passes at another level or hit band: the auto-pause leaves
+   * it on (review-4c L1). */
+  passing_elsewhere: boolean;
   switchable: boolean;
   switch: SwitchState;
   switched_by: SwitchedBy | null;
@@ -45,7 +48,7 @@ export type SwitchChange = {
   companion: string;
   state: SwitchState;
   by: SwitchedBy;
-  /** YYYY-MM-DD, or null. */
+  /** YYYY-MM-DD in Malaysia time, or null. */
   on: string | null;
   reason: string;
   /** The pair is in the current counts (off list only). */
@@ -55,8 +58,19 @@ export type SwitchChange = {
 export type AutoPause = {
   switch: SwitchState;
   rule: { min_showings: number; max_rate: number };
-  last_run: { at: string | null; weak: number; paused: number; already_off: number; admin_set: number; not_switchable: number } | null;
+  last_run: {
+    at: string | null;
+    /** The run's day in Malaysia time. */
+    on: string | null;
+    weak: number;
+    paused: number;
+    already_off: number;
+    admin_set: number;
+    passing_elsewhere: number;
+    not_switchable: number;
+  } | null;
   would_pause: number;
+  passing_elsewhere: number;
   not_switchable: number;
 };
 
@@ -72,6 +86,8 @@ export type MeasuredLinks = {
   off: SwitchChange[];
   history: SwitchChange[];
   reasons: Record<string, string>;
+  /** The reason codes that fit each change (the API checks them too). */
+  reasons_for: Record<SwitchState, string[]>;
   auto_pause: AutoPause;
 };
 
@@ -97,6 +113,8 @@ export type VersionKeys = {
   links: string | null;
   car_map: string | null;
   prompt: string | null;
+  /** What the read step sent: 8 hex of its prompt and schema hashes. */
+  read_hash: string | null;
   learned_links: string | null;
   kits: string | null;
 };
@@ -105,6 +123,8 @@ export type VersionGroup = {
   stamped: boolean;
   version: VersionKeys | null;
   library: { from: number; to: number } | null;
+  /** The releases its cases were read on, newest first (not split on). */
+  releases: string[];
   first_month: string | null;
   last_month: string | null;
   cases: number;
@@ -131,8 +151,14 @@ export const REASONS_DEFAULT: Record<string, string> = {
   other: "Another reason",
 };
 
+/** The reasons that fit each change (link_switches.REASONS_FOR). */
+export const REASONS_FOR_DEFAULT: Record<SwitchState, string[]> = {
+  off: ["wrong_pair", "rarely_right", "checking", "other"],
+  on: ["checked_fine", "other"],
+};
+
 const LINK_STATES: readonly LinksState[] = ["off", "not_built", "no_showings", "ready"];
-const VERSION_FIELDS: Array<keyof VersionKeys> = ["profile", "links", "car_map", "prompt", "learned_links", "kits"];
+const VERSION_FIELDS: Array<keyof VersionKeys> = ["profile", "links", "car_map", "prompt", "read_hash", "learned_links", "kits"];
 
 function isObj(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -191,6 +217,7 @@ function readLink(raw: unknown): MeasuredLink[] {
       passes: raw.passes === true,
       // Only a real true: the rule's own word.
       weak: raw.weak === true,
+      passing_elsewhere: raw.passing_elsewhere === true,
       switchable,
       switch: switchState(raw.switch),
       switched_by: raw.switched_by === "admin" || raw.switched_by === "auto_pause" ? raw.switched_by : null,
@@ -233,14 +260,17 @@ function readAutoPause(raw: unknown): AutoPause {
     last_run: run
       ? {
           at: text(run.at, 40),
+          on: day(run.on),
           weak: count(run.weak),
           paused: count(run.paused),
           already_off: count(run.already_off),
           admin_set: count(run.admin_set),
+          passing_elsewhere: count(run.passing_elsewhere),
           not_switchable: count(run.not_switchable),
         }
       : null,
     would_pause: count(ap.would_pause),
+    passing_elsewhere: count(ap.passing_elsewhere),
     not_switchable: count(ap.not_switchable),
   };
 }
@@ -252,6 +282,16 @@ function readLinks(raw: unknown): MeasuredLinks {
     for (const [code, label] of Object.entries(ll.reasons)) {
       const said = text(label);
       if (/^[a-z_]{1,40}$/.test(code) && said) reasons[code] = said;
+    }
+  }
+  const reasonsFor: Record<SwitchState, string[]> = { off: [...REASONS_FOR_DEFAULT.off], on: [...REASONS_FOR_DEFAULT.on] };
+  if (isObj(ll.reasons_for)) {
+    for (const st of ["off", "on"] as const) {
+      const codes = ll.reasons_for[st];
+      if (Array.isArray(codes)) {
+        const kept = codes.filter((c): c is string => typeof c === "string" && /^[a-z_]{1,40}$/.test(c));
+        if (kept.length) reasonsFor[st] = kept;
+      }
     }
   }
   const switchOn = ll.switch === "on" ? "on" : "off";
@@ -268,6 +308,7 @@ function readLinks(raw: unknown): MeasuredLinks {
     off: Array.isArray(ll.off) ? ll.off.flatMap(readChange) : [],
     history: Array.isArray(ll.history) ? ll.history.flatMap(readChange) : [],
     reasons: Object.keys(reasons).length ? reasons : { ...REASONS_DEFAULT },
+    reasons_for: reasonsFor,
     auto_pause: readAutoPause(ll.auto_pause),
   };
 }
@@ -314,6 +355,12 @@ function readGroup(raw: unknown): VersionGroup[] {
       stamped: raw.stamped === true && version !== null,
       version: raw.stamped === true ? version : null,
       library: from !== null && to !== null ? { from: Math.min(from, to), to: Math.max(from, to) } : null,
+      releases: Array.isArray(raw.releases)
+        ? raw.releases.flatMap((r) => {
+            const t = text(r, 40);
+            return t ? [t] : [];
+          }).slice(0, 5)
+        : [],
       first_month: month(raw.first_month),
       last_month: month(raw.last_month),
       cases: count(raw.cases),
@@ -349,9 +396,14 @@ export function plural(n: number, word: string): string {
   return `${n.toLocaleString("en-SG")} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** 0.4365 -> "44%"; null -> "—". */
+/** 0.2 -> "20%"; 0.4365 -> "43.6%"; null -> "—". Never rounded up: one
+ * decimal, cut down, so a rate under the 20% bar never reads "20%"
+ * (0.1999 -> "19.9%"). */
 export function percent(value: number | null): string {
-  return value === null ? "—" : `${Math.round(Math.min(Math.max(value, 0), 1) * 100)}%`;
+  if (value === null) return "—";
+  // The small nudge undoes binary fractions (0.29 * 1000 = 289.99999...).
+  const tenths = Math.floor(Math.min(Math.max(value, 0), 1) * 1000 + 1e-6);
+  return tenths % 10 === 0 ? `${tenths / 10}%` : `${(tenths / 10).toFixed(1)}%`;
 }
 
 /** The auto-pause rule in words: "at least 10 showings and a hit rate under 20%". */
@@ -372,7 +424,10 @@ export function linksStateText(ll: MeasuredLinks): { title: string; body: string
         body: "LEARNED_LINKS_REBUILD is off, so there is nothing to measure yet. Switches made before still show below.",
       };
     case "not_built":
-      return { title: "Not built yet", body: `The counts are built when the server starts, then once a day. ${shadow}` };
+      return {
+        title: "Not built yet",
+        body: `The counts are built when the server starts, then daily, and sooner after a signed-off case is deleted or reopened. ${shadow}`,
+      };
     case "no_showings":
       return {
         title: "No shadow data yet",
@@ -390,13 +445,18 @@ export function linksStateText(ll: MeasuredLinks): { title: string; body: string
 export function autoPauseText(ap: AutoPause): string {
   const rule = ruleText(ap.rule);
   const now = ap.would_pause ? ` It would pause ${plural(ap.would_pause, "link")} now.` : " It would pause nothing now.";
+  const kept = ap.passing_elsewhere
+    ? ` ${plural(ap.passing_elsewhere, "weak link")} left on: the same parts pass at another level or hit band.`
+    : "";
+  const when = "once per learned-links build";
+  const spares = "It leaves a link on when the same parts pass at another level or hit band.";
   if (ap.switch !== "on") {
-    return `The auto-pause is off (LEARNED_LINKS_AUTO_PAUSE). When on, it switches off learned links with ${rule}, once a day after the counts are built.${now}`;
+    return `The auto-pause is off (LEARNED_LINKS_AUTO_PAUSE). When on, it switches off learned links with ${rule}, ${when}. ${spares}${now}${kept}`;
   }
   const last = ap.last_run
-    ? ` Last run ${ap.last_run.at ? ap.last_run.at.slice(0, 10) : "—"}: ${plural(ap.last_run.paused, "link")} paused, ${ap.last_run.admin_set} left to an admin's switch.`
+    ? ` Last run ${ap.last_run.on ?? "—"} (Malaysia time): ${plural(ap.last_run.paused, "link")} paused, ${ap.last_run.admin_set} left to an admin's switch.`
     : " It hasn't run yet.";
-  return `The auto-pause is on: it switches off learned links with ${rule}, once a day after the counts are built. It never touches a link an admin switched.${last}${now}`;
+  return `The auto-pause is on: it switches off learned links with ${rule}, ${when}. ${spares} It never touches a link an admin switched.${last}${now}${kept}`;
 }
 
 /** A switch change's reason in words. */
@@ -411,9 +471,14 @@ export function byLabel(value: SwitchedBy): string {
 }
 
 /** The reasons an admin may pick for a change to this state (off: why it is
- * bad; on: why it is fine again). */
-export function reasonChoices(state: SwitchState, reasons: Record<string, string>): Array<[string, string]> {
-  const want = state === "off" ? ["wrong_pair", "rarely_right", "checking", "other"] : ["checked_fine", "other"];
+ * bad; on: why it is fine again) -- the API's own list for each change when
+ * it sends one; it refuses any other. */
+export function reasonChoices(
+  state: SwitchState,
+  reasons: Record<string, string>,
+  reasonsFor: Record<SwitchState, string[]> = REASONS_FOR_DEFAULT,
+): Array<[string, string]> {
+  const want = reasonsFor[state] ?? REASONS_FOR_DEFAULT[state];
   return want.filter((code) => code in reasons).map((code) => [code, reasons[code]]);
 }
 
@@ -428,16 +493,24 @@ const VERSION_NAMES: Record<keyof VersionKeys, string> = {
   links: "link table",
   car_map: "car map",
   prompt: "prompt",
+  read_hash: "read sent",
   learned_links: "learned links",
   kits: "kits",
 };
 
-/** A version group in a few words: "profile 4d84295c6eb2 · link table L1:06bbebfa · prompt v1". */
+/** A version group in a few words: "profile 4d84295c6eb2 · link table L1:06bbebfa · prompt v1 · read sent 1a2b3c4d". */
 export function versionLabel(group: Pick<VersionGroup, "stamped" | "version">): string {
   if (!group.stamped || !group.version) return "No stamp (signed off before stamps were kept)";
   const v = group.version;
   const said = VERSION_FIELDS.filter((k) => v[k]).map((k) => `${VERSION_NAMES[k]} ${v[k]}`);
   return said.length ? said.join(" · ") : "Everything off or unknown";
+}
+
+/** The releases a group's cases were read on: "release v2026.12.05",
+ * "releases v2026.12.06, v2026.12.05", or "". */
+export function releasesLabel(releases: string[]): string {
+  if (!releases.length) return "";
+  return `${releases.length === 1 ? "release" : "releases"} ${releases.join(", ")}`;
 }
 
 /** The library versions of a group: "library 3-7", "library 5", or "". */

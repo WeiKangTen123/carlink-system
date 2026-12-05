@@ -12,6 +12,7 @@ import {
   plural,
   reasonChoices,
   reasonLabel,
+  releasesLabel,
   switchOffer,
   versionLabel,
   type Measure,
@@ -32,15 +33,17 @@ const muted = { fontSize: 11, color: "var(--text-muted)" };
 function SwitchControl({
   to,
   reasons,
+  reasonsFor,
   busy,
   onSwitch,
 }: {
   to: SwitchState;
   reasons: Record<string, string>;
+  reasonsFor: Record<SwitchState, string[]>;
   busy: boolean;
   onSwitch: (reason: string) => void;
 }) {
-  const choices = reasonChoices(to, reasons);
+  const choices = reasonChoices(to, reasons, reasonsFor);
   const [reason, setReason] = useState("");
   return (
     <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -119,7 +122,7 @@ function LearnedLinksCard({
                     <td style={right}>{num(l.hits)}</td>
                     <td style={{ ...right, color: l.weak ? "var(--badge-red-text)" : undefined }}>
                       {percent(l.hit_rate)}
-                      {l.weak && <div style={muted}>weak</div>}
+                      {l.weak && <div style={muted}>{l.passing_elsewhere ? "weak here; passes elsewhere, left on" : "weak"}</div>}
                     </td>
                     <td>
                       {l.switch === "off" ? (
@@ -129,6 +132,7 @@ function LearnedLinksCard({
                         <SwitchControl
                           to={offer}
                           reasons={ll.reasons}
+                          reasonsFor={ll.reasons_for}
                           busy={busy}
                           onSwitch={(reason) => onSwitch(l.trigger_key!, l.companion_key!, offer, reason)}
                         />
@@ -157,7 +161,7 @@ function LearnedLinksCard({
                 <tr>
                   <th>Link</th>
                   <th>By</th>
-                  <th>On</th>
+                  <th title="The day it was switched, in Malaysia time">Day (MYT)</th>
                   <th>Why</th>
                   <th>Switch</th>
                 </tr>
@@ -176,6 +180,7 @@ function LearnedLinksCard({
                       <SwitchControl
                         to="on"
                         reasons={ll.reasons}
+                        reasonsFor={ll.reasons_for}
                         busy={busy}
                         onSwitch={(reason) => onSwitch(c.trigger_key, c.companion_key, "on", reason)}
                       />
@@ -190,7 +195,9 @@ function LearnedLinksCard({
 
       {ll.history.length > 0 && (
         <details style={{ marginTop: 12, fontSize: 12 }}>
-          <summary style={{ cursor: "pointer", color: "var(--text-secondary)" }}>Switch history ({ll.history.length} newest)</summary>
+          <summary style={{ cursor: "pointer", color: "var(--text-secondary)" }}>
+            Switch history ({ll.history.length} newest; days in Malaysia time)
+          </summary>
           <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
             {ll.history.map((c, i) => (
               <li key={`${c.pair}|${i}`}>
@@ -305,6 +312,7 @@ function VersionsCard({ data }: { data: Measure["versions"] }) {
                     <td style={{ fontSize: 12 }}>
                       {versionLabel(g)}
                       {g.library && <div style={muted}>{libraryLabel(g.library)}</div>}
+                      {g.releases.length > 0 && <div style={muted}>{releasesLabel(g.releases)}</div>}
                     </td>
                     <td style={{ fontSize: 12 }}>
                       {g.first_month === g.last_month ? g.first_month ?? "—" : `${g.first_month ?? "—"} to ${g.last_month ?? "—"}`}
