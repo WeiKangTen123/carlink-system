@@ -233,6 +233,12 @@ export function l1StateText(v: Pick<L1Rules, "switch" | "links" | "off" | "stamp
   return { title: now, body: `${what}${links}` };
 }
 
+/** What the card says when a switch changed nothing (the API's changed:
+ * false: the rule already was that way, e.g. switched by another admin). */
+export function unchangedText(state: SwitchState): string {
+  return `Nothing changed: that rule was already ${state === "off" ? "off" : "on"}.`;
+}
+
 /** "Rear Bumper → Rear Bumper Beam", or the rule itself when it isn't in today's table. */
 export function changeName(c: Pick<L1Change, "rule" | "parent" | "child" | "in_table">): string {
   return c.in_table && c.parent && c.child ? `${c.parent} → ${c.child}` : c.rule;

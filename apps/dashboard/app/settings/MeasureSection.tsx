@@ -19,7 +19,7 @@ import {
   type MeasuredLinks,
   type SwitchState,
 } from "@/lib/measure";
-import { changeName, l1StateText, rulesToShow, typeLabel, RULES_SHOWN, type L1Rules } from "@/lib/l1Rules";
+import { changeName, l1StateText, rulesToShow, typeLabel, unchangedText, RULES_SHOWN, type L1Rules } from "@/lib/l1Rules";
 import { getL1RulesAction, getMeasureAction, setL1RuleSwitchAction, setLinkSwitchAction } from "./ai-accuracy/actions";
 
 const OFFLINE = "Couldn't reach the server. Check the connection and try again.";
@@ -130,7 +130,10 @@ function LearnedLinksCard({
                         <div style={{ ...muted, marginBottom: 4 }}>off ({byLabel(l.switched_by ?? "admin")})</div>
                       ) : null}
                       {offer && l.trigger_key && l.companion_key ? (
+                        // Keyed by the direction: after a switch the row offers
+                        // the other one with no reason picked (review-l1 L2).
                         <SwitchControl
+                          key={offer}
                           to={offer}
                           reasons={ll.reasons}
                           reasonsFor={ll.reasons_for}
@@ -222,7 +225,11 @@ function LearnedLinksCard({
 function L1RulesCard({ reloadTick }: { reloadTick: number }) {
   const [v, setV] = useState<L1Rules | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(true);
+  const [note, setNote] = useState<string | null>(null);
+  // A switch on its way; loading until the answer for this reloadTick is in
+  // (no state set in the effect itself).
+  const [busy, setBusy] = useState(false);
+  const [loadedTick, setLoadedTick] = useState<number | null>(null);
   const [all, setAll] = useState(false);
 
   useEffect(() => {
@@ -240,7 +247,7 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
         if (!cancelled) setError(OFFLINE);
       })
       .finally(() => {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) setLoadedTick(reloadTick);
       });
     return () => {
       cancelled = true;
@@ -250,10 +257,14 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
   const onSwitch = useCallback(async (rule: string, state: SwitchState, reason: string) => {
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
       const res = await setL1RuleSwitchAction(rule, state, reason);
       if ("error" in res) setError(res.error);
-      else setV(res.l1_rules);
+      else {
+        setV(res.l1_rules);
+        if (!res.changed) setNote(unchangedText(state));
+      }
     } catch {
       setError(OFFLINE);
     } finally {
@@ -261,6 +272,7 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
     }
   }, []);
 
+  const working = busy || loadedTick !== reloadTick;
   const said = v ? l1StateText(v) : null;
   const canSwitch = v?.switch === "on";
   const shown = v ? rulesToShow(v.rules, all) : [];
@@ -268,7 +280,7 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
     <div className="card-glass setup-card">
       <div className="record-section-title" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 8 }}>
         L1 linked-part rules: hit rates and switches
-        {busy && <Loader2 className="spin" style={{ width: 12, height: 12, color: "var(--text-muted)" }} />}
+        {working && <Loader2 className="spin" style={{ width: 12, height: 12, color: "var(--text-muted)" }} />}
       </div>
       {error && (
         <div className="setup-error" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
@@ -276,6 +288,7 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
           <span style={{ flex: 1 }}>{error}</span>
         </div>
       )}
+      {note && <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 8 }}>{note}</div>}
       {v && said && (
         <>
           <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>
@@ -345,11 +358,14 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
                             </div>
                           ) : null}
                           {canSwitch ? (
+                            // Keyed by the direction: after a switch the row offers
+                            // the other one with no reason picked (review-l1 L2).
                             <SwitchControl
+                              key={to}
                               to={to}
                               reasons={v.reasons}
                               reasonsFor={v.reasons_for}
-                              busy={busy}
+                              busy={working}
                               onSwitch={(reason) => void onSwitch(r.rule, to, reason)}
                             />
                           ) : (
@@ -408,7 +424,7 @@ function L1RulesCard({ reloadTick }: { reloadTick: number }) {
                               to="on"
                               reasons={v.reasons}
                               reasonsFor={v.reasons_for}
-                              busy={busy}
+                              busy={working}
                               onSwitch={(reason) => void onSwitch(c.rule, "on", reason)}
                             />
                           ) : (

@@ -386,6 +386,9 @@ check("counts only: the section links to no case and names no one; a switch need
   assert.match(section, /weak here; passes in Learned links, left on/);
   assert.match(section, /releasesLabel\(g\.releases\)/);
   assert.match(section, /can&apos;t be switched/);
+  // Review-l1 L2: keyed by its direction, a row's control starts again (no
+  // reason kept for the other change) once the link is switched.
+  assert.match(section, /<SwitchControl\s+key=\{offer\}\s+to=\{offer\}/);
 });
 
 if (failed) {

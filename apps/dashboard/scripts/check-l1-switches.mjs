@@ -11,7 +11,8 @@
  *     before, no switch offered, the rules recorded off named but not
  *     applied), on (how many are off), linked parts off;
  *   - a change the server action may send (a rule of the API's form, off /
- *     on, a reason code -- never free text);
+ *     on, a reason code -- never free text); what the card says when a
+ *     switch changed nothing;
  *   - the rule names, link types, the rules shown (an off rule always on
  *     screen);
  *   - Measure's "versions side by side" naming the L1 rules off only on a
@@ -19,8 +20,10 @@
  * and, from the source, that the card sits in the Measure section on the
  * admin-only AI accuracy page, loads and switches through the server
  * actions (never the browser to the API), offers a switch only while the
- * server's switch is on and only with a reason, says "an admin" (never a
- * name), and links to no case.
+ * server's switch is on and only with a reason -- picked again after each
+ * switch (review-l1 L2: the control keyed by its direction) --, waits while
+ * it loads or switches, says "an admin" (never a name), and links to no
+ * case.
  *
  *   node apps/dashboard/scripts/check-l1-switches.mjs
  *
@@ -207,6 +210,11 @@ check("what the card says: switch off on the server, on, linked parts off", () =
   assert.match(L.l1StateText({ switch: "on", links: "off", off: [], stamp: "none" }).body, /Linked parts \(INTAKE_LINKS\) are off on this server/);
 });
 
+check("a switch that changed nothing says so", () => {
+  assert.equal(L.unchangedText("on"), "Nothing changed: that rule was already on.");
+  assert.equal(L.unchangedText("off"), "Nothing changed: that rule was already off.");
+});
+
 check("names, link types, the rules shown (an off rule always on screen)", () => {
   assert.equal(L.changeName(OFF_NOW), "Rear Bumper → Rear Bumper Beam");
   assert.equal(L.changeName(OLD), "L0:old-rule");
@@ -276,13 +284,31 @@ check("a switch only while the server's switch is on, only with a reason; 'an ad
   const card = section.slice(section.indexOf("function L1RulesCard"), section.indexOf("function ComponentsCard"));
   assert.ok(card.length > 1000, "the card's source found");
   assert.match(card, /const canSwitch = v\?\.switch === "on";/);
-  assert.equal((card.match(/\{canSwitch \? \(\s*<SwitchControl/g) ?? []).length, 2, "both switch places need the server's switch on");
+  // A comment line may sit between the branch and the control.
+  assert.equal((card.match(/\{canSwitch \? \(\s*(?:\/\/[^\n]*\n\s*)*<SwitchControl/g) ?? []).length, 2, "both switch places need the server's switch on");
   assert.match(section, /disabled=\{busy \|\| !reason\}/, "SwitchControl: nothing is sent without a reason");
   assert.match(card, /byLabel\("admin"\)/);
   assert.match(card, /Day \(MYT\)/);
   assert.match(card, /days in Malaysia time/);
   assert.match(card, /not in today&apos;s table/);
   assert.doesNotMatch(card, /\/reports\/|next\/link|report_id|our_ref|plate|signed_by|changed_by|user_name|email|\.by\b/);
+});
+
+check("after a switch the row's control starts again: no reason kept for the other direction (review-l1 L2)", () => {
+  const section = read("../app/settings/MeasureSection.tsx");
+  const card = section.slice(section.indexOf("function L1RulesCard"), section.indexOf("function ComponentsCard"));
+  assert.match(card, /<SwitchControl\s+key=\{to\}\s+to=\{to\}/, "the row's control is keyed by its direction");
+  assert.match(section, /const \[reason, setReason\] = useState\(""\);/, "a new control starts with no reason");
+  assert.match(card, /if \(!res\.changed\) setNote\(unchangedText\(state\)\);/, "a switch that changed nothing says so");
+});
+
+check("it waits while it loads or switches: no switch offered mid-reload (review-l1 N4)", () => {
+  const section = read("../app/settings/MeasureSection.tsx");
+  const card = section.slice(section.indexOf("function L1RulesCard"), section.indexOf("function ComponentsCard"));
+  assert.match(card, /const working = busy \|\| loadedTick !== reloadTick;/);
+  assert.match(card, /if \(!cancelled\) setLoadedTick\(reloadTick\);/);
+  assert.equal((card.match(/busy=\{working\}/g) ?? []).length, 2);
+  assert.doesNotMatch(card, /busy=\{busy\}/);
 });
 
 if (failed) {
