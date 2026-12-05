@@ -358,7 +358,7 @@ check("the section sits on the admin-only AI accuracy page", () => {
 check("it loads and switches through the server actions, never the browser to the API", () => {
   const section = read("../app/settings/MeasureSection.tsx");
   assert.match(section, /^"use client";/);
-  assert.match(section, /import \{ getMeasureAction, setLinkSwitchAction \} from "\.\/ai-accuracy\/actions";/);
+  assert.match(section, /import \{ getL1RulesAction, getMeasureAction, setL1RuleSwitchAction, setLinkSwitchAction \} from "\.\/ai-accuracy\/actions";/);
   assert.doesNotMatch(section, /apiFetch|fetch\(/, "the browser never calls the API itself");
   const actions = read("../app/settings/ai-accuracy/actions.ts");
   assert.match(actions, /^"use server";/);
