@@ -303,7 +303,7 @@ are settings (`GEMINI_STAGING_*`, `GEMINI_QUOTA_DAY_LIMITS`; defaults in
 See `plans/2026-11-22-enhance-staging/D2-report.md` "Server steps" for the
 annotated order. In short:
 
-1. `ss -ltn | grep -E ':8081\b'` is empty; `free -g`, `df -h /` show room (~3 GB RAM, ~10 GB disk).
+1. `ss -ltn | grep -E ':8081\b'` is empty; `free -g`, `df -h /` show room (~5 GB RAM, ~10 GB disk).
 2. **sudo**: `sudo install -d -m 700 -o root -g root /opt/carlink-ai-shared`;
    `sudo install -d -o weika -g weika /opt/carlink-staging`.
 3. `git clone https://github.com/WeiKangTen123/carlink-system.git /opt/carlink-staging`.
@@ -382,8 +382,11 @@ one at a time: up to ~1.8 GB for a 300 MP HEIC, a few hundred MB for a
 200 MP phone JPEG, which is decoded at half size); measure it on staging,
 whose 1.5 GB cap is the stricter test, and record the peak here). At its cap the kernel stops that
 container only, never Solv, Xero or the other Carlink containers. Staging
-keeps its own, smaller caps
-(`docker-compose.staging.yml`).
+keeps its own, smaller caps (`docker-compose.staging.yml`): api 1.5 GB,
+dashboard and parts-worker 512 MB, nginx 64 MB, all at low CPU; its
+telegram-bot has production's 2 GB, because Confirm & save renders the
+report PDF with headless Chrome there and a 40-photo case went over 512 MB
+(6 Dec 2026). About 4.6 GB if everything ran at once.
 
 ------
 

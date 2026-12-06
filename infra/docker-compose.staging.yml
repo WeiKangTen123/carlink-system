@@ -16,7 +16,7 @@
 #     "infra" and its volumes infra_* hold the live data;
 #   - nginx on 127.0.0.1:8081 (NGINX_PORT in its infra/.env; host nginx site
 #     host-nginx/carlink-staging.conf adds HTTPS and noindex);
-#   - memory and CPU caps (about 3 GB if everything ran at once), and
+#   - memory and CPU caps (about 4.6 GB if everything ran at once), and
 #     oom_score_adj 500, so if memory ever runs out the kernel stops staging
 #     before production, Solv or Xero;
 #   - restart: unless-stopped, so `bash infra/compose.sh staging stop` keeps it
@@ -74,10 +74,14 @@ services:
     # own bot_data volume, so it reads staging's PDFs and database only.
     profiles: [telegram]
     environment: *staging-ai
+    # 2G, as production's bot: Confirm & save renders the report PDF with
+    # headless Chrome inside this container, and a 40-photo case went over
+    # 512M and was stopped by the kernel (staging, 6 Dec 2026). CPU stays
+    # low, so a render here is slower but never takes production's share.
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 2G
           cpus: "0.5"
 
   dashboard:

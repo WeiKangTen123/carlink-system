@@ -352,7 +352,7 @@ def staging_stack() -> None:
               f"{svc}: unless-stopped, oom_score_adj 500, memory {limits.get('memory')} and cpus {limits.get('cpus')} capped")
         mem = str(limits.get("memory", "0"))
         total += int(mem[:-1]) if mem.endswith("M") else int(float(mem[:-1]) * 1024) if mem.endswith("G") else 0
-    check(2800 <= total <= 3200, f"worst case about 3 GB of memory ({total} MB, everything on)")
+    check(4500 <= total <= 4800, f"worst case about 4.6 GB of memory ({total} MB, everything on)")
     check(st["services"]["telegram-bot"].get("profiles") == ["telegram"]
           and st["services"]["parts-worker"].get("profiles") == ["catalogue"]
           and not any(st["services"][s].get("profiles") for s in ("api", "dashboard", "nginx")),
@@ -397,7 +397,7 @@ def staging_stack() -> None:
     # override's values win, unchanged.
     staging_caps = {svc: (body.get("deploy") or {}).get("resources", {}).get("limits")
                     for svc, body in st["services"].items()}
-    check(staging_caps == {"api": {"memory": "1536M", "cpus": "1.0"}, "telegram-bot": {"memory": "512M", "cpus": "0.5"},
+    check(staging_caps == {"api": {"memory": "1536M", "cpus": "1.0"}, "telegram-bot": {"memory": "2G", "cpus": "0.5"},
                            "dashboard": {"memory": "512M", "cpus": "0.5"}, "nginx": {"memory": "64M", "cpus": "0.25"},
                            "parts-worker": {"memory": "512M", "cpus": "0.25"}},
           "staging keeps its own caps, not production's", repr(staging_caps))
