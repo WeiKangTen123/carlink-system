@@ -112,7 +112,7 @@ signups, runs the smoke checks and writes `/opt/carlink-staging/.deployed`
 | C3 | PDF and Excel download | owner | open and look right |
 | C4 | 3D map, case list | owner | loads |
 | C5 | The pull request's own feature, from its "how to test" | owner | works as described |
-| C6 | Telegram, only if the PR touches the bot: a separate TEST bot (`COMPOSE_PROFILES=telegram` + its token in staging's `.env`) | owner | works |
+| C6 | Telegram, only if the PR touches the bot: a separate TEST bot (its token in staging's `.env`: deploy.sh then runs and smoke-checks staging's bot; emptied, the next deploy removes it) | owner | works |
 | D | The `.env` changes production needs (the PR's flags list; deploy.sh's "flags that differ") | lead -> owner | the owner has read them |
 
 Then the owner writes **"go"**.

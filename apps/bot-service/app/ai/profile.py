@@ -253,6 +253,8 @@ EXCLUDED = {
     # suggestions are used (5A), their stamp names the switches' state.
     "learned_links_auto_pause": "step 4C: pauses weak shadow learned links (admin pages only); no request, "
                                 "suggestion or case reads them",
+    "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
+                            "after the reading, never what the AI is asked",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the
