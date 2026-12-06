@@ -627,7 +627,7 @@ def review_sample() -> dict:
 
 
 def telegram_guide() -> str:
-    """The guide the Telegram bot's /start and /help send (WELCOME_GUIDE
+    """The guide the Telegram bot's /start and /new send (WELCOME_GUIDE
     before the switch existed)."""
     from app.channels import telegram
 
@@ -677,7 +677,10 @@ MASTER = {
     "bot_case": "4ab59e1e101a87d7282834978a6baf8d148feecba421f72e85f1ce621edd004a",
     "bot_case_typed": "5a6721a85e5a26d22b08fb1227dae965b9fba65563f25782ee7bbd7c431ad5c6",
     "review": "8d43ae0ed647cf3d36f21cb59ce258e79ea009d3a61f485d46e33ae7eacbf2df",
-    "telegram_guide": "5a77a3f0bf4e3839b160056eadb660c31912a0940d87e4bd0ba9b80451de7b9e",
+    # Not 27e4ebf's: the Telegram chat's P2 (4 Dec 2026) shortened the guide
+    # on purpose (was 5a77a3f0...). Section 3 still checks the switch's on
+    # guide differs from this one only in its free-text example.
+    "telegram_guide": "f8f567667bad673e1280644578c02abaa6f3d11b7eed4a3be0127b0cb6eebcb3",
     "intake_case": "c69dd4123d293ce5c177da22ee0b4a435407b1ba680570e55d4a19d1174169be",
     "bridge_case": "740d8eae9cd7fb478da1d91693ccaddf1ac86e01616f6dbb9d848687b0fe4f64",
     "public_case": "73ec44ea896e373292bdce281ac7f7e9eaa790c5de8c0b71a5e6be959899a129",

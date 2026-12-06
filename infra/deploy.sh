@@ -369,9 +369,24 @@ compose_vars() {
     } | sort -u
 }
 
+# Staging's optional containers (compose profiles): its infra/.env's
+# COMPOSE_PROFILES, plus "telegram" whenever a Telegram token is set there.
+# The token is staging's bot switch (4 Dec 2026): set (a separate TEST bot's,
+# never production's: render_check), staging runs and smoke-checks its own
+# bot; empty, no bot, as before. Production has no profiles: it runs all.
+stack_profiles() {
+    local profiles
+    profiles=$(env_value "$ENV_FILE" COMPOSE_PROFILES)
+    if [ -n "$(env_value "$ENV_FILE" TELEGRAM_BOT_TOKEN)" ] && [[ ",$profiles," != *",telegram,"* ]]; then
+        profiles="${profiles:+$profiles,}telegram"
+    fi
+    printf '%s' "$profiles"
+}
+
 # docker compose for this stack, in a CLEAN environment (review H1, M3):
 # whatever the shell exported is unset, so the values come from the stack's
-# infra/.env -- and production's two secrets from prod_secrets.
+# infra/.env -- and production's two secrets from prod_secrets -- and
+# staging's profiles from stack_profiles.
 dc() {
     local vars
     vars=$(compose_vars)
@@ -385,6 +400,9 @@ dc() {
         if [ "$ENV_NAME" = prod ]; then
             [ -z "${PROD_GEMINI_API_KEY:-}" ] || export GEMINI_API_KEY="$PROD_GEMINI_API_KEY"
             [ -z "${PROD_TELEGRAM_BOT_TOKEN:-}" ] || export TELEGRAM_BOT_TOKEN="$PROD_TELEGRAM_BOT_TOKEN"
+        else
+            COMPOSE_PROFILES=$(stack_profiles)
+            export COMPOSE_PROFILES
         fi
         docker compose -p "$PROJECT" "${FILES[@]}" "$@"
     )
@@ -754,7 +772,7 @@ smoke_services() {
     if [ "$ENV_NAME" = prod ]; then
         services="$services telegram_bot parts_worker"
     else
-        profiles=$(env_value "$ENV_FILE" COMPOSE_PROFILES)
+        profiles=$(stack_profiles)
         [[ ",$profiles," != *",telegram,"* ]] || services="$services telegram_bot"
         [[ ",$profiles," != *",catalogue,"* ]] || services="$services parts_worker"
     fi
@@ -1063,6 +1081,11 @@ if [ "$ENV_NAME" = staging ]; then
     if [[ ",$profiles," == *",telegram,"* ]] && [ -z "$(env_value "$ENV_FILE" TELEGRAM_BOT_TOKEN)" ]; then
         die "COMPOSE_PROFILES has telegram but TELEGRAM_BOT_TOKEN is empty (a separate TEST bot's token)"
     fi
+    if [[ ",$(stack_profiles)," == *",telegram,"* ]]; then
+        say "staging's Telegram bot: on (the TEST bot's token in $ENV_FILE; checked below not to be production's)"
+    else
+        say "staging's Telegram bot: off (no TELEGRAM_BOT_TOKEN in $ENV_FILE)"
+    fi
     # The shared AI quota folder: staging sends no AI request without it,
     # and production must count its own requests there too.
     [ -d "$AI_SHARED_DIR" ] || die "no shared AI quota folder $AI_SHARED_DIR (README first setup, step 2: sudo install -d -m 700 $AI_SHARED_DIR)"
@@ -1078,7 +1101,7 @@ if [ "$ENV_NAME" = staging ]; then
     # with KEY / TOKEN / SECRET / PASS are left out, and anything shaped like
     # a Google key or a bot token is masked.
     flag_lines() {
-        grep -E '^(GEMINI_|INTAKE_|TELEGRAM_FULL_DETECTION|CATALOGUE_ENABLED|PHOTO_|RETENTION_|LEARNED_LINKS_)' "$1" 2>/dev/null |
+        grep -E '^(GEMINI_|INTAKE_|TELEGRAM_FULL_DETECTION|TELEGRAM_PDF_IN_CHAT|CATALOGUE_ENABLED|PHOTO_|RETENTION_|LEARNED_LINKS_)' "$1" 2>/dev/null |
             grep -vE '^[A-Z0-9_]*(KEY|TOKEN|SECRET|PASS)[A-Z0-9_]*=' |
             sed -E "s/$GKEY_RE/<key>/g; s/$TOKEN_RE/<token>/g" | sort || true
     }
@@ -1884,6 +1907,22 @@ keep_release_images() {
     say "release images kept: ${keep[*]} (the last $KEEP_IMAGES of $ENV_NAME); $removed older tag(s) removed"
 }
 
+# Staging's bot switched off (its token emptied) after an earlier deploy ran
+# it: compose leaves a service whose profile is off alone, so its container
+# would keep polling. It is removed by its exact name; nothing else.
+retire_staging_bot() {
+    local bot="${NAME}_telegram_bot" found
+    [ "$ENV_NAME" = staging ] || return 0
+    [[ ",$(stack_profiles)," != *",telegram,"* ]] || return 0
+    found=$({ docker ps -a --filter "name=^/${bot}\$" --format '{{.Names}}' 2>/dev/null || true; } | tr -d '\r' | grep -xF -- "$bot" || true)
+    [ -n "$found" ] || return 0
+    if docker rm -f "$bot" >/dev/null; then
+        say "staging's Telegram bot is off (no TELEGRAM_BOT_TOKEN): its container from an earlier deploy removed ($bot)"
+    else
+        warn "couldn't remove $bot (staging's Telegram bot, now off): docker rm -f $bot"
+    fi
+}
+
 # Starts the checked-out release: up, then nginx -- restarted even after a
 # failed up (review L1: what was recreated has a new address). Sets UP_STATE,
 # NGINX_STATE, UP_AT, RESTARTS, IMAGES.
@@ -1895,6 +1934,7 @@ start_release() {
         UP_STATE=failed
         warn "docker compose up failed (above): the stack may be half-updated"
     fi
+    retire_staging_bot
     restart_nginx || NGINX_STATE=failed
     UP_AT=$(now_utc)
     RESTARTS=$(restart_counts)

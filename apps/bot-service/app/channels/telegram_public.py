@@ -42,6 +42,8 @@ pub:<nonce>:wd:<n> is an index into this sender's own reports, looked up
 here; public.withdraw matches the Telegram id again.
 
 No AI, no PDF: nothing here imports the pipeline, the AI or rendering.
+Staging's test bot (CARLINK_STACK=staging) takes no public report at all:
+STAGING_ONLY, nothing kept (review M1).
 Logs: Telegram ids, report ids and references, never what anyone typed.
 """
 import asyncio
@@ -88,6 +90,18 @@ from app.storage.files import disk_space_low
 from app.storage.photo_metadata import strip_metadata
 
 logger = logging.getLogger(__name__)
+
+# Staging's test bot (CARLINK_STACK=staging, app/ops/stack.py; review M1,
+# 4 Dec 2026) takes no report from the public -- staging holds test data
+# only -- and says so, at most every WELCOME_EVERY_SECONDS a chat. A staff
+# account still links (channels/telegram.py reads codes before this module).
+STAGING_ONLY = "This is a test bot for Carlink staff only. It doesn't take reports."
+
+
+def staging() -> bool:
+    from app.ops.stack import stack_name
+
+    return stack_name() == "staging"
 
 
 def _what_extras() -> str:
@@ -697,6 +711,12 @@ async def _begin(update: Update):
             await _say(target, LINK_ENDED)
             return chat_id, ext, None, True
         session = None
+    if staging():
+        if session is not None:
+            _drop(chat_id)
+        if _first_in(f"pub-staging:{chat_id}", WELCOME_EVERY_SECONDS):
+            await _say(target, STAGING_ONLY)
+        return chat_id, ext, None, True
     if session is not None and time.monotonic() - session.last_active > SESSION_MAX_IDLE_SECONDS:
         _drop(chat_id)
         _closed.pop(chat_id, None)
@@ -1135,7 +1155,7 @@ async def on_callback(update: Update, context=None) -> None:
     every other update here (answered already: answer_callback; a Submit
     already claimed: claim_submit)."""
     parsed = _parse(update.callback_query.data)
-    if parsed is None:
+    if parsed is None or staging():
         return
     nonce, action, arg = parsed
     await _tap(update, str(update.effective_chat.id), str(update.effective_user.id), nonce, action, arg)
