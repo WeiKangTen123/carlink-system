@@ -767,6 +767,17 @@ export type DamageBlueprint3DProps = {
   className?: string;
 };
 
+/** Says when the model is showing: mounted inside the Suspense boundary, so
+ * its layout effect runs once the model has loaded, and its clean-up runs when
+ * the boundary suspends again or the map goes away. */
+function ModelReady({ onChange }: { onChange: (ready: boolean) => void }) {
+  useLayoutEffect(() => {
+    onChange(true);
+    return () => onChange(false);
+  }, [onChange]);
+  return null;
+}
+
 /** The 3D damage map: one Canvas for the life of the page (a click, a new
  * damage list or a hover never remounts it or resets the camera), frames
  * drawn on demand and none while scrolled away. */
@@ -808,18 +819,19 @@ export function DamageBlueprint3D({
     return () => observer.disconnect();
   }, []);
 
+  // "Loading 3D asset…" is a plain overlay on the stage, not an <Html> inside
+  // the Canvas: with React 19.3 and fiber 9.8, unmounting an <Html> Suspense
+  // fallback when the model resolved threw "removeChild: not a child" (staging,
+  // 6 Dec 2026). ModelReady sits inside the Suspense boundary, so its layout
+  // effect runs when the model shows and is cleaned up when it suspends again
+  // (a new body type).
+  const [modelReady, setModelReady] = useState(false);
+
   return (
     <div className={`blueprint-stage-3d ${className ?? ""}`} ref={stageRef}>
       <Canvas camera={{ position: HOME.position.toArray(), fov: FOV }} dpr={[1, 2]} frameloop={onScreen ? "demand" : "never"}>
-        <React.Suspense
-          fallback={
-            <Html center>
-              <div className="blueprint-3d-loading" style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-                Loading 3D asset…
-              </div>
-            </Html>
-          }
-        >
+        <React.Suspense fallback={null}>
+          <ModelReady onChange={setModelReady} />
           <VehicleModel
             key={archetype}
             archetype={archetype}
@@ -866,7 +878,12 @@ export function DamageBlueprint3D({
         {process.env.NODE_ENV !== "production" && <DevFrames />}
       </Canvas>
 
-      {marks.length === 0 && <div className="blueprint-3d-empty">No damaged parts recorded yet</div>}
+      {!modelReady && (
+        <div className="blueprint-3d-empty blueprint-3d-loading" style={{ color: "var(--text-secondary)" }}>
+          Loading 3D asset…
+        </div>
+      )}
+      {modelReady && marks.length === 0 && <div className="blueprint-3d-empty">No damaged parts recorded yet</div>}
     </div>
   );
 }
