@@ -100,6 +100,7 @@ export function SignupForm({ open }: { open: boolean }) {
         // Signed in now. Whoever used this browser before may have left
         // case photos cached; sign-out clears them too (UserMenu.tsx).
         await clearEvidenceCache().catch(() => undefined);
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose: the server layout must read the new session cookie, and the last person's in-memory state must go
         window.location.assign("/");
         return;
       }

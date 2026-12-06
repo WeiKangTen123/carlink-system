@@ -100,6 +100,7 @@ function OpenItemsList({
  * focused. Without onOpenTab, the Cover tab's address. */
 function goToCoverField(reportId: string, key: string, onOpenTab?: (tab: OpenTab) => void) {
   if (!onOpenTab) {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- the fallback when no onOpenTab is passed (StudioApp passes one); a plain function outside any component, so no useRouter here
     window.location.assign(`/reports/${reportId}?tab=cover`);
     return;
   }

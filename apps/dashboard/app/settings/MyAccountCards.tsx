@@ -142,6 +142,7 @@ export function PasswordCard({ forced }: { forced: boolean }) {
     if (forced) {
       // A full load, so the layout stops treating the account as
       // needing a new password.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose (see above)
       window.location.assign("/");
       return;
     }

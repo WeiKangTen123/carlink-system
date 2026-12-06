@@ -30,6 +30,7 @@ export async function signOut(): Promise<boolean> {
     // Leave anyway; the session still ends on its own at the idle limit.
   }
   await clearEvidenceCache();
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose: signing out must drop every bit of the person's in-memory state
   window.location.assign("/login");
   return true;
 }
