@@ -22,8 +22,10 @@ import { readFileSync } from "node:fs";
 
 const src = readFileSync(new URL("../components/VehicleBlueprint3D.tsx", import.meta.url), "utf8")
   .replace(/\r\n/g, "\n")
-  .replace(/\/\*[\s\S]*?\*\//g, "")
-  .replace(/^\s*\/\/.*$/gm, "");
+  // Whole-line // comments first: one holds "/assets/*", which would otherwise
+  // open a block comment and swallow real code up to the next "*/".
+  .replace(/^\s*\/\/.*$/gm, "")
+  .replace(/\/\*[\s\S]*?\*\//g, "");
 let failed = 0;
 const check = (ok, what) => {
   console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
