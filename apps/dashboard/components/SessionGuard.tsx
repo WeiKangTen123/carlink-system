@@ -41,6 +41,7 @@ export function SessionGuard({ user }: { user: CurrentUser }) {
       // A full load, so the layout picks up the temporary password (and the
       // server sends every other page to /account). A client navigation here
       // can race a redirect already under way and crash Next's router.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose (see above)
       if (reason === "password_change_required") window.location.assign("/account");
       else setSignedOut(true);
     };
@@ -77,6 +78,7 @@ export function SessionGuard({ user }: { user: CurrentUser }) {
       }
       setPassword("");
       setSignedOut(false);
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose, as in onSignedOut above: the layout must pick up the temporary password
       if (body?.must_change_password) window.location.assign("/account");
     } catch {
       setError("Couldn't reach the server. Check your connection and try again.");
