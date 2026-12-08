@@ -8,12 +8,17 @@ Now:
   1. on RetryAfter: start-up goes on; once more after Telegram's wait (+1 s),
      in the background, from the call Telegram refused (the name is not set
      twice), and an INFO line says so;
-  2. refused again: the same WARNING as before, no third try;
-  3. a wait over PROFILE_RETRY_MAX_SECONDS, or any other error: the same
-     WARNING at once, no retry (a wait at the cap is retried);
+  2. refused again: the WARNING as before, now with the wait Telegram asked
+     for ("RetryAfter, wait 3 s"); no third try;
+  3. a wait over PROFILE_RETRY_MAX_SECONDS: that WARNING at once, with the
+     wait; any other error: the WARNING as before; no retry (a wait at the
+     cap is retried);
   4. staging's test-bot words are what the retry sends;
   5. the wait read from an int or a timedelta (PTB_TIMEDELTA), no warning;
-  6. shutdown stops a retry still waiting.
+  6. shutdown stops a retry still waiting;
+  7. (review L4) a bot already called by its name isn't renamed (Telegram's
+     tight flood limit on renaming); a name that differs, or can't be read,
+     is set as before; a retry doesn't read it again.
 
 No test waits on the clock (telegram._profile_wait is replaced). Offline:
 fake bots, a temporary database; no Telegram call.
@@ -43,7 +48,7 @@ for _var in ("GEMINI_API_KEY", "GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PD
              "PTB_TIMEDELTA"):
     os.environ.pop(_var, None)
 
-from telegram.error import BadRequest, RetryAfter  # noqa: E402
+from telegram.error import BadRequest, NetworkError, RetryAfter  # noqa: E402
 
 import app.channels.telegram as tg  # noqa: E402
 from app.reports.db import init_db  # noqa: E402
@@ -169,24 +174,24 @@ async def check_retry() -> None:
         records = await finish(clock, app)
     check(calls(bot) == ["set_my_name", "set_my_name"] and clock.asked == [4], "two tries of the name, one wait",
           (calls(bot), clock.asked))
-    check(warnings_in(records) == ["Failed to set bot profile info (RetryAfter)"], "the same WARNING as before",
-          warnings_in(records))
+    check(warnings_in(records) == ["Failed to set bot profile info (RetryAfter, wait 3 s)"],
+          "the same WARNING as before, with the wait Telegram asked for", warnings_in(records))
 
 
 async def check_no_retry() -> None:
     print("3. a wait over the cap, or another error: the WARNING at once, no retry")
-    for label, error in ((f"RetryAfter({tg.PROFILE_RETRY_MAX_SECONDS + 1})", RetryAfter(tg.PROFILE_RETRY_MAX_SECONDS + 1)),
-                         ("RetryAfter(3600)", RetryAfter(3600)),
-                         ("BadRequest", BadRequest("Bad Request: name is too long"))):
+    over = tg.PROFILE_RETRY_MAX_SECONDS + 1
+    for label, error, words in ((f"RetryAfter({over})", RetryAfter(over), f"RetryAfter, wait {over} s"),
+                                ("RetryAfter(3600)", RetryAfter(3600), "RetryAfter, wait 3600 s"),
+                                ("BadRequest", BadRequest("Bad Request: name is too long"), "BadRequest")):
         bot = fake_bot()
         bot.set_my_name.side_effect = error
         with ProfileClock() as clock:
             app = await start(bot)
             check(tg._profile_retry.get("task") is None and clock.asked == [], f"{label}: no retry")
             records = await finish(clock, app)
-        check(calls(bot) == ["set_my_name"] and warnings_in(records) == [
-            f"Failed to set bot profile info ({type(error).__name__})"],
-            f"{label}: one call, the same WARNING as before", (calls(bot), warnings_in(records)))
+        check(calls(bot) == ["set_my_name"] and warnings_in(records) == [f"Failed to set bot profile info ({words})"],
+              f"{label}: one call, the WARNING ({words})", (calls(bot), warnings_in(records)))
     bot = fake_bot()
     bot.set_my_name.side_effect = [RetryAfter(tg.PROFILE_RETRY_MAX_SECONDS), None]
     with ProfileClock() as clock:
@@ -241,12 +246,54 @@ async def check_shutdown() -> None:
           "cancelled: no second call", calls(bot))
 
 
+async def check_name_kept() -> None:
+    print("7. a bot already called by its name isn't renamed")
+    live_name = "Carlink Car Incident Reporter"
+    bot = fake_bot()
+    bot.get_my_name.return_value = SimpleNamespace(name=live_name)
+    with ProfileClock() as clock:
+        app = await start(bot)
+        records = await finish(clock, app)
+    check(calls(bot) == ["set_my_description", "set_my_short_description", "set_my_commands"]
+          and not warnings_in(records), "the live name already set: no set_my_name; the rest as before",
+          (calls(bot), warnings_in(records)))
+
+    bot = fake_bot()
+    bot.get_my_name.return_value = SimpleNamespace(name=live_name)
+    with mock.patch.dict(os.environ, {"CARLINK_STACK": "staging"}), ProfileClock() as clock:
+        app = await start(bot)
+        await finish(clock, app)
+    check([c.args[0] for c in bot.set_my_name.call_args_list] == [tg.STAGING_BOT_NAME],
+          "staging's test bot still called by the live name: renamed to the test-bot name",
+          bot.set_my_name.call_args_list)
+
+    for label, error in (("RetryAfter", RetryAfter(5)), ("NetworkError", NetworkError("httpx.ReadError: "))):
+        bot = fake_bot()
+        bot.get_my_name.side_effect = error
+        with ProfileClock() as clock:
+            app = await start(bot)
+            records = await finish(clock, app)
+        check(len(calls(bot)) == 4 and bot.set_my_name.call_args.args[0] == live_name and not warnings_in(records),
+              f"the name can't be read ({label}): set as before", (calls(bot), warnings_in(records)))
+
+    bot = fake_bot()
+    bot.get_my_name.return_value = SimpleNamespace(name="Some Old Name")
+    bot.set_my_description.side_effect = [RetryAfter(4), None]
+    with ProfileClock() as clock:
+        app = await start(bot)
+        await finish(clock, app)
+    check(bot.get_my_name.await_count == 1 and bot.set_my_name.await_count == 1 and len(calls(bot)) == 5,
+          "renamed once; the retry starts at the refused description, the name not read again",
+          (bot.get_my_name.await_count, calls(bot)))
+
+
 async def run_all() -> None:
     await check_retry()
     await check_no_retry()
     await check_staging()
     check_wait_read()
     await check_shutdown()
+    await check_name_kept()
 
 
 def main() -> int:

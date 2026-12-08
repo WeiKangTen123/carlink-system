@@ -2370,7 +2370,7 @@ async def _post_init(app: Application) -> None:
         # the background (start-up never waits), from the call it refused.
         wait = _retry_after_seconds(exc)
         if wait is None or wait > PROFILE_RETRY_MAX_SECONDS:
-            logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+            logger.warning("Failed to set bot profile info (%s)", _profile_failure(exc))
             return
         logger.info("Telegram asked to wait %.0f s before setting the bot profile info: trying again then", wait)
         _profile_retry["task"] = asyncio.create_task(_retry_profile(steps, wait))
@@ -2392,13 +2392,13 @@ def _profile_steps(bot) -> list:
     in order, not made yet."""
     if tg_public.staging():
         return [
-            functools.partial(bot.set_my_name, STAGING_BOT_NAME),
+            functools.partial(_set_name, bot, STAGING_BOT_NAME),
             functools.partial(bot.set_my_description, STAGING_BOT_DESCRIPTION),
             functools.partial(bot.set_my_short_description, STAGING_BOT_DESCRIPTION),
             functools.partial(bot.set_my_commands, _staff_commands()),
         ]
     return [
-        functools.partial(bot.set_my_name, "Carlink Car Incident Reporter"),
+        functools.partial(_set_name, bot, "Carlink Car Incident Reporter"),
         # What anyone sees before the first message: the public form first.
         functools.partial(
             bot.set_my_description,
@@ -2420,6 +2420,26 @@ def _profile_steps(bot) -> list:
             ("unlink", "Staff: disconnect this Telegram from Carlink"),
         ]),
     ]
+
+
+async def _set_name(bot, name: str) -> None:
+    """set_my_name, skipped when the bot is already called that: Telegram's
+    flood limit on renaming is tight, and a restart seldom changes the
+    name. If the name can't be read, it is set as before."""
+    try:
+        current = getattr(await bot.get_my_name(), "name", None)
+    except Exception:
+        current = None
+    if current != name:
+        await bot.set_my_name(name)
+
+
+def _profile_failure(exc: Exception) -> str:
+    """For the warning: the error's type, and for flood control the wait
+    Telegram asked for ("RetryAfter, wait 3600 s"), so the log shows
+    whether PROFILE_RETRY_MAX_SECONDS mattered."""
+    wait = _retry_after_seconds(exc) if isinstance(exc, RetryAfter) else None
+    return f"{type(exc).__name__}, wait {wait:.0f} s" if wait is not None else type(exc).__name__
 
 
 async def _set_profile(steps: list) -> None:
@@ -2459,7 +2479,7 @@ async def _retry_profile(steps: list, wait: float) -> None:
     except asyncio.CancelledError:
         return  # shutting down
     except Exception as exc:
-        logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+        logger.warning("Failed to set bot profile info (%s)", _profile_failure(exc))
     else:
         logger.info("Set the bot profile info on the second try")
     finally:
