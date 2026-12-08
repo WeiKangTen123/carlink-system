@@ -2749,9 +2749,11 @@ export async function renderReportPdf(id: string): Promise<{ id: string; status:
 
 export const PUBLIC_CHANNEL = "telegram_public";
 
-/** Where a case came in from (Report.channel), in words. */
+/** Where a case came in from (Report.channel), in words. No bot @handle:
+ * each stack has its own bot (production's, staging's test bot), and a
+ * hard-coded one named neither. */
 export function channelLabel(channel?: string | null): string {
-  if (channel === "telegram") return "Telegram Bot (@carlink_bot)";
+  if (channel === "telegram") return "Telegram";
   if (channel === PUBLIC_CHANNEL) return "Telegram (public)";
   if (channel === "whatsapp") return "WhatsApp";
   if (channel === "manual") return "Surveyor Console";
