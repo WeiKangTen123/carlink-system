@@ -216,6 +216,12 @@ COMMAND_EVERY_SECONDS = 5
 # not a code, "too many wrong codes" while blocked).
 CODE_NOTICE_EVERY_SECONDS = 60
 MAX_PHOTOS_PER_DRAFT = 40
+# An album's photos arrive as separate updates sharing a media_group_id
+# (Telegram sends up to 10 per album, so 40 photos are 4 albums): they get
+# one "Got N photos" between them, this long after the last one; each new
+# album photo starts the wait again (_album_ack_later). A photo on its own
+# is answered at once, as before.
+ALBUM_SECONDS = 2.0
 NOT_A_PHOTO = ("Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP "
                "or HEIC file.")
 # Documents the drafting flow can use: they go to Gemini as images and into
@@ -782,6 +788,7 @@ def _private_only(handler=None, *, claim=None):
 def _reset(chat_id: str) -> None:
     session = get_session(chat_id)
     _stop_public(session)
+    _stop_album_ack(session)
     _discard_temp_files(session)
     reset_session(chat_id)
 
@@ -810,6 +817,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
     has_draft = bool(session.photo_paths) or session.draft is not None
     stale = False
     if session.carlink_user_id not in (None, user.id):
+        _stop_album_ack(session)
         _discard_temp_files(session)
         session = reset_session(chat_id)
         stale = has_draft
@@ -819,6 +827,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
                 "account was discarded. Please start again: send /new or your photos."
             )
     elif has_draft and now - session.last_active > SESSION_MAX_IDLE_SECONDS:
+        _stop_album_ack(session)
         _discard_temp_files(session)
         session = reset_session(chat_id)
         stale = True
@@ -1264,10 +1273,68 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return
 
-    await update.message.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
+    _stop_album_ack(session)
+    if getattr(update.message, "media_group_id", None):
+        # One photo of an album: the album gets one reply, once its last
+        # photo is in (ALBUM_SECONDS), not one per photo.
+        session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update.message))
+        return
+    # A photo on its own: answered at once, any album just before it
+    # counted in (its own reply, still waiting, was dropped above).
+    await _photos_received(update.message, session)
+
+
+async def _photos_received(target, session) -> None:
+    """"📸 Got N photos", and the template after a draft's first."""
+    await target.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
     if not session.template_sent:
         session.template_sent = True
-        await update.message.reply_text(build_template_prompt(), parse_mode="Markdown")
+        await target.reply_text(build_template_prompt(), parse_mode="Markdown")
+
+
+def _stop_album_ack(session) -> None:
+    """Drops the session's album reply that is still waiting, if any. Run
+    under the chat lock, so that reply is never half sent."""
+    task, session.album_ack = getattr(session, "album_ack", None), None
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def _album_wait() -> None:
+    """How long an album's reply waits for its next photo (tests replace
+    this, so no test waits on the clock)."""
+    await asyncio.sleep(ALBUM_SECONDS)
+
+
+async def _album_ack_later(chat_id: str, session, target) -> None:
+    """An album's one "Got N photos": ALBUM_SECONDS after its last photo
+    (each one cancels the wait before it and starts this again), under the
+    chat lock, if the draft is still this one and still waiting for photos
+    -- a message sent meanwhile has had it sent first (_flush_album_ack)."""
+    try:
+        await _album_wait()
+    except asyncio.CancelledError:
+        return
+    async with _lock_for(chat_id):
+        if session.album_ack is not asyncio.current_task():
+            return
+        session.album_ack = None
+        if find_session(chat_id) is not session or session.stage != Stage.AWAITING_PHOTOS or not session.photo_paths:
+            return
+        try:
+            await _photos_received(target, session)
+        except Exception as exc:  # a reply that fails is no handler's error: nothing else rides on it
+            logger.warning("Telegram chat %s: an album's reply didn't send (%s)", chat_id, type(exc).__name__)
+
+
+async def _flush_album_ack(session, target) -> None:
+    """An album's reply still waiting, sent now: a message sent after the
+    album is answered after the album's reply, as when every photo had one."""
+    if getattr(session, "album_ack", None) is None:
+        return
+    _stop_album_ack(session)
+    if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
+        await _photos_received(target, session)
 
 
 @_private_only
@@ -1282,6 +1349,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         doc = update.message.document
         if not doc:
             return
+        await _flush_album_ack(session, update.message)
         ext = DOCUMENT_EXTENSIONS.get((doc.mime_type or "").lower())
         if not ext:
             await update.message.reply_text(
@@ -1390,6 +1458,7 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # meant for the draft just thrown away
+    await _flush_album_ack(session, update.message)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if text.lower() in CONFIRM_WORDS:
