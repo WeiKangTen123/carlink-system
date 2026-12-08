@@ -62,6 +62,7 @@ import html
 import io
 import logging
 import math
+import re
 import secrets
 import time
 import traceback
@@ -2369,11 +2370,42 @@ def _update_kind(update) -> str:
     return type(update).__name__
 
 
+def _polling_blip(update, error) -> bool:
+    """A network error fetching updates (no update): python-telegram-bot
+    tries again by itself and nothing is lost. A BadRequest is Telegram
+    refusing the request, never a blip."""
+    return update is None and isinstance(error, (NetworkError, TimedOut)) and not isinstance(error, BadRequest)
+
+
+# A bot token as Telegram writes it (digits, a colon, then 35 letters,
+# digits, "_" or "-"; 20+ here, to be safe), and a Bot API path carrying one.
+_TOKEN_LIKE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}|/bot[^/\s]+")
+MAX_BLIP_WORDS = 160
+
+
+def _blip_words(error) -> str:
+    """The error's own words for the log: one line, short, never the bot
+    token (a network error's text can repeat the request's URL)."""
+    words = " ".join(str(error).split())
+    token = settings.telegram_bot_token
+    if token:
+        words = words.replace(token, "<token>")
+    return _TOKEN_LIKE.sub("<token>", words)[:MAX_BLIP_WORDS]
+
+
 async def _on_error(update, context) -> None:
     """A handler raised. Logged with the update's id and kind and where it
     happened -- never the update itself, which holds names, phone numbers
-    and what people typed (review L3), nor the error's text."""
+    and what people typed (review L3), nor the error's text.
+
+    A network blip while fetching updates is one WARNING line instead (its
+    type and short words, no traceback): it happens a few times a day, the
+    library tries again by itself, and the ERROR tripped the health checks'
+    error lines."""
     error = getattr(context, "error", None)
+    if _polling_blip(update, error):
+        logger.warning("Telegram polling network error (%s: %s); retrying", type(error).__name__, _blip_words(error))
+        return
     where = "".join(traceback.format_tb(error.__traceback__)) if error is not None else ""
     logger.error(
         "Telegram update %s (%s) failed: %s\n%s",
