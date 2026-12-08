@@ -66,16 +66,18 @@ import re
 import secrets
 import time
 import traceback
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 from sqlalchemy.exc import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.helpers import escape_markdown
 
@@ -2327,23 +2329,54 @@ async def _post_init(app: Application) -> None:
         await asyncio.to_thread(_save_bot_username, app.bot.username)
     except Exception as exc:
         logger.warning("Could not save the bot's @username for Settings (%s)", type(exc).__name__)
+    steps: list = []
     try:
-        if tg_public.staging():
-            await app.bot.set_my_name(STAGING_BOT_NAME)
-            await app.bot.set_my_description(STAGING_BOT_DESCRIPTION)
-            await app.bot.set_my_short_description(STAGING_BOT_DESCRIPTION)
-            await app.bot.set_my_commands(_staff_commands())
+        steps = _profile_steps(app.bot)
+        await _set_profile(steps)
+    except RetryAfter as exc:
+        # Telegram's flood control: once more after the wait it asks for, in
+        # the background (start-up never waits), from the call it refused.
+        wait = _retry_after_seconds(exc)
+        if wait is None or wait > PROFILE_RETRY_MAX_SECONDS:
+            logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
             return
-        await app.bot.set_my_name("Carlink Car Incident Reporter")
+        logger.info("Telegram asked to wait %.0f s before setting the bot profile info: trying again then", wait)
+        _profile_retry["task"] = asyncio.create_task(_retry_profile(steps, wait))
+    except Exception as exc:
+        logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+
+
+# The bot's name and descriptions, refused for flood control (RetryAfter):
+# tried once more after Telegram's wait, if that wait is at most this long.
+# A longer one is given up at once, as before: a try before it ends is only
+# refused again. Staging's test bot kept the live bot's name when start-up
+# gave up at the first RetryAfter (6 Dec 2026).
+PROFILE_RETRY_MAX_SECONDS = 60
+_profile_retry: dict = {}  # "task": the retry waiting, cancelled at shutdown
+
+
+def _profile_steps(bot) -> list:
+    """The calls that set the bot's name, descriptions and command list,
+    in order, not made yet."""
+    if tg_public.staging():
+        return [
+            functools.partial(bot.set_my_name, STAGING_BOT_NAME),
+            functools.partial(bot.set_my_description, STAGING_BOT_DESCRIPTION),
+            functools.partial(bot.set_my_short_description, STAGING_BOT_DESCRIPTION),
+            functools.partial(bot.set_my_commands, _staff_commands()),
+        ]
+    return [
+        functools.partial(bot.set_my_name, "Carlink Car Incident Reporter"),
         # What anyone sees before the first message: the public form first.
-        await app.bot.set_my_description(
+        functools.partial(
+            bot.set_my_description,
             "Carlink, vehicle damage surveyors.\n\n"
             "Had a car accident or damage? Send us a report here: your name, your phone number, the car plate, "
             "what happened and photos. It takes about 3 minutes.\n\n"
-            "Carlink staff: connect your account with /link (Carlink → Settings → My Telegram)."
-        )
-        await app.bot.set_my_short_description("Send Carlink a car accident or damage report")
-        await app.bot.set_my_commands([
+            "Carlink staff: connect your account with /link (Carlink → Settings → My Telegram).",
+        ),
+        functools.partial(bot.set_my_short_description, "Send Carlink a car accident or damage report"),
+        functools.partial(bot.set_my_commands, [
             ("start", "Send a car accident or damage report"),
             ("help", "What I can do"),
             ("cancel", "Stop the report you're filling in"),
@@ -2353,13 +2386,60 @@ async def _post_init(app: Application) -> None:
             ("link", "Staff: connect this Telegram with a code from Carlink"),
             ("whoami", "Staff: the Carlink account this Telegram files as"),
             ("unlink", "Staff: disconnect this Telegram from Carlink"),
-        ])
+        ]),
+    ]
+
+
+async def _set_profile(steps: list) -> None:
+    """Makes the calls in order. Each one done is taken off `steps`, so a
+    retry starts at the one Telegram refused."""
+    while steps:
+        await steps[0]()
+        steps.pop(0)
+
+
+def _retry_after_seconds(exc: RetryAfter) -> float | None:
+    """The wait a RetryAfter asks for, in seconds (python-telegram-bot 22
+    gives an int or a timedelta, and warns about the int)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        value = getattr(exc, "retry_after", None)
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+async def _profile_wait(seconds: float) -> None:
+    """The retry's wait (tests replace this, so no test waits on the clock)."""
+    await asyncio.sleep(seconds)
+
+
+async def _retry_profile(steps: list, wait: float) -> None:
+    """The profile's calls left, once more after Telegram's wait (a second
+    to spare); then given up with the same warning as before."""
+    try:
+        await _profile_wait(wait + 1)
+        await _set_profile(steps)
+    except asyncio.CancelledError:
+        return  # shutting down
     except Exception as exc:
         logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+    else:
+        logger.info("Set the bot profile info on the second try")
+    finally:
+        if _profile_retry.get("task") is asyncio.current_task():
+            _profile_retry.pop("task", None)
 
 
 async def _post_shutdown(app: Application) -> None:
     tg_public.stop_pruning()
+    task = _profile_retry.pop("task", None)
+    if task is not None and not task.done():
+        task.cancel()
 
 
 def _update_kind(update) -> str:
