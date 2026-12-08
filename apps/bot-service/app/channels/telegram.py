@@ -1233,6 +1233,10 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # A photo that finds an expired draft starts the new one, so the rest of
     # an album sent with it isn't split across two drafts.
     session, _ = await _current_session(update, chat_id, user)
+    if len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT:
+        # An album that reached the cap: its reply (which says so) goes
+        # before the refusals of the photos past it, never after them.
+        await _flush_album_ack(session, update.message)
     if await _photo_limit_reached(update, session) or await _disk_full(update):
         return
     if not session.photo_paths and not await _ai_ready(update, chat_id, user):
@@ -1287,12 +1291,34 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _photos_received(update.message, session)
 
 
-async def _photos_received(target, session) -> None:
-    """"📸 Got N photos", and the template after a draft's first."""
-    await target.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
-    if not session.template_sent:
+def _photos_line(count: int) -> str:
+    """"📸 Got N photos": "send more", or at the cap, only the words."""
+    if count >= MAX_PHOTOS_PER_DRAFT:
+        return f"📸 Got {_photos(count)}. That's the {MAX_PHOTOS_PER_DRAFT}-photo limit; now tell me what happened."
+    return f"📸 Got {_photos(count)}. Send more, or tell me what happened."
+
+
+async def _photos_received(target, session, quietly: bool = False) -> None:
+    """"📸 Got N photos", and the template after a draft's first.
+
+    quietly (an album's reply, sent apart from the photo it answers): each
+    through _send_quietly -- one more try after a network error, a failure
+    logged with its type only, never raised, so a message that flushed it
+    still goes on to the draft -- and the template only once "Got N" is
+    out, counted as sent only once it is."""
+    line = _photos_line(len(session.photo_paths))
+    if not quietly:
+        await target.reply_text(line)
+        if not session.template_sent:
+            session.template_sent = True
+            await target.reply_text(build_template_prompt(), parse_mode="Markdown")
+        return
+    if not await _send_quietly(target, line, about="an album's photos"):
+        return
+    if not session.template_sent and await _send_quietly(
+        target, build_template_prompt(), about="the report template", parse_mode="Markdown"
+    ):
         session.template_sent = True
-        await target.reply_text(build_template_prompt(), parse_mode="Markdown")
 
 
 def _stop_album_ack(session) -> None:
@@ -1324,20 +1350,21 @@ async def _album_ack_later(chat_id: str, session, target) -> None:
         session.album_ack = None
         if find_session(chat_id) is not session or session.stage != Stage.AWAITING_PHOTOS or not session.photo_paths:
             return
-        try:
-            await _photos_received(target, session)
-        except Exception as exc:  # a reply that fails is no handler's error: nothing else rides on it
-            logger.warning("Telegram chat %s: an album's reply didn't send (%s)", chat_id, type(exc).__name__)
+        # Quietly: one reply stands for the whole album now, so a network
+        # blip gets one more try; a failure is logged, never raised.
+        await _photos_received(target, session, quietly=True)
 
 
 async def _flush_album_ack(session, target) -> None:
     """An album's reply still waiting, sent now: a message sent after the
-    album is answered after the album's reply, as when every photo had one."""
+    album is answered after the album's reply, as when every photo had one.
+    Quietly: if it can't be sent, the message is still handled (its words
+    still reach the draft)."""
     if getattr(session, "album_ack", None) is None:
         return
     _stop_album_ack(session)
     if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
-        await _photos_received(target, session)
+        await _photos_received(target, session, quietly=True)
 
 
 @_private_only
@@ -1671,26 +1698,31 @@ def _detection_minutes(photos: int) -> int:
     return 2 + (photos > DETECTION_BIG_CASE_PHOTOS) + bool(zones.zones_on()) + (link_check.active_mode() is not None)
 
 
-async def _send_quietly(target, text: str, **kw) -> None:
-    """A message sent outside the handler that was asked (the watcher), so
-    a failure is logged, never raised: one more try after a network error,
-    then given up -- the draft is on the website whatever happens here.
-    Only the error's type is logged: never the request, which names the
-    bot's token."""
+# _send_quietly's wait before its one more try (tests set it to 0).
+QUIET_RETRY_SECONDS = 3
+
+
+async def _send_quietly(target, text: str, *, about: str = "a Telegram reading", **kw) -> bool:
+    """A message sent outside the handler that was asked (the watcher, an
+    album's reply), so a failure is logged, never raised: one more try
+    after a network error, then given up -- the draft is on the website
+    whatever happens here. Only the error's type is logged: never the
+    request, which names the bot's token. Whether it was sent."""
     if target is None:
-        return
+        return False
     for attempt in range(2):
         try:
             await target.reply_text(text, **kw)
-            return
+            return True
         except NetworkError as exc:
             if attempt:
-                logger.warning("A message about a Telegram reading wasn't sent (%s)", type(exc).__name__)
-                return
-            await asyncio.sleep(3)
+                logger.warning("A message about %s wasn't sent (%s)", about, type(exc).__name__)
+                return False
+            await asyncio.sleep(QUIET_RETRY_SECONDS)
         except Exception as exc:
-            logger.warning("A message about a Telegram reading wasn't sent (%s)", type(exc).__name__)
-            return
+            logger.warning("A message about %s wasn't sent (%s)", about, type(exc).__name__)
+            return False
+    return False
 
 
 async def _detect_and_reply(update: Update, session, *, user: Linked) -> None:
