@@ -62,19 +62,22 @@ import html
 import io
 import logging
 import math
+import re
 import secrets
 import time
 import traceback
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 from sqlalchemy.exc import OperationalError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType
-from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telegram.helpers import escape_markdown
 
@@ -216,6 +219,12 @@ COMMAND_EVERY_SECONDS = 5
 # not a code, "too many wrong codes" while blocked).
 CODE_NOTICE_EVERY_SECONDS = 60
 MAX_PHOTOS_PER_DRAFT = 40
+# An album's photos arrive as separate updates sharing a media_group_id
+# (Telegram sends up to 10 per album, so 40 photos are 4 albums): they get
+# one "Got N photos" between them, this long after the last one; each new
+# album photo starts the wait again (_album_ack_later). A photo on its own
+# is answered at once, as before.
+ALBUM_SECONDS = 2.0
 NOT_A_PHOTO = ("Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP "
                "or HEIC file.")
 # Documents the drafting flow can use: they go to Gemini as images and into
@@ -782,6 +791,7 @@ def _private_only(handler=None, *, claim=None):
 def _reset(chat_id: str) -> None:
     session = get_session(chat_id)
     _stop_public(session)
+    _stop_album_ack(session)
     _discard_temp_files(session)
     reset_session(chat_id)
 
@@ -810,6 +820,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
     has_draft = bool(session.photo_paths) or session.draft is not None
     stale = False
     if session.carlink_user_id not in (None, user.id):
+        _stop_album_ack(session)
         _discard_temp_files(session)
         session = reset_session(chat_id)
         stale = has_draft
@@ -819,6 +830,7 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
                 "account was discarded. Please start again: send /new or your photos."
             )
     elif has_draft and now - session.last_active > SESSION_MAX_IDLE_SECONDS:
+        _stop_album_ack(session)
         _discard_temp_files(session)
         session = reset_session(chat_id)
         stale = True
@@ -1221,6 +1233,10 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # A photo that finds an expired draft starts the new one, so the rest of
     # an album sent with it isn't split across two drafts.
     session, _ = await _current_session(update, chat_id, user)
+    if len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT:
+        # An album that reached the cap: its reply (which says so) goes
+        # before the refusals of the photos past it, never after them.
+        await _flush_album_ack(session, update.message)
     if await _photo_limit_reached(update, session) or await _disk_full(update):
         return
     if not session.photo_paths and not await _ai_ready(update, chat_id, user):
@@ -1264,10 +1280,91 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return
 
-    await update.message.reply_text(f"📸 Got {_photos(len(session.photo_paths))}. Send more, or tell me what happened.")
-    if not session.template_sent:
+    _stop_album_ack(session)
+    if getattr(update.message, "media_group_id", None):
+        # One photo of an album: the album gets one reply, once its last
+        # photo is in (ALBUM_SECONDS), not one per photo.
+        session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update.message))
+        return
+    # A photo on its own: answered at once, any album just before it
+    # counted in (its own reply, still waiting, was dropped above).
+    await _photos_received(update.message, session)
+
+
+def _photos_line(count: int) -> str:
+    """"📸 Got N photos": "send more", or at the cap, only the words."""
+    if count >= MAX_PHOTOS_PER_DRAFT:
+        return f"📸 Got {_photos(count)}. That's the {MAX_PHOTOS_PER_DRAFT}-photo limit; now tell me what happened."
+    return f"📸 Got {_photos(count)}. Send more, or tell me what happened."
+
+
+async def _photos_received(target, session, quietly: bool = False) -> None:
+    """"📸 Got N photos", and the template after a draft's first.
+
+    quietly (an album's reply, sent apart from the photo it answers): each
+    through _send_quietly -- one more try after a network error, a failure
+    logged with its type only, never raised, so a message that flushed it
+    still goes on to the draft -- and the template only once "Got N" is
+    out, counted as sent only once it is."""
+    line = _photos_line(len(session.photo_paths))
+    if not quietly:
+        await target.reply_text(line)
+        if not session.template_sent:
+            session.template_sent = True
+            await target.reply_text(build_template_prompt(), parse_mode="Markdown")
+        return
+    if not await _send_quietly(target, line, about="an album's photos"):
+        return
+    if not session.template_sent and await _send_quietly(
+        target, build_template_prompt(), about="the report template", parse_mode="Markdown"
+    ):
         session.template_sent = True
-        await update.message.reply_text(build_template_prompt(), parse_mode="Markdown")
+
+
+def _stop_album_ack(session) -> None:
+    """Drops the session's album reply that is still waiting, if any. Run
+    under the chat lock, so that reply is never half sent."""
+    task, session.album_ack = getattr(session, "album_ack", None), None
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def _album_wait() -> None:
+    """How long an album's reply waits for its next photo (tests replace
+    this, so no test waits on the clock)."""
+    await asyncio.sleep(ALBUM_SECONDS)
+
+
+async def _album_ack_later(chat_id: str, session, target) -> None:
+    """An album's one "Got N photos": ALBUM_SECONDS after its last photo
+    (each one cancels the wait before it and starts this again), under the
+    chat lock, if the draft is still this one and still waiting for photos
+    -- a message sent meanwhile has had it sent first (_flush_album_ack)."""
+    try:
+        await _album_wait()
+    except asyncio.CancelledError:
+        return
+    async with _lock_for(chat_id):
+        if session.album_ack is not asyncio.current_task():
+            return
+        session.album_ack = None
+        if find_session(chat_id) is not session or session.stage != Stage.AWAITING_PHOTOS or not session.photo_paths:
+            return
+        # Quietly: one reply stands for the whole album now, so a network
+        # blip gets one more try; a failure is logged, never raised.
+        await _photos_received(target, session, quietly=True)
+
+
+async def _flush_album_ack(session, target) -> None:
+    """An album's reply still waiting, sent now: a message sent after the
+    album is answered after the album's reply, as when every photo had one.
+    Quietly: if it can't be sent, the message is still handled (its words
+    still reach the draft)."""
+    if getattr(session, "album_ack", None) is None:
+        return
+    _stop_album_ack(session)
+    if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
+        await _photos_received(target, session, quietly=True)
 
 
 @_private_only
@@ -1282,6 +1379,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         doc = update.message.document
         if not doc:
             return
+        await _flush_album_ack(session, update.message)
         ext = DOCUMENT_EXTENSIONS.get((doc.mime_type or "").lower())
         if not ext:
             await update.message.reply_text(
@@ -1390,6 +1488,7 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # meant for the draft just thrown away
+    await _flush_album_ack(session, update.message)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if text.lower() in CONFIRM_WORDS:
@@ -1599,26 +1698,31 @@ def _detection_minutes(photos: int) -> int:
     return 2 + (photos > DETECTION_BIG_CASE_PHOTOS) + bool(zones.zones_on()) + (link_check.active_mode() is not None)
 
 
-async def _send_quietly(target, text: str, **kw) -> None:
-    """A message sent outside the handler that was asked (the watcher), so
-    a failure is logged, never raised: one more try after a network error,
-    then given up -- the draft is on the website whatever happens here.
-    Only the error's type is logged: never the request, which names the
-    bot's token."""
+# _send_quietly's wait before its one more try (tests set it to 0).
+QUIET_RETRY_SECONDS = 3
+
+
+async def _send_quietly(target, text: str, *, about: str = "a Telegram reading", **kw) -> bool:
+    """A message sent outside the handler that was asked (the watcher, an
+    album's reply), so a failure is logged, never raised: one more try
+    after a network error, then given up -- the draft is on the website
+    whatever happens here. Only the error's type is logged: never the
+    request, which names the bot's token. Whether it was sent."""
     if target is None:
-        return
+        return False
     for attempt in range(2):
         try:
             await target.reply_text(text, **kw)
-            return
+            return True
         except NetworkError as exc:
             if attempt:
-                logger.warning("A message about a Telegram reading wasn't sent (%s)", type(exc).__name__)
-                return
-            await asyncio.sleep(3)
+                logger.warning("A message about %s wasn't sent (%s)", about, type(exc).__name__)
+                return False
+            await asyncio.sleep(QUIET_RETRY_SECONDS)
         except Exception as exc:
-            logger.warning("A message about a Telegram reading wasn't sent (%s)", type(exc).__name__)
-            return
+            logger.warning("A message about %s wasn't sent (%s)", about, type(exc).__name__)
+            return False
+    return False
 
 
 async def _detect_and_reply(update: Update, session, *, user: Linked) -> None:
@@ -2257,23 +2361,54 @@ async def _post_init(app: Application) -> None:
         await asyncio.to_thread(_save_bot_username, app.bot.username)
     except Exception as exc:
         logger.warning("Could not save the bot's @username for Settings (%s)", type(exc).__name__)
+    steps: list = []
     try:
-        if tg_public.staging():
-            await app.bot.set_my_name(STAGING_BOT_NAME)
-            await app.bot.set_my_description(STAGING_BOT_DESCRIPTION)
-            await app.bot.set_my_short_description(STAGING_BOT_DESCRIPTION)
-            await app.bot.set_my_commands(_staff_commands())
+        steps = _profile_steps(app.bot)
+        await _set_profile(steps)
+    except RetryAfter as exc:
+        # Telegram's flood control: once more after the wait it asks for, in
+        # the background (start-up never waits), from the call it refused.
+        wait = _retry_after_seconds(exc)
+        if wait is None or wait > PROFILE_RETRY_MAX_SECONDS:
+            logger.warning("Failed to set bot profile info (%s)", _profile_failure(exc))
             return
-        await app.bot.set_my_name("Carlink Car Incident Reporter")
+        logger.info("Telegram asked to wait %.0f s before setting the bot profile info: trying again then", wait)
+        _profile_retry["task"] = asyncio.create_task(_retry_profile(steps, wait))
+    except Exception as exc:
+        logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+
+
+# The bot's name and descriptions, refused for flood control (RetryAfter):
+# tried once more after Telegram's wait, if that wait is at most this long.
+# A longer one is given up at once, as before: a try before it ends is only
+# refused again. Staging's test bot kept the live bot's name when start-up
+# gave up at the first RetryAfter (6 Dec 2026).
+PROFILE_RETRY_MAX_SECONDS = 60
+_profile_retry: dict = {}  # "task": the retry waiting, cancelled at shutdown
+
+
+def _profile_steps(bot) -> list:
+    """The calls that set the bot's name, descriptions and command list,
+    in order, not made yet."""
+    if tg_public.staging():
+        return [
+            functools.partial(_set_name, bot, STAGING_BOT_NAME),
+            functools.partial(bot.set_my_description, STAGING_BOT_DESCRIPTION),
+            functools.partial(bot.set_my_short_description, STAGING_BOT_DESCRIPTION),
+            functools.partial(bot.set_my_commands, _staff_commands()),
+        ]
+    return [
+        functools.partial(_set_name, bot, "Carlink Car Incident Reporter"),
         # What anyone sees before the first message: the public form first.
-        await app.bot.set_my_description(
+        functools.partial(
+            bot.set_my_description,
             "Carlink, vehicle damage surveyors.\n\n"
             "Had a car accident or damage? Send us a report here: your name, your phone number, the car plate, "
             "what happened and photos. It takes about 3 minutes.\n\n"
-            "Carlink staff: connect your account with /link (Carlink → Settings → My Telegram)."
-        )
-        await app.bot.set_my_short_description("Send Carlink a car accident or damage report")
-        await app.bot.set_my_commands([
+            "Carlink staff: connect your account with /link (Carlink → Settings → My Telegram).",
+        ),
+        functools.partial(bot.set_my_short_description, "Send Carlink a car accident or damage report"),
+        functools.partial(bot.set_my_commands, [
             ("start", "Send a car accident or damage report"),
             ("help", "What I can do"),
             ("cancel", "Stop the report you're filling in"),
@@ -2283,13 +2418,80 @@ async def _post_init(app: Application) -> None:
             ("link", "Staff: connect this Telegram with a code from Carlink"),
             ("whoami", "Staff: the Carlink account this Telegram files as"),
             ("unlink", "Staff: disconnect this Telegram from Carlink"),
-        ])
+        ]),
+    ]
+
+
+async def _set_name(bot, name: str) -> None:
+    """set_my_name, skipped when the bot is already called that: Telegram's
+    flood limit on renaming is tight, and a restart seldom changes the
+    name. If the name can't be read, it is set as before."""
+    try:
+        current = getattr(await bot.get_my_name(), "name", None)
+    except Exception:
+        current = None
+    if current != name:
+        await bot.set_my_name(name)
+
+
+def _profile_failure(exc: Exception) -> str:
+    """For the warning: the error's type, and for flood control the wait
+    Telegram asked for ("RetryAfter, wait 3600 s"), so the log shows
+    whether PROFILE_RETRY_MAX_SECONDS mattered."""
+    wait = _retry_after_seconds(exc) if isinstance(exc, RetryAfter) else None
+    return f"{type(exc).__name__}, wait {wait:.0f} s" if wait is not None else type(exc).__name__
+
+
+async def _set_profile(steps: list) -> None:
+    """Makes the calls in order. Each one done is taken off `steps`, so a
+    retry starts at the one Telegram refused."""
+    while steps:
+        await steps[0]()
+        steps.pop(0)
+
+
+def _retry_after_seconds(exc: RetryAfter) -> float | None:
+    """The wait a RetryAfter asks for, in seconds (python-telegram-bot 22
+    gives an int or a timedelta, and warns about the int)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        value = getattr(exc, "retry_after", None)
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+async def _profile_wait(seconds: float) -> None:
+    """The retry's wait (tests replace this, so no test waits on the clock)."""
+    await asyncio.sleep(seconds)
+
+
+async def _retry_profile(steps: list, wait: float) -> None:
+    """The profile's calls left, once more after Telegram's wait (a second
+    to spare); then given up with the same warning as before."""
+    try:
+        await _profile_wait(wait + 1)
+        await _set_profile(steps)
+    except asyncio.CancelledError:
+        return  # shutting down
     except Exception as exc:
-        logger.warning("Failed to set bot profile info (%s)", type(exc).__name__)
+        logger.warning("Failed to set bot profile info (%s)", _profile_failure(exc))
+    else:
+        logger.info("Set the bot profile info on the second try")
+    finally:
+        if _profile_retry.get("task") is asyncio.current_task():
+            _profile_retry.pop("task", None)
 
 
 async def _post_shutdown(app: Application) -> None:
     tg_public.stop_pruning()
+    task = _profile_retry.pop("task", None)
+    if task is not None and not task.done():
+        task.cancel()
 
 
 def _update_kind(update) -> str:
@@ -2300,11 +2502,42 @@ def _update_kind(update) -> str:
     return type(update).__name__
 
 
+def _polling_blip(update, error) -> bool:
+    """A network error fetching updates (no update): python-telegram-bot
+    tries again by itself and nothing is lost. A BadRequest is Telegram
+    refusing the request, never a blip."""
+    return update is None and isinstance(error, (NetworkError, TimedOut)) and not isinstance(error, BadRequest)
+
+
+# A bot token as Telegram writes it (digits, a colon, then 35 letters,
+# digits, "_" or "-"; 20+ here, to be safe), and a Bot API path carrying one.
+_TOKEN_LIKE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}|/bot[^/\s]+")
+MAX_BLIP_WORDS = 160
+
+
+def _blip_words(error) -> str:
+    """The error's own words for the log: one line, short, never the bot
+    token (a network error's text can repeat the request's URL)."""
+    words = " ".join(str(error).split())
+    token = settings.telegram_bot_token
+    if token:
+        words = words.replace(token, "<token>")
+    return _TOKEN_LIKE.sub("<token>", words)[:MAX_BLIP_WORDS]
+
+
 async def _on_error(update, context) -> None:
     """A handler raised. Logged with the update's id and kind and where it
     happened -- never the update itself, which holds names, phone numbers
-    and what people typed (review L3), nor the error's text."""
+    and what people typed (review L3), nor the error's text.
+
+    A network blip while fetching updates is one WARNING line instead (its
+    type and short words, no traceback): it happens a few times a day, the
+    library tries again by itself, and the ERROR tripped the health checks'
+    error lines."""
     error = getattr(context, "error", None)
+    if _polling_blip(update, error):
+        logger.warning("Telegram polling network error (%s: %s); retrying", type(error).__name__, _blip_words(error))
+        return
     where = "".join(traceback.format_tb(error.__traceback__)) if error is not None else ""
     logger.error(
         "Telegram update %s (%s) failed: %s\n%s",
