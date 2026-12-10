@@ -365,6 +365,11 @@ def ensure_cases(photos_out: Path | None) -> list[str]:
         if key in ("filed", "signed off"):
             _ok(staff.post(f"/intake/{report_id}/finalize", json={"data": draft}), f"{key}: filing")
             if key == "signed off":
+                # Sign-off needs an Annex B line (or "No labour"; owner,
+                # 10 Dec 2026): a made-up one, as a surveyor adds it.
+                _ok(staff.put(f"/reports/{report_id}/annex-b", json={"items": [
+                    {"description": f"{MARK} made-up repair and respray of the left front door",
+                     "workshop_est": 450.0, "adjusted_cost": 400.0}]}), f"{key}: Annex B")
                 _ok(staff.post(f"/reports/{report_id}/sign-off",
                                json={"terms_accepted": True, "open_items_ack": True}), f"{key}: sign-off")
         elif key == "ready":

@@ -19,6 +19,7 @@ const REASON_TONE: Record<ReasonKind, CSSProperties> = {
   filing_interrupted: RED,
   reopened: AMBER,
   unpriced: AMBER,
+  labour_missing: AMBER,
   no_our_ref: AMBER,
   needs_you: AMBER,
   open_long: {},

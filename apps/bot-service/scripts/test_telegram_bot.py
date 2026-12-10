@@ -647,7 +647,9 @@ async def check_one_confirm() -> None:
         db.close()
     assert history == [("created", P.ann, "Ann Lim (@ann)", "Filed through the Telegram bot")], history
     assert out.documents == []
-    assert "saved to your cases" in out.texts[-1] and f"\n{BASE}/reports/{case.id}\n" in out.texts[-1], out.texts[-1]
+    # The link opens the Annex B tab: a case filed here has no labour lines
+    # yet (owner, 10 Dec 2026; scripts/test_telegram_ready.py).
+    assert "saved to your cases" in out.texts[-1] and f"\n{BASE}/reports/{case.id}?tab=annexB\n" in out.texts[-1], out.texts[-1]
     assert len(case.photo_paths) == 2 and all(Path(p).exists() for p in case.photo_paths)
     assert case.pdf_path and Path(case.pdf_path).exists() and RENDERS == [True]
     ok("one Confirm saves one case as Ann's ('created - Filed through the Telegram bot' by her) and replies "

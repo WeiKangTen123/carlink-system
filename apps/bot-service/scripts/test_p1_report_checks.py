@@ -246,6 +246,8 @@ FILLED = {
     "vehicle_info.point_of_impact": "Rear centre",
 }
 SIGN = {"terms_accepted": True, "open_items_ack": True}
+LABOUR_LINE = {"item_no": "1.0", "description": "Made-up respray of the front bumper", "workshop_est": 150.0,
+               "adjusted_cost": 120.0}
 
 
 # ---------------------------------------------------------------- sections
@@ -310,8 +312,12 @@ def sign_off_block() -> None:
     r = W.a.post(f"/reports/{case}/sign-off", json={})
     check(r.status_code == 400 and r.json().get("code") == "declaration_required", "no declaration: still 400 first", brief(r))
 
-    some = new_case(W.signer, with_values(blank(), {**FILLED, "cover_page.requested_by": None, "cover_page.date_of_survey": " ",
-                                                     "insurance_details.workshop_assigned": None}))
+    # Each with an Annex B line: sign-off's other block (owner, 10 Dec 2026;
+    # scripts/test_annex_b_reminder.py).
+    some = new_case(W.signer, {**with_values(blank(), {**FILLED, "cover_page.requested_by": None,
+                                                       "cover_page.date_of_survey": " ",
+                                                       "insurance_details.workshop_assigned": None}),
+                               "annex_b": {"items": [dict(LABOUR_LINE)]}})
     r = W.s.post(f"/reports/{some}/sign-off", json=SIGN)
     check(r.status_code == 409
           and r.json()["detail"].startswith("3 things before sign-off: Requested by, Workshop, Date of survey."),
@@ -337,7 +343,8 @@ def sign_off_block() -> None:
     check(W.s.get(f"/reports/{some}").json()["review"]["before_sign_off"] == [], "signed off: before_sign_off is empty")
 
     # Our Ref N/A is staff's (the signer may); a value given after an N/A is the value.
-    ref = new_case(W.owner, with_values(blank(), {**FILLED, "report_id": None}))
+    ref = new_case(W.owner, {**with_values(blank(), {**FILLED, "report_id": None}),
+                             "annex_b": {"items": [dict(LABOUR_LINE)]}})
     r = W.o.put(f"/reports/{ref}/checked", json={"set": {"report_id": {"na": True}}})
     check(r.status_code == 403, "the owner (not staff) can't mark Our Ref N/A", brief(r))
     r = W.a.put(f"/reports/{ref}/checked", json={"set": {"report_id": {"na": True}}})

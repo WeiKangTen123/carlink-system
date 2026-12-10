@@ -188,7 +188,7 @@ def report_view(report: dict) -> dict:
     signed = sign.get("status") == "Signed Off"
     # Imported here, as _org_name's lookups are: rendering stays importable
     # on its own.
-    from app.reports.review import na_must_haves
+    from app.reports.review import na_must_haves, no_labour
 
     return {
         "our_ref": str(report.get("report_id") or "").strip() or None,
@@ -202,6 +202,10 @@ def report_view(report: dict) -> dict:
         "list_rows": list_rows,
         "nett_rows": nett_rows,
         "labour": labour,
+        # A person pressed "No labour" on the Annex B tab: an empty table
+        # then says the case has none, not that it is still to be filled
+        # in (owner, 10 Dec 2026).
+        "labour_na": no_labour(report),
         "a_est": a_est,
         "a_adjusted": a_adjusted,
         "b_est": b_est,

@@ -380,13 +380,17 @@ def _without_c1(o):
     and a knowledge stamp's profile / lane / release / prompts. scripts/test_
     detection_profile.py checks them, and that the requests are master's byte
     for byte. Step 4C's stamp keys too (learned_links, kits: null today;
-    scripts/test_measure_4c.py checks them and that no request changes)."""
+    scripts/test_measure_4c.py checks them and that no request changes).
+    And a field review's labour_missing (owner, 10 Dec 2026: an empty Annex
+    B blocks sign-off; scripts/test_annex_b_reminder.py checks it)."""
     if isinstance(o, dict):
         drop: tuple = ()
         if "outcome" in o and "model" in o:
             drop = ("prompt_sha", "schema_sha")
         elif {"links", "models"} <= set(o):
             drop = ("profile", "lane", "release", "prompts", "learned_links", "kits")
+        elif {"fields", "rules", "must_have"} <= set(o):
+            drop = ("labour_missing",)
         return {k: _without_c1(v) for k, v in o.items() if k not in drop}
     if isinstance(o, (list, tuple)):
         return [_without_c1(v) for v in o]
@@ -618,10 +622,11 @@ def review_sample() -> dict:
     blank = review.with_value(review.with_value(ai, "insurance_details.workshop_assigned", None),
                               "vehicle_info.odometer_reading", None)
     return {
-        "ai_values": review.review_state(ai, ai, index, False),
-        "typed": review.review_state(typed, ai, index, False),
-        "blank": review.review_state(blank, ai, index, False),
-        "no_ai_draft": review.review_state(typed, None, index, False),
+        # Without the review's later additions (_without_c1: labour_missing).
+        "ai_values": _without_c1(review.review_state(ai, ai, index, False)),
+        "typed": _without_c1(review.review_state(typed, ai, index, False)),
+        "blank": _without_c1(review.review_state(blank, ai, index, False)),
+        "no_ai_draft": _without_c1(review.review_state(typed, None, index, False)),
         "ai_read": ai_read_for(ai, index),
     }
 

@@ -42,11 +42,16 @@ def mark_must_haves_na(client, report_id: str) -> list[str]:
     must-have list still misses (GET /reports/{id} review.before_sign_off;
     app/reports/review.MUST_HAVE, owner 23 Nov 2026), as a surveyor does
     when a fact doesn't apply -- the API refuses the sign-off otherwise.
-    `client` must be staff (Our Ref is theirs). Returns the keys marked;
-    none on a tree from before the list (no before_sign_off)."""
+    And presses "No labour" (checked "annex_b" {na: true}) while Annex B
+    has no line (review.labour_missing; owner, 10 Dec 2026), which the API
+    refuses the same way. `client` must be staff (Our Ref is theirs).
+    Returns the keys marked; none on a tree from before the list (no
+    before_sign_off)."""
     got = client.get(f"/reports/{report_id}")
     review = (got.json().get("review") or {}) if got.status_code == 200 else {}
     keys = [key for item in review.get("before_sign_off") or [] for key in item.get("keys") or []]
+    if review.get("labour_missing") is True:
+        keys.append("annex_b")
     if keys:
         r = client.put(f"/reports/{report_id}/checked", json={"set": {key: {"na": True} for key in keys}})
         assert r.status_code == 200, r.text

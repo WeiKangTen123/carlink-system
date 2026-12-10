@@ -428,7 +428,11 @@
         <td class="num">{{ (l.adjusted | money) if l.adjusted else '' }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="4" class="empty">No labour recorded yet.</td></tr>
+      {# Empty: "No labour" pressed, or still the surveyor's to add -- a
+         filed Telegram case has none yet (owner, 10 Dec 2026). A case
+         signed off before sign-off asked for Annex B never says "to be
+         added": its PDF made again says only that none was recorded. #}
+      <tr><td colspan="4" class="empty">{{ "No labour on this case." if view.labour_na else ("No labour recorded." if view.signed else "Not filled in yet – to be added by the surveyor.") }}</td></tr>
       {% endfor %}
     </tbody>
     <tfoot>

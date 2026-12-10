@@ -1688,6 +1688,10 @@ export type ReportSummary = {
    * check. Absent from an older API. */
   needs_you?: number;
   to_check?: number;
+  /** A filed case, not signed off, whose Annex B has no lines and no "No
+   * labour": the sign-off refuses it (owner, 10 Dec 2026). False otherwise;
+   * absent from an older API. */
+  annex_b_empty?: boolean;
 };
 
 export type ReportData = {
@@ -2658,26 +2662,31 @@ function openItemsRefusal(body: unknown): OpenItemsError | null {
  * 2026): which ones. No tick gets past it -- for admins too. Stage 1 adds
  * Annex A prices filled in for the person and not yet confirmed (409
  * "prices_unconfirmed", `lines`), alone or in the same answer as the
- * must-haves: unconfirmedPrices. */
+ * must-haves: unconfirmedPrices. An Annex B with no lines and no "No
+ * labour" blocks it the same way (409 "labour_missing", owner 10 Dec
+ * 2026): labourMissing. */
 export class MustHaveError extends ApiError {
   readonly missing: MustHaveItem[];
   readonly unconfirmedPrices: UnconfirmedPriceLine[];
+  readonly labourMissing: boolean;
 
-  constructor(message: string, missing: MustHaveItem[], unconfirmedPrices: UnconfirmedPriceLine[] = [], code = "must_have") {
+  constructor(message: string, missing: MustHaveItem[], unconfirmedPrices: UnconfirmedPriceLine[] = [], code = "must_have", labourMissing = false) {
     super(message, 409, code, message);
     this.name = "MustHaveError";
     this.missing = missing;
     this.unconfirmedPrices = unconfirmedPrices;
+    this.labourMissing = labourMissing;
   }
 }
 
-/** A 409 must_have and/or prices_unconfirmed body ({detail, code, missing,
- * lines}), at the top or inside detail (lib/prices.ts signOffBlock). */
+/** A 409 must_have, prices_unconfirmed and/or labour_missing body ({detail,
+ * code, missing, lines, labour_missing}), at the top or inside detail
+ * (lib/prices.ts signOffBlock). The code leads as the API's does. */
 function mustHaveRefusal(body: unknown): MustHaveError | null {
   const block = signOffBlock(body);
   if (!block) return null;
-  const code = block.codes.includes("must_have") ? "must_have" : "prices_unconfirmed";
-  return new MustHaveError(signOffBlockMessage(block), block.missing, block.prices, code);
+  const code = block.codes.includes("must_have") ? "must_have" : block.codes.includes("prices_unconfirmed") ? "prices_unconfirmed" : "labour_missing";
+  return new MustHaveError(signOffBlockMessage(block), block.missing, block.prices, code, block.labour);
 }
 
 /** Signs as the signed-in user, with their own profile (My settings) --

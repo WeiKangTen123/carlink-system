@@ -132,6 +132,8 @@ from app.reports.case_delete import delete_case_parts, forget_sign_off
 from app.reports.db import SessionLocal, db_url, init_db
 from app.reports.filing import PHOTO_INDEX_KEYS, ai_read_for
 from app.reports.review import (
+    labour_message,
+    labour_missing,
     list_counts,
     missing_before_sign_off,
     must_have_message,
@@ -466,7 +468,10 @@ def _attention_fields(
     nobody works on it (cleanup.draft_deletes_at, the sweep's own rule);
     None while a run or filing is under way, and for a filed case.
     unpriced_rows: a filed case's Annex A lines with no estimate yet, stale
-    ones left out (prefill.unpriced_rows). reopened: signed off once,
+    ones left out (prefill.unpriced_rows). annex_b_empty: a filed case not
+    signed off whose Annex B has no line and isn't marked "No labour"
+    (review.labour_missing, which blocks its sign-off; owner, 10 Dec
+    2026); False for a draft and a signed-off case. reopened: signed off once,
     reopened since, not signed off again (core.reopened_cases).
     needs_you / to_check: a filed case's field review (app/reports/
     review.py) -- the items only a person can fill in that are still
@@ -480,6 +485,7 @@ def _attention_fields(
             "intake_error_code": None,
             "draft_deletes_at": None,
             "unpriced_rows": unpriced_rows(data),
+            "annex_b_empty": not _is_signed_off(r) and labour_missing(data),
             "reopened": reopened,
             **_review_totals(r, data),
         }
@@ -492,6 +498,7 @@ def _attention_fields(
         "intake_error_code": error_code if stage == "failed" else None,
         "draft_deletes_at": iso_utc(deletes_at) if deletes_at else None,
         "unpriced_rows": 0,
+        "annex_b_empty": False,
         "reopened": False,
         "needs_you": 0,
         "to_check": 0,
@@ -2034,8 +2041,13 @@ async def sign_off_report(
     admins too. So must every Annex A price the machine filled in (price_
     source mine / approved / book) be confirmed (Stage 1), else 409
     {detail, code: "prices_unconfirmed", lines: [{index, wording,
-    price_source, unit_price}]}; with both, one 409 code "must_have" with
-    both missing and lines (each list always there). While the field
+    price_source, unit_price}]}. So must Annex B have a line, or be marked
+    "No labour" on its tab (review.labour_missing; owner, 10 Dec 2026),
+    else 409 {detail, code: "labour_missing"} -- for admins too; Annex C's
+    figures are never a block. All in ONE 409: its code the first of
+    "must_have", "prices_unconfirmed", "labour_missing" that applies, its
+    detail every message, and always missing, lines and labour_missing
+    (true / false), whichever code it has. While the field
     review (app/reports/review.py) has items open -- empty fields only a
     person can fill, guesses, usual wordings and past-case prices nobody
     confirmed -- it also needs open_items_ack: true ("Sign off with N items
@@ -2070,17 +2082,24 @@ async def sign_off_report(
         # approved or a book price) confirmed by a person (Stage 1, owner
         # P5): the same kind of block. Both at once: one 409 with both
         # lists, code must_have (what a Phase 1 page already shows).
+        # And Annex B (owner, 10 Dec 2026): at least one line, or "No
+        # labour" pressed on its tab -- in the same answer, so a page shows
+        # everything still blocking at once. Annex C is never a block.
         missing = missing_before_sign_off(r.data or {})
         unconfirmed = unconfirmed_prices(r.data or {})
-        if missing or unconfirmed:
+        labour = labour_missing(r.data or {})
+        if missing or unconfirmed or labour:
             words = [must_have_message(missing)] if missing else []
             if unconfirmed:
                 words.append(prices_message(unconfirmed))
+            if labour:
+                words.append(labour_message())
             return JSONResponse({
                 "detail": " ".join(words),
-                "code": "must_have" if missing else "prices_unconfirmed",
+                "code": "must_have" if missing else "prices_unconfirmed" if unconfirmed else "labour_missing",
                 "missing": missing,
                 "lines": unconfirmed,
+                "labour_missing": labour,
             }, status_code=409)
 
         # The figures Annex C prints: typed at sign-off when the body has

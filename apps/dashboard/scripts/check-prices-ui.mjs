@@ -705,9 +705,10 @@ check("sign-off box: the price lines and [Confirm all prices] beside Phase 1's m
   // The API's lines go on the box whatever the code (must_have or
   // prices_unconfirmed): from the 409 to the error, the action and the box.
   assert.match(tsx, /setRefusedPrices\(\{ base: store\.annexABaseline, lines: res\.unconfirmedPrices \?\? \[\] \}\)/);
-  assert.match(source("../lib/api.ts"), /new MustHaveError\(signOffBlockMessage\(block\), block\.missing, block\.prices, code\)/);
+  // (block.labour: an empty Annex B, the same 409 -- owner, 10 Dec 2026.)
+  assert.match(source("../lib/api.ts"), /new MustHaveError\(signOffBlockMessage\(block\), block\.missing, block\.prices, code, block\.labour\)/);
   const actions = source("../app/reports/actions.ts");
-  assert.match(actions, /if \(err instanceof MustHaveError\) return \{ error: err\.message, mustHave: err\.missing, unconfirmedPrices: err\.unconfirmedPrices \}/);
+  assert.match(actions, /if \(err instanceof MustHaveError\) return \{ error: err\.message, mustHave: err\.missing, unconfirmedPrices: err\.unconfirmedPrices, labourMissing: err\.labourMissing \}/);
 });
 
 check("Settings: My prices for every account, beside My settings; the admin tabs only for admins", () => {

@@ -306,7 +306,13 @@ def make_people() -> None:
 
 BEN_TG, CAL_TG, SAL_TG, DOT_TG, EVE_TG, IVY_TG = 4402, 4403, 4404, 4405, 4406, 4407
 STRANGER = 4499
+KIM_TG = 4408
 FAKE_PDF = b"%PDF-1.4 fake report\n%%EOF\n"
+# What a case filed here still needs on Carlink (owner, 10 Dec 2026).
+READY_TO_FILL_BOTH = ("⚠️ Still to fill in on Carlink:\n• Annex B – labour & spray painting\n"
+                      "• Annex C – contract lump sum & working days")
+CAPTION_BOTH = ("⚠️ Still to fill in on Carlink: Annex B (labour & spray painting), "
+                "Annex C (contract lump sum & working days).")
 
 
 def set_user(user_id: str, **values) -> None:
@@ -319,8 +325,9 @@ def set_user(user_id: str, **values) -> None:
 
 
 def add_case(owner_id, *, status="confirmed", plate="TST 1234", make="Honda", model="Zentra", our_ref=None,
-             pdf=True, created=None) -> str:
-    """A made-up case, with a fake stored PDF unless pdf=False."""
+             pdf=True, created=None, extra=None) -> str:
+    """A made-up case, with a fake stored PDF unless pdf=False; extra: more
+    of its data (annex_b, annex_c, checked, sign_off)."""
     from app.reports.models import gen_id
     from app.storage.files import report_pdf_path
 
@@ -334,7 +341,8 @@ def add_case(owner_id, *, status="confirmed", plate="TST 1234", make="Honda", mo
     try:
         db.add(Report(id=rid, channel="manual", reporter_chat_id="dashboard", status=status, owner_id=owner_id,
                       pdf_path=path, created_at=created or utc_now(),
-                      data={"report_id": our_ref, "vehicle_info": {"plate_number": plate, "make": make, "model": model}}))
+                      data={"report_id": our_ref, "vehicle_info": {"plate_number": plate, "make": make, "model": model},
+                            **(extra or {})}))
         db.commit()
     finally:
         db.close()
@@ -405,13 +413,29 @@ P2_BUTTONS = {
 }
 # A draft with the side row, or the car-type row, now says what the row is.
 P2_HINTS = (("side_", "\n👇 Damage on: tap a side below."), ("body_", "\n👇 Car type: tap one below."))
+# Owner, 10 Dec 2026: a case filed here says what is still to fill in on
+# Carlink (Annex B, the Annex C figures), and its link opens the first such
+# tab -- switch or no switch. index -> (the text there, the text now).
+TO_FILL_TEXTS = {
+    14: ("✅ Report saved to your cases in Carlink.\n\nOpen it (sign in to see the PDF):\n"
+         "https://carlink.test/reports/<ID>\n\nSend /new or a photo to file another report.",
+         "✅ Report saved to your cases in Carlink.\n\n⚠️ Still to fill in on Carlink:\n"
+         "• Annex B – labour & spray painting\n• Annex C – contract lump sum & working days\n\n"
+         "Open it (sign in to see the PDF):\nhttps://carlink.test/reports/<ID>?tab=annexB\n\n"
+         "Send /new or a photo to file another report."),
+}
 
 
 def p2_worded(today: list) -> list:
-    """221f33e's transcript with exactly P2's changes; every other byte (the
-    draft summaries, the template, the saved message) as it was."""
+    """221f33e's transcript with exactly P2's changes and the to-fill
+    reminder (TO_FILL_TEXTS); every other byte (the draft summaries, the
+    template) as it was."""
     worded = []
     for i, (text, rows, mode) in enumerate(today):
+        if i in TO_FILL_TEXTS:
+            old, new = TO_FILL_TEXTS[i]
+            assert text == old, (i, text)
+            text = new
         if i in P2_TEXTS:
             old, new, mode = P2_TEXTS[i]
             if i == 0:
@@ -442,7 +466,8 @@ async def check_off_is_today() -> None:
         first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
         detail = (first, got[first] if first < len(got) else None, want[first] if first < len(want) else None)
     check(same, f"off: Ann's whole report ({len(want)} messages: texts, buttons, parse modes) is the stored "
-                "transcript of master 221f33e with only P2's listed re-wording; the 'pdf:' tap does nothing", detail)
+                "transcript of master 221f33e with only P2's listed re-wording and the to-fill reminder; the 'pdf:' "
+                "tap does nothing", detail)
 
     # The full path's answer with the switch off: today's text, no buttons.
     from app.intake import telegram_bridge as bridge
@@ -536,11 +561,14 @@ async def check_ready_quick_path() -> None:
         await tap(chat, out, "confirm")
     case = cases_of(P.ann)[0]
     ref = f"REF-{case.id[:6].upper()}"
-    check(out.texts[-1] == f"✅ Your report is ready\n{ref} · saved to your cases.\nSend a photo to start another.",
-          "the ready message names the case's reference, no plate", out.texts[-1])
+    # A case filed here has no Annex B lines and no Annex C figures yet: the
+    # message says so (owner, 10 Dec 2026; check_still_to_fill).
+    check(out.texts[-1] == f"✅ Your report is ready\n{ref} · saved to your cases.\n\n{READY_TO_FILL_BOTH}\n\n"
+                           "Send a photo to start another.",
+          "the ready message names the case's reference, no plate, and what is still to fill in", out.texts[-1])
     check(buttons_of(out) == [("📄 Get PDF here", "pdf:<ID>", None),
-                              ("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")],
-          "...with [📄 Get PDF here] (pdf:<case id>) and [🔗 Open in Carlink] (the case's address)", buttons_of(out))
+                              ("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>?tab=annexB")],
+          "...with [📄 Get PDF here] (pdf:<case id>) and [🔗 Open in Carlink] (the case's Annex B tab)", buttons_of(out))
     data = out.sent[-1]["markup"].inline_keyboard[0][0].callback_data
     check(data == f"pdf:{case.id}" and len(data.encode()) <= 64, "callback_data is pdf:<case id>, within 64 bytes", data)
     check(out.documents == [] and "TST" not in out.texts[-1], "no file until a tap; no plate in the message")
@@ -569,8 +597,13 @@ async def check_ready_quick_path() -> None:
         await send_photo(chat, out)
         await send_text(chat, out, "Rear-ended at a junction")
         await tap(chat, out, "confirm")
-    check(out.texts[-1].startswith("✅ Report saved to your cases in Carlink.\n\nOpen it (sign in to see the PDF):")
-          and out.sent[-1]["markup"] is None, "no PDF made at Confirm: the link message as before, no buttons", out.texts[-1])
+    case = cases_of(P.ann)[0]
+    check(out.texts[-1] == f"✅ Report saved to your cases in Carlink.\n\n{READY_TO_FILL_BOTH}\n\n"
+                           f"Open it (sign in to see the PDF):\n{BASE}/reports/{case.id}?tab=annexB\n\n"
+                           "Send /new or a photo to file another report."
+          and out.sent[-1]["markup"] is None,
+          "no PDF made at Confirm: the link message as before, with what is still to fill in and the Annex B tab, "
+          "no buttons", out.texts[-1])
 
     # Telegram refuses the Open button's address: the link goes in the text.
     out = Outbox()
@@ -580,8 +613,10 @@ async def check_ready_quick_path() -> None:
         await send_text(chat, out, "Rear-ended at a junction")
         await tap(chat, out, "confirm")
     case = cases_of(P.ann)[0]
-    check(out.texts[-1].endswith(f"\n{BASE}/reports/{case.id}") and buttons_of(out) == [("📄 Get PDF here", "pdf:<ID>", None)],
-          "Open button refused: the same message with the link in its text and [Get PDF here] only", out.texts[-1])
+    check(out.texts[-1].endswith(f"\n{BASE}/reports/{case.id}?tab=annexB")
+          and buttons_of(out) == [("📄 Get PDF here", "pdf:<ID>", None)],
+          "Open button refused: the same message with the link (to the Annex B tab) in its text and [Get PDF here] "
+          "only", out.texts[-1])
 
 
 _real_reply_text = FakeMessage.reply_text
@@ -671,6 +706,119 @@ async def check_tap_sends_the_pdf(log) -> None:
     check(out.documents == [] and out.texts == [tg.PDF_MISSING],
           "another plain account's case: 'I can't find that report', no file", out.texts)
     check(history(rid)[-1][1] == P.sal and len(history(rid)) == 2, "...and no history entry for the refusal")
+
+
+async def confirm_quick(chat: int, out: Outbox) -> None:
+    state.reset_session(str(chat))
+    await send_photo(chat, out)
+    await send_text(chat, out, "Rear-ended at a junction")
+    await tap(chat, out, "confirm")
+
+
+async def check_still_to_fill() -> None:
+    """Owner, 10 Dec 2026: Annex B and the Annex C figures are only ever
+    filled in on the case page. The ready message lists what is still to
+    fill in and its [Open in Carlink] opens the first such tab; the PDF
+    sent on a tap says the same in its caption. Nothing extra once both
+    are done."""
+    print("what is still to fill in on Carlink")
+    from app.reports.review import still_to_fill
+
+    # Kim's own account: Ann has filed most of her day's cases by now
+    # (api/limits.MAX_NEW_CASES_PER_DAY).
+    P.kim = make_user("Kim Goh", "kim", ai_company_key_allowed=True)
+    link_tg(P.kim, KIM_TG)
+
+    ready = "✅ Your report is ready\nREF-1A2B3C · saved to your cases."
+    check(tg._ready_text("REF-1A2B3C", []) == f"{ready}\nSend a photo to start another.",
+          "nothing to fill: the ready message exactly as before", tg._ready_text("REF-1A2B3C", []))
+    check(tg._ready_text("REF-1A2B3C", ["annex_b", "annex_c"])
+          == f"{ready}\n\n{READY_TO_FILL_BOTH}\n\nSend a photo to start another.", "both: a line each, in tab order")
+    check(tg._ready_text("REF-1A2B3C", ["annex_c"]) == f"{ready}\n\n⚠️ Still to fill in on Carlink:\n"
+                                                      "• Annex C – contract lump sum & working days\n\n"
+                                                      "Send a photo to start another.",
+          "Annex C only: its line alone", tg._ready_text("REF-1A2B3C", ["annex_c"]))
+    check(tg._pdf_caption(()) is None and tg._pdf_caption(("annex_b", "annex_c")) == CAPTION_BOTH
+          and tg._pdf_caption(("annex_c",)) == "⚠️ Still to fill in on Carlink: Annex C (contract lump sum & working days).",
+          "the PDF's caption: none with nothing to fill, else one line", tg._pdf_caption(("annex_c",)))
+    urls = [b.url for row in tg._ready_keyboard("abc123def456", "annexC").inline_keyboard for b in row if b.url]
+    check(urls == [f"{BASE}/reports/abc123def456?tab=annexC"] and tg._case_link("abc123def456") == f"{BASE}/reports/abc123def456",
+          "[Open in Carlink] opens the tab asked for; with none, the case page as before", urls)
+
+    # A case filed here: both, as review.still_to_fill reads the stored case.
+    out = Outbox()
+    with on():
+        await confirm_quick(KIM_TG, out)
+    case = cases_of(P.kim)[0]
+    check(still_to_fill(case.data) == ["annex_b", "annex_c"] and READY_TO_FILL_BOTH in out.texts[-1],
+          "a case filed here: Annex B and Annex C still to fill in, as stored", still_to_fill(case.data))
+
+    # Nothing to fill (a case filed here always has some: mocked): as before.
+    out = Outbox()
+    with on(), mock.patch.object(tg, "still_to_fill", lambda _data: []):
+        await confirm_quick(KIM_TG, out)
+    case = cases_of(P.kim)[0]
+    check(out.texts[-1] == f"✅ Your report is ready\nREF-{case.id[:6].upper()} · saved to your cases.\n"
+                           "Send a photo to start another."
+          and buttons_of(out) == [("📄 Get PDF here", "pdf:<ID>", None),
+                                  ("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>")],
+          "nothing to fill: the ready message and its buttons exactly as before", (out.texts[-1], buttons_of(out)))
+    out = Outbox()
+    with mock.patch.object(tg, "still_to_fill", lambda _data: []):
+        await confirm_quick(KIM_TG, out)
+    case = cases_of(P.kim)[0]
+    check(out.texts[-1] == f"✅ Report saved to your cases in Carlink.\n\nOpen it (sign in to see the PDF):\n"
+                           f"{BASE}/reports/{case.id}\n\nSend /new or a photo to file another report.",
+          "switch off, nothing to fill: the link message exactly as before", out.texts[-1])
+
+    # Only Annex C: its line, and the link opens its tab.
+    out = Outbox()
+    with on(), mock.patch.object(tg, "still_to_fill", lambda _data: ["annex_c"]):
+        await confirm_quick(KIM_TG, out)
+    check("• Annex C – contract lump sum & working days" in out.texts[-1] and "Annex B" not in out.texts[-1]
+          and buttons_of(out)[1] == ("🔗 Open in Carlink", None, "https://carlink.test/reports/<ID>?tab=annexC"),
+          "Annex C only: its line, and [Open in Carlink] opens the Annex C tab", (out.texts[-1], buttons_of(out)))
+    out = Outbox()
+    with mock.patch.object(tg, "still_to_fill", lambda _data: ["annex_c"]):
+        await confirm_quick(KIM_TG, out)
+    case = cases_of(P.kim)[0]
+    check(f"{BASE}/reports/{case.id}?tab=annexC\n" in out.texts[-1] and "• Annex C" in out.texts[-1],
+          "switch off, Annex C only: the link opens the Annex C tab", out.texts[-1])
+
+    # The PDF on a tap: its caption, computed at tap time from the case.
+    captions: list = []
+
+    async def recording(self, document=None, filename=None, **kw):
+        await asyncio.sleep(0)
+        self.outbox.documents.append((filename, document.read()))
+        captions.append(kw.get("caption"))
+
+    line = {"item_no": "1.0", "description": "Made-up respray of the front panel", "workshop_est": 200.0,
+            "adjusted_cost": 180.0}
+    figures = {"agreed_lump_sum": 500.0, "repair_days": 4}
+    no_labour = {"annex_b": {"by": "Kim Goh", "by_id": P.kim, "at": "2026-12-10T00:00:00+00:00", "na": True}}
+    cases = (
+        ("empty", {}, CAPTION_BOTH, ("annex_b", "annex_c")),
+        ("Annex B and C filled", {"annex_b": {"items": [line]}, "annex_c": figures}, None, ()),
+        ("No labour, Annex C filled", {"checked": no_labour, "annex_c": figures}, None, ()),
+        ("Annex B filled only", {"annex_b": {"items": [line]}},
+         "⚠️ Still to fill in on Carlink: Annex C (contract lump sum & working days).", ("annex_c",)),
+        ("signed off (by its sign-off record)", {"sign_off": {"status": "Signed Off"}}, None, ()),
+    )
+    tg_pdf.sends.reset()
+    for label, extra, caption, to_fill in cases:
+        rid = add_case(P.kim, extra=extra)
+        found = tg_pdf.find_pdf(str(KIM_TG), P.kim, rid)
+        out = Outbox()
+        with on(), mock.patch.object(FakeMessage, "reply_document", recording):
+            await tap(KIM_TG, out, f"pdf:{rid}")
+        check(found.outcome == "send" and found.to_fill == to_fill and len(out.documents) == 1 and out.texts == []
+              and captions[-1] == caption and history(rid)[-1][3] == "pdf, sent to Telegram",
+              f"Get PDF, {label}: the PDF sent, caption {caption!r}", (found, captions[-1:], out.texts))
+    signed = add_case(P.kim, status="Signed Off")
+    check(tg_pdf.find_pdf(str(KIM_TG), P.kim, signed).to_fill == (), "a case signed off (by status): nothing to fill")
+    check(tg_pdf.find_pdf(str(KIM_TG), P.kim, add_case(P.kim, pdf=False)).to_fill == (),
+          "a case with no PDF yet: no to_fill (nothing is sent)")
 
 
 async def check_tap_refusals() -> None:
@@ -1211,6 +1359,7 @@ async def run_all(print_golden: bool) -> None:
         await check_ready_quick_path()
         await check_ready_full_path()
         await check_tap_sends_the_pdf(log)
+        await check_still_to_fill()
         await check_tap_refusals()
         await check_myreports()
         await check_public_unchanged()

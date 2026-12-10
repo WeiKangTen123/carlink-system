@@ -70,6 +70,11 @@ export type Review = {
   /** The ones still missing (keys: those still open): the API refuses a
    * sign-off until this is empty (409 must_have). [] once signed off. */
   before_sign_off?: MustHaveItem[];
+  /** Annex B as saved has no lines and nobody pressed "No labour": the API
+   * refuses a sign-off until one or the other (409 labour_missing; owner,
+   * 10 Dec 2026), for every account. False once signed off; left out by an
+   * older API (then nothing blocks). */
+  labour_missing?: boolean;
 };
 
 /** One fact on the sign-off's must-have list: "Make & Model" is two keys. */
@@ -95,6 +100,13 @@ export function isMustHave(review: Review | null | undefined, key: string): bool
  * the case as saved; [] with an older API (nothing to show). */
 export function beforeSignOff(review: Review | null | undefined): MustHaveItem[] {
   return review?.before_sign_off ?? [];
+}
+
+/** Whether an empty Annex B blocks the sign-off, as the API worked it out
+ * from the case as saved (owner, 10 Dec 2026); false with an older API
+ * (nothing to show). */
+export function labourMissing(review: Review | null | undefined): boolean {
+  return review?.labour_missing === true;
 }
 
 /** A blank field's state by its rule: "needs" when only a person can fill
