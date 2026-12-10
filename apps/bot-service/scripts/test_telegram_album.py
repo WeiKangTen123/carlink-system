@@ -47,10 +47,12 @@ run one full AI redraft per photo (10 photos, 10 Gemini calls). Checked:
      draft the last of the old per-photo redrafts made; a photo on its own
      in review as before; one straight after an album: one redraft; files
      sent together in review: the same as an album;
- 14. a message before the review album's wait is over: words or a side
-     tap redraft once (their own redraft has every photo); "confirm" and
-     the Confirm tap get the album's redraft first, then save; a file on
-     its own gets it first too (it may be refused); /cancel: nothing;
+ 14. a message before the review album's wait is over: words, a side tap
+     or an insurer tap redraft once (their own redraft has every photo);
+     "confirm" and the Confirm tap get the album's redraft first, then
+     save; a file on its own: its own redraft only (it has the album's
+     photos too), and a file refused: the album's redraft after the
+     refusal; /cancel: nothing;
  15. races in review through the real handlers and the real chat lock: an
      album at once; a timer whose wait ends while the next photo holds the
      lock; a timer queued behind a message; a Confirm queued behind the
@@ -61,7 +63,8 @@ run one full AI redraft per photo (10 photos, 10 Gemini calls). Checked:
      busy database): the person is told, the redraft stays owed -- the
      next message, or a Confirm, makes it (PR #102 review, finding 2);
  17. the 40-photo cap in review: the album's "Photos added (40 in all)"
-     and its redraft first, then the refusals.
+     and its redraft first, then the refusals; a file past the cap: no
+     second try of a redraft that failed;
  18. with the REAL draft_and_reply (build_draft faked: no AI): it says
      whether the draft was updated; a Confirm whose album redraft fails
      (the AI failing, an account's one AI turn busy) saves nothing and
@@ -836,9 +839,12 @@ async def check_review_messages() -> None:
     for label, send, replies, seen in (
         ("words", lambda out: text(out, "Bumper cracked too"), ["(draft)"], [(5, True)]),
         ("a side tap", lambda out: tap(out, "side_left"), ["(draft)"], [(5, True)]),
+        ("an insurer tap", lambda out: tap(out, "ins_aig"), ["(draft)"], [(5, True)]),
         ("'confirm'", lambda out: text(out, "confirm"), ["(draft)", "(saved)"], [(5, True)]),
         ("the Confirm tap", lambda out: tap(out, "confirm"), ["(draft)", "(saved)"], [(5, True)]),
-        ("a file on its own", lambda out: document(out), ["(draft)", FILE_ADDED, "(draft)"], [(5, True), (6, True)]),
+        # Its own redraft has the album's photos too: one AI call, not two
+        # (PR #102 review, finding 3).
+        ("a file on its own", lambda out: document(out), [FILE_ADDED, "(draft)"], [(6, True)]),
     ):
         out = fresh()
         in_review(2)
@@ -857,6 +863,32 @@ async def check_review_messages() -> None:
         if "onfirm" in label:
             check(FINALIZED == [(5, 1)], f"{label}: saved after the album's redraft, with its 5 photos", FINALIZED)
         check(not session().album_redraft_owed, f"{label}: no redraft owed after it")
+
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-3f")
+        await document(out, mime="application/pdf", name="notes.pdf")
+        clock.end_all()
+        await settle()
+    check(len(out.texts) == 3 and out.texts[0] == added(5) and out.texts[1].startswith(ONLY_PHOTOS)
+          and out.texts[2] == "(draft)" and SEEN == [(5, True)] and not session().album_redraft_owed,
+          "a file on its own refused: 'Photos added', the refusal, then the album's ONE redraft", (out.texts, SEEN))
+
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-3i")
+        await tap(out, "ins_unknown")
+        owed = session().album_redraft_owed
+        await tap(out, "confirm")
+        clock.end_all()
+        await settle()
+    check(owed and out.texts == [added(5), "(draft)", "(saved)"] and SEEN == [(5, True)] and FINALIZED == [(5, 1)],
+          "an unknown insurer button: nothing drafted, so the Confirm after it makes the album's redraft first",
+          (owed, out.texts, SEEN, FINALIZED))
 
     out = fresh()
     in_review(2)
@@ -1029,6 +1061,19 @@ async def check_review_cap() -> None:
           and all(t.startswith(LIMIT) for t in out.texts[2:]) and SEEN == [(CAP, True)],
           "the album's 'Photos added (40 in all)' and its ONE redraft first, then the 2 refusals", (out.texts, SEEN))
     check(session().album_ack is None and not live_album_tasks(), "no timer left behind")
+
+    out = fresh()
+    in_review(CAP - 2)
+    NOT_DRAFTED[0] = 1
+    with AlbumClock():
+        for _ in range(2):
+            await photo(out, album="rv-cap2")
+        await document(out)
+        await settle()
+    check(len(out.texts) == 3 and out.texts[:2] == [added(CAP), "(not drafted)"] and out.texts[2].startswith(LIMIT)
+          and SEEN == [(CAP, True)] and session().album_redraft_owed,
+          "a file on its own past the cap: the album's reply and redraft (not made here), the refusal, no second "
+          "try -- still owed for a Confirm", (out.texts, SEEN))
 
 
 # --- PR #102 review: the real draft_and_reply ------------------------------------------

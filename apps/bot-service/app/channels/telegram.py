@@ -1445,9 +1445,10 @@ async def _flush_album_ack(session, target, redraft: tuple | None = None) -> Non
     message's (update, user)) an album's redraft still owed (_owed_redraft:
     the timer's, or one that failed or couldn't run) before the message is
     handled, as the album's timer would have made it. A message that
-    redrafts anyway (words for the draft, a side or car type tap) passes
-    none: its own redraft has every photo. A Confirm passes none either:
-    _ready_to_confirm makes it, and doesn't save without it."""
+    redrafts anyway (words for the draft; a side, insurer or car type tap;
+    a file that is added) passes none: its own redraft has every photo. A
+    Confirm passes none either: _ready_to_confirm makes it, and doesn't
+    save without it."""
     if getattr(session, "album_ack", None) is not None:
         _stop_album_ack(session)
         if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
@@ -1500,80 +1501,95 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # Image files sent together share media_group_id, as an album's
         # photos do, and are answered as an album is (_album_later).
         batch = getattr(update.message, "media_group_id", None)
-        if not batch or len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT:
+        at_cap = len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT
+        if not batch or at_cap:
             # A file on its own: any album's reply still waiting goes first
-            # (under review with its redraft: this file may be refused).
-            # One of a batch that reached the cap: its reply (which says
-            # so) before the refusals of the files past it.
-            await _flush_album_ack(session, update.message, redraft=(update, user))
-        ext = DOCUMENT_EXTENSIONS.get((doc.mime_type or "").lower())
-        if not ext:
-            await update.message.reply_text(
-                "Sorry, I can only use photos (JPG, PNG, WebP or HEIC). Please send this as a photo or an image file."
-            )
+            # -- under review without its redraft: the file's own covers
+            # both, and only a file refused makes the album's (below). One
+            # of a batch that reached the cap: its reply (which says so)
+            # before the refusals of the files past it, and its redraft.
+            await _flush_album_ack(session, update.message, redraft=(update, user) if at_cap else None)
+        resized = await _add_document(update, session, chat_id, user, doc)
+        if resized is None:
+            if not batch and not at_cap:  # at the cap, the flush made it
+                await _owed_redraft(session, update, user)
             return
-        if await _photo_limit_reached(update, session) or await _disk_full(update):
-            return
-        if not session.photo_paths and not await _ai_ready(update, chat_id, user):
-            return
-        if await _photo_budget_spent(update, user):
-            return
-        dest = _new_temp_path(ext)
-        await _download(doc, dest, user)
-        # An image FILE keeps its full size (a Telegram "photo" is scaled
-        # down to 2560 px). A bomb (storage/files.photo_bomb, by its header)
-        # is dropped before anything decodes it (review H1); a photo over
-        # MAX_PHOTO_PIXELS is replaced by its smaller copy (owner, 29 Nov). One
-        # dropped, or that can't be made smaller now, is given back to the
-        # hourly count as a failed download is.
-        try:
-            refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
-            # A picture Pillow can open (Pillow's and libheif's own limits
-            # first) before anything else reads it (review D2).
-            if refusal is None and not await asyncio.to_thread(is_readable_image, dest):
-                refusal = NOT_A_PHOTO
-        except PhotoNotStored as exc:  # no open slot in time: busy
-            refusal = exc.message
-        shrunk = None
-        if refusal is None:
-            try:
-                shrunk = await asyncio.to_thread(shrink_oversized, dest)
-            except PhotoNotStored as exc:
-                refusal = exc.message
-        if refusal is not None:
-            dest.unlink(missing_ok=True)
-            if user.unvetted:
-                limits.photo_uploads.refund(user.id)
-            await update.message.reply_text(refusal)
-            return
-        if shrunk is not None:
-            dest = shrunk
-        # An image FILE keeps its EXIF (a Telegram "photo" has none): its
-        # location and the rest removed, the date kept (owner decision D7,
-        # review M4) -- this file is what Gemini reads and what is filed.
-        dest = await asyncio.to_thread(strip_metadata, dest)
-        session.photo_paths.append(str(dest))
-
-        caption = (update.message.caption or "").strip()
-        if caption:
-            session.pending_edits.append(caption)
 
         if batch:
             # One file of a batch: the batch gets one "Got N photos" -- under
             # review, one "Photos added" and ONE redraft -- once its last
             # file is in, not a reply (and an AI call) per file.
-            if shrunk is not None:
+            if resized:
                 session.album_resized += 1
             _stop_album_ack(session)
             _album_later(chat_id, session, update)
             return
-        resized = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if shrunk is not None else ""
-        await update.message.reply_text(f"📄 Got {doc.file_name or 'your file'}: added to this report as a photo.{resized}")
+        note = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if resized else ""
+        await update.message.reply_text(f"📄 Got {doc.file_name or 'your file'}: added to this report as a photo.{note}")
         if session.stage == Stage.AWAITING_CONFIRMATION:
             await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         elif not session.template_sent:
             session.template_sent = True
             await update.message.reply_text(build_template_prompt(), parse_mode="Markdown")
+
+
+async def _add_document(update: Update, session, chat_id: str, user: Linked, doc) -> bool | None:
+    """An image file into the chat's draft (under the chat lock): whether it
+    was made smaller to be kept, or None when it was refused -- not an
+    image, the draft or the disk full, no AI, the hourly count spent, or a
+    file that can't be read or kept -- each said to the person."""
+    ext = DOCUMENT_EXTENSIONS.get((doc.mime_type or "").lower())
+    if not ext:
+        await update.message.reply_text(
+            "Sorry, I can only use photos (JPG, PNG, WebP or HEIC). Please send this as a photo or an image file."
+        )
+        return None
+    if await _photo_limit_reached(update, session) or await _disk_full(update):
+        return None
+    if not session.photo_paths and not await _ai_ready(update, chat_id, user):
+        return None
+    if await _photo_budget_spent(update, user):
+        return None
+    dest = _new_temp_path(ext)
+    await _download(doc, dest, user)
+    # An image FILE keeps its full size (a Telegram "photo" is scaled
+    # down to 2560 px). A bomb (storage/files.photo_bomb, by its header)
+    # is dropped before anything decodes it (review H1); a photo over
+    # MAX_PHOTO_PIXELS is replaced by its smaller copy (owner, 29 Nov). One
+    # dropped, or that can't be made smaller now, is given back to the
+    # hourly count as a failed download is.
+    try:
+        refusal = PHOTO_TOO_LARGE if await asyncio.to_thread(photo_bomb, dest) else None
+        # A picture Pillow can open (Pillow's and libheif's own limits
+        # first) before anything else reads it (review D2).
+        if refusal is None and not await asyncio.to_thread(is_readable_image, dest):
+            refusal = NOT_A_PHOTO
+    except PhotoNotStored as exc:  # no open slot in time: busy
+        refusal = exc.message
+    shrunk = None
+    if refusal is None:
+        try:
+            shrunk = await asyncio.to_thread(shrink_oversized, dest)
+        except PhotoNotStored as exc:
+            refusal = exc.message
+    if refusal is not None:
+        dest.unlink(missing_ok=True)
+        if user.unvetted:
+            limits.photo_uploads.refund(user.id)
+        await update.message.reply_text(refusal)
+        return None
+    if shrunk is not None:
+        dest = shrunk
+    # An image FILE keeps its EXIF (a Telegram "photo" has none): its
+    # location and the rest removed, the date kept (owner decision D7,
+    # review M4) -- this file is what Gemini reads and what is filed.
+    dest = await asyncio.to_thread(strip_metadata, dest)
+    session.photo_paths.append(str(dest))
+
+    caption = (update.message.caption or "").strip()
+    if caption:
+        session.pending_edits.append(caption)
+    return shrunk is not None
 
 
 @_private_only
@@ -2308,9 +2324,9 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return  # a tap on the draft just thrown away
     # As a message is (_handle_text): an album's reply still waiting goes
     # first -- under review with its redraft, unless the tap redraws the
-    # draft anyway (a side, a car type) or is a Confirm, which saves only a
-    # draft that has the album's photos (_ready_to_confirm).
-    redraws = data.startswith(("side_", "body_"))
+    # draft anyway (a side, an insurer, a car type) or is a Confirm, which
+    # saves only a draft that has the album's photos (_ready_to_confirm).
+    redraws = data.startswith(("side_", "ins_", "body_"))
     confirming = data == "confirm"
     await _flush_album_ack(session, query.message, redraft=None if redraws or confirming else (update, user))
 
