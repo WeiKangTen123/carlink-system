@@ -109,9 +109,13 @@ class Session:
     # started for one account is thrown away, not filed, once the Telegram
     # is connected to another.
     carlink_user_id: Optional[str] = None
-    # Telegram (staff): an album's one "Got N photos" reply, waiting for
+    # Telegram (staff): an album's one "Got N photos" reply -- on a draft
+    # under review, its "Photos added" and its one redraft -- waiting for
     # the album's last photo (channels/telegram._album_ack_later).
     album_ack: Any = None
+    # Telegram (staff): image files of a batch replaced by a smaller copy
+    # and not said yet: the next "Got N photos" / "added" says how many.
+    album_resized: int = 0
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.

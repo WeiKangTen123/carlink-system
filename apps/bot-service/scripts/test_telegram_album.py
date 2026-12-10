@@ -35,6 +35,31 @@ on its own is answered at once, as before. Checked here:
      second failure is one WARNING, and the template waits for the next
      reply.
 
+Small fixes batch 7 (fixes 3 and 4): image FILES sent together share a
+media_group_id too, and an album sent while the draft is in review used to
+run one full AI redraft per photo (10 photos, 10 Gemini calls). Checked:
+
+ 12. image files sent together: one "Got N photos" (no "📄 Got ..." per
+     file), a refused one answered at once, the resized ones counted once;
+     a file on its own still answered at once;
+ 13. an album in review: nothing while it comes in, then one "Photos
+     added" and ONE redraft with every photo and the album's caption -- the
+     draft the last of the old per-photo redrafts made; a photo on its own
+     in review as before; one straight after an album: one redraft; files
+     sent together in review: the same as an album;
+ 14. a message before the review album's wait is over: words or a side
+     tap redraft once (their own redraft has every photo); "confirm" and
+     the Confirm tap get the album's redraft first, then save; a file on
+     its own gets it first too (it may be refused); /cancel: nothing;
+ 15. races in review through the real handlers and the real chat lock: an
+     album at once; a timer whose wait ends while the next photo holds the
+     lock; a timer queued behind a message; a Confirm queued behind the
+     timer's redraft -- one redraft each time, the report saved after it;
+ 16. the timer's redraft: not for a Telegram disconnected meanwhile; an
+     error in it is one WARNING with its type only, never raised;
+ 17. the 40-photo cap in review: the album's "Photos added (40 in all)"
+     and its redraft first, then the refusals.
+
 No test waits on the clock: the album's wait is in the test's hands
 (AlbumClock), and so are a download, a reply and a message's lookup
 (gates); _send_quietly's retry wait is cut to 0. Offline: fake Telegram
@@ -124,12 +149,16 @@ class Gate:
         await self.opened.wait()
 
 
-# While a Gate is set here, a download, a "📸" reply and a message's lookup
-# (under the chat lock) wait at it. Replies whose words start so raise, in order.
-GATES: dict = {"download": None, "reply": None, "who": None}
+# While a Gate is set here, a download, a "📸" reply, a message's lookup
+# (under the chat lock) and a draft wait at it. Replies whose words start so
+# raise, in order.
+GATES: dict = {"download": None, "reply": None, "who": None, "draft": None}
 REPLY_FAULTS: list = []  # (start of the words, the error to raise)
 TRIED: list = []  # every reply tried, sent or not
 DRAFTED: list = []
+SEEN: list = []  # per draft: (how many photos it had, redrafting)
+FINALIZED: list = []  # per save: (its photos, how many drafts were made before it)
+DRAFT_FAULTS: list = []  # errors the next drafts raise, in order
 
 
 class Outbox:
@@ -142,10 +171,10 @@ class Outbox:
 
 
 class FakeMessage:
-    def __init__(self, outbox: Outbox, text=None, photo=False, document=None, media_group_id=None):
+    def __init__(self, outbox: Outbox, text=None, photo=False, document=None, media_group_id=None, caption=None):
         self.outbox = outbox
         self.text = text
-        self.caption = None
+        self.caption = caption
         self.photo = [FakePhoto()] if photo else []
         self.document = document
         self.media_group_id = media_group_id
@@ -188,23 +217,56 @@ def message_update(outbox: Outbox, **message_kw):
     )
 
 
-async def photo(out: Outbox, album: str | None = None) -> None:
-    await tg.handle_photo(message_update(out, photo=True, media_group_id=album), None)
+async def photo(out: Outbox, album: str | None = None, caption: str | None = None) -> None:
+    await tg.handle_photo(message_update(out, photo=True, media_group_id=album, caption=caption), None)
 
 
 async def text(out: Outbox, words: str) -> None:
     await tg.handle_text(message_update(out, text=words), None)
 
 
-async def document(out: Outbox) -> None:
-    await tg.handle_document(message_update(out, document=FakeDocument("image/png", "scan.png")), None)
+async def document(out: Outbox, batch: str | None = None, mime: str = "image/png", name: str = "scan.png") -> None:
+    await tg.handle_document(message_update(out, document=FakeDocument(mime, name), media_group_id=batch), None)
+
+
+class FakeQuery:
+    def __init__(self, data: str, message: FakeMessage):
+        self.data = data
+        self.message = message
+
+    async def answer(self, *_a, **_kw):
+        await asyncio.sleep(0)
+
+
+async def tap(out: Outbox, data: str) -> None:
+    """A button on the draft (Confirm, a side), as the gate and the chat
+    lock take it."""
+    query = FakeQuery(data, FakeMessage(out))
+    await tg.handle_callback(SimpleNamespace(
+        effective_user=SimpleNamespace(id=CHAT, username=f"tg{CHAT}", full_name="Test Phone", first_name="Test"),
+        effective_chat=SimpleNamespace(id=CHAT, type="private"),
+        effective_message=query.message, message=None, callback_query=query,
+    ), None)
 
 
 async def fake_draft(update, sess, description, redrafting=False, *, user):
-    """The draft, without AI: its words recorded, the draft under review."""
+    """The draft, without AI: its words and photos recorded, the draft
+    under review."""
+    if GATES["draft"] is not None:
+        await GATES["draft"].through()
     DRAFTED.append(description)
+    SEEN.append((len(sess.photo_paths), redrafting))
+    if DRAFT_FAULTS:
+        raise DRAFT_FAULTS.pop(0)
     sess.stage = state.Stage.AWAITING_CONFIRMATION
-    await update.message.reply_text("(draft)")
+    sess.draft = sess.draft or SimpleNamespace(vehicle_info=None)
+    await tg._reply_target(update).reply_text("(draft)")
+
+
+async def fake_finalize(update, sess, chat_id, user):
+    """Confirm, without saving anything: what it would have filed."""
+    FINALIZED.append((len(sess.photo_paths), len(DRAFTED)))
+    await tg._reply_target(update).reply_text("(saved)")
 
 
 _real_who = tg._who
@@ -257,6 +319,9 @@ def fresh() -> Outbox:
     REPLY_FAULTS.clear()
     TRIED.clear()
     DRAFTED.clear()
+    SEEN.clear()
+    FINALIZED.clear()
+    DRAFT_FAULTS.clear()
     LOG.take()
     return Outbox()
 
@@ -624,6 +689,283 @@ async def check_timer_retry() -> None:
     check(out.texts == [got(1), got(2), TEMPLATE], "... so the next reply brings it", out.texts)
 
 
+# --- batch 7: files sent together, and albums in review -----------------------------
+
+def added(n: int) -> str:
+    return f"📸 Photos added ({n} in all)."
+
+
+def one_added(n: int) -> str:
+    return f"📸 Photo added ({n} in all)."
+
+
+ONLY_PHOTOS = "Sorry, I can only use photos"
+CAPTION = "Also the rear bumper"
+
+
+def in_review(count: int = 2) -> None:
+    """A draft under review: `count` photos, its first draft made."""
+    filled(count)
+    s = session()
+    s.description = WORDS
+    s.stage = state.Stage.AWAITING_CONFIRMATION
+    s.draft = SimpleNamespace(vehicle_info=None)
+
+
+def shrinking(times: int):
+    """storage/files.shrink_oversized for the next `times` files: each
+    replaced by a smaller copy; the rest left as they are (None)."""
+    left = [times]
+
+    def shrink(path):
+        if left[0] <= 0:
+            return None
+        left[0] -= 1
+        small = Path(path).with_name(f"{Path(path).stem}-small.jpg")
+        small.write_bytes(Path(path).read_bytes())
+        return small
+
+    return mock.patch.object(tg, "shrink_oversized", shrink)
+
+
+async def check_file_batch() -> None:
+    print("12. image files sent together: one reply, as an album's")
+    out = fresh()
+    with AlbumClock() as clock:
+        for _ in range(4):
+            await document(out, batch="files-1")
+        await settle()
+        check(out.texts == [] and len(session().photo_paths) == 4 and len(live_album_tasks()) == 1,
+              "nothing while the 4 files come in; all on the draft; one timer waiting", out.texts)
+        await clock.time_up()
+    check(out.texts == [got(4), TEMPLATE], "then one 'Got 4 photos' and the template, no '📄 Got ...' per file",
+          out.texts)
+    check(session().album_ack is None and not live_album_tasks(), "no timer left behind")
+
+    out = fresh()
+    with AlbumClock() as clock, shrinking(2):
+        await document(out, batch="files-2")
+        await document(out, batch="files-2", mime="application/pdf", name="notes.pdf")
+        await document(out, batch="files-2")
+        await document(out, batch="files-2")
+        check(len(out.texts) == 1 and out.texts[0].startswith(ONLY_PHOTOS),
+              "a file that isn't an image: refused at once, as before", out.texts)
+        await clock.time_up()
+    check(out.texts[1:] == [got(3) + "\n2 large photos were resized to save space.", TEMPLATE],
+          "then one 'Got 3 photos' saying 2 were made smaller, and the template", out.texts)
+    await document(out)
+    check(out.texts[-1] == FILE_ADDED, "a file on its own next: answered at once, as before (no resize said twice)",
+          out.texts)
+
+    out = fresh()
+    with shrinking(1):
+        await document(out)
+    check(out.texts == [FILE_ADDED + " (large photo resized to save space.)", TEMPLATE],
+          "a file on its own made smaller: its own reply says so, as before", out.texts)
+
+
+async def check_review_album() -> None:
+    print("13. an album sent while the draft is in review: one 'Photos added', ONE redraft")
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        await photo(out, album="rv-1", caption=CAPTION)
+        for _ in range(9):
+            await photo(out, album="rv-1")
+        await settle()
+        check(out.texts == [] and DRAFTED == [] and len(session().photo_paths) == 12,
+              "nothing while the 10 photos come in: no reply, no AI call; all on the draft", (out.texts, DRAFTED))
+        check(len(live_album_tasks()) == 1, "one timer waiting", len(live_album_tasks()))
+        await clock.time_up()
+    check(out.texts == [added(12), "(draft)"], "then one 'Photos added (12 in all)' and one updated draft", out.texts)
+    check(SEEN == [(12, True)] and DRAFTED == [f"{WORDS}\n{CAPTION}"],
+          "ONE redraft (was 10), with all 12 photos and the album's caption: what the last per-photo redraft had",
+          (SEEN, DRAFTED))
+    check(session().album_ack is None and not live_album_tasks(), "no timer left behind")
+
+    out = fresh()
+    in_review(2)
+    await photo(out)
+    check(out.texts == [one_added(3), "(draft)"] and SEEN == [(3, True)],
+          "a photo on its own in review: 'Photo added (3 in all)' and its redraft at once, as before", (out.texts, SEEN))
+
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-2")
+        await photo(out)
+        clock.end_all()
+        await settle()
+    check(out.texts == [one_added(6), "(draft)"] and SEEN == [(6, True)] and not live_album_tasks(),
+          "a photo on its own straight after an album: one reply with the total, ONE redraft", (out.texts, SEEN))
+
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock, shrinking(1):
+        for _ in range(3):
+            await document(out, batch="rv-files")
+        await clock.time_up()
+    check(out.texts == [added(5) + "\n1 large photo was resized to save space.", "(draft)"] and SEEN == [(5, True)],
+          "image files sent together in review: one 'Photos added', ONE redraft (was one per file)", (out.texts, SEEN))
+
+
+async def check_review_messages() -> None:
+    print("14. a message before the review album's wait is over")
+    for label, send, replies, seen in (
+        ("words", lambda out: text(out, "Bumper cracked too"), ["(draft)"], [(5, True)]),
+        ("a side tap", lambda out: tap(out, "side_left"), ["(draft)"], [(5, True)]),
+        ("'confirm'", lambda out: text(out, "confirm"), ["(draft)", "(saved)"], [(5, True)]),
+        ("the Confirm tap", lambda out: tap(out, "confirm"), ["(draft)", "(saved)"], [(5, True)]),
+        ("a file on its own", lambda out: document(out), ["(draft)", FILE_ADDED, "(draft)"], [(5, True), (6, True)]),
+    ):
+        out = fresh()
+        in_review(2)
+        with AlbumClock() as clock:
+            for _ in range(3):
+                await photo(out, album="rv-3")
+            await send(out)
+            check(session().album_ack is None, f"{label}: the album's timer is gone")
+            clock.end_all()
+            await settle()
+        check(out.texts == [added(5), *replies] and SEEN == seen,
+              f"{label}: 'Photos added' first, then {len(seen)} redraft(s) in all, nothing after the wait",
+              (out.texts, SEEN))
+        if label == "words":
+            check(DRAFTED[-1].endswith("Bumper cracked too"), "...the words' redraft has them and every photo", DRAFTED)
+        if "onfirm" in label:
+            check(FINALIZED == [(5, 1)], f"{label}: saved after the album's redraft, with its 5 photos", FINALIZED)
+
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-4")
+        await tg.cancel_command(message_update(out, text="/cancel"), SimpleNamespace(args=[]))
+        clock.end_all()
+        await settle()
+    check(out.texts == [tg.CANCELLED] and DRAFTED == [] and not live_album_tasks(),
+          "/cancel: only 'Cancelled', no redraft", (out.texts, DRAFTED))
+
+
+async def check_review_races() -> None:
+    print("15. races in review through the real handlers and the real chat lock")
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        await asyncio.gather(*(photo(out, album="rv-r0") for _ in range(10)))
+        await settle()
+        check(out.texts == [] and DRAFTED == [] and len(live_album_tasks()) == 1,
+              "10 photos handled at once: one timer, no AI call yet", (out.texts, len(live_album_tasks())))
+        await clock.time_up()
+    check(out.texts == [added(12), "(draft)"] and SEEN == [(12, True)], "... then ONE redraft with all 12",
+          (out.texts, SEEN))
+
+    # (a) The first photo's wait ends while the second photo holds the lock.
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        await photo(out, album="rv-r1")
+        first = session().album_ack
+        GATES["download"] = gate = Gate()
+        second = asyncio.create_task(photo(out, album="rv-r1"))
+        await gate.reached.wait()
+        await clock.end(first)
+        await until(lambda: queued_on_lock() == 1, "the first timer queued on the lock")
+        queued = not first.done() and DRAFTED == []
+        gate.opened.set()
+        await second
+        await settle()
+        check(queued and first.done() and session().album_ack is not first,
+              "(a) the first timer waits for the lock; the second photo stops it and starts its own")
+        await clock.time_up()
+    check(out.texts == [added(4), "(draft)"] and SEEN == [(4, True)], "(a) then ONE redraft with both photos",
+          (out.texts, SEEN))
+
+    # (b) The timer is queued on the lock behind words for the draft.
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock, mock.patch.object(tg, "_who", gated_who):
+        await photo(out, album="rv-r2")
+        await photo(out, album="rv-r2")
+        timer = session().album_ack
+        GATES["who"] = gate = Gate()
+        message = asyncio.create_task(text(out, "Bumper cracked too"))
+        await gate.reached.wait()
+        await clock.end(timer)
+        await until(lambda: queued_on_lock() == 1, "the timer queued on the lock")
+        gate.opened.set()
+        await message
+        await settle()
+    check(out.texts == [added(4), "(draft)"] and SEEN == [(4, True)] and timer.done() and not live_album_tasks(),
+          "(b) 'Photos added', then the words' redraft only: the timer behind them does nothing", (out.texts, SEEN))
+
+    # (c) A Confirm waits behind the timer's redraft.
+    out = fresh()
+    in_review(2)
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-r3")
+        timer = session().album_ack
+        GATES["draft"] = gate = Gate()
+        await clock.end(timer)
+        await gate.reached.wait()  # the timer holds the lock, redrafting
+        redrafting = chat_lock().locked() and not timer.done()
+        confirm = asyncio.create_task(tap(out, "confirm"))
+        await until(lambda: queued_on_lock() == 1, "the Confirm queued on the lock")
+        waiting = not confirm.done() and FINALIZED == []
+        gate.opened.set()
+        await confirm
+        await settle()
+    check(redrafting and waiting, "(c) the timer holds the lock while it redrafts; the Confirm waits for it")
+    check(out.texts == [added(5), "(draft)", "(saved)"] and SEEN == [(5, True)] and FINALIZED == [(5, 1)],
+          "(c) one redraft, then the report saved with it", (out.texts, SEEN, FINALIZED))
+
+
+async def check_review_timer_safety() -> None:
+    print("16. the timer's redraft: who sent it is read again; errors are logged, not raised")
+    out = fresh()
+    in_review(2)
+
+    async def nobody(_update):
+        return None
+
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-s1")
+        with mock.patch.object(tg, "_lookup_who", nobody):
+            await clock.time_up()
+    check(out.texts == [] and DRAFTED == [], "this Telegram disconnected meanwhile: no reply, no AI call",
+          (out.texts, DRAFTED))
+
+    out = fresh()
+    in_review(2)
+    DRAFT_FAULTS.append(NetworkError(f"httpx.ConnectError: /bot{TOKEN}/sendMessage"))
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-s2")
+        await clock.time_up()
+    warned = LOG.take()
+    check(out.texts == [added(5)] and SEEN == [(5, True)] and not live_album_tasks(),
+          "an error in the redraft: the timer ends, nothing raised", (out.texts, SEEN))
+    check(warned == ["An album's redraft failed (NetworkError)"] and TOKEN not in " ".join(warned),
+          "...one WARNING with the error's type only (never the token)", warned)
+
+
+async def check_review_cap() -> None:
+    print("17. the 40-photo cap in review")
+    out = fresh()
+    in_review(CAP - 2)
+    with AlbumClock():
+        for _ in range(4):
+            await photo(out, album="rv-cap")
+        await settle()
+    check(len(out.texts) == 4 and out.texts[:2] == [added(CAP), "(draft)"]
+          and all(t.startswith(LIMIT) for t in out.texts[2:]) and SEEN == [(CAP, True)],
+          "the album's 'Photos added (40 in all)' and its ONE redraft first, then the 2 refusals", (out.texts, SEEN))
+    check(session().album_ack is None and not live_album_tasks(), "no timer left behind")
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -639,7 +981,8 @@ def make_person() -> None:
 
 async def run_all() -> None:
     with mock.patch.object(tg, "BURST", 10**6), mock.patch.object(tg, "BURST_LINKED", 10**6), \
-            mock.patch.object(tg, "QUIET_RETRY_SECONDS", 0), mock.patch.object(tg, "draft_and_reply", fake_draft):
+            mock.patch.object(tg, "QUIET_RETRY_SECONDS", 0), mock.patch.object(tg, "draft_and_reply", fake_draft), \
+            mock.patch.object(tg, "finalize_report", fake_finalize):
         await check_one_album()
         await check_single_photos()
         await check_two_albums()
@@ -651,6 +994,12 @@ async def run_all() -> None:
         await check_races()
         await check_flush_fails()
         await check_timer_retry()
+        await check_file_batch()
+        await check_review_album()
+        await check_review_messages()
+        await check_review_races()
+        await check_review_timer_safety()
+        await check_review_cap()
 
 
 def main() -> int:

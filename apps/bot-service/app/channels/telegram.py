@@ -222,8 +222,11 @@ MAX_PHOTOS_PER_DRAFT = 40
 # An album's photos arrive as separate updates sharing a media_group_id
 # (Telegram sends up to 10 per album, so 40 photos are 4 albums): they get
 # one "Got N photos" between them, this long after the last one; each new
-# album photo starts the wait again (_album_ack_later). A photo on its own
-# is answered at once, as before.
+# album photo starts the wait again (_album_ack_later). Image files sent
+# together share one too, and are answered the same way. On a draft under
+# review an album gets one "Photos added" and ONE redraft (one AI call),
+# not one per photo. A photo or file on its own is answered at once, as
+# before.
 ALBUM_SECONDS = 2.0
 NOT_A_PHOTO = ("Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP "
                "or HEIC file.")
@@ -1235,8 +1238,9 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     session, _ = await _current_session(update, chat_id, user)
     if len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT:
         # An album that reached the cap: its reply (which says so) goes
-        # before the refusals of the photos past it, never after them.
-        await _flush_album_ack(session, update.message)
+        # before the refusals of the photos past it, never after them --
+        # under review, with its redraft: this photo makes none.
+        await _flush_album_ack(session, update.message, redraft=(update, user))
     if await _photo_limit_reached(update, session) or await _disk_full(update):
         return
     if not session.photo_paths and not await _ai_ready(update, chat_id, user):
@@ -1275,16 +1279,20 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         else:
             session.pending_edits.append(caption)
 
-    if session.stage == Stage.AWAITING_CONFIRMATION:
-        await update.message.reply_text(f"📸 Photo added ({len(session.photo_paths)} in all).")
-        await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
-        return
-
     _stop_album_ack(session)
     if getattr(update.message, "media_group_id", None):
         # One photo of an album: the album gets one reply, once its last
-        # photo is in (ALBUM_SECONDS), not one per photo.
-        session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update.message))
+        # photo is in (ALBUM_SECONDS), not one per photo -- and on a draft
+        # under review, ONE redraft with every photo, not one AI call each.
+        _album_later(chat_id, session, update)
+        return
+    if session.stage == Stage.AWAITING_CONFIRMATION:
+        # A photo on its own, as before: added and redrafted at once, any
+        # album just before it counted in (its redraft, still waiting, was
+        # dropped above: this one has every photo).
+        await update.message.reply_text(_photos_added_line(session, one=True))
+        session.album_resized = 0
+        await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return
     # A photo on its own: answered at once, any album just before it
     # counted in (its own reply, still waiting, was dropped above).
@@ -1298,6 +1306,23 @@ def _photos_line(count: int) -> str:
     return f"📸 Got {_photos(count)}. Send more, or tell me what happened."
 
 
+def _resized_note(session) -> str:
+    """How many image files of a batch were replaced by a smaller copy
+    (handle_document), on a line of its own; "" when none. A file on its
+    own says so in its own reply."""
+    n = getattr(session, "album_resized", 0)
+    if not n:
+        return ""
+    return f"\n{n} large photo{' was' if n == 1 else 's were'} resized to save space."
+
+
+def _photos_added_line(session, one: bool = False) -> str:
+    """On a draft under review: "📸 Photo added (N in all)." for a photo
+    on its own, as before; "📸 Photos added (N in all)." for an album."""
+    what = "Photo added" if one else "Photos added"
+    return f"📸 {what} ({len(session.photo_paths)} in all).{_resized_note(session)}"
+
+
 async def _photos_received(target, session, quietly: bool = False) -> None:
     """"📸 Got N photos", and the template after a draft's first.
 
@@ -1306,15 +1331,17 @@ async def _photos_received(target, session, quietly: bool = False) -> None:
     logged with its type only, never raised, so a message that flushed it
     still goes on to the draft -- and the template only once "Got N" is
     out, counted as sent only once it is."""
-    line = _photos_line(len(session.photo_paths))
+    line = _photos_line(len(session.photo_paths)) + _resized_note(session)
     if not quietly:
         await target.reply_text(line)
+        session.album_resized = 0
         if not session.template_sent:
             session.template_sent = True
             await target.reply_text(build_template_prompt(), parse_mode="Markdown")
         return
     if not await _send_quietly(target, line, about="an album's photos"):
         return
+    session.album_resized = 0
     if not session.template_sent and await _send_quietly(
         target, build_template_prompt(), about="the report template", parse_mode="Markdown"
     ):
@@ -1335,11 +1362,20 @@ async def _album_wait() -> None:
     await asyncio.sleep(ALBUM_SECONDS)
 
 
-async def _album_ack_later(chat_id: str, session, target) -> None:
-    """An album's one "Got N photos": ALBUM_SECONDS after its last photo
-    (each one cancels the wait before it and starts this again), under the
-    chat lock, if the draft is still this one and still waiting for photos
-    -- a message sent meanwhile has had it sent first (_flush_album_ack)."""
+def _album_later(chat_id: str, session, update: Update) -> None:
+    """Starts the wait for an album's one reply (the caller has stopped the
+    one before): one photo of an album, or one image file of a batch sent
+    together -- both share message.media_group_id."""
+    session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update))
+
+
+async def _album_ack_later(chat_id: str, session, update: Update) -> None:
+    """An album's one reply: ALBUM_SECONDS after its last photo (each one
+    cancels the wait before it and starts this again), under the chat lock,
+    if the draft is still this one -- a message sent meanwhile has had it
+    sent first (_flush_album_ack). Waiting for photos: "Got N photos". On a
+    draft under review: "Photos added" and ONE redraft with every photo
+    (_album_redraft), where each photo used to make its own AI call."""
     try:
         await _album_wait()
     except asyncio.CancelledError:
@@ -1348,23 +1384,62 @@ async def _album_ack_later(chat_id: str, session, target) -> None:
         if session.album_ack is not asyncio.current_task():
             return
         session.album_ack = None
-        if find_session(chat_id) is not session or session.stage != Stage.AWAITING_PHOTOS or not session.photo_paths:
+        if find_session(chat_id) is not session or not session.photo_paths:
             return
-        # Quietly: one reply stands for the whole album now, so a network
-        # blip gets one more try; a failure is logged, never raised.
-        await _photos_received(target, session, quietly=True)
+        if session.stage == Stage.AWAITING_PHOTOS:
+            # Quietly: one reply stands for the whole album now, so a
+            # network blip gets one more try; a failure is logged, never
+            # raised.
+            await _photos_received(update.message, session, quietly=True)
+        elif session.stage == Stage.AWAITING_CONFIRMATION:
+            await _album_redraft(chat_id, session, update)
 
 
-async def _flush_album_ack(session, target) -> None:
+async def _album_redraft(chat_id: str, session, update: Update) -> None:
+    """An album added to a draft under review, from its timer (under the
+    chat lock): "Photos added" and the one redraft, as the album's last
+    photo would have had them. Who the sender files as is read again now
+    (_who's rule: the database, under the chat lock), so nothing is drafted
+    for a Telegram no longer connected to the draft's account. No handler
+    is there to catch an error: each is logged with its type only (never
+    the request, which names the bot's token), never raised."""
+    try:
+        user = await _lookup_who(update)
+    except Exception as exc:
+        logger.warning("An album's redraft didn't run (%s)", type(exc).__name__)
+        return
+    if user is None or user.id != session.carlink_user_id:
+        return
+    if await _send_quietly(update.message, _photos_added_line(session), about="an album's photos"):
+        session.album_resized = 0
+    try:
+        await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
+    except Exception as exc:
+        logger.warning("An album's redraft failed (%s)", type(exc).__name__)
+
+
+async def _flush_album_ack(session, target, redraft: tuple | None = None) -> None:
     """An album's reply still waiting, sent now: a message sent after the
     album is answered after the album's reply, as when every photo had one.
     Quietly: if it can't be sent, the message is still handled (its words
-    still reach the draft)."""
+    still reach the draft).
+
+    On a draft under review: its "Photos added" now, and with redraft (the
+    message's (update, user)) its redraft too, before the message is
+    handled -- a Confirm then files a draft that has every photo. A message
+    that redrafts anyway (words for the draft, a side or car type tap)
+    passes none: its own redraft has every photo."""
     if getattr(session, "album_ack", None) is None:
         return
     _stop_album_ack(session)
     if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
         await _photos_received(target, session, quietly=True)
+    elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
+        if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
+            session.album_resized = 0
+        if redraft is not None:
+            update, user = redraft
+            await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
 
 
 @_private_only
@@ -1379,7 +1454,15 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         doc = update.message.document
         if not doc:
             return
-        await _flush_album_ack(session, update.message)
+        # Image files sent together share media_group_id, as an album's
+        # photos do, and are answered as an album is (_album_later).
+        batch = getattr(update.message, "media_group_id", None)
+        if not batch or len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT:
+            # A file on its own: any album's reply still waiting goes first
+            # (under review with its redraft: this file may be refused).
+            # One of a batch that reached the cap: its reply (which says
+            # so) before the refusals of the files past it.
+            await _flush_album_ack(session, update.message, redraft=(update, user))
         ext = DOCUMENT_EXTENSIONS.get((doc.mime_type or "").lower())
         if not ext:
             await update.message.reply_text(
@@ -1432,6 +1515,15 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if caption:
             session.pending_edits.append(caption)
 
+        if batch:
+            # One file of a batch: the batch gets one "Got N photos" -- under
+            # review, one "Photos added" and ONE redraft -- once its last
+            # file is in, not a reply (and an AI call) per file.
+            if shrunk is not None:
+                session.album_resized += 1
+            _stop_album_ack(session)
+            _album_later(chat_id, session, update)
+            return
         resized = f" ({PHOTO_RESIZED[0].lower()}{PHOTO_RESIZED[1:]}.)" if shrunk is not None else ""
         await update.message.reply_text(f"📄 Got {doc.file_name or 'your file'}: added to this report as a photo.{resized}")
         if session.stage == Stage.AWAITING_CONFIRMATION:
@@ -1488,7 +1580,10 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # meant for the draft just thrown away
-    await _flush_album_ack(session, update.message)
+    # Under review, words for the draft redraft below with every photo; a
+    # Confirm needs an album's redraft first (_flush_album_ack).
+    confirming = session.stage == Stage.AWAITING_CONFIRMATION and text.lower() in CONFIRM_WORDS
+    await _flush_album_ack(session, update.message, redraft=(update, user) if confirming else None)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if text.lower() in CONFIRM_WORDS:
@@ -2157,6 +2252,11 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # a tap on the draft just thrown away
+    # As a message is (_handle_text): an album's reply still waiting goes
+    # first -- under review with its redraft, unless the tap redraws the
+    # draft anyway (a side, a car type), so a Confirm files every photo.
+    redraws = data.startswith(("side_", "body_"))
+    await _flush_album_ack(session, query.message, redraft=None if redraws else (update, user))
 
     if data == "confirm":
         if session.draft:
