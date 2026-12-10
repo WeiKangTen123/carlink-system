@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Wrench, Zap, Car, Boxes, History, Users, Waypoints, TrendingUp } from "lucide-react";
 import type { PartsHistory, Taxonomy } from "@/lib/api";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
+import { pastReportCounts, pricedLinesNote } from "@/lib/pastReports";
 import { getPartsHistoryAction } from "./actions";
 import { PartsLibraryTab } from "./PartsLibraryTab";
 import { PartsHistoryTab } from "./PartsHistoryTab";
@@ -94,6 +95,9 @@ export function KnowledgeClient({
   const noMesh = parts.filter((p) => p.status === "no-mesh").length;
   const seen = parts.filter((p) => p.uses > 0).length;
   const pricedLines = history ? history.lines.filter((l) => l.usual_unit_price != null).length : 0;
+  // Cases signed off in Carlink are listed too, but they aren't imported
+  // reports and never set a usual price (lib/pastReports.ts).
+  const reportCounts = pastReportCounts(history?.cases ?? []);
 
   const byBody = new Map<string, string[]>();
   for (const [fragment, body] of Object.entries(taxonomy.model_body_types)) {
@@ -118,14 +122,14 @@ export function KnowledgeClient({
       <div className="kpi-grid-modern" style={{ marginBottom: 20 }}>
         <div className="kpi-card-glow">
           <div className="kpi-label">Imported Past Reports</div>
-          <div className="kpi-val" style={{ color: "var(--accent-cyan)" }}>{history && !history.hidden ? history.cases.length : "—"}</div>
+          <div className="kpi-val" style={{ color: "var(--accent-cyan)" }}>{history && !history.hidden ? reportCounts.imported : "—"}</div>
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
             {history
               ? history.hidden
                 ? "Staff only"
-                : history.cases.length
-                  ? "Report spreadsheets on file"
-                  : "None imported yet"
+                : `${reportCounts.imported ? "Report spreadsheets on file" : "None imported yet"}${
+                    reportCounts.signedOff ? ` · ${reportCounts.signedOff} signed off in Carlink listed too` : ""
+                  }`
               : "Couldn't load"}
           </div>
         </div>
@@ -136,7 +140,7 @@ export function KnowledgeClient({
             {history
               ? history.hidden
                 ? "Staff only"
-                : `Of ${history.lines.length} line wordings, per make and model`
+                : pricedLinesNote(history.lines)
               : "Couldn't load"}
           </div>
         </div>

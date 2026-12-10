@@ -3351,6 +3351,10 @@ export type PastReportCase = {
    * the price book keeps only the CL reference (Stage 1 review H1). Not
    * shown. */
   file?: string;
+  /** A case signed off in Carlink ("carlink:<case id>"), not an imported
+   * spreadsheet: its lines are history only, never a usual price (the
+   * owner's rule: signing off never changes the shared prices). */
+  learned?: boolean;
 };
 
 /** One line wording for one make and model, across the past reports. */
@@ -3367,6 +3371,9 @@ export type PartsHistoryLine = {
   /** Clips, seals and the like renewed on refit. */
   fitting: boolean;
   last_seen: string | null;
+  /** Only cases signed off in Carlink have this line: kept as history,
+   * never priced from, so usual_unit_price is null by that rule. */
+  history_only?: boolean;
 };
 
 export type PartsHistory = {

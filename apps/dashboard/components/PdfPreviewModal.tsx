@@ -4,10 +4,11 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { AlertTriangle, FileText, FileDown, Loader2, X } from "lucide-react";
 import { pdfDownloadUrl, API_BASE_URL, ApiError, apiError, apiFetch } from "@/lib/api";
+import { previewDownloadHref, type PreviewPdf } from "@/lib/download";
 
 /** A PDF fetched from /download: on its way, ready (an object URL), or
  * refused. */
-type FetchedPdf = { state: "loading" } | { state: "ready"; url: string } | { state: "failed"; message: string };
+type FetchedPdf = PreviewPdf;
 
 export function PdfPreviewModal({
   reportId,
@@ -109,8 +110,10 @@ export function PdfPreviewModal({
 
   const fetchedUrl = !pdfUrl && fetched.state === "ready" ? fetched.url : null;
   const viewUrl = pdfUrl ? (pdfUrl.startsWith("http") ? pdfUrl : `${API_BASE_URL}${pdfUrl}`) : fetchedUrl;
-  // The PDF already fetched for the preview, so Download doesn't ask again.
-  const downloadUrl = fetchedUrl ?? pdfDownloadUrl(reportId);
+  // The PDF already fetched for the preview, so Download doesn't ask again
+  // -- nor while the preview's own request is still making it: Download
+  // waits for that file (null) rather than asking for a second one.
+  const downloadUrl = previewDownloadHref(Boolean(pdfUrl), fetched, pdfDownloadUrl(reportId));
   // Named as the API names its downloads (main.py _report_filename): "<Our
   // Ref> <plate>.pdf", else "<plate>.pdf", else "report.pdf" -- the caller
   // passes that text as reportCode; never a generated CIR- or id code.
@@ -191,21 +194,49 @@ export function PdfPreviewModal({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <a
-                href={downloadUrl}
-                download={fileName}
-                className="btn-primary-modern"
-                style={{
-                  padding: "8px 16px",
-                  fontSize: 12,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <FileDown style={{ width: 14, height: 14 }} />
-                <span>Download PDF</span>
-              </a>
+              {downloadUrl ? (
+                <a
+                  href={downloadUrl}
+                  download={fileName}
+                  className="btn-primary-modern"
+                  style={{
+                    padding: "8px 16px",
+                    fontSize: 12,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <FileDown style={{ width: 14, height: 14 }} />
+                  <span>Download PDF</span>
+                </a>
+              ) : (
+                // Nothing to save yet: the preview is still making the PDF
+                // (Download then saves that same file), or it was refused
+                // (Try again below asks once more).
+                <button
+                  type="button"
+                  disabled
+                  className="btn-primary-modern"
+                  title={fetched.state === "failed" ? "Use Try again below first" : "The PDF is still being made"}
+                  style={{
+                    padding: "8px 16px",
+                    fontSize: 12,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    opacity: 0.6,
+                    cursor: "not-allowed",
+                  }}
+                >
+                  {fetched.state === "failed" ? (
+                    <FileDown style={{ width: 14, height: 14 }} />
+                  ) : (
+                    <Loader2 className="fr-spin" aria-hidden="true" style={{ width: 14, height: 14 }} />
+                  )}
+                  <span>{fetched.state === "failed" ? "Download PDF" : "Preparing PDF…"}</span>
+                </button>
+              )}
 
               <button
                 type="button"
