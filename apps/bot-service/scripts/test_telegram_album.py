@@ -61,10 +61,12 @@ run one full AI redraft per photo (10 photos, 10 Gemini calls). Checked:
      error in it is one WARNING with its type only, never raised, and a
      Confirm afterwards redrafts first; the sender's lookup failing (a
      busy database): the person is told, the redraft stays owed -- the
-     next message, or a Confirm, makes it (PR #102 review, finding 2);
+     next message that redrafts, or a Confirm, makes it (PR #102 review,
+     finding 2); a tap or a file that changes nothing doesn't (no AI
+     call each, PR #102 re-check);
  17. the 40-photo cap in review: the album's "Photos added (40 in all)"
-     and its redraft first, then the refusals; a file past the cap: no
-     second try of a redraft that failed;
+     and its redraft first, then the refusals; with the AI failing, ONE
+     AI call for an album or files past the cap, not one per refusal;
  18. with the REAL draft_and_reply (build_draft faked: no AI): it says
      whether the draft was updated; a Confirm whose album redraft fails
      (the AI failing, an account's one AI turn busy) saves nothing and
@@ -1043,10 +1045,34 @@ async def check_review_timer_safety() -> None:
           "...or the next words: their redraft has the album's photos; the Confirm after them saves at once",
           (out.texts, SEEN, FINALIZED))
 
+    # PR #102 re-check: what changes nothing (a PDF tap with PDF-in-chat
+    # off, a button nobody knows, a file refused) makes no AI call for it.
+    async def nothing_changing(out: Outbox) -> None:
+        for data in ("pdf:x", "zz_unknown"):
+            await tap(out, data)
+        await document(out, mime="application/pdf", name="notes.pdf")
+
     out = await album_lookup_fails("rv-s5")
-    await tap(out, "zz_unknown")
-    check(out.texts[1:] == ["(draft)"] and SEEN == [(5, True)] and not session().album_redraft_owed,
-          "...or any other tap: the owed redraft is made first, with no reply waiting", (out.texts, SEEN))
+    await nothing_changing(out)
+    check(len(out.texts) == 2 and out.texts[1].startswith(ONLY_PHOTOS) and SEEN == []
+          and session().album_redraft_owed,
+          "...taps that change nothing and a refused file: no AI call; still owed", (out.texts, SEEN))
+
+    out = fresh()
+    in_review(2)
+    NOT_DRAFTED[0] = 1
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album="rv-s6")
+        await clock.time_up()
+    await nothing_changing(out)
+    check(len(out.texts) == 3 and out.texts[:2] == [added(5), "(not drafted)"] and out.texts[2].startswith(ONLY_PHOTOS)
+          and SEEN == [(5, True)] and session().album_redraft_owed,
+          "the timer's redraft not made (the AI failing): taps that change nothing and a refused file make no "
+          "AI call; still owed", (out.texts, SEEN))
+    await tap(out, "confirm")
+    check(out.texts[3:] == ["(draft)", "(saved)"] and SEEN == [(5, True), (5, True)] and FINALIZED == [(5, 2)],
+          "...the Confirm makes it, then saves", (out.texts, SEEN, FINALIZED))
 
 
 async def check_review_cap() -> None:
@@ -1074,6 +1100,21 @@ async def check_review_cap() -> None:
           and SEEN == [(CAP, True)] and session().album_redraft_owed,
           "a file on its own past the cap: the album's reply and redraft (not made here), the refusal, no second "
           "try -- still owed for a Confirm", (out.texts, SEEN))
+
+    # PR #102 re-check: 38 photos, then 6 more with the AI failing (a 503).
+    for what, send in (("an album of 6", lambda out: photo(out, album="rv-cap3")),
+                       ("6 image files together", lambda out: document(out, batch="rv-cap4"))):
+        out = fresh()
+        in_review(CAP - 2)
+        NOT_DRAFTED[0] = 99
+        with AlbumClock():
+            for _ in range(6):
+                await send(out)
+            await settle()
+        check(SEEN == [(CAP, True)] and out.texts[:2] == [added(CAP), "(not drafted)"] and len(out.texts) == 6
+              and all(t.startswith(LIMIT) for t in out.texts[2:]),
+              f"{what} past the cap, the AI failing: ONE AI call, then the 4 refusals (not one call each)",
+              (out.texts, SEEN))
 
 
 # --- PR #102 review: the real draft_and_reply ------------------------------------------
@@ -1194,6 +1235,33 @@ async def check_real_draft() -> None:
                   (out.texts, BUILT, FINALIZED))
             await text(out, "confirm")
         check(FINALIZED == [(5, 0)], "...a second 'confirm' saves the draft as it is", FINALIZED)
+
+        # PR #102 re-check: at the cap, one try however many photos past it.
+        out = real_fresh()
+        in_review(CAP - 2)
+        BUILD_PLAN.extend(["fail"] * 10)
+        with AlbumClock():
+            for _ in range(6):
+                await photo(out, album="real-cap")
+            await settle()
+        check(BUILT == [("failed", CAP)] and out.texts.count(tg.DRAFT_FAILED) == 1
+              and sum(t.startswith(LIMIT) for t in out.texts) == 4,
+              "38 photos and an album of 6, the AI failing: ONE AI call and one 'couldn't make the draft'",
+              (BUILT, out.texts))
+
+        out = real_fresh()
+        in_review(CAP - 2)
+        with AlbumClock(), mock.patch.object(tg, "_lookup", unvetted):
+            uid = (await tg._lookup_who(message_update(out, text="x"))).id  # the draft's own isn't set yet
+            limits.ai_running.claim(uid)
+            try:
+                for _ in range(6):
+                    await photo(out, album="real-cap-busy")
+                await settle()
+            finally:
+                limits.ai_running.release(uid)
+        check(BUILT == [] and out.texts.count(tg.STILL_DRAFTING) == 1,
+              "...an unvetted account whose one AI turn is busy: 'still being drafted' once", out.texts)
 
         # Finding 4: a failure logged with its type and where, never its text.
         out = real_fresh()

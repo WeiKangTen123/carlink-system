@@ -1415,8 +1415,9 @@ async def _album_redraft(chat_id: str, session, update: Update) -> None:
     the request, which names the bot's token), never raised.
 
     A lookup that fails (a busy database) leaves the redraft owed
-    (album_redraft_owed): the person is told, and their next message, or a
-    Confirm, makes it. A redraft that fails is owed too (it said why)."""
+    (album_redraft_owed): the person is told, and their next message that
+    redrafts (words, a photo or file, a side, insurer or car type tap), or
+    a Confirm, makes it. A redraft that fails is owed too (it said why)."""
     try:
         user = await _lookup_who(update)
     except Exception as exc:
@@ -1435,30 +1436,37 @@ async def _album_redraft(chat_id: str, session, update: Update) -> None:
         logger.warning("An album's redraft failed (%s)", type(exc).__name__)
 
 
-async def _flush_album_ack(session, target, redraft: tuple | None = None) -> None:
+async def _flush_album_ack(session, target, redraft: tuple | None = None) -> bool:
     """An album's reply still waiting, sent now: a message sent after the
     album is answered after the album's reply, as when every photo had one.
     Quietly: if it can't be sent, the message is still handled (its words
-    still reach the draft).
+    still reach the draft). Whether a reply was waiting (and is stopped).
 
     On a draft under review: its "Photos added" now, and with redraft (the
-    message's (update, user)) an album's redraft still owed (_owed_redraft:
-    the timer's, or one that failed or couldn't run) before the message is
-    handled, as the album's timer would have made it. A message that
+    message's (update, user)) the album's redraft too, before the message
+    is handled, as the album's timer would have made it. A message that
     redrafts anyway (words for the draft; a side, insurer or car type tap;
     a file that is added) passes none: its own redraft has every photo. A
     Confirm passes none either: _ready_to_confirm makes it, and doesn't
-    save without it."""
-    if getattr(session, "album_ack", None) is not None:
-        _stop_album_ack(session)
-        if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
-            await _photos_received(target, session, quietly=True)
-        elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
-            if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
-                session.album_resized = 0
+    save without it.
+
+    Only for a reply that was waiting: a redraft still owed with none
+    waiting (the timer's failed, or couldn't run) is left to a Confirm or
+    a message that redrafts anyway, as the person was told -- never tried
+    again by each message that changes nothing (a photo past the cap, a
+    button that does nothing), one AI call each."""
+    if getattr(session, "album_ack", None) is None:
+        return False
+    _stop_album_ack(session)
+    if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
+        await _photos_received(target, session, quietly=True)
+    elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
+        if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
+            session.album_resized = 0
     if redraft is not None:
         update, user = redraft
         await _owed_redraft(session, update, user)
+    return True
 
 
 async def _owed_redraft(session, update: Update, user: Linked) -> None:
@@ -1502,16 +1510,19 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # photos do, and are answered as an album is (_album_later).
         batch = getattr(update.message, "media_group_id", None)
         at_cap = len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT
+        flushed = False
         if not batch or at_cap:
             # A file on its own: any album's reply still waiting goes first
             # -- under review without its redraft: the file's own covers
             # both, and only a file refused makes the album's (below). One
             # of a batch that reached the cap: its reply (which says so)
             # before the refusals of the files past it, and its redraft.
-            await _flush_album_ack(session, update.message, redraft=(update, user) if at_cap else None)
+            flushed = await _flush_album_ack(session, update.message, redraft=(update, user) if at_cap else None)
         resized = await _add_document(update, session, chat_id, user, doc)
         if resized is None:
-            if not batch and not at_cap:  # at the cap, the flush made it
+            # Refused: the redraft of the album whose reply was just sent
+            # (at the cap, the flush made it).
+            if flushed and not at_cap:
                 await _owed_redraft(session, update, user)
             return
 
