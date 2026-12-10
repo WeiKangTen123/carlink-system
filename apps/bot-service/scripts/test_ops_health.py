@@ -339,10 +339,13 @@ def smoke_command() -> None:
     threading.Thread(target=door.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{door.server_address[1]}"
     try:
+        # "Uvicorn running on" is logged once the port is open; "Application
+        # startup complete" comes before that (scripts/test_ai_keys.py
+        # uvicorn_logging says more).
         deadline = time.time() + 90
-        while time.time() < deadline and not any("Application startup complete" in x for x in lines):
+        while time.time() < deadline and not any("Uvicorn running on" in x for x in lines):
             time.sleep(0.2)
-        if not check(any("Application startup complete" in x for x in lines), "uvicorn starts the api", "".join(lines)[-500:]):
+        if not check(any("Uvicorn running on" in x for x in lines), "uvicorn starts the api", "".join(lines)[-500:]):
             return
         # A smoke account made by the first version (no stored id): adopted.
         db = SessionLocal()
