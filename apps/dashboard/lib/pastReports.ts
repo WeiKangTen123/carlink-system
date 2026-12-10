@@ -43,3 +43,40 @@ export function shortIsoDate(iso: string | null | undefined): string | null {
   const month = m ? MONTHS[Number(m[2]) - 1] : undefined;
   return m && month ? `${Number(m[3])} ${month} ${m[1]}` : iso;
 }
+
+/** What the Knowledge page needs to know of a line to word its price. */
+type PricedLine = { usual_unit_price: number | null; history_only?: boolean };
+
+/** Words for a line with no usual price. "history only" when only cases
+ * signed off in Carlink have it: they are kept as history and never set a
+ * usual price (the owner's rule, 24 Nov 2026: signing off never changes
+ * the shared prices; app/parts/history.py price_usable). Otherwise "no
+ * price": the imported reports had none. */
+export function noPriceLabel(line: { history_only?: boolean }): string {
+  return line.history_only ? "history only" : "no price";
+}
+
+export const HISTORY_ONLY_TITLE =
+  "Only cases signed off in Carlink have this line. They are kept as history and never set a usual price: " +
+  "usual prices come from imported past reports (and prices an admin promotes).";
+
+/** The "Lines with a usual price" card's note: of how many line wordings,
+ * and how many of those only signed-off cases have, so "0 of 8" after a
+ * sign-off doesn't read as prices that were lost. */
+export function pricedLinesNote(lines: PricedLine[]): string {
+  const total = lines.length;
+  const historyOnly = lines.filter((l) => l.usual_unit_price == null && l.history_only).length;
+  const wordings = `${total} line wording${total === 1 ? "" : "s"}`;
+  if (historyOnly === 0) return `Of ${wordings}, per make and model`;
+  if (historyOnly === total) {
+    return `Of ${wordings}: all from cases signed off in Carlink, which never set a usual price`;
+  }
+  return `Of ${wordings}; ${historyOnly} only from cases signed off in Carlink, which never set a usual price`;
+}
+
+/** Imported spreadsheets and cases signed off in Carlink, counted apart:
+ * the "Imported past reports" card counts only the first. */
+export function pastReportCounts(cases: { learned?: boolean }[]): { imported: number; signedOff: number } {
+  const signedOff = cases.filter((c) => c.learned).length;
+  return { imported: cases.length - signedOff, signedOff };
+}

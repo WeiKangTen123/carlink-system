@@ -42,6 +42,7 @@ from app.parts.history import (
     FITTING_CONDITIONS,
     canonical_part,
     import_case,
+    is_learned,
     parse_report,
     past_lines,
     price_usable,
@@ -165,9 +166,12 @@ def parts_history(q: str = "", make: str = "", model: str = "", user: CurrentUse
     """Imported cases, and per line wording and vehicle: how many cases
     had it and what one unit was adjusted to (_sees_price_book). Prices
     only from the imported reports' lines (history.price_usable: a case
-    signed off here is listed, never priced from). No plate and no file
-    name any more (owner K0): "plate" and "file" stay in the answer,
-    always ""."""
+    signed off here is listed, never priced from). So the page doesn't
+    read that as "no price": "learned" on a case signed off here, and
+    "history_only" on a line only such cases have (its usual price is
+    None by that rule, not for want of one). No plate and no file name
+    any more (owner K0): "plate" and "file" stay in the answer, always
+    ""."""
     if not _sees_price_book(user):
         return {"cases": [], "lines": [], "hidden": True}
     db = SessionLocal()
@@ -186,7 +190,8 @@ def parts_history(q: str = "", make: str = "", model: str = "", user: CurrentUse
             # always "", for pages that read them.
             cases.setdefault(ln.case_ref, {"ref": ln.case_ref, "plate": "", "make": ln.make,
                                            "model": ln.model, "surveyed": ln.surveyed, "lines": 0,
-                                           "labour": labour_counts.get(ln.case_ref, 0), "file": ""})
+                                           "labour": labour_counts.get(ln.case_ref, 0), "file": "",
+                                           "learned": is_learned(ln.case_ref)})
             cases[ln.case_ref]["lines"] += 1
         needle = q.strip().lower()
         groups: dict[tuple, list[PastAnnexLine]] = {}
@@ -216,6 +221,9 @@ def parts_history(q: str = "", make: str = "", model: str = "", user: CurrentUse
                 "max_price": max(prices) if prices else None,
                 "fitting": all((g.condition or "").strip().lower() in FITTING_CONDITIONS for g in group),
                 "last_seen": max((g.surveyed or "") for g in group) or None,
+                # Only signed-off Carlink cases have it: history, never a
+                # price (the owner's rule, history.price_usable).
+                "history_only": not any(price_usable(g) for g in group),
             })
         rows.sort(key=lambda r: (r["make"], r["model"], r["family"] or "~", -r["cases"], r["item"]))
         return {"cases": sorted(cases.values(), key=lambda c: c["surveyed"] or "", reverse=True), "lines": rows[:1000],

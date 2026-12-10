@@ -11,7 +11,7 @@ import {
   type PastReportImportResult,
 } from "@/lib/api";
 import { isAdmin, useCurrentUser } from "@/components/CurrentUser";
-import { formatSgd, shortIsoDate } from "@/lib/pastReports";
+import { formatSgd, HISTORY_ONLY_TITLE, noPriceLabel, pastReportCounts, shortIsoDate } from "@/lib/pastReports";
 import { deletePastReportAction } from "./actions";
 
 /** The API lists at most this many lines (GET /parts-history). */
@@ -42,7 +42,10 @@ function downloadCsv(rows: PartsHistoryLine[]) {
     if (typeof v === "string" && /^[=+\-@]/.test(s)) s = `'${s}`;
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const header = ["Item", "Part family", "Make", "Model", "Cases", "Usual unit price (SGD)", "Lowest (SGD)", "Highest (SGD)", "Fitting", "Last seen"];
+  const header = [
+    "Item", "Part family", "Make", "Model", "Cases", "Usual unit price (SGD)", "Lowest (SGD)", "Highest (SGD)", "Fitting",
+    "Last seen", "Signed-off cases only (never priced)",
+  ];
   const body = rows.map((r) => [
     r.item,
     r.family,
@@ -54,6 +57,7 @@ function downloadCsv(rows: PartsHistoryLine[]) {
     r.max_price,
     r.fitting ? "yes" : "",
     r.last_seen,
+    r.history_only ? "yes" : "",
   ]);
   const csv = [header, ...body].map((r) => r.map(cell).join(",")).join("\r\n");
   // The BOM makes Excel read it as UTF-8.
@@ -97,6 +101,10 @@ export function PartsHistoryTab({
   const cases = history?.cases ?? [];
   const lines = history?.lines ?? [];
   const totalCaseLines = cases.reduce((n, c) => n + c.lines, 0);
+  const counts = pastReportCounts(cases);
+  const reportsLabel = counts.signedOff
+    ? `${counts.imported} imported, ${counts.signedOff} signed off in Carlink`
+    : `${cases.length} report${cases.length === 1 ? "" : "s"}`;
 
   const makes = uniqueSorted(lines.map((l) => l.make));
   const models = uniqueSorted(lines.filter((l) => !make || l.make === make).map((l) => l.model));
@@ -142,7 +150,13 @@ export function PartsHistoryTab({
 
   async function handleRemove(c: PastReportCase) {
     const what = `${c.ref}${c.make || c.model ? ` (${vehicleOf(c)})` : ""}`;
-    if (!confirm(`Remove ${what}? Its ${c.lines} line${c.lines === 1 ? "" : "s"} stop counting towards usual prices and suggested lines. The spreadsheet can be imported again later.`)) {
+    const lines = `${c.lines} line${c.lines === 1 ? "" : "s"}`;
+    // A case signed off in Carlink never counted towards usual prices, and
+    // comes back when it is signed off again (app/parts/learn.py).
+    const question = c.learned
+      ? `Remove ${what}? Its ${lines} stop counting towards suggested lines. Signing the case off again adds them back.`
+      : `Remove ${what}? Its ${lines} stop counting towards usual prices and suggested lines. The spreadsheet can be imported again later.`;
+    if (!confirm(question)) {
       return;
     }
     setRemoving(c.ref);
@@ -169,7 +183,9 @@ export function PartsHistoryTab({
               <History style={{ width: 16, height: 16, color: "var(--accent-primary)" }} /> Parts price history
             </div>
             <div className="card-subtitle">
-              Usual prices are what past cases&apos; lines were adjusted to (median per unit). Import past report spreadsheets to grow this list.
+              Usual prices are what imported past reports&apos; lines were adjusted to (median per unit). Cases signed off in
+              Carlink are listed as history only: signing off never sets a usual price. Import past report spreadsheets to
+              grow this list.
             </div>
           </div>
           {admin && (
@@ -258,9 +274,9 @@ export function PartsHistoryTab({
         ) : (
           <>
             <div style={{ display: "flex", alignItems: "baseline", gap: 8, margin: "4px 0 8px" }}>
-              <span style={{ fontSize: 13, fontWeight: 700 }}>Imported reports</span>
+              <span style={{ fontSize: 13, fontWeight: 700 }}>{counts.signedOff ? "Past reports" : "Imported reports"}</span>
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                {cases.length} report{cases.length === 1 ? "" : "s"}, {totalCaseLines} Annex A line{totalCaseLines === 1 ? "" : "s"}
+                {reportsLabel}, {totalCaseLines} Annex A line{totalCaseLines === 1 ? "" : "s"}
               </span>
             </div>
             {removeError && <div className="setup-error">{removeError}</div>}
@@ -282,6 +298,14 @@ export function PartsHistoryTab({
                     <tr key={c.ref}>
                       <td style={{ fontFamily: "var(--font-mono)", fontWeight: 700, whiteSpace: "nowrap" }}>
                         {c.ref}
+                        {c.learned && (
+                          <span
+                            className="annex-suggest-tag"
+                            title="A case signed off in Carlink: its lines are kept as history and never set a usual price."
+                          >
+                            signed off here
+                          </span>
+                        )}
                       </td>
                       <td>{vehicleOf(c)}</td>
                       <td style={{ whiteSpace: "nowrap" }}>{shortIsoDate(c.surveyed) || "—"}</td>
@@ -406,7 +430,12 @@ export function PartsHistoryTab({
                             <span style={{ fontSize: 10, color: "var(--text-muted)" }}> /unit</span>
                           </>
                         ) : (
-                          <span style={{ color: "var(--text-muted)" }}>no price</span>
+                          <span
+                            style={{ color: "var(--text-muted)" }}
+                            title={l.history_only ? HISTORY_ONLY_TITLE : "The imported reports with this line had no price on it."}
+                          >
+                            {noPriceLabel(l)}
+                          </span>
                         )}
                       </td>
                       <td style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontSize: 11, whiteSpace: "nowrap", color: "var(--text-muted)" }}>
