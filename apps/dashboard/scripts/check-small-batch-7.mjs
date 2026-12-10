@@ -11,6 +11,10 @@
  *          off here" and isn't counted as an imported report
  *          (lib/pastReports.ts; GET /parts-history "learned" and
  *          "history_only": scripts/test_small_batch_7.py);
+ *   fix 5  the PDF preview's Download PDF saves the file the preview
+ *          fetched, and never asks GET .../download a second time while the
+ *          preview's own request is still making the PDF
+ *          (lib/download.ts previewDownloadHref).
  *
  *   node apps/dashboard/scripts/check-small-batch-7.mjs
  *
@@ -27,6 +31,7 @@ process.on("warning", (w) => {
 });
 
 const PR = await import("../lib/pastReports.ts");
+const D = await import("../lib/download.ts");
 
 const source = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
@@ -87,6 +92,28 @@ check("the page uses them: the price cell, the card, the case tag, the CSV and t
   const api = source("../lib/api.ts");
   assert.match(api, /learned\?: boolean;/);
   assert.match(api, /history_only\?: boolean;/);
+});
+
+// ---- fix 5: the preview's Download PDF --------------------------------------------------------
+
+const URL_DL = "http://localhost:8000/reports/r1/download";
+
+check("Download PDF: the stored PDF's download, else the preview's own file, never a second request", () => {
+  assert.equal(D.previewDownloadHref(true, { state: "loading" }, URL_DL), URL_DL, "a stored PDF: served from disk");
+  assert.equal(D.previewDownloadHref(false, { state: "loading" }, URL_DL), null, "being made: wait for it");
+  assert.equal(D.previewDownloadHref(false, { state: "ready", url: "blob:x" }, URL_DL), "blob:x", "made: the same file");
+  assert.equal(D.previewDownloadHref(false, { state: "failed", message: "busy" }, URL_DL), null, "refused: Try again first");
+});
+
+check("the preview uses it: a disabled \"Preparing PDF…\" while the PDF is made", () => {
+  const m = code("../components/PdfPreviewModal.tsx");
+  assert.match(m, /const downloadUrl = previewDownloadHref\(Boolean\(pdfUrl\), fetched, pdfDownloadUrl\(reportId\)\);/);
+  assert.doesNotMatch(m, /fetchedUrl \?\? pdfDownloadUrl\(reportId\)/, "the old fallback to a second request");
+  assert.match(m, /\{downloadUrl \? \(\s*<a\s+href=\{downloadUrl\}/);
+  assert.match(m, /<button\s+type="button"\s+disabled/);
+  assert.match(m, /fetched\.state === "failed" \? "Download PDF" : "Preparing PDF…"/);
+  // Only one request for the PDF in the preview: its own fetch.
+  assert.equal((m.match(/pdfDownloadUrl\(reportId\)/g) || []).length, 2, "the fetch and the stored PDF's link");
 });
 
 if (failed) {

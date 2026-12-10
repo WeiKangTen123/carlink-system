@@ -28,3 +28,19 @@ export function fallbackName(base: string, kind: DownloadKind): string {
   const clean = base.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "-").replace(/^[\s.]+|[\s.]+$/g, "") || "report";
   return kind === "xlsx" ? `${clean}.xlsx` : kind === "pdfNoPhotos" ? `${clean} (no photos).pdf` : `${clean}.pdf`;
 }
+
+/** The PDF preview (components/PdfPreviewModal.tsx), as its Download PDF
+ * button needs it: no stored PDF yet, so the preview is fetching one
+ * ("loading"), has it ("ready", an object URL) or was refused ("failed"). */
+export type PreviewPdf = { state: "loading" } | { state: "ready"; url: string } | { state: "failed"; message: string };
+
+/** Where the preview's Download PDF points, or null while there is nothing
+ * to save yet. A stored PDF: its download (the API serves the stored file,
+ * which every save drops or makes again, so it is never from before an
+ * edit). No stored PDF: the very file the preview fetched -- never a second
+ * GET .../download while the preview's own is still being made (it was
+ * refused as render_busy, or made the PDF a second time). */
+export function previewDownloadHref(stored: boolean, preview: PreviewPdf, downloadUrl: string): string | null {
+  if (stored) return downloadUrl;
+  return preview.state === "ready" ? preview.url : null;
+}
