@@ -1313,10 +1313,16 @@ def uvicorn_logging() -> None:
     reader = _threading.Thread(target=lambda: lines.extend(iter(proc.stdout.readline, "")), daemon=True)
     reader.start()
     try:
+        # Wait for "Uvicorn running on", not "Application startup complete":
+        # uvicorn logs the second BEFORE it opens its port (uvicorn/server.py
+        # startup(): the app's startup, then the listening socket, then the
+        # "running on" line). Waiting for the startup line, the GET below met
+        # a closed port now and then on CI (ConnectError: Connection refused,
+        # 5 runs on 5-6 Dec 2026, master and Dependabot PRs alike).
         deadline = time.time() + 90
-        while time.time() < deadline and not any("Application startup complete" in line for line in lines):
+        while time.time() < deadline and not any("Uvicorn running on" in line for line in lines):
             time.sleep(0.2)
-        need(any("Application startup complete" in line for line in lines), "uvicorn starts the api", "".join(lines)[-400:])
+        need(any("Uvicorn running on" in line for line in lines), "uvicorn starts the api", "".join(lines)[-400:])
         r = httpx.get(f"http://127.0.0.1:{port}/health", timeout=10)
         check(r.status_code == 200, "GET /health", str(r.status_code))
         # A request whose access line is kept (a passing health probe's is
