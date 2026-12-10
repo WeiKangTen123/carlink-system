@@ -56,9 +56,18 @@ run one full AI redraft per photo (10 photos, 10 Gemini calls). Checked:
      lock; a timer queued behind a message; a Confirm queued behind the
      timer's redraft -- one redraft each time, the report saved after it;
  16. the timer's redraft: not for a Telegram disconnected meanwhile; an
-     error in it is one WARNING with its type only, never raised;
+     error in it is one WARNING with its type only, never raised, and a
+     Confirm afterwards redrafts first; the sender's lookup failing (a
+     busy database): the person is told, the redraft stays owed -- the
+     next message, or a Confirm, makes it (PR #102 review, finding 2);
  17. the 40-photo cap in review: the album's "Photos added (40 in all)"
      and its redraft first, then the refusals.
+ 18. with the REAL draft_and_reply (build_draft faked: no AI): it says
+     whether the draft was updated; a Confirm whose album redraft fails
+     (the AI failing, an account's one AI turn busy) saves nothing and
+     says so, a second Confirm saves the draft as it is, a message tries
+     again; the failure logged with its type and where, never its text
+     (PR #102 review, findings 1 and 4).
 
 No test waits on the clock: the album's wait is in the test's hands
 (AlbumClock), and so are a download, a reply and a message's lookup
@@ -69,6 +78,7 @@ Made-up people only.
     python scripts/test_telegram_album.py
 """
 import asyncio
+import dataclasses
 import logging
 import os
 import sys
@@ -93,9 +103,11 @@ for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEG
     os.environ.pop(_var, None)
 
 from PIL import Image  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 from telegram.error import NetworkError, RetryAfter  # noqa: E402
 
 import app.channels.telegram as tg  # noqa: E402
+from app.api import limits  # noqa: E402
 from app.auth.core import utc_now  # noqa: E402
 from app.conversation import state  # noqa: E402
 from app.conversation.flow import build_template_prompt  # noqa: E402
@@ -159,6 +171,7 @@ DRAFTED: list = []
 SEEN: list = []  # per draft: (how many photos it had, redrafting)
 FINALIZED: list = []  # per save: (its photos, how many drafts were made before it)
 DRAFT_FAULTS: list = []  # errors the next drafts raise, in order
+NOT_DRAFTED = [0]  # how many of the next drafts aren't made (returning False, as the real one does)
 
 
 class Outbox:
@@ -251,16 +264,23 @@ async def tap(out: Outbox, data: str) -> None:
 
 async def fake_draft(update, sess, description, redrafting=False, *, user):
     """The draft, without AI: its words and photos recorded, the draft
-    under review."""
+    under review; True as the real one returns it, once the draft is
+    updated (no album's redraft owed any more)."""
     if GATES["draft"] is not None:
         await GATES["draft"].through()
     DRAFTED.append(description)
     SEEN.append((len(sess.photo_paths), redrafting))
     if DRAFT_FAULTS:
         raise DRAFT_FAULTS.pop(0)
+    if NOT_DRAFTED[0]:
+        NOT_DRAFTED[0] -= 1
+        await tg._reply_target(update).reply_text("(not drafted)")
+        return False
     sess.stage = state.Stage.AWAITING_CONFIRMATION
     sess.draft = sess.draft or SimpleNamespace(vehicle_info=None)
+    sess.album_redraft_owed = False
     await tg._reply_target(update).reply_text("(draft)")
+    return True
 
 
 async def fake_finalize(update, sess, chat_id, user):
@@ -322,6 +342,7 @@ def fresh() -> Outbox:
     SEEN.clear()
     FINALIZED.clear()
     DRAFT_FAULTS.clear()
+    NOT_DRAFTED[0] = 0
     LOG.take()
     return Outbox()
 
@@ -835,6 +856,7 @@ async def check_review_messages() -> None:
             check(DRAFTED[-1].endswith("Bumper cracked too"), "...the words' redraft has them and every photo", DRAFTED)
         if "onfirm" in label:
             check(FINALIZED == [(5, 1)], f"{label}: saved after the album's redraft, with its 5 photos", FINALIZED)
+        check(not session().album_redraft_owed, f"{label}: no redraft owed after it")
 
     out = fresh()
     in_review(2)
@@ -950,6 +972,49 @@ async def check_review_timer_safety() -> None:
           "an error in the redraft: the timer ends, nothing raised", (out.texts, SEEN))
     check(warned == ["An album's redraft failed (NetworkError)"] and TOKEN not in " ".join(warned),
           "...one WARNING with the error's type only (never the token)", warned)
+    owed = session().album_redraft_owed
+    await text(out, "confirm")
+    check(owed and out.texts[1:] == ["(draft)", "(saved)"] and SEEN == [(5, True), (5, True)]
+          and FINALIZED == [(5, 2)], "...its redraft stays owed: 'confirm' makes it first, then saves",
+          (owed, out.texts, SEEN, FINALIZED))
+
+    # PR #102 review, finding 2: the sender's lookup fails in the timer.
+    async def busy_db(_update):
+        raise OperationalError("SELECT 1", {}, Exception("database is locked"))
+
+    async def album_lookup_fails(album: str) -> Outbox:
+        out = fresh()
+        in_review(2)
+        with AlbumClock() as clock:
+            for _ in range(3):
+                await photo(out, album=album)
+            with mock.patch.object(tg, "_lookup_who", busy_db):
+                await clock.time_up()
+        return out
+
+    out = await album_lookup_fails("rv-s3")
+    warned = LOG.take()
+    check(out.texts == [f"{added(5)}\n{tg.ALBUM_NOT_DRAFTED_YET}"] and DRAFTED == []
+          and session().album_redraft_owed and not live_album_tasks(),
+          "the sender's lookup fails (a busy database): told the draft isn't updated yet, no AI call, the "
+          "redraft owed", (out.texts, DRAFTED))
+    check(warned == ["An album's redraft didn't run (OperationalError)"], "...one WARNING with the error's type only",
+          warned)
+    await text(out, "confirm")
+    check(out.texts[1:] == ["(draft)", "(saved)"] and SEEN == [(5, True)] and FINALIZED == [(5, 1)],
+          "...then 'confirm' makes the album's redraft first, then saves", (out.texts, SEEN, FINALIZED))
+
+    out = await album_lookup_fails("rv-s4")
+    await text(out, "Bumper cracked too")
+    await text(out, "confirm")
+    check(out.texts[1:] == ["(draft)", "(saved)"] and SEEN == [(5, True)] and FINALIZED == [(5, 1)],
+          "...or the next words: their redraft has the album's photos; the Confirm after them saves at once",
+          (out.texts, SEEN, FINALIZED))
+
+    out = await album_lookup_fails("rv-s5")
+    await tap(out, "zz_unknown")
+    check(out.texts[1:] == ["(draft)"] and SEEN == [(5, True)] and not session().album_redraft_owed,
+          "...or any other tap: the owed redraft is made first, with no reply waiting", (out.texts, SEEN))
 
 
 async def check_review_cap() -> None:
@@ -964,6 +1029,140 @@ async def check_review_cap() -> None:
           and all(t.startswith(LIMIT) for t in out.texts[2:]) and SEEN == [(CAP, True)],
           "the album's 'Photos added (40 in all)' and its ONE redraft first, then the 2 refusals", (out.texts, SEEN))
     check(session().album_ack is None and not live_album_tasks(), "no timer left behind")
+
+
+# --- PR #102 review: the real draft_and_reply ------------------------------------------
+
+REAL_DRAFT = tg.draft_and_reply  # run_all puts fake_draft in its place
+BUILT: list = []  # per build: ("built" or "failed", its photos)
+BUILD_PLAN: list = []  # "fail" for each of the next builds that fail; the rest are made
+# What a failure's text could hold (a request names the bot's token): never logged.
+SECRET_WORDS = f"POST https://api.example.test/bot{TOKEN}/sendMessage refused"
+FILING = "👤 Filing as "
+
+
+def fake_build(description, photo_paths, session, actor=None):
+    """build_draft without AI (no call, no key used)."""
+    if BUILD_PLAN and BUILD_PLAN.pop(0) == "fail":
+        BUILT.append(("failed", len(photo_paths)))
+        raise RuntimeError(SECRET_WORDS)
+    BUILT.append(("built", len(photo_paths)))
+    return SimpleNamespace(draft=SimpleNamespace(damage_summary=[], vehicle_info=None), ai_draft={},
+                           summary_text="(summary)")
+
+
+def real_fresh() -> Outbox:
+    BUILT.clear()
+    BUILD_PLAN.clear()
+    return fresh()
+
+
+async def album_then(out: Outbox, album: str, *sends) -> None:
+    """3 photos of an album on the draft under review, then each of sends
+    before its wait is over."""
+    with AlbumClock() as clock:
+        for _ in range(3):
+            await photo(out, album=album)
+        for send in sends:
+            await send(out)
+        clock.end_all()
+        await settle()
+
+
+async def check_real_draft() -> None:
+    print("18. the real draft_and_reply (no AI): a Confirm saves only a draft with the album's photos")
+    with mock.patch.object(tg, "draft_and_reply", REAL_DRAFT), mock.patch.object(tg, "build_draft", fake_build):
+        out = real_fresh()
+        in_review(2)
+        upd = message_update(out, text="Bumper cracked too")
+        user = await tg._lookup_who(upd)
+        made = await tg.draft_and_reply(upd, session(), WORDS, redrafting=True, user=user)
+        BUILD_PLAN.append("fail")
+        failed = await tg.draft_and_reply(upd, session(), WORDS, redrafting=True, user=user)
+
+        def ai_off(*_a, **_kw):
+            raise tg.AiUnavailable(tg.AI_KEY_MISSING)
+
+        with mock.patch.object(tg, "build_draft", ai_off):
+            off = await tg.draft_and_reply(upd, session(), WORDS, redrafting=True, user=user)
+        limits.ai_running.claim(user.id)
+        try:
+            busy = await tg.draft_and_reply(upd, session(), WORDS, redrafting=True,
+                                            user=dataclasses.replace(user, unvetted=True))
+        finally:
+            limits.ai_running.release(user.id)
+        check((made, failed, off, busy) == (True, False, False, False),
+              "it returns True when the draft was updated; False when the AI failed, was off, or an account's one AI "
+              "turn was busy", (made, failed, off, busy))
+
+        for how, again, confirm in (("'confirm'", "a second 'confirm'", lambda out: text(out, "confirm")),
+                                    ("the Confirm tap", "a second tap", lambda out: tap(out, "confirm"))):
+            out = real_fresh()
+            in_review(2)
+            BUILD_PLAN.append("fail")
+            await album_then(out, f"real-{how}", confirm)
+            check(FINALIZED == [] and out.texts[0] == added(5) and out.texts[-2:] == [tg.DRAFT_FAILED,
+                  tg.ALBUM_NOT_IN_DRAFT] and BUILT == [("failed", 5)] and not live_album_tasks(),
+                  f"{how}, the album's redraft failing: nothing saved; it says the draft couldn't be updated",
+                  (out.texts, BUILT, FINALIZED))
+            await confirm(out)
+            check(FINALIZED == [(5, 0)] and out.texts[-1] == "(saved)" and BUILT == [("failed", 5)],
+                  f"...{again} saves the draft as it is, with no other AI call", (out.texts, BUILT, FINALIZED))
+
+        out = real_fresh()
+        in_review(2)
+        BUILD_PLAN.append("fail")
+        await album_then(out, "real-again", lambda out: text(out, "confirm"),
+                         lambda out: text(out, "Bumper cracked too"), lambda out: text(out, "confirm"))
+        check(BUILT == [("failed", 5), ("built", 5)] and FINALIZED == [(5, 0)] and out.texts[-1] == "(saved)",
+              "...or a message after it: its redraft has the album's photos, and the Confirm then saves at once",
+              (out.texts, BUILT, FINALIZED))
+
+        out = real_fresh()
+        in_review(2)
+        await album_then(out, "real-ok", lambda out: tap(out, "confirm"))
+        check(BUILT == [("built", 5)] and FINALIZED == [(5, 0)] and out.texts[0] == added(5)
+              and out.texts[-2].startswith(FILING) and out.texts[-1] == "(saved)",
+              "the album's redraft working: the Confirm redrafts with all 5 photos, then saves",
+              (out.texts, BUILT, FINALIZED))
+
+        out = real_fresh()
+        in_review(2)
+        real_lookup = tg._lookup
+
+        def unvetted(*a, **kw):
+            found = real_lookup(*a, **kw)
+            return dataclasses.replace(found, unvetted=True) if found else found
+
+        async def confirm_while_busy(out: Outbox) -> None:
+            uid = session().carlink_user_id
+            limits.ai_running.claim(uid)  # the website is drafting for them
+            try:
+                await text(out, "confirm")
+            finally:
+                limits.ai_running.release(uid)
+
+        with mock.patch.object(tg, "_lookup", unvetted):
+            await album_then(out, "real-busy", confirm_while_busy)
+            check(FINALIZED == [] and out.texts[-2:] == [tg.STILL_DRAFTING, tg.ALBUM_NOT_IN_DRAFT] and BUILT == [],
+                  "an unvetted account whose one AI turn is busy: nothing saved, and it says so",
+                  (out.texts, BUILT, FINALIZED))
+            await text(out, "confirm")
+        check(FINALIZED == [(5, 0)], "...a second 'confirm' saves the draft as it is", FINALIZED)
+
+        # Finding 4: a failure logged with its type and where, never its text.
+        out = real_fresh()
+        in_review(2)
+        BUILD_PLAN.append("fail")
+        LOG.take()
+        await text(out, "Bumper cracked too")
+        records = [r for r in LOG.records if r.levelno >= logging.ERROR]
+        logged = LOG.take()
+        check(len(logged) == 1 and logged[0].startswith("AI drafting failed (RuntimeError)\n")
+              and "fake_build" in logged[0] and records[0].exc_info is None,
+              "a drafting failure: one ERROR with the error's type and its traceback frames", logged)
+        check(SECRET_WORDS not in " ".join(logged) and TOKEN not in " ".join(logged),
+              "...never the error's text (it could name the bot's token)", logged)
 
 
 def make_person() -> None:
@@ -1000,6 +1199,7 @@ async def run_all() -> None:
         await check_review_races()
         await check_review_timer_safety()
         await check_review_cap()
+        await check_real_draft()
 
 
 def main() -> int:

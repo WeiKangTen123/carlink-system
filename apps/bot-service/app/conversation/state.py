@@ -116,6 +116,11 @@ class Session:
     # Telegram (staff): image files of a batch replaced by a smaller copy
     # and not said yet: the next "Got N photos" / "added" says how many.
     album_resized: int = 0
+    # Telegram (staff): an album was added to the draft under review and no
+    # redraft has had its photos yet (its timer still waiting, or its
+    # redraft failed or couldn't run). A Confirm makes that redraft first;
+    # any redraft that updates the draft clears it.
+    album_redraft_owed: bool = False
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.

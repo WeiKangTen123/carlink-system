@@ -228,6 +228,12 @@ MAX_PHOTOS_PER_DRAFT = 40
 # not one per photo. A photo or file on its own is answered at once, as
 # before.
 ALBUM_SECONDS = 2.0
+# An album added to a draft under review whose redraft couldn't be made
+# before a Confirm (_ready_to_confirm), or couldn't start (_album_redraft).
+ALBUM_NOT_IN_DRAFT = ("The draft couldn't be updated with the new photos. Tap Confirm again to save it as it is, "
+                      "or send a message to try again.")
+ALBUM_NOT_DRAFTED_YET = ("I couldn't update the draft with them just now. Send a message to try again; "
+                         "Confirm updates it first.")
 NOT_A_PHOTO = ("Sorry, I couldn't read that as a photo. Please send it again, as a photo or a JPG, PNG, WebP "
                "or HEIC file.")
 # Documents the drafting flow can use: they go to Gemini as images and into
@@ -1365,7 +1371,11 @@ async def _album_wait() -> None:
 def _album_later(chat_id: str, session, update: Update) -> None:
     """Starts the wait for an album's one reply (the caller has stopped the
     one before): one photo of an album, or one image file of a batch sent
-    together -- both share message.media_group_id."""
+    together -- both share message.media_group_id. On a draft under review
+    the draft now lacks the album's photos until a redraft has them
+    (album_redraft_owed): a Confirm makes that redraft first."""
+    if session.stage == Stage.AWAITING_CONFIRMATION:
+        session.album_redraft_owed = True
     session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update))
 
 
@@ -1402,11 +1412,18 @@ async def _album_redraft(chat_id: str, session, update: Update) -> None:
     (_who's rule: the database, under the chat lock), so nothing is drafted
     for a Telegram no longer connected to the draft's account. No handler
     is there to catch an error: each is logged with its type only (never
-    the request, which names the bot's token), never raised."""
+    the request, which names the bot's token), never raised.
+
+    A lookup that fails (a busy database) leaves the redraft owed
+    (album_redraft_owed): the person is told, and their next message, or a
+    Confirm, makes it. A redraft that fails is owed too (it said why)."""
     try:
         user = await _lookup_who(update)
     except Exception as exc:
         logger.warning("An album's redraft didn't run (%s)", type(exc).__name__)
+        if await _send_quietly(update.message, f"{_photos_added_line(session)}\n{ALBUM_NOT_DRAFTED_YET}",
+                               about="an album's photos"):
+            session.album_resized = 0
         return
     if user is None or user.id != session.carlink_user_id:
         return
@@ -1425,21 +1442,47 @@ async def _flush_album_ack(session, target, redraft: tuple | None = None) -> Non
     still reach the draft).
 
     On a draft under review: its "Photos added" now, and with redraft (the
-    message's (update, user)) its redraft too, before the message is
-    handled -- a Confirm then files a draft that has every photo. A message
-    that redrafts anyway (words for the draft, a side or car type tap)
-    passes none: its own redraft has every photo."""
-    if getattr(session, "album_ack", None) is None:
-        return
-    _stop_album_ack(session)
-    if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
-        await _photos_received(target, session, quietly=True)
-    elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
-        if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
-            session.album_resized = 0
-        if redraft is not None:
-            update, user = redraft
-            await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
+    message's (update, user)) an album's redraft still owed (_owed_redraft:
+    the timer's, or one that failed or couldn't run) before the message is
+    handled, as the album's timer would have made it. A message that
+    redrafts anyway (words for the draft, a side or car type tap) passes
+    none: its own redraft has every photo. A Confirm passes none either:
+    _ready_to_confirm makes it, and doesn't save without it."""
+    if getattr(session, "album_ack", None) is not None:
+        _stop_album_ack(session)
+        if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
+            await _photos_received(target, session, quietly=True)
+        elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
+            if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
+                session.album_resized = 0
+    if redraft is not None:
+        update, user = redraft
+        await _owed_redraft(session, update, user)
+
+
+async def _owed_redraft(session, update: Update, user: Linked) -> None:
+    """An album's redraft still owed on the draft under review
+    (album_redraft_owed), made now."""
+    if session.album_redraft_owed and session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
+        await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
+
+
+async def _ready_to_confirm(session, target, update: Update, user: Linked) -> bool:
+    """Before a Confirm saves the draft under review: whether the draft has
+    every photo an album added. A redraft still owed (album_redraft_owed:
+    the album's timer still waiting, or its redraft failed or couldn't run)
+    is made now. If it can't be (the AI failing or off, an account's one AI
+    turn busy), nothing is saved: the person is told, and the redraft is no
+    longer owed -- a second Confirm saves the draft as it is, as they were
+    told; a message tries the update again."""
+    if not getattr(session, "album_redraft_owed", False):
+        return True
+    if await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user):
+        return True
+    session.album_redraft_owed = False
+    if target is not None:
+        await target.reply_text(ALBUM_NOT_IN_DRAFT)
+    return False
 
 
 @_private_only
@@ -1581,13 +1624,14 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if stale:
         return  # meant for the draft just thrown away
     # Under review, words for the draft redraft below with every photo; a
-    # Confirm needs an album's redraft first (_flush_album_ack).
-    confirming = session.stage == Stage.AWAITING_CONFIRMATION and text.lower() in CONFIRM_WORDS
-    await _flush_album_ack(session, update.message, redraft=(update, user) if confirming else None)
+    # Confirm saves only a draft that has an album's photos
+    # (_ready_to_confirm).
+    await _flush_album_ack(session, update.message)
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if text.lower() in CONFIRM_WORDS:
-            await finalize_report(update, session, chat_id, user)
+            if await _ready_to_confirm(session, update.message, update, user):
+                await finalize_report(update, session, chat_id, user)
             return
         # INTAKE_USER_FIELDS on: a "Workshop:" line is applied as typed and
         # said back, or the hint to send one (flow.correction_workshop);
@@ -1667,23 +1711,28 @@ def _progress_line(photos: int, redrafting: bool, queued: float) -> str:
     return f"✍️ {what}… about {max(1, math.ceil(seconds / 60))} min{busy}"
 
 
-async def draft_and_reply(update: Update, session, description: str, redrafting: bool = False, *, user: Linked) -> None:
+async def draft_and_reply(update: Update, session, description: str, redrafting: bool = False, *, user: Linked) -> bool:
     """Step 7: drafts on this person's AI (user.actor: their own key, or the
     company's if they may use it). An unvetted account gets one AI request
     at a time, as on the dashboard (api/limits.ai_running, this process's
     own record: the chat lock already keeps one Telegram to one at a time).
 
     With settings.telegram_full_detection (contract 10), the report goes to
-    the website's intake pipeline instead (_detect_and_reply)."""
+    the website's intake pipeline instead (_detect_and_reply).
+
+    True only when session.draft was updated (it then has every photo and
+    word so far: no album's redraft is owed any more); False when it wasn't
+    -- the AI busy, off or failing, or the report handed to the website --
+    each said to the person."""
     if settings.telegram_full_detection:
         await _detect_and_reply(update, session, user=user)
-        return
+        return False
     msg_target = _reply_target(update)
     actor = user.actor
     if user.unvetted and not limits.ai_running.claim(user.id):
         if msg_target:
             await msg_target.reply_text(STILL_DRAFTING)
-        return
+        return False
 
     def _queued_seconds() -> float:
         try:
@@ -1702,12 +1751,15 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
         # away): said plainly, and the draft and photos stay for a retry.
         if msg_target:
             await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
-        return
-    except Exception:
-        logger.exception("AI drafting failed")
+        return False
+    except Exception as exc:
+        # Its type and where, never its text: an error's text can carry a
+        # request, and with it a key (as _on_error).
+        logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
+                     "".join(traceback.format_tb(exc.__traceback__)))
         if msg_target:
             await msg_target.reply_text(DRAFT_FAILED)
-        return
+        return False
     finally:
         if user.unvetted:
             limits.ai_running.release(user.id)
@@ -1715,6 +1767,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     session.draft = result.draft
     session.ai_draft = result.ai_draft
     session.stage = Stage.AWAITING_CONFIRMATION
+    session.album_redraft_owed = False
     keyboard = _build_inline_keyboard(session)
     hints = _button_hints(session)
 
@@ -1732,6 +1785,7 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
             logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
             await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}{hints}",
                                         reply_markup=keyboard)
+    return True
 
 
 # ------------------------------------------ full detection (contract 10, T)
@@ -2254,15 +2308,17 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return  # a tap on the draft just thrown away
     # As a message is (_handle_text): an album's reply still waiting goes
     # first -- under review with its redraft, unless the tap redraws the
-    # draft anyway (a side, a car type), so a Confirm files every photo.
+    # draft anyway (a side, a car type) or is a Confirm, which saves only a
+    # draft that has the album's photos (_ready_to_confirm).
     redraws = data.startswith(("side_", "body_"))
-    await _flush_album_ack(session, query.message, redraft=None if redraws else (update, user))
+    confirming = data == "confirm"
+    await _flush_album_ack(session, query.message, redraft=None if redraws or confirming else (update, user))
 
-    if data == "confirm":
-        if session.draft:
-            await finalize_report(update, session, chat_id, user)
-        else:
+    if confirming:
+        if not session.draft:
             await query.message.reply_text(NOTHING_TO_CONFIRM)
+        elif await _ready_to_confirm(session, query.message, update, user):
+            await finalize_report(update, session, chat_id, user)
         return
     elif data.startswith("side_"):
         side = data.replace("side_", "")
