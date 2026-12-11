@@ -1320,6 +1320,82 @@ a:hover {
   background: var(--surface-hover);
 }
 
+/* The Overview's "Needs attention" rows (components/NeedsAttentionCard.tsx).
+   The plate's link opens the worst reason's tab and, through its ::after,
+   covers the whole row, so the row still clicks as one. A reason with a tab
+   of its own is a link drawn above that cover. The links sit side by side:
+   a link inside a link is not valid HTML. Everything wraps on a phone; a
+   reason's own words only when it alone is wider than the row. */
+.attention-row {
+  position: relative;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.attention-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.attention-row-main:hover {
+  text-decoration: none;
+}
+.attention-row-main::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+}
+.attention-row-main:focus-visible {
+  outline: none;
+}
+.attention-row-main:focus-visible::after {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+.attention-reasons {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.attention-reasons > .attention-reason {
+  font-size: 10px;
+  overflow-wrap: break-word;
+}
+.attention-reasons > a.attention-reason {
+  position: relative;
+  z-index: 1;
+}
+.attention-reasons > a.attention-reason:hover {
+  box-shadow: 0 0 0 1px currentColor;
+}
+.attention-reasons > a.attention-reason:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.attention-row-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  white-space: nowrap;
+}
+/* A finger-sized target on a touch screen (every reason, so they match). */
+@media (pointer: coarse) {
+  .attention-reasons > .attention-reason {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+  }
+}
+
 /* BUTTONS */
 .button-primary, .btn-primary-modern {
   display: inline-flex;
