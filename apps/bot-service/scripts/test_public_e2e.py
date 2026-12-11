@@ -1413,6 +1413,8 @@ def journey() -> None:
           "the welcome says: Gemini AI, deleted if not taken up within 30 days, /withdraw", welcome[:400])
     check(re.search(r"outside singapore", welcome, re.I) is not None and re.search(r"nric", welcome, re.I) is not None,
           "  and: may be processed outside Singapore; please don't send NRIC photos", welcome[:400])
+    check(re.search(r"free AI service, Google may also use this data to improve its products", welcome) is not None,
+          "  and: on Google's free AI service, Google may also use the data to improve its products", welcome[:600])
     check(first.button(NO_THANKS) is not None, "  with [No thanks] beside [I agree, start]", first.why())
     modes = {e.parse_mode for e in first.entries if e.kind == "message" and e.text}
     check(modes <= {None}, "  sent as plain text (no parse_mode)", f"parse_mode {modes}")

@@ -117,9 +117,9 @@ def main() -> int:
     print("password rules")
     from app.config import settings
     assert settings.strict_password_rules is False
-    assert password_problem("weikang12") == "Use at least 10 characters."
-    assert password_problem("weikang123") is None and password_problem("passwordpassword") is None
-    ok("by default: at least 10 characters, no other checks (the owner's choice for now)")
+    assert password_problem("weikang1234") == "Use at least 12 characters."
+    assert password_problem("weikang12345") is None and password_problem("passwordpassword") is None
+    ok("by default: at least 12 characters, no other checks (the owner's choice, 11 Dec 2026)")
     settings.strict_password_rules = True
     assert password_problem("short-password") == "Use at least 15 characters."
     for weak in ("passwordpassword", "passwordpassword1", "!!iloveyouiloveyou2026", "Password12345678!", "123456789012345678", "qwertyuiopasdfgh", "correct horse battery staple"):
@@ -169,7 +169,7 @@ def main() -> int:
     r = signup(anon, "fresh.one", "ALI@example.com")
     assert r.status_code == 409 and r.json()["field"] == "email" and "Sign in" in r.json()["detail"]
     r = signup(anon, "fresh.one", "fresh@example.com", password="short")
-    assert r.status_code == 400 and r.json()["field"] == "password" and "10" in r.json()["detail"]
+    assert r.status_code == 400 and r.json()["field"] == "password" and "12" in r.json()["detail"]
     assert count(User, email="fresh@example.com") == 0
     ok("bad, reserved or taken usernames, bad or taken emails and short passwords each name the field to fix")
 

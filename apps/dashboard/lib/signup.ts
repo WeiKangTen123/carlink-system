@@ -25,10 +25,10 @@ export function usernameProblem(typed: string): string | null {
 }
 
 /** Same rule as MIN_PASSWORD_LENGTH in apps/bot-service/app/auth/passwords.py
- * (10; 15 when the server runs with STRICT_PASSWORD_RULES=true -- change it
+ * (12; 15 when the server runs with STRICT_PASSWORD_RULES=true -- change it
  * here too then). The common-password and personal-word checks, when on,
  * only run on the server. */
-export const MIN_PASSWORD_LENGTH = 10;
+export const MIN_PASSWORD_LENGTH = 12;
 
 /** Characters as the server counts them (Python's len), so an emoji counts
  * once rather than as two UTF-16 halves. */
