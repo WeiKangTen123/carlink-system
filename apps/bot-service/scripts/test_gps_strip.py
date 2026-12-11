@@ -48,7 +48,12 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      spam, an APP of length 0 -- each under 3 s and a memory peak under 3x
      the file + 16 MB, refused or cleaned; the website's photo save, the
      staff bot (image file and photo) and WhatsApp refuse a file that isn't
-     a picture before cleaning it.
+     a picture before cleaning it;
+  8-10. the later reviews (D2-fixes, D2-third, D2-fourth), as named below;
+  11. review D2-fixes L6: a JPEG APP0 that is not JFIF or JFXX (made-up
+     text in it) is removed, JFIF and JFXX kept byte for byte, the pixels
+     the same; a HEIF "uri " item's data zeroed in place, the picture
+     item's data byte for byte.
 
     python scripts/test_gps_strip.py
 """
@@ -1576,6 +1581,41 @@ def old_photos_section() -> None:
           "an old photo already stored: left byte for byte (starting the api, making its preview and thumbnail)")
 
 
+def app0_and_uri_section() -> None:
+    """Review D2-fixes L6: an APP0 that isn't JFIF or JFXX could carry text
+    (a place, a name) and was kept; so was a HEIF "uri " item's data. Both
+    made up here: no real place, person or photo."""
+    plain = plain_jpeg_bytes()
+    need(plain[2:4] == b"\xff\xe0" and plain[6:11] == b"JFIF\x00", "(Pillow's JPEG starts with a JFIF APP0)")
+    jfif = plain[2:4 + int.from_bytes(plain[4:6], "big")]
+    note = _segment(0xE0, b"NOTE\x00Made-up place: Leakville, 1 Jalan Contoh")
+    jfxx = _segment(0xE0, b"JFXX\x00\x13\x01\x01\x80\x80\x80")  # a 1x1 RGB thumbnail (made up)
+    short = _segment(0xE0, b"JF")  # too short to be a JFIF: not read past its own end
+    data = _after_app0(plain, note + jfxx + short)
+    cleaned = bytes(photo_metadata.clean_bytes(data))
+    check(b"Leakville" not in cleaned and b"NOTE\x00" not in cleaned,
+          "JPEG: an APP0 carrying text (not JFIF) is removed")
+    check(cleaned[2:2 + len(jfif)] == jfif, "...the JFIF APP0 is kept byte for byte, still first")
+    check(jfxx in cleaned, "...a JFXX APP0 (JFIF's thumbnail extension) is kept byte for byte")
+    check(short not in cleaned, "...an APP0 too short to say JFIF is removed")
+    with Image.open(io.BytesIO(plain)) as a, Image.open(io.BytesIO(cleaned)) as b:
+        same = a.size == b.size and a.tobytes() == b.tobytes()
+    check(same, "...the pixels are the same")
+    check(cleaned.replace(jfxx, b"", 1) == plain, "...and nothing else changed: the rest is Pillow's file as it was")
+
+    picture_data = b"MADE-UP-PICTURE-DATA-" * 50
+    uri_data = b"Made-up location: Leakville 1.2345 N 103.4567 E " * 4
+    data = _heif_items_file([], extra=[(b"hvc1", picture_data, 0), (b"uri ", uri_data, 0)])
+    cleaned = bytes(photo_metadata.clean_bytes(data))
+    at = data.index(uri_data)
+    check(b"Leakville" not in cleaned and cleaned[at:at + len(uri_data)] == bytes(len(uri_data)),
+          "HEIF: a 'uri ' item's data is zeroed")
+    pic = data.index(picture_data)
+    check(cleaned[pic:pic + len(picture_data)] == picture_data, "...the picture item's data is kept byte for byte")
+    rest_same = cleaned[:at] == data[:at] and cleaned[at + len(uri_data):] == data[at + len(uri_data):]
+    check(len(cleaned) == len(data) and rest_same, "...and nothing else changed (in place, the same size)")
+
+
 def main_() -> int:
     init_db()
     for name, fn in (
@@ -1594,6 +1634,7 @@ def main_() -> int:
         ("9. Pillow's own reads at open: dpi, TIFF, PNG eXIf after IDAT (review D2-third)", opening_section),
         ("10. what Pillow walks at open: segments, fill, chunks; the open slots (review D2-fourth)",
          structure_section),
+        ("11. JPEG APP0 other than JFIF/JFXX, HEIF 'uri ' items (review D2-fixes L6)", app0_and_uri_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
