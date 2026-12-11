@@ -1303,6 +1303,29 @@ a:hover {
   margin-bottom: 20px;
 }
 
+/* Analytics' two-column grids (app/analytics/page.tsx): side by side on a
+   wide screen, one column at 900 px and below (where the side menu becomes
+   a drawer), as .case-analysis-split does. They never stacked before: on a
+   390 px phone each card was ~140-190 px wide, the chart's dates ran into
+   each other (Dec 2026). scripts/check-analytics-phone.mjs. */
+.analytics-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.analytics-grid-even {
+  margin-bottom: 20px;
+}
+.analytics-grid-wide {
+  grid-template-columns: 1.4fr 1fr;
+}
+@media (max-width: 900px) {
+  .analytics-grid,
+  .analytics-grid-wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .analytics-case-link {
   display: flex;
   align-items: center;
