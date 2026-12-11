@@ -142,6 +142,7 @@ from app.intake.photos import is_readable_image, photo_label
 from app.reports.db import SessionLocal, init_db
 from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
+from app.reports.review import still_to_fill
 from app.reports.schema import SignOffInfo
 from app.rendering.renderer import BOT_RENDER_SLOT_WAIT_SECONDS, render_pdf
 from app.storage.files import (
@@ -301,6 +302,23 @@ DRAFT_SECONDS_PER_PHOTO = 2
 GET_PDF = "📄 Get PDF here"
 OPEN_IN_CARLINK = "🔗 Open in Carlink"
 REPORT_READY = "✅ Your report is ready\n{ref} · saved to your cases.\nSend a photo to start another."
+# What a filed case still needs on the website (owner, 10 Dec 2026): Annex
+# B and the Annex C figures are only ever filled in on the case page, and
+# a surveyor filing here used to get a PDF with an empty Annex B and no word
+# of it (review.still_to_fill). Annex C's words are its tab's own labels.
+STILL_TO_FILL_HEAD = "⚠️ Still to fill in on Carlink:"
+TO_FILL_LINES = {
+    "annex_b": "• Annex B – labour & spray painting",
+    "annex_c": "• Annex C – contract lump sum & working days",
+}
+# The same, in one line, for the PDF's caption.
+TO_FILL_NAMES = {
+    "annex_b": "Annex B (labour & spray painting)",
+    "annex_c": "Annex C (contract lump sum & working days)",
+}
+# The case page's tab for each (the dashboard's ?tab=, StudioApp CaseTab).
+TO_FILL_TABS = {"annex_b": "annexB", "annex_c": "annexC"}
+REPORT_READY_TO_FILL = "✅ Your report is ready\n{ref} · saved to your cases.\n\n{to_fill}\n\nSend a photo to start another."
 PDF_DRAFT = "⏳ This report is still in progress. Open it in Carlink to finish it, then tap 📄 Get PDF here again."
 PDF_MISSING = "I can't find that report. It may have been deleted, or it isn't one you can open."
 PDF_STALE = "This report has changed since its PDF was made. Open it in Carlink to get the latest."
@@ -1863,8 +1881,10 @@ _detecting: dict[str, str] = {}
 _watchers: set = set()
 
 
-def _case_link(report_id: str) -> str:
-    return f"{_base_url()}/reports/{report_id}"
+def _case_link(report_id: str, tab: str | None = None) -> str:
+    """The case page; with tab ("annexB"), that tab opened."""
+    link = f"{_base_url()}/reports/{report_id}"
+    return f"{link}?tab={tab}" if tab else link
 
 
 def _detection_minutes(photos: int) -> int:
@@ -2102,11 +2122,38 @@ def _detection_ready_text(result, user: Linked) -> str:
 # ------------------------------------------- the PDF in the chat (tg_pdf)
 
 
-def _ready_keyboard(report_id: str) -> InlineKeyboardMarkup:
+def _ready_keyboard(report_id: str, tab: str | None = None) -> InlineKeyboardMarkup:
+    """[Get PDF here] [Open in Carlink]; tab: the tab the link opens."""
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(GET_PDF, callback_data=tg_pdf.tap_data(report_id)),
-        InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id)),
+        InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id, tab)),
     ]])
+
+
+def _to_fill_tab(to_fill) -> str | None:
+    """The case page's tab of the first thing still to fill in, if any."""
+    return TO_FILL_TABS[to_fill[0]] if to_fill else None
+
+
+def _to_fill_lines(to_fill) -> str:
+    """"⚠️ Still to fill in on Carlink:" and a line for each."""
+    return "\n".join([STILL_TO_FILL_HEAD, *(TO_FILL_LINES[key] for key in to_fill)])
+
+
+def _ready_text(ref: str, to_fill) -> str:
+    """REPORT_READY, with what is still to fill in on Carlink when anything
+    is (review.still_to_fill)."""
+    if not to_fill:
+        return REPORT_READY.format(ref=ref)
+    return REPORT_READY_TO_FILL.format(ref=ref, to_fill=_to_fill_lines(to_fill))
+
+
+def _pdf_caption(to_fill) -> str | None:
+    """The sent PDF's caption while anything is still to fill in: "⚠️ Still
+    to fill in on Carlink: Annex B (...), Annex C (...)."; None otherwise."""
+    if not to_fill:
+        return None
+    return f"{STILL_TO_FILL_HEAD} " + ", ".join(TO_FILL_NAMES[key] for key in to_fill) + "."
 
 
 def _open_keyboard(report_id: str) -> InlineKeyboardMarkup:
@@ -2119,16 +2166,18 @@ def _without_links(markup: InlineKeyboardMarkup):
     return InlineKeyboardMarkup(rows) if rows else None
 
 
-async def _say_with_buttons(target, text: str, markup: InlineKeyboardMarkup, report_id: str) -> None:
+async def _say_with_buttons(target, text: str, markup: InlineKeyboardMarkup, report_id: str,
+                            tab: str | None = None) -> None:
     """A message with an [Open in Carlink] button. If Telegram refuses the
     button's address (BadRequest: an address it won't take), the same
-    message again with the link in its text and the other buttons."""
+    message again with the link in its text and the other buttons. tab:
+    the tab the button opens, which the link in the text then opens too."""
     try:
         await target.reply_text(text, reply_markup=markup, link_preview_options=NO_PREVIEW)
     except BadRequest as exc:
         logger.warning("A message with an Open in Carlink button was refused (%s): the link goes in its text",
                        type(exc).__name__)
-        await target.reply_text(f"{text}\n{_case_link(report_id)}", reply_markup=_without_links(markup),
+        await target.reply_text(f"{text}\n{_case_link(report_id, tab)}", reply_markup=_without_links(markup),
                                 link_preview_options=NO_PREVIEW)
 
 
@@ -2150,7 +2199,9 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
     Everything else is checked now, at tap time (tg_pdf.find_pdf): the link
     again, the account's right to see the case, a filed case with a current
     PDF, the size; then the hourly count. The PDF goes as a document named
-    by the case's reference; anything that stops it gets the link instead."""
+    by the case's reference, captioned with what is still to fill in on
+    Carlink while anything is (owner, 10 Dec 2026; found.to_fill);
+    anything that stops it gets the link instead."""
     target = _reply_target(update)
     if target is None or not _own_private_chat(update):
         return
@@ -2176,7 +2227,7 @@ async def _pdf_tap(update: Update, user: Linked, data: str) -> None:
         if pdf is None:
             raise ValueError("not a whole PDF under the size limit")
         await target.reply_document(document=io.BytesIO(pdf), filename=tg_pdf.file_name(found.ref),
-                                    write_timeout=120, read_timeout=60)
+                                    caption=_pdf_caption(found.to_fill), write_timeout=120, read_timeout=60)
     except Exception as exc:
         if _answer_timed_out(exc):
             # The file went up; Telegram's answer didn't come in time: it
@@ -2477,18 +2528,25 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
     _discard_temp_files(session)
     reset_session(chat_id)
 
+    # What the case as filed still needs on the website (owner, 10 Dec
+    # 2026): said in the answer, and its link opens the first such tab.
+    to_fill = still_to_fill(data)
+    tab = _to_fill_tab(to_fill)
     if msg_target and tg_pdf.on() and pdf_path is not None:
         # Owner, 4 Dec 2026 (replaces D8): ready, and the PDF on a tap
         # (_pdf_tap checks again then). Without a PDF, the link as before.
         ref = tg_pdf.case_ref(report_id, data)
-        await _say_with_buttons(msg_target, REPORT_READY.format(ref=ref), _ready_keyboard(report_id), report_id)
+        await _say_with_buttons(msg_target, _ready_text(ref, to_fill), _ready_keyboard(report_id, tab), report_id,
+                                tab)
     elif msg_target:
         # The link, not the PDF file: the PDF stays behind sign-in (D8). No
         # CIR- code: the firm's reference (Our Ref) is issued on the case
         # page, and a made-up one read as if it were.
+        reminder = f"{_to_fill_lines(to_fill)}\n\n" if to_fill else ""
         await msg_target.reply_text(
             "✅ Report saved to your cases in Carlink.\n\n"
-            f"Open it (sign in to see the PDF):\n{_base_url()}/reports/{report_id}\n\n"
+            f"{reminder}"
+            f"Open it (sign in to see the PDF):\n{_case_link(report_id, tab)}\n\n"
             "Send /new or a photo to file another report.",
             link_preview_options=NO_PREVIEW,
         )

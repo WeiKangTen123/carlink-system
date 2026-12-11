@@ -14,7 +14,7 @@ import { LockedNote, Missing, SavedNote, UnsavedNote, Var, fieldInputStyle } fro
 import { ReviewBadge } from "./ReviewBadge";
 import { ANNEX_C_KEYS, annexCFieldState, openItemsLabel, openSections, openTotal, type OpenSection, type OpenTarget } from "@/lib/reviewRows";
 import { undecidedCount } from "@/lib/findings";
-import { beforeSignOff, type MustHaveItem } from "@/lib/review";
+import { beforeSignOff, labourMissing, type MustHaveItem } from "@/lib/review";
 import { isPriceUnconfirmed, priceText, sourceWord, unconfirmedPriceLines } from "@/lib/prices";
 import { ConfirmPricesDialog, shownLine, useConfirmAllPrices, type ConfirmPriceLine } from "./PriceSource";
 import { PREPARING, useReportDownload, type DownloadKind } from "./useReportDownload";
@@ -225,6 +225,37 @@ function PricesToConfirmList({
       )}
       <div className="p1b-musthave-foot">
         These prices were filled in for you, not typed. Check them against the workshop&apos;s quote and confirm them, or type the quoted price on Annex A.
+      </div>
+    </div>
+  );
+}
+
+/** Beside the must-have list (owner, 10 Dec 2026): Annex B as saved has no
+ * lines and nobody pressed "No labour". The API refuses the sign-off until
+ * one or the other (409 labour_missing) -- for every account, admins too;
+ * no tick gets past it. With Annex B changes not saved yet it says "as last
+ * saved": "Save all and sign off" saves them first, and the API decides. */
+function AnnexBEmptyBox({ reportId, unsaved, onOpenTab }: { reportId: string; unsaved: boolean; onOpenTab?: (tab: OpenTab) => void }) {
+  return (
+    <div className="p1b-musthave" role="status">
+      <div className="p1b-musthave-head">
+        <Lock aria-hidden style={{ width: 14, height: 14, flexShrink: 0 }} />
+        <span>{unsaved ? "Annex B is empty as last saved" : "Annex B is empty"}</span>
+        <a
+          href={`/reports/${reportId}?tab=annexB`}
+          className="p1b-goto"
+          onClick={(e) => {
+            if (!onOpenTab || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+            e.preventDefault();
+            onOpenTab("annexB");
+          }}
+        >
+          Go to Annex B
+        </a>
+      </div>
+      <div className="p1b-musthave-foot">
+        Add the labour and spray-painting lines, or press No labour there if this case has none. Every account needs this before signing off, admins too.
+        {unsaved && " Your unsaved Annex B changes are saved first when you sign off."}
       </div>
     </div>
   );
@@ -481,9 +512,21 @@ export function AnnexCTab({
     setRefusedPrices(null);
     setSignOffError(null);
   };
+
+  // ---- Annex B empty (owner, 10 Dec 2026) ---------------------------------------
+  // No Annex B lines and no "No labour", from the case as saved: a block
+  // like the must-haves, for every account, admins too. The API's answer
+  // when it refused a sign-off (409, labour_missing), kept against the
+  // review it was refused under: a refreshed one drops it. An older API
+  // sends neither: nothing shows.
+  const [refusedLabour, setRefusedLabour] = useState<{ base: ReportDetail["review"]; missing: boolean } | null>(null);
+  const refusedLabourMissing = refusedLabour && refusedLabour.base === report.review ? refusedLabour.missing : null;
+  const annexBEmpty = !isSignedOff && (refusedLabourMissing ?? labourMissing(report.review));
+
   const blockedReasons = [
     missing.length ? missing.map((m) => m.label).join(", ") + " (fill in or mark N/A)" : "",
     pricesToConfirm.length ? `confirm ${pricesToConfirm.length} Annex A price${pricesToConfirm.length === 1 ? "" : "s"}` : "",
+    annexBEmpty ? "add the Annex B lines, or press No labour there" : "",
   ].filter(Boolean);
 
   // The signature pad. Only what was actually drawn is sent: an untouched
@@ -570,9 +613,9 @@ export function AnnexCTab({
 
   const handleSignOffSubmit = async () => {
     // Unsaved changes are saved first ("Save all and sign off", owner 26 Nov
-    // 2026) instead of a refusal. They may be what fills a must-have or
-    // confirms a price, so with changes to save those two checks are the
-    // API's (its 409 lists them, shown above as before).
+    // 2026) instead of a refusal. They may be what fills a must-have,
+    // confirms a price or adds the Annex B lines, so with changes to save
+    // those checks are the API's (its 409 lists them, shown above as before).
     const saveFirst = store.anyDirty;
     if (!saveFirst && missing.length > 0) {
       setSignOffError(`Not signed off: ${missing.length} thing${missing.length === 1 ? "" : "s"} before sign-off (above).`);
@@ -580,6 +623,10 @@ export function AnnexCTab({
     }
     if (!saveFirst && pricesToConfirm.length > 0) {
       setSignOffError(`Not signed off: ${pricesToConfirm.length} Annex A price${pricesToConfirm.length === 1 ? "" : "s"} to confirm (above).`);
+      return;
+    }
+    if (!saveFirst && annexBEmpty) {
+      setSignOffError("Not signed off: Annex B is empty (above).");
       return;
     }
     if (!declared) {
@@ -644,12 +691,13 @@ export function AnnexCTab({
 
       const res = await signOffReportAction(report.id, payload);
       if ("error" in res) {
-        if (res.mustHave || res.unconfirmedPrices) {
-          // Refused for must-have facts and/or unconfirmed prices (saved
-          // since this page loaded, or someone else's change): the API's
-          // lists replace ours -- both come in one answer.
+        if (res.mustHave || res.unconfirmedPrices || res.labourMissing) {
+          // Refused for must-have facts, unconfirmed prices and/or an empty
+          // Annex B (saved since this page loaded, or someone else's
+          // change): the API's lists replace ours -- all come in one answer.
           setRefusedMissing({ base: report.review, list: res.mustHave ?? [] });
           setRefusedPrices({ base: store.annexABaseline, lines: res.unconfirmedPrices ?? [] });
+          setRefusedLabour({ base: report.review, missing: res.labourMissing === true });
           setSignOffError(`Not signed off: ${res.error}`);
         } else if (res.openItems) {
           // Refused for open items: say how many, and offer the extra tick.
@@ -917,6 +965,8 @@ export function AnnexCTab({
           />
         )}
 
+        {annexBEmpty && !signOffLocked && <AnnexBEmptyBox reportId={report.id} unsaved={store.dirty.annexB} onOpenTab={onOpenTab} />}
+
         {confirmListOpen && (
           <ConfirmPricesDialog
             lines={savedWaiting}
@@ -992,7 +1042,7 @@ export function AnnexCTab({
               type="button"
               className="btn-primary-modern"
               style={{ padding: "10px 24px", fontSize: 13 }}
-              disabled={isSigningOff || store.savingAll || (!store.anyDirty && (missing.length > 0 || pricesToConfirm.length > 0))}
+              disabled={isSigningOff || store.savingAll || (!store.anyDirty && (missing.length > 0 || pricesToConfirm.length > 0 || annexBEmpty))}
               title={
                 store.anyDirty
                   ? "Saves every tab with changes, then signs off"

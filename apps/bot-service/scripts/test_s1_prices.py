@@ -945,10 +945,15 @@ def confirm_and_sign_off() -> None:
             db.commit()
         finally:
             db.close()
+    # "No labour" on Annex B, which sign-off asks for too (owner, 10 Dec
+    # 2026; scripts/test_annex_b_reminder.py): only the prices are left.
+    r = W.s2.put(f"/reports/{case}/checked", json={"set": {"annex_b": {"na": True}}})
+    check(r.status_code == 200, "No labour pressed", brief(r))
     r = W.s2.post(f"/reports/{case}/sign-off", json=SIGN)
     body = r.json()
     line = body.get("lines", [{}])[0] if body.get("lines") else {}
     check(r.status_code == 409 and body.get("code") == "prices_unconfirmed" and body.get("missing") == []
+          and body.get("labour_missing") is False
           and line.get("wording") == "Rear bumper fascia" and line.get("unit_price") == 475.5,
           "prices only: 409 prices_unconfirmed with the lines", brief(r))
     check(stored(case).status == "confirmed", "...nothing signed")
@@ -1035,6 +1040,8 @@ def confirm_and_sign_off() -> None:
         {"part_name": "Rear bumper fascia", "qty": 1, "workshop_est": 550, "discount_pct": 0.2, "prefilled": True,
          "origin": "history", "suggested_from": "2 past cases (Testmotor Alpha)", "source_part": "Rear Bumper"},
     ]}
+    # "No labour": sign-off's Annex B block (owner, 10 Dec 2026).
+    data["checked"] = {"annex_b": {"by": "Sam", "by_id": W.staff2, "at": "2026-12-10T00:00:00+00:00", "na": True}}
     old = new_case(W.staff2, data)
     check(review.unconfirmed_prices(stored(old).data) == [], "an old case: nothing waiting")
     rv = W.s2.get(f"/reports/{old}").json()["review"]

@@ -196,21 +196,23 @@ export async function signOffReportAction(
     // the count and the API's counts, so the box can offer the tick.
     if (err instanceof OpenItemsError) return { error: err.message, openItems: { open: err.open, counts: err.counts } };
     // A must-have fact neither filled in nor marked N/A (409 must_have),
-    // and/or Annex A prices nobody confirmed (409 prices_unconfirmed):
-    // which, both from one answer.
-    if (err instanceof MustHaveError) return { error: err.message, mustHave: err.missing, unconfirmedPrices: err.unconfirmedPrices };
+    // Annex A prices nobody confirmed (409 prices_unconfirmed), and/or an
+    // empty Annex B (409 labour_missing): which, all from one answer.
+    if (err instanceof MustHaveError) return { error: err.message, mustHave: err.missing, unconfirmedPrices: err.unconfirmedPrices, labourMissing: err.labourMissing };
     return { error: err instanceof Error ? err.message : "Sign-off failed" };
   }
 }
 
 /** A refused sign-off; openItems when the API refused it for open fields,
  * mustHave for facts every report must state, unconfirmedPrices for the
- * Annex A prices still to confirm (Stage 1). */
+ * Annex A prices still to confirm (Stage 1), labourMissing when Annex B
+ * has no lines and no "No labour" (owner, 10 Dec 2026). */
 export type SignOffRefusal = {
   error: string;
   openItems?: { open: number; counts: Review["counts"] | null };
   mustHave?: MustHaveItem[];
   unconfirmedPrices?: UnconfirmedPriceLine[];
+  labourMissing?: boolean;
 };
 
 /** Confirms review fields, or takes a confirm back (PUT /reports/{id}/checked):

@@ -6,7 +6,8 @@
  *     "check" until the price is confirmed;
  *   - which lines still need confirming before sign-off;
  *   - the "Saved as your price ..." toast after a save;
- *   - the sign-off's 409 (prices_unconfirmed, Phase 1's must_have, or both);
+ *   - the sign-off's 409 (prices_unconfirmed, Phase 1's must_have, an
+ *     empty Annex B's labour_missing, or any of them together);
  *   - the answers of the new routes (/me/prices, /admin/user-prices,
  *     annex-a/confirm-prices), read so that a field an older server leaves
  *     out never breaks a screen;
@@ -107,12 +108,17 @@ export type PromoteBody = {
 };
 
 /** What the sign-off's 409 said: Phase 1's must-have facts, the Annex A
- * prices still to confirm, or both in one answer. */
+ * prices still to confirm, an empty Annex B, or any of them in one
+ * answer. */
 export type SignOffBlock = {
   codes: string[];
   detail: string | null;
   missing: MustHaveItem[];
   prices: UnconfirmedPriceLine[];
+  /** Annex B has no lines and nobody pressed "No labour" (owner, 10 Dec
+   * 2026): `labour_missing: true`, or the code "labour_missing". False
+   * from a server that doesn't check it. */
+  labour: boolean;
 };
 
 // ---- Small readers -------------------------------------------------------------
@@ -446,7 +452,10 @@ export function prefillNoteText(
 
 // ---- The sign-off's 409 ------------------------------------------------------------------
 
-const BLOCK_CODES = new Set(["must_have", "prices_unconfirmed"]);
+// labour_missing: an empty Annex B (owner, 10 Dec 2026). The API leads with
+// must_have, then prices_unconfirmed, then labour_missing, and carries
+// labour_missing (true/false) whichever code leads.
+const BLOCK_CODES = new Set(["must_have", "prices_unconfirmed", "labour_missing"]);
 
 function blockCodes(code: unknown): string[] {
   const list = Array.isArray(code) ? code : [code];
@@ -471,8 +480,9 @@ function parsePriceLines(v: unknown): UnconfirmedPriceLine[] {
 }
 
 /** A refused sign-off for must-have facts (409 must_have, `missing`),
- * unconfirmed prices (409 prices_unconfirmed, `lines`), or both in one
- * answer -- whether the API sends the fields at the top or inside detail
+ * unconfirmed prices (409 prices_unconfirmed, `lines`), an empty Annex B
+ * (409 labour_missing, `labour_missing`), or any of them in one answer --
+ * whether the API sends the fields at the top or inside detail
  * (HTTPException(detail={...})). Null for any other answer. */
 export function signOffBlock(body: unknown): SignOffBlock | null {
   if (!isObj(body)) return null;
@@ -484,11 +494,13 @@ export function signOffBlock(body: unknown): SignOffBlock | null {
   const codes = new Set(blockCodes(src.code));
   if (missing.length) codes.add("must_have");
   if (prices.length) codes.add("prices_unconfirmed");
-  return { codes: [...codes], detail: strOrNull(src.detail), missing, prices };
+  if (src.labour_missing === true) codes.add("labour_missing");
+  return { codes: [...codes], detail: strOrNull(src.detail), missing, prices, labour: codes.has("labour_missing") };
 }
 
 /** The refusal in words: the API's own, else "2 things before sign-off:
- * Make & Model, Workshop. 3 prices to confirm on Annex A." */
+ * Make & Model, Workshop. 3 prices to confirm on Annex A. Annex B is
+ * empty: ..." */
 export function signOffBlockMessage(block: SignOffBlock): string {
   if (block.detail) return block.detail;
   const parts: string[] = [];
@@ -497,6 +509,7 @@ export function signOffBlockMessage(block: SignOffBlock): string {
   const p = block.prices.length;
   if (p) parts.push(`${p} price${p === 1 ? "" : "s"} to confirm on Annex A.`);
   if (!parts.length && block.codes.includes("prices_unconfirmed")) parts.push("Some Annex A prices still need confirming.");
+  if (block.labour) parts.push("Annex B is empty: add its lines, or press No labour.");
   return parts.join(" ") || "Not ready for sign-off yet.";
 }
 

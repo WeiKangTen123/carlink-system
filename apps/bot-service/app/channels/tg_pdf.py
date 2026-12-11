@@ -37,7 +37,9 @@ TAP TIME -- a button is never trusted alone (its callback_data is just
 
 A PDF sent is a history entry on the case ("exported", as a website
 download is), naming the account only: no chat id, phone or plate. Its file
-name is the case's reference, never the plate. The public reporter (not
+name is the case's reference, never the plate; its caption says what is
+still to fill in on Carlink -- Annex B, the Annex C figures -- while
+anything is (owner, 10 Dec 2026; Found.to_fill). The public reporter (not
 linked) never reaches any of this: channels/telegram sends a tap from them
 to the public flow, and /myreports tells them how to link.
 
@@ -58,10 +60,11 @@ from sqlalchemy.exc import OperationalError
 from app.api.limits import _RenderBudget
 from app.auth.chat_links import linked_user
 from app.auth.core import as_utc, audit
-from app.auth.permissions import can_view_case, is_draft
+from app.auth.permissions import can_view_case, is_draft, is_signed_off
 from app.config import settings
 from app.reports.db import SessionLocal
 from app.reports.models import Report
+from app.reports.review import still_to_fill
 
 logger = logging.getLogger("app.channels.telegram")
 
@@ -181,11 +184,14 @@ class Found:
     """What a tap may have. outcome: "send" (path and size set), "draft",
     "missing" (no such case, or not one this account may see: one answer),
     "not_ready" (no PDF made since the case last changed), "stale" (its PDF
-    file is gone), "too_big", "unlinked", "password"."""
+    file is gone), "too_big", "unlinked", "password". to_fill: with "send",
+    what the case still needs on the website (review.still_to_fill: "annex_b",
+    "annex_c"), for the PDF's caption; () once it is signed off."""
     outcome: str
     ref: str = ""
     path: str | None = None
     size: int = 0
+    to_fill: tuple[str, ...] = ()
 
 
 def find_pdf(external_id: str, user_id: str, report_id: str | None) -> Found:
@@ -213,7 +219,10 @@ def find_pdf(external_id: str, user_id: str, report_id: str | None) -> Found:
         size = path.stat().st_size
         if size > MAX_PDF_BYTES:
             return Found("too_big", ref)
-        return Found("send", ref, str(path), size)
+        # Owner, 10 Dec 2026: the PDF says what is still the surveyor's to
+        # fill in on Carlink -- nothing more is asked of a signed-off case.
+        to_fill = () if is_signed_off(report) else tuple(still_to_fill(report.data))
+        return Found("send", ref, str(path), size, to_fill)
     finally:
         db.close()
 

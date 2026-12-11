@@ -1815,9 +1815,11 @@ def filing() -> None:
         first = next((h for h in hist if h.get("action") == "created"), {})
         check(r.status_code == 200 and p.name in str(first.get("user_name") or "") and HISTORY_DETAIL in str(first.get("detail") or ""),
               f"{p.label} opens it: the history reads '{HISTORY_DETAIL}' by {p.name}", f"{r.status_code} {first!r}")
-        url = f"{PUBLIC_BASE_URL}/reports/{case['id']}"
+        # On its Annex B tab: a case filed here has no labour lines yet
+        # (owner, 10 Dec 2026; scripts/test_telegram_ready.py).
+        url = f"{PUBLIC_BASE_URL}/reports/{case['id']}?tab=annexB"
         check(any(u == url or u.rstrip(".,)") == url for u in done.urls()),
-              f"the reply holds the case link {PUBLIC_BASE_URL}/reports/<id>", f"links {done.urls()}; {done.why()}")
+              f"the reply holds the case link {PUBLIC_BASE_URL}/reports/<id>?tab=annexB", f"links {done.urls()}; {done.why()}")
         check(OLD_HOST not in done.source, "and not the old hard-coded address", done.source[:200])
         check(not done.documents and not any(e.kind in ("document", "media") for e in FAKE.log if e.chat_id == t.id),
               "no PDF (or any file) is sent to Telegram (D8)", done.why())

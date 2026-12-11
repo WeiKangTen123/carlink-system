@@ -8,7 +8,8 @@ GET /reports/{id} and GET /intake/{id} send review_state()'s answer as
 `review`; the dashboard's lib/review.ts types it (Review) and shows each
 state with <ReviewBadge>. Sign-off warns while anything is open
 (api/main.sign_off_report), and refuses while a MUST_HAVE fact is neither
-filled in nor marked N/A (owner, 23 Nov 2026).
+filled in nor marked N/A (owner, 23 Nov 2026), or while Annex B has no
+line and isn't marked "No labour" (labour_missing, owner, 10 Dec 2026).
 
 The measured basis (4 real cases, 89 runs): the AI reads the plate and the
 make reliably, the model nearly always; colour, chassis/VIN and the
@@ -536,6 +537,9 @@ def review_state(report_data: dict | None, ai_draft: dict | None, photo_index: l
         # (none once signed off: nothing more is asked of the case).
         "must_have": [{"label": label, "keys": list(keys)} for label, keys in MUST_HAVE],
         "before_sign_off": [] if signed_off else missing_before_sign_off(data),
+        # Annex B still empty, which blocks sign-off too (labour_missing;
+        # owner, 10 Dec 2026): the page shows the block before the click.
+        "labour_missing": False if signed_off else labour_missing(data),
     }
 
 
@@ -603,6 +607,65 @@ def must_have_message(missing: list[dict]) -> str:
     return (f"{n} thing{'s' if n != 1 else ''} before sign-off: {names}. Fill {'each' if n != 1 else 'it'} in on "
             f"the Cover page, or mark {'it' if n == 1 else 'each'} N/A there if it doesn't apply. "
             "This applies to every account, admins too.")
+
+
+# ------------------------------------------------- still to fill in (Annex B/C)
+#
+# Annex B (labour and spray painting) and the Annex C figures are only ever
+# filled in by a person on the case page; a case filed in Telegram has
+# neither, and nothing used to say so (owner, 10 Dec 2026). Sign-off now
+# refuses while Annex B is empty and not marked "No labour" -- for every
+# account, admins too (api/main.sign_off_report, 409 labour_missing) --
+# and Telegram, the PDF and the Overview say what is still to fill in.
+# Annex C is a reminder only, never a block.
+
+
+def no_labour(data: dict | None) -> bool:
+    """A person pressed "No labour" on the Annex B tab (checked "annex_b"
+    {na: true}). The PDF then says the case has none."""
+    return _na(checked_of(data).get("annex_b"))
+
+
+def labour_missing(data: dict | None) -> bool:
+    """Annex B has no line with a description and nobody pressed "No
+    labour". A line with a blank description is no line: the Annex B save
+    drops it, and review_state counts it so."""
+    data = data if isinstance(data, dict) else {}
+    annex_b = data.get("annex_b") if isinstance(data.get("annex_b"), dict) else {}
+    items = annex_b.get("items") if isinstance(annex_b.get("items"), list) else []
+    has_line = any(isinstance(it, dict) and str(it.get("description") or "").strip() for it in items)
+    return not has_line and not no_labour(data)
+
+
+def annex_c_missing(data: dict | None) -> bool:
+    """The contract lump sum or the working days still empty, and that
+    figure not marked N/A. A plain confirm of an empty figure is still
+    empty: only a value, or N/A, settles it. 0 (or less) is empty too:
+    the PDF's letter prints it "(to be agreed)" (renderer.report_view;
+    review L2, 10 Dec 2026)."""
+    data = data if isinstance(data, dict) else {}
+    annex_c = data.get("annex_c") if isinstance(data.get("annex_c"), dict) else {}
+    checked = checked_of(data)
+    return any(_number(annex_c.get(key.split(".", 1)[1])) <= 0 and not _na(checked.get(key)) for key in ANNEX_C_KEYS)
+
+
+def still_to_fill(data: dict | None) -> list[str]:
+    """What is still to fill in on the case page, in tab order: "annex_b"
+    (labour_missing) and "annex_c" (annex_c_missing). [] when both are
+    done. For Telegram's reminder and its [Open in Carlink] tab."""
+    out = []
+    if labour_missing(data):
+        out.append("annex_b")
+    if annex_c_missing(data):
+        out.append("annex_c")
+    return out
+
+
+def labour_message() -> str:
+    """The sign-off's refusal while labour_missing, in must_have_message's
+    words."""
+    return ("Annex B (labour and spray painting) is empty. Add its lines on the Annex B tab, or press No labour "
+            "there if this case has none. This applies to every account, admins too.")
 
 
 def list_counts(review: dict) -> tuple[int, int]:

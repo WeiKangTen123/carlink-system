@@ -459,7 +459,8 @@ def states() -> None:
     check(rv["open"] == total and rv["open"] > 0, f"open = needs + check over the sections ({rv['open']})")
     check(set(counts) == {"cover", "parties", "damage", "annex_a", "annex_b", "annex_c"}, "counts has the six sections")
     check(counts["cover"]["total"] + counts["parties"]["total"] == len(review.FIELD_RULES), "cover + parties = every field")
-    check(set(rv) == {"fields", "rules", "damage", "annex_a", "counts", "open", "must_have", "before_sign_off"},
+    check(set(rv) == {"fields", "rules", "damage", "annex_a", "counts", "open", "must_have", "before_sign_off",
+                      "labour_missing"},
           "the Review shape (lib/review.ts)")
 
 
@@ -698,8 +699,15 @@ MUST_HAVE_FILLED = {
 }
 
 
+# One made-up Annex B line: sign-off refuses an empty Annex B (owner,
+# 10 Dec 2026; scripts/test_annex_b_reminder.py).
+LABOUR_LINE = {"item_no": "1.0", "description": "Made-up respray of the rear panel", "workshop_est": 200.0,
+               "adjusted_cost": 180.0}
+
+
 def sign_off() -> None:
-    case = new_case(W.owner, with_values(review.apply_template_defaults(blank()), MUST_HAVE_FILLED), ai_draft())
+    data = with_values(review.apply_template_defaults(blank()), MUST_HAVE_FILLED)
+    case = new_case(W.owner, {**data, "annex_b": {"items": [dict(LABOUR_LINE)]}}, ai_draft())
     r = W.a.post(f"/reports/{case}/sign-off", json={})
     check(r.status_code == 400 and r.json().get("code") == "declaration_required", "no declaration: 400 declaration_required", brief(r))
     r = W.a.post(f"/reports/{case}/sign-off", json={"terms_accepted": True})

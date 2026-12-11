@@ -159,7 +159,12 @@ def report_view(report: dict) -> dict:
 
     labour = []
     for item in (report.get("annex_b") or {}).get("items") or []:
-        item = item or {}
+        item = item if isinstance(item, dict) else {}
+        # A line without a description is no line (review L3, 10 Dec 2026):
+        # PUT /annex-b drops it and review.labour_missing doesn't count it,
+        # so the table says it is empty rather than print a blank row.
+        if not str(item.get("description") or "").strip():
+            continue
         labour.append({
             "no": len(labour) + 1,
             "description": str(item.get("description") or "").strip(),
@@ -188,7 +193,7 @@ def report_view(report: dict) -> dict:
     signed = sign.get("status") == "Signed Off"
     # Imported here, as _org_name's lookups are: rendering stays importable
     # on its own.
-    from app.reports.review import na_must_haves
+    from app.reports.review import na_must_haves, no_labour
 
     return {
         "our_ref": str(report.get("report_id") or "").strip() or None,
@@ -202,6 +207,10 @@ def report_view(report: dict) -> dict:
         "list_rows": list_rows,
         "nett_rows": nett_rows,
         "labour": labour,
+        # A person pressed "No labour" on the Annex B tab: an empty table
+        # then says the case has none, not that it is still to be filled
+        # in (owner, 10 Dec 2026).
+        "labour_na": no_labour(report),
         "a_est": a_est,
         "a_adjusted": a_adjusted,
         "b_est": b_est,

@@ -309,6 +309,9 @@ export function AnnexBTab({
                     {naBusy ? "Saving…" : "No labour"}
                   </button>
                 )}
+                {/* The sign-off refuses an empty Annex B until one or the
+                    other, for every account (owner, 10 Dec 2026). */}
+                {!readOnly && <span style={{ color: "var(--text-muted)" }}>Needed before sign-off: add the lines, or press No labour.</span>}
               </>
             ) : (
               <>

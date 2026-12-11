@@ -16,6 +16,7 @@ export const REASON_KINDS = [
   "filing_interrupted",
   "reopened",
   "unpriced",
+  "labour_missing",
   "no_our_ref",
   "needs_you",
   "open_long",
@@ -71,6 +72,7 @@ export const OPEN_LONG_DAYS = 14;
 const REASON_TAB: Partial<Record<ReasonKind, CaseTabId>> = {
   reopened: "annexC",
   unpriced: "annexA",
+  labour_missing: "annexB",
   no_our_ref: "cover",
   // GET /reports says how many, not where: most are cover-page fields
   // (Our Ref, dates, requester), so the case opens there.
@@ -134,6 +136,12 @@ export function reasonsFor(r: ReportSummary, now: number = Date.now()): Reason[]
   const unpriced = typeof r.unpriced_rows === "number" ? r.unpriced_rows : 0;
   if (unpriced > 0) {
     reasons.push({ kind: "unpriced", text: `${plural(unpriced, "Annex A row", "Annex A rows")} unpriced` });
+  }
+  // No Annex B lines and no "No labour": the sign-off refuses it, for every
+  // account (owner, 10 Dec 2026). The API sends true only for a filed case
+  // not signed off; an older API sends nothing, and nothing is listed.
+  if (r.annex_b_empty === true) {
+    reasons.push({ kind: "labour_missing", text: "Annex B empty: add labour or press No labour" });
   }
   if (ourRefLabel(r.report_id) === REF_TO_BE_ISSUED) {
     reasons.push({ kind: "no_our_ref", text: "No Our Ref yet" });
