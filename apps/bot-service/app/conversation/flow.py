@@ -145,83 +145,6 @@ def _carry_over_damage(
     return draft
 
 
-# The reporter's typed facts -- the template's, a button's, a correction
-# taken -- as the session keeps them, and where the draft has them.
-_TYPED_FACTS = (
-    ("location", None, "location"),
-    ("incident_datetime", None, "incident_datetime"),
-    ("vehicle_plate", "vehicle_info", "plate_number"),
-    ("insurer_name", "insurance_details", "insurer_name"),
-    ("workshop_name", "insurance_details", "workshop_assigned"),
-    ("claim_type", "insurance_details", "claim_type"),
-    ("requested_by", "cover_page", "requested_by"),
-)
-_BOXES = {"vehicle_info": VehicleInfo, "insurance_details": InsuranceDetails, "cover_page": CoverPageInfo}
-# Words that name a fact in a reporter's message ("the workshop is ...").
-# Not "may" (a month, but mostly "it may be"), "am" or "when": everyday words.
-_FACT_WORDS = {
-    "location": {"location", "place", "address", "road", "street", "avenue", "jalan", "carpark", "junction", "highway"},
-    "incident_datetime": {
-        "time", "date", "morning", "afternoon", "evening", "night", "tonight", "today", "yesterday",
-        "january", "february", "march", "april", "june", "july", "august", "september", "october", "november",
-        "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-    },
-    "vehicle_plate": {"plate", "registration"},
-    "insurer_name": {"insurer", "insurance", "insured"},
-    "workshop_name": {"workshop", "garage"},
-    "claim_type": {"claim"},
-    "requested_by": {"requested", "requester", "instructed", "behalf"},
-}
-# A clock time: 16:45, 4.45, 4.45pm, 5 pm.
-_CLOCK = re.compile(r"\b\d{1,2}(?:[:.]\d{2}\s*(?:am|pm)?|\s*(?:am|pm))\b", re.IGNORECASE)
-
-
-def _tokens(text: str) -> set[str]:
-    """Its words and numbers, lower case, a number without leading zeros
-    ("08" is "8"): "TST9999", "TST 9999" and "tst-9999" are the same."""
-    return {(t.lstrip("0") or "0") if t.isdigit() else t for t in re.findall(r"[a-z]+|\d+", (text or "").lower())}
-
-
-def _words_change(fact: str, read: str, typed: str, words: list[str]) -> bool:
-    """Whether the reporter's messages since `typed` was set change that
-    fact to `read`, the AI's value: every word and number of it that the
-    typed value doesn't have is in them ("the plate is actually TST 9999");
-    or they name the fact and give part of it ("insurer is AIG" for "AIG
-    Asia Pacific Insurance"); or, for the date and time, which the AI
-    rewrites ("4.45pm" is "16:45"), they name it or give a clock time. The
-    typed value written another way ("TST4321" for "TST 4321") is not a
-    change."""
-    text = "\n".join(words)
-    said = _tokens(text)
-    new = _tokens(read) - _tokens(typed)
-    if not new:
-        return False
-    if new <= said:
-        return True
-    named = bool(_FACT_WORDS[fact] & said)
-    if fact == "incident_datetime":
-        return named or bool(_CLOCK.search(text))
-    return named and bool(new & said)
-
-
-def _typed_since(session, fact: str) -> int:
-    """How many of the reporter's messages came before the fact's typed
-    value was set: the first draft's (edits_before_details), or later by
-    a template caption, a button or a correction taken (details_typed_at)."""
-    at = (getattr(session, "details_typed_at", None) or {}).get(fact, 0)
-    return max(at, getattr(session, "edits_before_details", 0))
-
-
-def details_typed(session, facts) -> None:
-    """The reporter has just set these facts (a template caption, a
-    button): each wins over the AI's reading until they write something
-    after it (build_draft). Call after any words of theirs are added."""
-    at = dict(getattr(session, "details_typed_at", None) or {})
-    for fact in facts:
-        at[fact] = len(session.pending_edits)
-    session.details_typed_at = at
-
-
 def build_draft(description: str, photo_paths: list[str], session=None, *, actor: AiActor) -> DraftResult:
     """The draft and its chat summary. actor: who pays for the drafting call
     (the Telegram bot: the linked person, AiActor.for_user(id, "telegram"))."""
@@ -295,37 +218,60 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     #     stored empty, and the typed plate was replaced by one the model
     #     read off the photo.
     #
-    # The rule (2026-12-11), fact by fact: a fact the reporter typed (the
-    # template, a button, a correction taken) keeps its value unless their
-    # words since it was set actually change it (_words_change: the new
-    # value is in them, or they name the fact). A value the AI merely
-    # guesses or reads off the photos never replaces a typed one; a typed
-    # one the AI left empty is filled, so nothing is lost (failure mode 2);
-    # and a correction the AI applies wins (failure mode 1) and becomes the
-    # reporter's own value: a later re-read can't undo it.
+    # One rule covers both: the template wins outright until the reporter
+    # has typed something after it, where it is freshly-stated ground truth;
+    # after that it only fills what the AI left empty, so a real correction
+    # still wins while nothing the AI cannot know gets silently lost.
     #
-    # Until 2026-12-11 the template won outright only while no message at
-    # all had been typed, then only filled blanks: a photo caption sent
-    # before the template made the first draft count as a redraft (a plate
-    # read off a photo beat the typed one), and after ANY message ("the time
-    # was 16:45", a side tap) every value the AI gave won -- a type of claim
-    # or workshop it guessed included. No change to what the AI is asked.
-    taken: dict = {}
+    # "After it", not "any message at all" (until 2026-12-11: "not
+    # session.pending_edits"): a photo caption sent before the template
+    # (an album captioned "front damage") made the very first draft count
+    # as a redraft, so a plate the AI read off a photo beat the typed one.
+    # edits_before_details is how many of the messages came before the
+    # typed details took effect (channels/telegram.py sets it with the
+    # template and the first draft's words); none of those can correct them.
     if session is not None:
-        for fact, box, attr in _TYPED_FACTS:
-            typed = getattr(session, fact, None)
-            if not typed:
-                continue
-            holder = getattr(draft, box, None) if box else draft
-            read = getattr(holder, attr, None) if holder is not None else None
-            later = session.pending_edits[_typed_since(session, fact):]
-            if read and later and _words_change(fact, str(read), str(typed), later):
-                taken[fact] = read
-                continue
-            if holder is None:
-                holder = _BOXES[box]()
-                setattr(draft, box, holder)
-            setattr(holder, attr, typed)
+        typed_wins = len(session.pending_edits) <= getattr(session, "edits_before_details", 0)
+
+        def keep(field: str, value) -> None:
+            if not value:
+                return
+            if typed_wins or not getattr(draft, field, None):
+                setattr(draft, field, value)
+
+        keep("location", session.location)
+        keep("incident_datetime", session.incident_datetime)
+        # The template no longer asks who is reporting or whether the police
+        # were told (2026-11-04): the report never prints them, and a
+        # question the reporter skipped was being recorded as "No". The
+        # template's facts are the printed ones below.
+
+        if session.vehicle_plate:
+            if draft.vehicle_info is None:
+                draft.vehicle_info = VehicleInfo()
+            if typed_wins or not draft.vehicle_info.plate_number:
+                draft.vehicle_info.plate_number = session.vehicle_plate
+
+        insurer = getattr(session, "insurer_name", None)
+        workshop = getattr(session, "workshop_name", None)
+        claim_type = getattr(session, "claim_type", None)
+        if insurer or workshop or claim_type:
+            if draft.insurance_details is None:
+                draft.insurance_details = InsuranceDetails()
+            if insurer and (typed_wins or not draft.insurance_details.insurer_name):
+                draft.insurance_details.insurer_name = insurer
+            if workshop and (typed_wins or not draft.insurance_details.workshop_assigned):
+                draft.insurance_details.workshop_assigned = workshop
+            if claim_type and (typed_wins or not draft.insurance_details.claim_type):
+                draft.insurance_details.claim_type = claim_type
+        # Who asked for the report goes on the cover page (section 1), which
+        # the AI never drafts: typed once, it stays.
+        requested_by = getattr(session, "requested_by", None)
+        if requested_by:
+            if draft.cover_page is None:
+                draft.cover_page = CoverPageInfo()
+            if typed_wins or not draft.cover_page.requested_by:
+                draft.cover_page.requested_by = requested_by
         if getattr(session, "vehicle_body_type", None):
             if draft.vehicle_info:
                 draft.vehicle_info.body_type = session.vehicle_body_type
@@ -345,11 +291,6 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         session.drafted_photos = len(photo_paths)
         session.drafted_edits = len(session.pending_edits)
         session.damage_taken_out = taken_out
-        # A correction taken is the reporter's value from now on (and what
-        # the next redraft's known facts say).
-        for fact, value in taken.items():
-            setattr(session, fact, value)
-        details_typed(session, taken)
     return result
 
 
