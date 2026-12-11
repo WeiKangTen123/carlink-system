@@ -52,6 +52,7 @@ import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from waiting import ai_idle  # scripts/waiting.py: waits on background work, not a fixed sleep
+from fake_secrets import fake_google_key
 
 ROOT = Path(os.environ.get("C10_TEST_ROOT") or Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(ROOT))
@@ -60,7 +61,7 @@ _tmp = tempfile.mkdtemp(prefix="c10-review-test-")
 os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaFAKEc10reviewKEY0000000000000000001"
+os.environ["GEMINI_API_KEY"] = fake_google_key("FAKEc10reviewKEY0000000000000000001")
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for _name in ("INTAKE_LINKS", "INTAKE_LINK_CHECK", "GEMINI_LINK_CHAIN", "INTAKE_LINK_CHECK_MAX_CALLS",

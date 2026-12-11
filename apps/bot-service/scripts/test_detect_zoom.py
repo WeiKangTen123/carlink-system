@@ -29,6 +29,7 @@ import tempfile
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -38,7 +39,7 @@ _tmp = Path(tempfile.mkdtemp(prefix="detect-zoom-test-"))
 os.environ["STORAGE_DIR"] = str(_tmp / "storage")
 os.environ["SECRETS_DIR"] = str(_tmp / "secrets")
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaSyDetectZoomTestKeyxxxxxxxxxxxxxxxxx"
+os.environ["GEMINI_API_KEY"] = fake_google_key("SyDetectZoomTestKeyxxxxxxxxxxxxxxxxx")
 os.environ["GEMINI_MIN_CALL_INTERVAL_SECONDS"] = "0"
 os.environ["GEMINI_MAX_REQUESTS_PER_MINUTE"] = "100000"
 # Today's requests exactly: contract 9's store=False (on by default) is

@@ -51,6 +51,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from fake_secrets import fake_google_key
 
 # The scratch database, storage and AI key secret, before anything imports
 # the app (section 1 does): its settings are read once, and without these
@@ -111,7 +112,7 @@ def ai_child(variant: str) -> int:
     os.environ["STORAGE_DIR"] = tmp
     os.environ["SECRETS_DIR"] = str(Path(tmp, "secrets"))
     os.environ["DATABASE_URL"] = f"sqlite:///{Path(tmp, 'test.db').as_posix()}"
-    os.environ["GEMINI_API_KEY"] = "AIzaFAKEaddcomponentTESTKEY000000000001"
+    os.environ["GEMINI_API_KEY"] = fake_google_key("FAKEaddcomponentTESTKEY000000000001")
     os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
     os.environ["MIN_FREE_DISK_GB"] = "0"
     sys.path.insert(0, str(ROOT))

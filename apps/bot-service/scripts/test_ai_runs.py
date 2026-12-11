@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -28,7 +29,7 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 # Key-shaped, so "the key is never stored" means something (its last 4: 1234).
-COMPANY_KEY = "AIzaTestCompanyKeyForTheRunLog000001234"
+COMPANY_KEY = fake_google_key("TestCompanyKeyForTheRunLog000001234")
 os.environ["GEMINI_API_KEY"] = COMPANY_KEY
 os.environ["MIN_FREE_DISK_GB"] = "0"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"

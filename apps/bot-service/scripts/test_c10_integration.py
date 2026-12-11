@@ -56,6 +56,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 CHILD = "--bot-child" in sys.argv
 GOLDEN_MODE = "--golden" in sys.argv
@@ -66,7 +67,7 @@ _tmp = os.environ.get("C10_CHILD_TMP") or tempfile.mkdtemp(prefix="c10-integrati
 os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaFAKEc10integrationKEY00000000000001"
+os.environ["GEMINI_API_KEY"] = fake_google_key("FAKEc10integrationKEY00000000000001")
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"

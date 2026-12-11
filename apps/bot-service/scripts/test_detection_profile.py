@@ -61,6 +61,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 GOLDEN_MODE = "--golden" in sys.argv
 HERE = Path(__file__).resolve().parent
@@ -68,7 +69,7 @@ ROOT = Path(os.environ.get("DP_TEST_ROOT") or HERE.parent)
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(HERE))
 _tmp = tempfile.mkdtemp(prefix="detection-profile-test-")
-FAKE_KEY = "AIzaFAKEdetectionPROFILEkey000000000001"
+FAKE_KEY = fake_google_key("FAKEdetectionPROFILEkey000000000001")
 for _name in list(os.environ):
     if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("SECOND_LOOK_ENABLED", "TELEGRAM_FULL_DETECTION",
                                                              "PHOTO_STORE_COMPRESS", "LEARN_FROM_SIGNED_OFF",
