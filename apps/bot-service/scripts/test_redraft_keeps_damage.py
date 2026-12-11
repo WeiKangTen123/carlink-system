@@ -121,19 +121,64 @@ with mock.patch.object(flow, "draft_report", capture):
 
 print("\n  one part under two names (photos added in review)")
 same = flow._same_part
-assert same("Left Front Door", "Right Front Door") and same("Door (side undetermined)", "Left Rear Door")
+# The other side is the same part only when the reporter stated Left or
+# Right (one_side): a photo can't be trusted for the side then. Otherwise
+# it's the second part of a pair, as a front impact's two headlamps
+# (second review M1, replacing the unconditional rule).
+assert not same("Left Front Door", "Right Front Door") and not same("Left Headlamp", "Right Headlamp")
+assert same("Left Front Door", "Right Front Door", one_side=True) and same("Left Headlamp", "Right Headlamp", one_side=True)
+assert not same("Left Front Door", "Left Rear Door", one_side=True) and not same("Front Bumper", "Rear Bumper", one_side=True)
+ok("the other side: one part only when the reporter stated a side; front and rear never")
+assert same("Door (side undetermined)", "Left Rear Door") and same("Headlamp (side undetermined)", "Right Headlamp")
 assert same("Headlamp (side undetermined)", "Left Headlamp") and same("Front Bumper", "Front Bumper")
-assert not same("Left Front Door", "Left Rear Door") and not same("Front Bumper", "Rear Bumper")
 assert not same("Headlamp (side undetermined)", "Tail Lamp (side undetermined)")
 assert not same("Headlamp (side undetermined)", "Left Tail Lamp") and not same(None, "Bonnet")
-ok("sides and '(side undetermined)' twins are one part; front and rear doors, bumpers and lamps are not")
+ok("'(side undetermined)' twins are one part, stated side or not; headlamp and tail lamp are not")
 other = "Other / Not Listed: "
 assert same(other + "rear air vent", other + "rear bumper air vent")
-assert not same(other + "rear air vent", other + "rear wiper arm") and not same(other + "bonnet", "Bonnet")
-ok("unlisted parts by most of their words")
-assert flow._named("Left Front Door", "the door is fine") and flow._named(other + "rear air vent", "the vent is ok")
-assert not flow._named("Left Front Door", "the left front is fine") and not flow._named("Bonnet", "the time was 5pm")
+assert same(other + "rear air-vent", other + "Rear Air Vent") and same(other + "cover of the tow hook", other + "tow hook cover")
+ok("unlisted parts: the same words, or one name's words all in the other's with the same last word")
+for a, b in (("rear wiper arm", "rear wiper blade"), ("front tow hook cover", "rear tow hook cover"),
+             ("bumper", "bumper lip"), ("number plate holder", "number plate lamp"), ("left mud flap", "right mud flap"),
+             ("left front door moulding", "left rear door moulding"), ("rear air vent", "rear wiper arm")):
+    assert not same(other + a, other + b) and not same(other + b, other + a), (a, b)
+assert not same(other + "bonnet", "Bonnet")
+ok("...not two names a word apart (arm/blade, front/rear, bumper/bumper lip), nor an unlisted and a listed part")
+named = flow._named
+assert named("Left Front Door", "the door is fine") and named(other + "rear air vent", "the vent is ok")
+assert not named("Left Front Door", "the left front is fine") and not named("Bonnet", "the time was 5pm")
 ok("a part is named by a word of its name other than where it is")
+assert not named("Front Bumper", "the rear bumper is also dented") and named("Front Bumper", "the front bumper is fine")
+assert named("Front Bumper", "the bumper is fine") and named("Front Bumper", "the rear bumper and the front bumper")
+assert not named("Left Headlamp", "the right headlamp is cracked") and named("Left Front Door", "left door")
+ok("...not by its sibling: 'rear bumper' doesn't name the Front Bumper, 'right headlamp' the left one (L5)")
+out = flow._said_out
+assert out("Front Bumper", "the bumper is fine now, door also scratched") and not out("Bonnet", "the bumper is fine now")
+assert out("Front Bumper", "bumper tak rosak, pintu calar") and out("Front Bumper", "please remove the front bumper")
+assert out("Bonnet", "the front bumper and bonnet are not damaged") and out("Bonnet", "bonnet tiada kerosakan")
+assert out("Front Bumper", "the bumper isn't damaged") and out("Front Bumper", "bumper ok")
+assert not out("Front Bumper", "door also scratched, same as the bumper")
+assert not out("Front Bumper", "the bumper and grille are cracked")
+assert out("Front Bumper", "the bumper is fine but the door is dented")
+assert not out("Left Front Door", "the bumper is fine but the door is dented")
+assert not out("Front Bumper", "ok the bumper is badly dented") and not out("Front Bumper", "the bumper has fine scratches")
+assert not out("Front Bumper", "the rear bumper is not damaged")
+ok("taken out only by words that say so in the clause that names it (M2)")
+level = flow._LEVEL_SET.search
+for words in ("severity should be minor", "Severity: moderate", "it's severe", "Moderate", "the overall severity is minor",
+              "change the severity to minor", "  severity: minor", "it was at the exit. Severity should be severe",
+              "I think the overall severity should be moderate"):
+    assert level(words), words
+for words in ("what does the severity mean?", "the door severity is minor", "severity?", "also the bonnet is scratched"):
+    assert not level(words), words
+ok("a level SET by the reporter, not a question about it or a part's own (L2)")
+side = flow._stated_side
+assert side("Left") == "left" and side("right side") == "right" and side("RHS") == "right" and side("LHS") == "left"
+assert side("rh") == "right" and side("L/H") == "left" and side("nearside") == "left" and side("offside") == "right"
+assert side("Front") is None and side(None) is None and side("left and right") is None
+# No mapping in the code for these: not guessed (driver side depends on the car).
+assert side("driver side") is None and side("passenger side") is None and side("kanan") is None and side("kiri") is None
+ok("a stated side read as left/right only where the code already maps the word (L3)")
 assert flow._photo_numbers("P04") == [4] and flow._photo_numbers("P02, p11") == [2, 11] and flow._photo_numbers(None) == []
 ok("photo references read as photo numbers")
 

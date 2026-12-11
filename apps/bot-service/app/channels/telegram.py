@@ -135,6 +135,7 @@ from app.conversation.flow import (
     detection_facts,
     detection_notes,
     parse_template_reply,
+    pin_caption_details,
     summarize_detection,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
@@ -1307,9 +1308,16 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if story != caption or not session.description:
                 session.description = story
             # Typed details just now: they win over the AI's reading until
-            # the reporter types something after them (flow.build_draft).
-            session.edits_before_details = len(session.pending_edits)
+            # the reporter types something after them (flow.build_draft) --
+            # in review, only the fields this caption carries
+            # (flow.pin_caption_details).
+            pin_caption_details(session, parsed)
         else:
+            # Words, as typed ones are. After the details (the template sent
+            # as an earlier photo's caption) they are a correction, so from
+            # then on the AI's reading of the details wins over the typed
+            # values, on the first draft too (second review L6, decided:
+            # d43619c).
             session.pending_edits.append(caption)
 
     _stop_album_ack(session)

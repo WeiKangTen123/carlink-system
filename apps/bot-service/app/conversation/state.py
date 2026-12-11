@@ -104,6 +104,12 @@ class Session:
     # sent before them can't correct them, so they win outright until the
     # reporter types something after them (flow.build_draft).
     edits_before_details: int = 0
+    # In review, a photo caption with template labels ("Workshop: ...") pins
+    # only the fields it carries: field (as above: "vehicle_plate",
+    # "location"...) -> how many of pending_edits came before it. That
+    # field's value wins until the reporter types something after it; the
+    # others keep their corrections (flow.pin_caption_details).
+    typed_pins: dict = field(default_factory=dict)
     # Telegram (channels/telegram.py): set while a Confirm is being saved, so
     # a second tap saves nothing; and when the chat was last active, so a
     # draft left for over a day expires instead of being confirmed after the

@@ -88,22 +88,93 @@ _OTHER_KEY = f"{OTHER_PART}: "
 # Words of a part's name that don't say which part it is ("Left Front
 # Door" is named by "door"), for _named.
 _PLACE_WORDS = {"left", "right", "front", "rear", "side", "undetermined", "other", "not", "listed", "and", "the", "of"}
-# The reporter setting the overall severity themselves: "severity should be
-# minor", or a message that is only a level ("Moderate").
-_LEVEL_SAID = re.compile(r"\bseverity\b|^\W*(?:minor|moderate|severe)\W*$", re.IGNORECASE)
+# Where on the car, and the opposite place: "the rear bumper" doesn't name
+# the Front Bumper (_named).
+_OPPOSITE = {"front": "rear", "rear": "front", "left": "right", "right": "left"}
+# Not part of an unlisted part's name for comparing two of them: "cover of
+# the tow hook" is the "tow hook cover".
+_FILLER = {"the", "a", "an", "of"}
+# The reporter SETTING the overall severity (second review L2), not a
+# question about it ("what does the severity mean?") nor a part's own ("the
+# door severity is minor"): "severity should be minor", "Severity: moderate",
+# "the overall severity is minor", "change the severity to minor", "it's
+# severe", or a message that is only a level ("Moderate").
+_LEVEL = r"(?:minor|moderate|severe)\b"
+_LEVEL_SET = re.compile(
+    r"(?:^|[.;,!?])\s*(?:the\s+)?(?:overall\s+)?severity(?:\s+level)?\s*(?:is|should\s+be|must\s+be|=|:)\s*" + _LEVEL
+    + r"|\boverall\s+severity(?:\s+level)?\s*(?:is|should\s+be|must\s+be|=|:)\s*" + _LEVEL
+    + r"|\b(?:change|set|make|put)\s+(?:the\s+)?(?:overall\s+)?severity(?:\s+level)?\s+(?:to|as)\s+(?:be\s+)?" + _LEVEL
+    + r"|\b(?:it(?:'|\u2019)?s|it\s+is|make\s+it|set\s+it\s+to|change\s+it\s+to)\s+" + _LEVEL
+    + r"|^\W*(?:minor|moderate|severe)\W*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Words that take a part off the list, in the clause that names it (_said_out,
+# second review M2): "the bumper is fine", "not damaged", "no damage",
+# "remove the bonnet", "pre-existing"; Malay "tak rosak", "tiada", "takde",
+# "bukan". A message that only mentions a part ("same as the bumper") never
+# took it out, whatever the re-read did with it.
+_OUT_WORDS = re.compile(
+    r"(?:\bnot|\bnever|n['\u2019]?t)\s+(?:been\s+)?(?:damaged|hit|affected|broken|involved|part\s+of)\b"
+    r"|\bundamaged\b|\bno\s+(?:\w+\s+){0,2}damage\b|\bnothing\s+wrong\b"
+    r"|\b(?:fine|ok|okay|alright|intact)\b(?!\s+(?:scratch|crack|line|mark|dent)\w*)"
+    r"|\b(?:remove[ds]?|removing|delete[ds]?|deleting)\b|\btake\s+(?:\w+\s+){0,3}(?:out|off)\b|\btaken\s+(?:out|off)\b"
+    r"|\bpre-?existing\b|\b(?:existing|old)\s+damage\b"
+    r"|\b(?:tak|tidak|x)\s+(?:rosak|ada)\b|\btiada\b|\btakde\b|\bbukan\b",
+    re.IGNORECASE,
+)
+_CLAUSES = re.compile(r"[.;,!?\n]|\bbut\b|\bhowever\b", re.IGNORECASE)
+# "ok, ..." / "ok the bumper is dented": an "ok" that starts a clause is the
+# reporter's, not the part's.
+_LEADING_OK = re.compile(r"^\W*(?:ok|okay|alright)\b", re.IGNORECASE)
+# A side the reporter stated, read as left or right only where the code
+# already maps the word (parts/history.side_of, parts/library._SIDE_TOKEN):
+# left/right, LH/RH, LHS/RHS, L/H, R/H, nearside/offside (Malaysia drives on
+# the left: the near side is the left). Not "driver side"/"passenger side"
+# (which side depends on the car) nor "kiri"/"kanan": nothing in the code
+# maps them yet, so they count as no side stated (second review L3).
+_LEFT_SIDE = re.compile(r"\b(?:left|l\.?h\.?s?\.?|l/h|near-?side|n/s)(?![\w/])", re.IGNORECASE)
+_RIGHT_SIDE = re.compile(r"\b(?:right|r\.?h\.?s?\.?|r/h|off-?side|o/s)(?![\w/])", re.IGNORECASE)
+
+
+def _stated_side(side: Optional[str]) -> Optional[str]:
+    """The reporter's stated side as "left" / "right" ("Right side", "RHS",
+    "L/H" ...); None for front, rear, both, none, or a word the code has no
+    mapping for."""
+    left, right = bool(_LEFT_SIDE.search(side or "")), bool(_RIGHT_SIDE.search(side or ""))
+    if left == right:
+        return None
+    return "left" if left else "right"
 
 
 def _words(text: Optional[str]) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
 
-def _same_part(a: Optional[str], b: Optional[str]) -> bool:
+def _same_other(a: str, b: str) -> bool:
+    """Two unlisted parts' names are one part (second review L1): the same
+    words, or one name's words all in the other's, ending in the same word
+    ("rear air vent" / "rear bumper air vent"). Not two names a word apart:
+    "rear wiper arm" / "rear wiper blade", "front" / "rear tow hook cover",
+    "bumper" / "bumper lip" (a different last word: a different thing)."""
+    wa = [w for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in _FILLER]
+    wb = [w for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in _FILLER]
+    if not wa or not wb:
+        return False
+    if set(wa) == set(wb):
+        return True
+    small, big = sorted((wa, wb), key=lambda words: len(set(words)))
+    return set(small) <= set(big) and small[-1] == big[-1]
+
+
+def _same_part(a: Optional[str], b: Optional[str], *, one_side: bool = False) -> bool:
     """Whether two damage items' keys (prefill.item_key) are one part of
-    the car, as a redraft for new photos sees it: the same name; the same
-    part on the other side ("Left Front Door" / "Right Front Door": the
-    reporter's side stands, a photo can't be trusted for it); a sided part
-    and its "(side undetermined)" twin; two unlisted parts whose names
-    share most of their words ("rear air vent" / "rear bumper air vent")."""
+    the car, as a redraft for new photos sees it: the same name; a sided
+    part and its "(side undetermined)" twin; two unlisted parts by their
+    names (_same_other); and, only when one_side (the reporter stated Left
+    or Right: the photo can't be trusted for the side), the same part on
+    the other side ("Left Front Door" / "Right Front Door"). With no side
+    stated, or Front or Rear, a left and a right part are two parts: a
+    front impact's two headlamps (second review M1)."""
     if not a or not b:
         return False
     if a == b:
@@ -111,21 +182,49 @@ def _same_part(a: Optional[str], b: Optional[str]) -> bool:
     if a.startswith(_OTHER_KEY) or b.startswith(_OTHER_KEY):
         if not (a.startswith(_OTHER_KEY) and b.startswith(_OTHER_KEY)):
             return False
-        wa, wb = _words(a[len(_OTHER_KEY):]), _words(b[len(_OTHER_KEY):])
-        return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+        return _same_other(a[len(_OTHER_KEY):], b[len(_OTHER_KEY):])
     if a.endswith(UNDETERMINED_SUFFIX) or b.endswith(UNDETERMINED_SUFFIX):
         twin = unsided_part(a)
         return twin is not None and twin == unsided_part(b)
-    return split_side(a)[0] == split_side(b)[0]
+    return one_side and split_side(a)[0] == split_side(b)[0]
 
 
 def _named(key: Optional[str], words: str) -> bool:
     """Whether the reporter's words name the part: a word of its name
-    other than where it is ("the bonnet", "the door", "the air vent")."""
+    other than where it is ("the bonnet", "the door", "the air vent") --
+    not where the words put it at the opposite place ("the rear bumper" is
+    not the Front Bumper, "the right headlamp" not the Left one: second
+    review L5)."""
     if not key:
         return False
     name = key[len(_OTHER_KEY):] if key.startswith(_OTHER_KEY) else key
-    return bool((_words(name) - _PLACE_WORDS) & _words(words))
+    own = _words(name)
+    core = own - _PLACE_WORDS
+    tokens = re.findall(r"[a-z0-9]+", (words or "").lower())
+    for i, token in enumerate(tokens):
+        if token not in core:
+            continue
+        # The place words right before it ("the rear left door"): one
+        # opposite to the part's own means another part.
+        j, said = i - 1, set()
+        while j >= 0 and (tokens[j] in _OPPOSITE or tokens[j] in core or tokens[j] == "side"):
+            said.add(tokens[j])
+            j -= 1
+        if not any(_OPPOSITE.get(word) in own for word in said):
+            return True
+    return False
+
+
+def _said_out(key: Optional[str], words: str) -> bool:
+    """Whether the reporter's words take the part off the list: a clause of
+    them that names it (_named) says it's out (_OUT_WORDS). "The bumper is
+    fine now, door also scratched" takes the bumper out; "door also
+    scratched, same as the bumper" doesn't."""
+    for clause in _CLAUSES.split(words or ""):
+        clause = _LEADING_OK.sub("", clause)
+        if _named(key, clause) and _OUT_WORDS.search(clause):
+            return True
+    return False
 
 
 def _photo_numbers(reference: Optional[str]) -> list[int]:
@@ -164,9 +263,18 @@ def _carry_over_damage(
       re-read's noise), and not one the list already has under another
       name (_same_part): a "(side undetermined)" part the new photo places
       on a side is placed in place, unless that contradicts the side the
-      reporter stated; the other side of a listed part is never added. The
-      overall severity rises to the most severe part added, never past it,
-      and never over a level the reporter set (level_said).
+      reporter stated (a second side the photo shows is then a part of its
+      own); the other side of a listed part is added only when the reporter
+      stated no side, or Front or Rear (a front impact's two headlamps) --
+      once they stated Left or Right, a part on the other side is the photo
+      misread. A part the read gives no photo for is not added (second
+      review L4, decided: the prompt asks for a reference only when the
+      model can tell, and it may be an old photo's). When parts are added,
+      the overall severity rises to the most severe part on the list, never
+      past it (the read's own overall label is not used) -- or, once the
+      reporter set a level themselves (level_said), to the most severe part
+      added: their level stands for the parts they had seen, and never ends
+      below a new one.
 
     Until 2026-12-11 only the reporter's LAST message counted and new
     photos didn't: once a correction had been typed, the damage only the
@@ -174,6 +282,8 @@ def _carry_over_damage(
     whose redraft failed was lost to the next correction.
     """
     taken = [key for key in taken_out if key]
+    # A removal is of that part only: the left headlamp taken out doesn't
+    # keep the right one off (_same_part without one_side).
     draft.damage_summary = [
         item for item in draft.damage_summary or []
         if not (any(_same_part(item_key(item.model_dump()), key) for key in taken)
@@ -185,12 +295,13 @@ def _carry_over_damage(
         kept = [item.model_copy(deep=True) for item in previous.damage_summary]
         parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
         added = []
-        stated = (reporter_side or "").strip().lower()
+        stated = _stated_side(reporter_side)
         for item in draft.damage_summary if new_photos_from is not None else []:
             if not any(n > new_photos_from for n in _photo_numbers(item.photo_reference)):
                 continue
             key = item_key(item.model_dump())
-            twin = next((k for k in kept if _same_part(item_key(k.model_dump()), key)), None)
+            twin = next((k for k in kept if _same_part(item_key(k.model_dump()), key, one_side=stated is not None)),
+                        None)
             if twin is None:
                 if key is not None:
                     added.append(item)
@@ -200,7 +311,7 @@ def _carry_over_damage(
                 continue
             side = split_side(item.part or "")[1]
             if (twin.part or "").endswith(UNDETERMINED_SUFFIX) and side \
-                    and not (stated in ("left", "right") and stated != side.lower()):
+                    and not (stated is not None and stated != side.lower()):
                 was = twin.part
                 twin.part = item.part
                 twin.side_inferred = item.side_inferred
@@ -214,9 +325,10 @@ def _carry_over_damage(
         draft.damaged_parts = parts
         if previous.severity_level:
             draft.severity_level = previous.severity_level
-        top = max((_severity_rank(i.severity) for i in added), default=-1)
-        if top > _severity_rank(draft.severity_level) and not level_said:
-            draft.severity_level = CANONICAL_SEVERITIES[top]
+        if added:
+            top = max(_severity_rank(i.severity) for i in (added if level_said else kept))
+            if top > _severity_rank(draft.severity_level):
+                draft.severity_level = CANONICAL_SEVERITIES[top]
         return draft
     # By item_key: two "Other / Not Listed" items are two parts by their
     # names, and must not take each other's findings.
@@ -292,17 +404,19 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         draft = _carry_over_damage(
             draft, previous, new_words, drafted if len(photo_paths) > drafted else None, taken_out,
             reporter_side=getattr(session, "damaged_side", None),
-            level_said=any(_LEVEL_SAID.search(words) for words in edits),
+            level_said=any(_LEVEL_SET.search(words) for words in edits),
         )
         # The parts the reporter's damage words took off the list stay off
         # (_carry_over_damage) until words put them back. Only a part those
-        # words name: one the model dropped on its own isn't the reporter's.
+        # words SAY is out (_said_out: "the bumper is fine", "not damaged"):
+        # one the model dropped on its own isn't the reporter's, even when
+        # the words mention it ("same as the bumper").
         after = [item_key(item.model_dump()) for item in draft.damage_summary or []]
         taken_out = {key for key in taken_out if not any(_same_part(key, a) for a in after)}
         if edit_mentions_damage(new_words):
             taken_out |= {
                 key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
-                and _named(key, new_words) and not any(_same_part(key, a) for a in after)
+                and _said_out(key, new_words) and not any(_same_part(key, a) for a in after)
             }
     # The AI's own reading (its earlier findings carried over are its own
     # too), taken before the template's answers are merged below.
@@ -336,13 +450,20 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     # edits_before_details is how many of the messages came before the
     # typed details took effect (channels/telegram.py sets it with the
     # template and the first draft's words); none of those can correct them.
+    # In review, a caption with template labels pins only its own fields
+    # (typed_pins, pin_caption_details): a plate or time corrected by words
+    # before it keeps its correction (second review H1).
     if session is not None:
-        typed_wins = len(edits) <= getattr(session, "edits_before_details", 0)
+        details_first = len(edits) <= getattr(session, "edits_before_details", 0)
+        pins = getattr(session, "typed_pins", None) or {}
+
+        def typed_wins(name: str) -> bool:
+            return details_first or len(edits) <= pins.get(name, -1)
 
         def keep(field: str, value) -> None:
             if not value:
                 return
-            if typed_wins or not getattr(draft, field, None):
+            if typed_wins(field) or not getattr(draft, field, None):
                 setattr(draft, field, value)
 
         keep("location", session.location)
@@ -355,7 +476,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if session.vehicle_plate:
             if draft.vehicle_info is None:
                 draft.vehicle_info = VehicleInfo()
-            if typed_wins or not draft.vehicle_info.plate_number:
+            if typed_wins("vehicle_plate") or not draft.vehicle_info.plate_number:
                 draft.vehicle_info.plate_number = session.vehicle_plate
 
         insurer = getattr(session, "insurer_name", None)
@@ -364,11 +485,11 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if insurer or workshop or claim_type:
             if draft.insurance_details is None:
                 draft.insurance_details = InsuranceDetails()
-            if insurer and (typed_wins or not draft.insurance_details.insurer_name):
+            if insurer and (typed_wins("insurer_name") or not draft.insurance_details.insurer_name):
                 draft.insurance_details.insurer_name = insurer
-            if workshop and (typed_wins or not draft.insurance_details.workshop_assigned):
+            if workshop and (typed_wins("workshop_name") or not draft.insurance_details.workshop_assigned):
                 draft.insurance_details.workshop_assigned = workshop
-            if claim_type and (typed_wins or not draft.insurance_details.claim_type):
+            if claim_type and (typed_wins("claim_type") or not draft.insurance_details.claim_type):
                 draft.insurance_details.claim_type = claim_type
         # Who asked for the report goes on the cover page (section 1), which
         # the AI never drafts: typed once, it stays.
@@ -376,7 +497,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if requested_by:
             if draft.cover_page is None:
                 draft.cover_page = CoverPageInfo()
-            if typed_wins or not draft.cover_page.requested_by:
+            if typed_wins("requested_by") or not draft.cover_page.requested_by:
                 draft.cover_page.requested_by = requested_by
         if getattr(session, "vehicle_body_type", None):
             if draft.vehicle_info:
@@ -478,6 +599,27 @@ def parse_template_reply(text: str) -> Optional[dict]:
         "incident_datetime": get("datetime") or None,
         "description": get("description") or text,
     }
+
+
+# The template's fields build_draft merges, by their session attribute (as
+# parse_template_reply names them).
+_PINNED_FIELDS = ("location", "incident_datetime", "vehicle_plate", "insurer_name", "workshop_name", "claim_type",
+                  "requested_by")
+
+
+def pin_caption_details(session, parsed: dict) -> None:
+    """A photo caption with template labels (parse_template_reply), its
+    fields just applied to the session: before the first draft, the typed
+    details win until the reporter types something after them
+    (edits_before_details); in review, only the fields this caption carries
+    do (typed_pins) -- a correction typed earlier ("the plate is actually
+    ...") keeps its value when a "Workshop:" caption comes with a photo
+    (second review H1)."""
+    if getattr(session, "draft", None) is None:
+        session.edits_before_details = len(session.pending_edits)
+        return
+    session.typed_pins = {**(getattr(session, "typed_pins", None) or {}),
+                          **{name: len(session.pending_edits) for name in _PINNED_FIELDS if parsed.get(name)}}
 
 
 # INTAKE_USER_FIELDS on (app/reports/user_fields.py): a correction sent while
