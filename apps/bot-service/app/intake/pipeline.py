@@ -21,7 +21,7 @@ already sorted stay sorted.
 
 Each stage is one row of the AI run log (ai/runs.py): "sort" (photos_sent
 {"count": n}), and "read" -- "redraft" for a re-read -- with the labels sent;
-the second look after a reading is a row of its own, "second_look".
+the retired second look after a reading had a row of its own, "second_look".
 
 Contract 8 D2: with settings.intake_read_mode "zones" the reading also reads
 the car one area at a time after its one call, and merges what those calls
@@ -932,9 +932,9 @@ def photo_facts(photo: IntakePhoto) -> evidence.PhotoFacts:
 
 def _read(report_id: str, actor: AiActor, kind: str = "read") -> None:
     """The reading stage, as one run of the log (ai/runs.py): kind "read",
-    or "redraft" for a re-read -- then the second look at the damage it
-    found (ai/second_look.py, its own run), which only adds suggestions,
-    never raises and is time-boxed: the reading is saved by then."""
+    or "redraft" for a re-read -- then the read's suggestions are stored
+    (ai/second_look.run_for_intake; its own AI call is retired), which never
+    raises: the reading is saved by then."""
     with runs.recorded(report_id, kind, actor) as run:
         _read_into(report_id, actor, run)
     if not run.aborted:

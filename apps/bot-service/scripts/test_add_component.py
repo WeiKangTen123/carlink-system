@@ -97,8 +97,10 @@ PENDING_OTHER = "Boot Lid Spoiler End Cap LH"
 # Taken on master 640d485 with this file (--golden, ADD_TEST_ROOT=<a git
 # archive of 640d485>/apps/bot-service): every request section 4 makes.
 # Re-taken the same way, this tree and 640d485 agreeing, once section 4 no
-# longer turned the re-check on (intake_check_mode, retired Dec 2026).
-GOLDEN = "e5a263dd6462d97808914df5f90ec6b04e4fe42220d763c4b60b55acac5edfd6"
+# longer turned the re-check on (intake_check_mode, retired Dec 2026), and
+# again once it no longer turned the second look on (second_look_enabled,
+# retired Dec 2026).
+GOLDEN = "569e2ea7d79ef232887e335d26bc3c6feed498fe807ad910fbbac1c987919c29"
 
 
 def ai_child(variant: str) -> int:
@@ -228,7 +230,6 @@ def ai_child(variant: str) -> int:
     main_api.render_pdf = fake_render
     intake_api.render_pdf = fake_render
     for name, value in dict(
-        second_look_enabled=True,
         intake_links="on",
         intake_link_check="lite",
         gemini_model_chain="fake-strong,fake-lite",

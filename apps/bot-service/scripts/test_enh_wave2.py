@@ -1160,7 +1160,7 @@ def replay_section() -> None:
     structured.acquire = counting_acquire
     os.environ["BENCHMARK_SCRATCH"] = "1"
     keep = {k: getattr(settings, k) for k in ("intake_links", "intake_link_check", "intake_link_check_max_calls",
-                                              "intake_link_skill", "second_look_enabled",
+                                              "intake_link_skill",
                                               "intake_links_stripdown_cap", "intake_links_order",
                                               "l1_rule_switches")}
     try:

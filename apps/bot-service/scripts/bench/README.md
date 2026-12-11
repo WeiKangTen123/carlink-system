@@ -82,8 +82,8 @@ bash ~/carlink-bench/run_bench.sh LABEL GIT_REF [benchmark_intake.py options]
   (`--ref "GIT_REF@sha"`).
 - Options go on to the benchmark: `--repeat N`, `--only "<case name>"` (repeatable),
   `--models CHAIN`, `--triage-models CHAIN`, `--keep-photos`, and the model settings
-  (below): `--thinking-level-read`, `--thinking-level-sort`, `--thinking-level-second-look`,
-  `--image-resolution`, `--read-tools`.
+  (below): `--thinking-level-read`, `--thinking-level-sort`, `--image-resolution`,
+  `--read-tools`.
 
 Examples:
 
@@ -141,7 +141,6 @@ the result file keeps them under `ai_settings` (compare.py prints them beside ea
 |---|---|---|
 | `--thinking-level-read LEVEL` | `gemini_thinking_level_read` | `generation_config: {thinking_level}` on the reading call (and the Telegram bot's drafting, the same call) |
 | `--thinking-level-sort LEVEL` | `gemini_thinking_level_sort` | the same on the sorting calls; a sort cache folder of its own |
-| `--thinking-level-second-look LEVEL` | `gemini_thinking_level_second_look` | the same on the second look |
 | `--image-resolution SPEC` | `gemini_image_resolution` | `"resolution"` on each image of the reading call, by the photo's kind |
 | `--read-tools code_execution` | `gemini_read_tools` | `tools: [{type: code_execution}]` on the reading call (Agentic Vision trial) |
 
@@ -162,7 +161,7 @@ the result file keeps them under `ai_settings` (compare.py prints them beside ea
 
 Each run's `ai_calls` lists every Gemini call: purpose, the model that answered, seconds,
 tries, prompt / output / thinking tokens (when Google reports them), code runs, and the
-images it sent by resolution. The log prints one line per reading and second-look call.
+images it sent by resolution. The log prints one line per reading call.
 
 ## The fair score
 
@@ -395,7 +394,7 @@ out when the output is to be pasted anywhere.
   "git_ref": "feat/bench-harness@<sha>",
   "args": {...the command line...},
   "models": {"model_chain": "...", "triage_model_chain": "..."},
-  "ai_settings": {"thinking_level_read", "thinking_level_sort", "thinking_level_second_look",
+  "ai_settings": {"thinking_level_read", "thinking_level_sort",
                   "image_resolution", "read_tools"},          # null: unset, nothing sent
   "sort_cache": {"dir", "triage_model_chain", "sort_prompt_version", "prompt_fingerprint"} | null,
   "started": "...", "finished": "...",

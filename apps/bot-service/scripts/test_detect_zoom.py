@@ -41,7 +41,6 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "AIzaSyDetectZoomTestKeyxxxxxxxxxxxxxxxxx"
 os.environ["GEMINI_MIN_CALL_INTERVAL_SECONDS"] = "0"
 os.environ["GEMINI_MAX_REQUESTS_PER_MINUTE"] = "100000"
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 # Today's requests exactly: contract 9's store=False (on by default) is
 # tested both ways in test_c9_base.py.
 os.environ["GEMINI_STORE_OFF"] = "false"
@@ -240,8 +239,7 @@ def tools_per_model() -> None:
     check("tools" not in structured.request_settings("draft", "model-a"), "a model not named: no tools")
     check(structured.request_settings("draft", "model-b").get("tools") == [{"type": "code_execution"}],
           "the model named: the tool")
-    check(structured.request_settings("photo sort", "model-b") == {} and structured.request_settings("second look", "model-b") == {},
-          "never on the sort or the second look")
+    check(structured.request_settings("photo sort", "model-b") == {}, "never on the sort")
     BEHAVIOUR["model-a"] = "bad"
     got = call(models=("model-a", "model-b"))
     check(got == DRAFT, "the chain moves on as ever")
@@ -783,7 +781,6 @@ def benchmark_flags() -> None:
              if k not in ("intake_read_mode", "store_off")}
     check(shown == {"thinking_level_read": settings.gemini_thinking_level_read,
                     "thinking_level_sort": settings.gemini_thinking_level_sort,
-                    "thinking_level_second_look": settings.gemini_thinking_level_second_look,
                     "image_resolution": settings.gemini_image_resolution, "read_tools": None},
           "all off: ai_settings as before (none of these keys)", repr(shown))
     settings.gemini_read_tools = "code_execution"

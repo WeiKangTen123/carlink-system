@@ -12,8 +12,8 @@ grey square: no vehicle, no person, nothing real), says pass or 400 for
 each.
 
     docker exec carlink_api python scripts/smoke_schemas.py --live
-        [--models a,b] [--triage-models c,d] [--second-look-models e,f]
-        [--thinking-level-read L] [--thinking-level-sort L] [--thinking-level-second-look L]
+        [--models a,b] [--triage-models c,d]
+        [--thinking-level-read L] [--thinking-level-sort L]
         [--read-tools code_execution] [--resolution R]
         [--read-tools-timeout S] [--zoom-hint] [--sort-damage-box]
         [--zones] [--zone-evidence reason|reason_box]
@@ -35,15 +35,15 @@ says how many code steps the model ran ("code runs"), and its answer is
 read as call_structured reads it (structured._parse_answer).
 
 Schemas: "draft" (ai/extraction._response_schema, the wizard's reading and
-the bot's drafting), "sort" (ai/triage._RESPONSE_SCHEMA) and "second_look"
-(ai/second_look.response_schema at its largest: MAX_CANDIDATES parts in the
-enum). Each is tried on every distinct model of the three chains
-(settings.gemini_model_chain, gemini_triage_model_chain and
-gemini_second_look_chain, or the overrides), since a fallback can put a
-schema on any of them. Uses the first company key (the env key inside
+the bot's drafting) and "sort" (ai/triage._RESPONSE_SCHEMA). Each is tried
+on every distinct model of the two chains (settings.gemini_model_chain and
+gemini_triage_model_chain, or the overrides), since a fallback can put a
+schema on any of them. (The second look's schema and its
+--second-look-models / --thinking-level-second-look went with its call,
+retired in Dec 2026.) Uses the first company key (the env key inside
 carlink_api), and takes a slot from the shared rate-limit window per call
 (ai/rate_limit), so it queues behind live traffic rather than tripping the
-12-per-minute quota. ~3 x (models) calls. The key is never printed: errors
+12-per-minute quota. ~2 x (models) calls. The key is never printed: errors
 are scrubbed (ai/keys.scrub).
 
 Contract 8 D2: --zones adds the zone calls' schemas (ai/zone_read.py, purpose
@@ -74,7 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.ai import extraction, second_look, triage  # noqa: E402
+from app.ai import extraction, triage  # noqa: E402
 from app.ai.client import get_client  # noqa: E402
 from app.ai.keys import company_keys, http_status, scrub  # noqa: E402
 from app.ai.rate_limit import acquire  # noqa: E402
@@ -94,10 +94,9 @@ from app.config import (  # noqa: E402
     normal_thinking_levels,
     settings,
 )
-from app.reports.taxonomy import CANONICAL_PARTS  # noqa: E402
 
 # Each schema's call_structured purpose: the one its model settings follow.
-PURPOSES = {"draft": "draft", "sort": "photo sort", "second_look": "second look"}
+PURPOSES = {"draft": "draft", "sort": "photo sort"}
 
 TIMEOUT = 60.0
 
@@ -127,12 +126,6 @@ def _schemas(image: str) -> dict[str, dict]:
             raise ValueError("no photos list")
         return data
 
-    # The second look's enum is built per case from its candidates; the
-    # longest it can be is MAX_CANDIDATES names.
-    parts = [p for p in CANONICAL_PARTS if p != "Other / Not Listed"][: second_look.MAX_CANDIDATES]
-    cands = [second_look.Candidate(p, "nearby", "schema smoke test") for p in parts]
-    sent = [second_look.SentPhoto("P01", "smoke", image)]
-
     return {
         "draft": {
             "system": extraction.SYSTEM_PROMPT,
@@ -146,12 +139,6 @@ def _schemas(image: str) -> dict[str, dict]:
             "input": [{"type": "text", "text": "1 photos follow."}, {"type": "text", "text": "Photo P01:"}, image_part(image)],
             "schema": triage.response_schema(),
             "parse": parse_sort,
-        },
-        "second_look": {
-            "system": second_look.SYSTEM_PROMPT,
-            "input": second_look.build_input({}, {"Roof"}, cands, sent),
-            "schema": second_look.response_schema(parts),
-            "parse": lambda raw: second_look.parse_answer(raw, set(parts), {"P01": "smoke"}),
         },
     }
 
@@ -230,11 +217,9 @@ def main() -> int:
     parser.add_argument("--live", action="store_true", help="required: this makes real Gemini calls on the company key")
     parser.add_argument("--models", help="drafting chain to try instead of settings.gemini_model_chain")
     parser.add_argument("--triage-models", help="sorting chain to try instead of settings.gemini_triage_model_chain")
-    parser.add_argument("--second-look-models", help="second-look chain to try instead of settings.gemini_second_look_chain")
     parser.add_argument("--thinking-level-read", help="instead of settings.gemini_thinking_level_read (e.g. low, or "
                                                       "gemini-3.5-flash-lite=medium)")
     parser.add_argument("--thinking-level-sort", help="instead of settings.gemini_thinking_level_sort")
-    parser.add_argument("--thinking-level-second-look", help="instead of settings.gemini_thinking_level_second_look")
     parser.add_argument("--read-tools", help="instead of settings.gemini_read_tools (code_execution)")
     parser.add_argument("--resolution", choices=IMAGE_RESOLUTIONS, help="every image sent with this resolution")
     parser.add_argument("--read-tools-timeout", type=float, metavar="S",
@@ -258,7 +243,6 @@ def main() -> int:
     try:
         for flag, field, normal in (("thinking_level_read", "gemini_thinking_level_read", normal_thinking_levels),
                                     ("thinking_level_sort", "gemini_thinking_level_sort", normal_thinking_levels),
-                                    ("thinking_level_second_look", "gemini_thinking_level_second_look", normal_thinking_levels),
                                     ("read_tools", "gemini_read_tools", normal_read_tools)):
             if getattr(args, flag) is not None:
                 setattr(settings, field, normal(getattr(args, flag)))
@@ -289,7 +273,6 @@ def main() -> int:
     models = list(dict.fromkeys(
         (_chain(args.models) if args.models else extraction._model_chain())
         + (_chain(args.triage_models) if args.triage_models else triage._triage_chain())
-        + (_chain(args.second_look_models) if args.second_look_models else second_look._chain())
     ))
     keys = company_keys()
     if not keys:
@@ -299,7 +282,7 @@ def main() -> int:
     client = get_client(key)
     print(f"Key: {key.label}. Models: {', '.join(models)}.")
     tried = {f: getattr(settings, f) for f in ("gemini_thinking_level_read", "gemini_thinking_level_sort",
-                                                 "gemini_thinking_level_second_look", "gemini_read_tools",
+                                                 "gemini_read_tools",
                                                  "gemini_read_tools_timeout", "gemini_read_zoom_hint",
                                                  "intake_sort_damage_box")
              if getattr(settings, f)}

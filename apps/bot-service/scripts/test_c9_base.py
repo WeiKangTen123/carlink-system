@@ -49,8 +49,6 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "fake-c9-company-key"
-# The suggestions here are the zone reads'; the second look is its own test.
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for name in ("GEMINI_THINKING_LEVEL_READ", "GEMINI_THINKING_LEVEL_SORT", "GEMINI_READ_TOOLS", "GEMINI_MODEL_CHAIN",
@@ -315,7 +313,7 @@ def store_off() -> None:
         sent[off] = dict(REQUESTS[0])
     check(set(sent[False]) == BEFORE, "off: the keyword arguments of before, no store", sorted(sent[False]))
     check(sent[True] == {**sent[False], "store": False}, "on (the default): the same request plus store=False, nothing else")
-    for purpose in ("photo sort", "draft_zone", "second look", "annex suggestions"):
+    for purpose in ("photo sort", "draft_zone", "annex suggestions"):
         REQUESTS.clear()
         call(purpose)
         check(REQUESTS[0].get("store") is False, f"{purpose}: store=False too (every Interactions call)")
@@ -686,8 +684,8 @@ def option_b_bench() -> None:
         check(bench.ai_settings(settings).get("intake_zone_only") == "suggest", "recorded in zone mode")
 
     # A whole case through the benchmark's run_case, the real pipeline on the
-    # fake Gemini, the second look off (--no-second-look): the suggestions
-    # are the zone reads', scored as if all ticked.
+    # fake Gemini: the suggestions are the zone reads', scored as if all
+    # ticked.
     folder = Path(_tmp, "bench-cases", "case_b")
     folder.mkdir(parents=True)
     for i in range(3):
@@ -707,7 +705,7 @@ def option_b_bench() -> None:
                "vin": "TESTVIN0000000002", "engine_number": "TESTENG2", "date_of_registration": "2021-03-05"}
     case = {"name": "TEST CASE B", "folder": "case_b", "vehicle": vehicle, "parts": [
         {"part": "Rear Bumper"}, {"part": "Boot Lid Lock"}, {"part": "Left Tail Lamp"}]}
-    with Settings(intake_read_mode="zones", second_look_enabled=False):
+    with Settings(intake_read_mode="zones"):
         out = bench.run_case(case, folder.parent)
     check("error" not in out, "the run answered", out.get("error"))
     check(out["drafted_parts"] == ["Rear Bumper"] and out["parts"]["found"] == 1,
@@ -730,8 +728,7 @@ def settings_block() -> None:
     s = config.Settings()
     want = {"gemini_zone_chain": f"{LITE_A},{LITE_B}", "gemini_triage_model_chain": f"{LITE_A},{LITE_B}",
             "gemini_store_off": True, "intake_zone_only": "suggest", "intake_read_mode": "single",
-            "intake_zone_evidence": "off", "intake_sort_damage_box": False, "intake_read_crops": False,
-            "second_look_enabled": False}
+            "intake_zone_evidence": "off", "intake_sort_damage_box": False, "intake_read_crops": False}
     got = {k: getattr(s, k) for k in want}
     check(got == want, "section 6's settings and defaults", {k: v for k, v in got.items() if want[k] != v})
     check(STRONG not in s.gemini_zone_chain + s.gemini_triage_model_chain, "no light chain holds the strong model")
@@ -751,6 +748,11 @@ def settings_block() -> None:
     left = config.Settings(intake_check_mode="lite", intake_check_yes=0.4, intake_check_no=0.6)
     check(not set(gone) & set(config.Settings.model_fields) and not any(hasattr(left, n) for n in gone),
           "the re-check's settings are gone, and a leftover one is ignored (no error)")
+    # So did the second look's own call's (Dec 2026).
+    gone = ("second_look_enabled", "gemini_second_look_chain", "gemini_thinking_level_second_look")
+    left = config.Settings(second_look_enabled=True, gemini_second_look_chain="m-1")
+    check(not set(gone) & set(config.Settings.model_fields) and not any(hasattr(left, n) for n in gone),
+          "the second look call's settings are gone, and a leftover one is ignored (no error)")
 
 
 def fixture() -> None:

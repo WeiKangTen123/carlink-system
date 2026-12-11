@@ -48,7 +48,6 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 
@@ -579,7 +578,7 @@ def pipeline_end_to_end() -> None:
                                               "signs": [sign("bl-crease", "yes", "P03")]}]}),
     })
     base = dict(gemini_model_chain="fake-reader", gemini_zone_chain="lite-z", intake_read_mode="zones",
-                intake_links="on", second_look_enabled=False)
+                intake_links="on")
     old_table = links.TABLE
     links.TABLE = TABLE  # the car map's table, as I3's seam will give it
     try:

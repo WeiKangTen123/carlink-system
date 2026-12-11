@@ -47,9 +47,10 @@ from app.reports.models import AiRun, iso_utc
 
 logger = logging.getLogger(__name__)
 
-# second_look: the one call after an intake reading that suggests parts to
+# second_look: the one call after an intake reading that suggested parts to
 # check (ai/second_look.py) -- its own row, so the reading's time and model
-# ("AI read 14 of 41 photos (48 s)") stay the reading's.
+# ("AI read 14 of 41 photos (48 s)") stayed the reading's. Retired; its old
+# rows still read.
 KINDS = ("sort", "read", "redraft", "annex_suggest", "redetect", "lookup", "second_look")
 # Contract 8 D2: the zone calls after an intake reading (intake/zones.py,
 # settings.intake_read_mode "zones"), one row for all of them, like the
@@ -213,8 +214,7 @@ def current_prompt_tag() -> str | None:
 # candidates or parts, so theirs differ from case to case --
 #   - a zone read's, the linked check's and the re-check's (photo labels and
 #     candidate refs);
-#   - the second look's (second_look.response_schema: an enum of the case's
-#     candidate parts);
+#   - the retired second look's (an enum of the case's candidate parts);
 #   - the rescue sort's (triage.rescue_schema: the photos' labels).
 # And not every prompt's: the linked check's system prompt is its area's
 # skill file, so expect one prompt hash per area of the car. The Decisions

@@ -86,9 +86,12 @@ def test_cli() -> None:
     r = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr
     for flag in ("--repeat", "--sort-cache", "--reports", "--models", "--triage-models", "--label", "--ref",
-                 "--second-look-models", "--no-second-look", "--thinking-level-read", "--thinking-level-sort",
-                 "--thinking-level-second-look", "--image-resolution", "--read-tools", "--rescore", "--scratch"):
+                 "--thinking-level-read", "--thinking-level-sort",
+                 "--image-resolution", "--read-tools", "--rescore", "--scratch"):
         assert flag in r.stdout, flag
+    # The second look's own call is retired (Dec 2026), and its flags with it.
+    for flag in ("--second-look-models", "--no-second-look", "--thinking-level-second-look"):
+        assert flag not in r.stdout, flag
     ok("--help works without BENCHMARK_SCRATCH and lists the new options")
     out = Path(_tmp, "never.json")
     r = subprocess.run([sys.executable, str(script), "--cases", _tmp, "--key", str(Path(_tmp, "none.json")), "--out", str(out)],
@@ -753,7 +756,6 @@ def test_benchmark_run() -> None:
             report, session = db.get(A.Report, rid), db.get(A.IntakeSession, rid)
             photos = A.ordered_photos(db, rid)
             session.read_photo_ids = [photos[0].id, photos[2].id]
-            gemini(purpose="second look")
             report.data = dict(report.data, vehicle_info={"plate_number": "TEST-A", "make": "Honda", "model": "Vezel"},
                                damage_summary=[{"part": "Boot Lid", "damage_type": "Dent", "condition": "Dented/bent"},
                                                {"part": "Tail Lamp (side undetermined)", "damage_type": "Crack"},
@@ -766,8 +768,7 @@ def test_benchmark_run() -> None:
             db.close()
 
     model_fields = [field for _, field, _ in bi.MODEL_SETTINGS]
-    saved = (A.pipeline._sort, A.pipeline._read, A.settings.gemini_model_chain, A.settings.gemini_triage_model_chain,
-             A.settings.gemini_second_look_chain)
+    saved = (A.pipeline._sort, A.pipeline._read, A.settings.gemini_model_chain, A.settings.gemini_triage_model_chain)
     saved_settings = {f: getattr(A.settings, f) for f in model_fields}
     os.environ["BENCHMARK_SCRATCH"] = "1"
     A.pipeline._sort, A.pipeline._read = fake_sort, fake_read
@@ -788,12 +789,11 @@ def test_benchmark_run() -> None:
             code = bi.main(["--cases", str(cases_dir), "--key", str(key_path), "--out", str(out), "--repeat", "2",
                             "--sort-cache", str(cache_dir), "--reports", str(reports_dir), "--label", "test-run",
                             "--ref", "test-branch@0000000", "--models", "test-strong", "--triage-models", " test-lite-a, test-lite-b ",
-                            "--second-look-models", "test-look", "--thinking-level-read", " LOW, test-strong=high ",
+                            "--thinking-level-read", " LOW, test-strong=high ",
                             "--thinking-level-sort", "minimal", "--image-resolution", "damage=ultra_high,*=medium",
                             "--read-tools", "code_execution"])
     finally:
-        (A.pipeline._sort, A.pipeline._read, A.settings.gemini_model_chain, A.settings.gemini_triage_model_chain,
-         A.settings.gemini_second_look_chain) = saved
+        (A.pipeline._sort, A.pipeline._read, A.settings.gemini_model_chain, A.settings.gemini_triage_model_chain) = saved
         for field, value in saved_settings.items():
             setattr(A.settings, field, value)
         os.environ.pop("BENCHMARK_SCRATCH", None)
@@ -803,15 +803,14 @@ def test_benchmark_run() -> None:
     assert list(doc) == ["label", "git_ref", "args", "models", "ai_settings", "sort_cache", "started", "finished", "runs",
                          "summary"], list(doc)
     assert (doc["label"], doc["git_ref"], doc["args"]["repeat"]) == ("test-run", "test-branch@0000000", 2)
-    assert doc["models"] == {"model_chain": "test-strong", "triage_model_chain": "test-lite-a,test-lite-b",
-                             "second_look_chain": "test-look"}, doc["models"]
+    assert doc["models"] == {"model_chain": "test-strong", "triage_model_chain": "test-lite-a,test-lite-b"}, doc["models"]
     assert doc["sort_cache"]["triage_model_chain"] == "test-lite-a,test-lite-b"
     # Contract 10's flags, not given: not in args either (the file as before them).
-    assert not set(bi.C10_ARGS) & set(doc["args"]) and "no_second_look" in doc["args"], doc["args"]
+    assert not set(bi.C10_ARGS) & set(doc["args"]) and "repeat" in doc["args"], doc["args"]
     assert not [k for r in doc["runs"] for k in r if k in ("links", "link_suggestions", "reads")]
     ok("result file: label, git_ref, args, models (overrides applied), sort cache, runs, summary")
     assert doc["ai_settings"] == {"thinking_level_read": "low,test-strong=high", "thinking_level_sort": "minimal",
-                                  "thinking_level_second_look": None, "image_resolution": "damage=ultra_high,*=medium",
+                                  "image_resolution": "damage=ultra_high,*=medium",
                                   "read_tools": "code_execution",
                                   # Contract 8 D2: zone reading, at its defaults.
                                   "intake_read_mode": "single"}, doc["ai_settings"]
@@ -823,14 +822,14 @@ def test_benchmark_run() -> None:
     assert sent == [3, 3, 0, 0], sent
     assert [r["sort_cache"]["hits"] for r in runs] == [0, 0, 3, 3] and [r["sort_cache"]["stored"] for r in runs] == [3, 3, 0, 0]
     assert "photo sort" in runs[0]["accounting"] and "photo sort" not in runs[2]["accounting"]
-    assert runs[0]["calls"] == {"photo sort": 1, "draft": 1, "second look": 1}, runs[0]["calls"]
-    assert runs[0]["answered_by"] == {"photo sort: test-model": 1, "draft: test-model": 1, "second look: test-model": 1}
+    assert runs[0]["calls"] == {"photo sort": 1, "draft": 1}, runs[0]["calls"]
+    assert runs[0]["answered_by"] == {"photo sort: test-model": 1, "draft: test-model": 1}
     ok("run 1 sorts and fills the cache; run 2 takes every photo from it and makes no sorting call")
     draft_call = next(c for c in runs[0]["ai_calls"] if c["purpose"] == "draft")
     assert (draft_call["model"], draft_call["ok"], draft_call["attempts"], draft_call["prompt_tokens"], draft_call["output_tokens"],
             draft_call["thought_tokens"], draft_call["images"]) == ("test-model", True, 1, 1000, 100, 40,
                                                                      {"ultra_high": 1, "default": 1}), draft_call
-    assert [c["purpose"] for c in runs[0]["ai_calls"]] == ["photo sort", "draft", "second look"]
+    assert [c["purpose"] for c in runs[0]["ai_calls"]] == ["photo sort", "draft"]
     assert "call draft: test-model in" in text and "tokens in 1000 out 100 thinking 40" in text, text
     assert "call photo sort" not in text
     assert doc["summary"]["total"]["read_tok_think"]["mean"] == 80 and doc["summary"]["accounting"]["draft"]["thought_tokens"] == 120
@@ -855,10 +854,10 @@ def test_benchmark_run() -> None:
     assert "fair: parts 2/3" in text and "FAIR parts" in text and "fair found" in text, text
     ok("each run carries the fair score (an Other named like the key's lock is not extra; the report contradicts nothing)")
     look, ls = a1["second_look"], a1["parts_with_second_look"]
-    assert (look["status"], look["model"], look["calls"], look["suggested"]) == ("ok", "test-look", 1, ["Boot Lid Lock", "Rear End Panel"]), look
+    assert (look["status"], look["model"], look["calls"], look["suggested"]) == ("ok", "test-look", 0, ["Boot Lid Lock", "Rear End Panel"]), look
     assert (ls["found"], ls["added"], ls["added_parts"], ls["extra"], ls["extra_parts"]) == (3, 1, ["Boot Lid Lock"], 1, ["Rear End Panel"]), ls
-    assert "second look" in a1["accounting"] and a1["accounting"]["second look"]["calls"] == 1
-    ok("each run scores the second look as if all ticked (found 3, added 1, extra 1) and counts its call apart")
+    assert "second look" not in a1["accounting"]
+    ok("each run scores the stored suggestions as if all ticked (found 3, added 1, extra 1); no second-look call")
     sd, zn, rr = a1["part_sides"], a1["part_zones"], a1["part_remarks"]
     assert (sd["sided_found"], sd["undetermined"], sd["right"], sd["wrong"]) == (1, 1, 0, 0), sd
     assert zn["rear"] == {"expected": 3, "found": 2, "wrong_side": 0, "missed": 1, "extra": 0, "missed_parts": ["Boot Lid Lock"]}, zn
@@ -884,7 +883,7 @@ def test_benchmark_run() -> None:
     ok("each run's photo copies are deleted after scoring")
     assert "run 1: TOTAL parts" in text and "WITH CHECKLIST" in text and "SUMMARY: 2 run(s) of 2 case(s)" in text, text
     assert "run 1: WITH SECOND LOOK (all ticked)" in text and "second look: ok on test-look" in text and "look added" in text, text
-    assert s["total"]["look_added"]["n"] == 1 and s["accounting"]["second look"]["calls"] == 3
+    assert s["total"]["look_added"]["n"] == 1 and "second look" not in s["accounting"]
     assert "Annex A (leave-one-out)" in text and "sorter: labels in key" in text
     assert "ZZZZ" not in out.read_text(encoding="utf-8") and "key_last4" not in out.read_text(encoding="utf-8")
     ok("console keeps the old per-case and TOTAL lines, plus the new detail and the summary table")

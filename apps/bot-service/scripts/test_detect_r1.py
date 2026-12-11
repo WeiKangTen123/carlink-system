@@ -1386,7 +1386,7 @@ def bench_section() -> None:
     result = work / "result.json"
     run = subprocess.run([PY, str(BENCH), "--cases", str(cases_dir), "--key", str(key), "--out", str(result),
                           "--scratch", str(work / "scratch"), "--set", "intake_sorter_hints=on",
-                          "--set", "intake_intact_rule=strict", "--no-second-look"],
+                          "--set", "intake_intact_rule=strict"],
                          capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), env=clean_env(), timeout=600)
     doc = json.loads(result.read_text(encoding="utf-8")) if result.exists() else {}
     check(run.returncode == 0 and (doc.get("ai_settings") or {}).get("overrides")

@@ -14,8 +14,8 @@ scratch database and storage folder; no AI call.
      a reason) -- a new switch that is neither fails here -- and nothing
      secret-, URL- or folder-shaped is INCLUDED;
   3. every kind of call -- the sort, the rescue sort, the main read (the
-     dashboard's and the bot's), each zone read, the linked check, the
-     second look -- carries prompt_sha and schema_sha in the run log: the
+     dashboard's and the bot's), each zone read, the linked check --
+     carries prompt_sha and schema_sha in the run log: the
      hashes of exactly what it sent
      (a tools try's system prompt with its note), packs named or not, and
      a chain that fails on every model too;
@@ -135,7 +135,7 @@ structured.acquire = lambda *a, **k: 0.0
 structured.OVERLOADED_RETRY_SECONDS = 0.0
 structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
 
-from app.ai import extraction, link_check as lc, runs, second_look, triage, zone_read  # noqa: E402,I001
+from app.ai import extraction, link_check as lc, runs, triage, zone_read  # noqa: E402,I001
 from app.ai.keys import AiActor  # noqa: E402
 from app.config import settings  # noqa: E402
 
@@ -143,7 +143,7 @@ ACTOR = AiActor.cli()
 
 # Each kind of call on a chain of its own, so a request names its call.
 CHAINS = dict(gemini_model_chain="fake-strong", gemini_triage_model_chain="fake-sort", gemini_zone_chain="fake-zone",
-              gemini_link_chain="fake-link", gemini_second_look_chain="fake-look")
+              gemini_link_chain="fake-link")
 for _k, _v in CHAINS.items():
     setattr(settings, _k, _v)
 
@@ -181,7 +181,7 @@ SWITCHES_ON = dict(
     intake_sort_prompt="v3", intake_sort_damage_box=True, intake_side_geometry="shadow",
     intake_read_packs="orient,cues", intake_read_prompt="v2", intake_read_anchor=True, intake_user_fields="on",
     gemini_read_tools="code_execution", gemini_read_zoom_hint=True, gemini_thinking_level_sort="low",
-    gemini_thinking_level_link="low", gemini_thinking_level_second_look="low",
+    gemini_thinking_level_link="low",
     gemini_image_resolution="damage=ultra_high,*=medium",
     intake_link_skill="L2", intake_link_prompt="v2", intake_link_signs=True, intake_link_order="photos_first",
 )
@@ -214,10 +214,6 @@ def calls(on: bool) -> dict:
         "read_bot": lambda a: extraction.draft_report("Scratched my front bumper.", [photo(1)],
                                                       {"vehicle_info.make": "Honda"}, actor=ACTOR),
         "link": lambda a: lc.ask(link_group(), ACTOR, a, [] if on else None),
-        "second_look": lambda a: second_look.look(
-            actor=ACTOR, vehicle={"make": "Honda", "model": "Civic", "body_type": "Sedan"}, listed={"Rear Bumper"},
-            cands=[second_look.Candidate("Rear Bumper Beam", "kit", "often renewed with the Rear Bumper")],
-            sent=[second_look.SentPhoto("P02", "ph-a", photo(1), area="rear", part="Rear Bumper", note="crack")]),
     }
     for zone in zone_read.ZONE_NAMES:
         out[f"zone_{zone}"] = (lambda z: lambda a: zone_read.read_zone(
@@ -277,13 +273,13 @@ def snapshot() -> dict[str, str]:
 
 # Taken on origin/master 94532da with this file (DP_TEST_ROOT=<git archive of
 # 94532da>/apps/bot-service python scripts/test_detection_profile.py --golden).
-# The re-check's ("check", "decision") left with it (Dec 2026).
+# The re-check's ("check", "decision") left with it (Dec 2026), and so did
+# the second look's own call ("second_look").
 GOLDEN: dict[str, str] = {
     "off:link": "ce662477f96f3114f5b2dd8df9edcf5b205a15b1cf296358dec5fb014f2ce985",
     "off:read": "ef35daded7d1566796faed0204854a0b4aae3435642dd07fa574065ef61baf03",
     "off:read_bot": "ad6c2e835ebb7a6bee4c799154c4222b33176808a4b8ebf155e9af4b3ddb5350",
     "off:rescue": "457e8976a527e0afb4f59c7e9eab125db75fd26bc867196f990f6c739f7f0ce5",
-    "off:second_look": "ef88ca546a1f0a7291d0a4b598faa86b4a391140f2a7f5dbb5116a387c9e202f",
     "off:sort": "8e3e37db42550d28f763ebd885fa07190ca08f2ae63067ad3737a57ef28956c8",
     "off:zone_close": "42761e6fd56a78fc7e93a92a8bda9fdc54591805b32c41b090684424830460de",
     "off:zone_front": "b926ed3aed9ad817216649977d95605d1af3e17c22ae89ed9df1fc7a06f8b2df",
@@ -294,7 +290,6 @@ GOLDEN: dict[str, str] = {
     "on:read": "214bfef448e6abb9e6993fc67460b108cfd670b9bda025beb26ebc0067c8c1f0",
     "on:read_bot": "6eec009f6fe17a2364ba584df07fd048b4fdf3a973842009bdea64da111b1a0d",
     "on:rescue": "457e8976a527e0afb4f59c7e9eab125db75fd26bc867196f990f6c739f7f0ce5",
-    "on:second_look": "8a17831074c39709bf565841b24709b47d118b13f6f575217d76d6687d23f886",
     "on:sort": "22cd409efc55b733321844a86022e0d5ce198b79e6dabddbf1402dc1df4c3610",
     "on:zone_close": "269084a9b14321319384cecf78e7f7491f43205bd4c360f9b3ad26c6866e6684",
     "on:zone_front": "f0233eb24717a7f01debf515d1c5430001913012afd49c2affb1772910ad6045",
@@ -553,7 +548,7 @@ def stamps() -> None:
     init_db()
     rid = "dp-case-1"
     kinds = {"sort": calls(False)["sort"], "read": calls(False)["read"], "read_zones": calls(False)["zone_rear"],
-             "second_look": calls(False)["second_look"], "link_check": calls(False)["link"]}
+             "link_check": calls(False)["link"]}
     want: dict[str, list[str]] = {}
     for kind, fn in kinds.items():
         with runs.recorded(rid, kind, ACTOR) as run:

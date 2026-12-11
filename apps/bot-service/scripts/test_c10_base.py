@@ -167,8 +167,7 @@ def settings_block() -> None:
     check(got == want, "section 4.6's settings and defaults: everything off", {k: v for k, v in got.items() if want[k] != v})
     check(set(want) == set(C10_SETTINGS), "the twelve of them")
     check(STRONG not in s.gemini_link_chain, "the linked check's chain holds no strong model")
-    check(s.second_look_enabled is False and s.intake_read_mode == "single",
-          "contract 9's switches as they were")
+    check(s.intake_read_mode == "single", "contract 9's switch as it was")
 
     written = config.Settings(intake_links=" Shadow ", intake_links_max="4", intake_links_types="crush, BEHIND,crush",
                               intake_links_side="STRICT", intake_links_unknown_hit="", intake_links_intact=" drop",

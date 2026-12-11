@@ -102,8 +102,9 @@ _RELEASE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}")
 # suggestions and their re-check. Grouped as config.py has them.
 INCLUDED = (
     # The models of each kind of call, and the switches of the calls themselves
-    # (gemini_check_chain, gemini_decision_model, gemini_thinking_level_check:
-    # RETIRED).
+    # (gemini_second_look_chain, gemini_check_chain, gemini_decision_model,
+    # gemini_thinking_level_second_look, gemini_thinking_level_check,
+    # second_look_enabled: RETIRED).
     "gemini_model_chain",
     "gemini_triage_model_chain",
     "gemini_second_look_chain",
@@ -217,6 +218,11 @@ RETIRED = {
     "gemini_check_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
     "gemini_decision_model": "gemini-decision-1",
     "gemini_thinking_level_check": None,
+    # The second look's own call (ai/second_look.py): off since 9 Nov 2026,
+    # its strong models' 20 a day don't fit the free tier.
+    "gemini_second_look_chain": "gemini-3.5-flash,gemini-3.6-flash",
+    "gemini_thinking_level_second_look": None,
+    "second_look_enabled": False,
 }
 
 # Switches that join the profile only once they are on: {name: its off

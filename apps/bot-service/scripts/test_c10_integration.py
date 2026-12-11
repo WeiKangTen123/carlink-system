@@ -77,7 +77,6 @@ if not CHILD:
                   "INTAKE_LINKS_UNKNOWN_HIT", "INTAKE_LINKS_CATALOGUE", "INTAKE_LINK_CHECK", "GEMINI_LINK_CHAIN",
                   "INTAKE_LINK_CHECK_MAX_CALLS", "GEMINI_THINKING_LEVEL_LINK"):
         os.environ.pop(_name, None)
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 
 from PIL import Image  # noqa: E402
 

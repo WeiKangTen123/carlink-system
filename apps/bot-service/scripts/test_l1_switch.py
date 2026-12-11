@@ -86,15 +86,14 @@ os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 for _name in list(os.environ):
-    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "SECOND_LOOK_ENABLED",
-                                                             "TELEGRAM_FULL_DETECTION", "PHOTO_STORE_COMPRESS",
+    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "TELEGRAM_FULL_DETECTION",
+                                                             "PHOTO_STORE_COMPRESS",
                                                              "LEARN_FROM_SIGNED_OFF", "CARLINK_RELEASE",
                                                              "L1_RULE_SWITCHES", "RETENTION_CLEANUP"):
         os.environ.pop(_name, None)
 # A made-up key: the client below is a fake that never connects anywhere.
 FAKE_KEY = "AIzaFAKEl1RULEswitchTESTkey00000000001"
 os.environ["GEMINI_API_KEY"] = FAKE_KEY
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["MIN_FREE_DISK_GB"] = "0"

@@ -126,18 +126,6 @@ class Settings(BaseSettings):
     # of its ~20 calls a day; now that batch fails, the finished ones stay
     # sorted and the wizard offers Retry.
     gemini_triage_model_chain: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
-    # The second look after an intake reading (ai/second_look.py): ONE call
-    # per read on its own chain, so it never draws on the reading model's
-    # small free daily allowance. Provisional: chosen after measuring models
-    # with scripts/benchmark_intake.py --second-look-models. NB on the free
-    # tier gemini-3.5-flash and gemini-3.6-flash share ONE allowance of 20 a
-    # day (Google's 429 for 3.5 names 3.6), the backup reader's.
-    gemini_second_look_chain: str = "gemini-3.5-flash,gemini-3.6-flash"
-    # Off until the benchmark shows it finds more parts without many wrong
-    # ones (owner's gate, 2026-11-09): no second-look call at all and the
-    # Review step shows no suggestions. The benchmark turns it on for a run
-    # given --second-look-models.
-    second_look_enabled: bool = False
     # Generation settings for each kind of reading call, all unset by
     # default: an unset one sends nothing, so the request is exactly what
     # it was before they existed (contract 6, 2026-11-10). The lite models
@@ -156,12 +144,11 @@ class Settings(BaseSettings):
     # the free tier. The strong models keep their own default (high).
     gemini_thinking_level_read: str | None = "gemini-3.5-flash-lite=high,gemini-3.1-flash-lite=high"
     gemini_thinking_level_sort: str | None = None
-    gemini_thinking_level_second_look: str | None = None
     # Per photo kind on the reading call, e.g. "damage=ultra_high,
     # tyre=ultra_high,overview=medium" (image_resolutions). Each image item
     # gets that "resolution" (low/medium/high/ultra_high = 280/560/1120/2240
     # tokens on Gemini 3; Gemini's default is high); a kind not named is sent
-    # without one. Sorting and the second look are never given one.
+    # without one. Sorting is never given one.
     gemini_image_resolution: str | None = None
     # Tools for the reading call only: "code_execution" lets the model crop
     # and zoom into a photo itself (Agentic Vision). With a JSON schema this
@@ -543,7 +530,7 @@ class Settings(BaseSettings):
 
     # A typo in one of the model settings stops the app at start-up rather
     # than being sent to Gemini (a 400 on every call) or silently ignored.
-    @field_validator("gemini_thinking_level_read", "gemini_thinking_level_sort", "gemini_thinking_level_second_look")
+    @field_validator("gemini_thinking_level_read", "gemini_thinking_level_sort")
     @classmethod
     def _thinking_level(cls, value):
         return normal_thinking_levels(value)

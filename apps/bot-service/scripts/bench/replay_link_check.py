@@ -250,7 +250,7 @@ def replay_run(run: dict, case: dict, cases_dir: Path, inside: set[str]) -> dict
         bench.ACCOUNTING.clear()
         actor = A.AiActor.cli()
         # The linked parts, as after a reading: the second look's own call
-        # is off (settings.second_look_enabled False), so 0 calls here.
+        # is retired, so 0 calls here.
         second_look.run_for_intake(rid, actor)
         started = time.monotonic()
         link_check.run_for_intake(rid, actor)
@@ -394,8 +394,8 @@ def main(argv=None) -> int:
     if links.TABLE is None:
         sys.exit("replay_link_check: the link table (app/intake/link_table.json) didn't load; see the log")
     # As after a reading with the linked parts on and the check "lite": the
-    # second look's own call, the car map and the walk off.
-    base = {"intake_links": "on", "intake_link_check": "lite", "second_look_enabled": False,
+    # car map and the walk off.
+    base = {"intake_links": "on", "intake_link_check": "lite",
             "intake_car_map": "off", "intake_assembly_walk": "off", "intake_links_catalogue": False}
     l1_off = sorted(set(args.l1_off or []))
     rules = {links.rule_of(links.TABLE, link) for link in links.TABLE.get("links") or []}

@@ -24,15 +24,14 @@ sorting's variance. --reports scores the drafted conditions, and the Annex A
 that prefill builds from the drafted parts, against each case's own surveyor
 report, with the other reports as the firm's history (leave-one-out).
 
-The reading is followed by the second look (app/ai/second_look.py), as in
-the app: its suggestions are scored as if every one were ticked -- parts
-found then, parts it added, its extras -- with its calls and models apart
-from the reading's, so it ships only if it finds more beyond the noise for
-few extras. --second-look-models measures another chain; --no-second-look
-leaves it out.
+The reading's suggestions (data["second_look"], app/ai/second_look.py: the
+zone reads' and the linked parts) are scored as if every one were ticked --
+parts found then, parts they added, their extras. The second look's own AI
+call is retired (Dec 2026), and its --second-look-models, --no-second-look
+and --thinking-level-second-look with it.
 
 The model settings (app/config.py, all unset by default) are set for a run
-with --thinking-level-read / -sort / -second-look, --image-resolution and
+with --thinking-level-read / -sort, --image-resolution and
 --read-tools; the result file keeps them under "ai_settings", and every
 Gemini call's tokens (prompt, output, thinking) and seconds under each
 run's "ai_calls".
@@ -1435,6 +1434,7 @@ def summarize(runs: list[dict]) -> dict:
 # never a made-up 0 when the SDK said nothing.
 TOKEN_FIELDS = ("prompt_tokens", "output_tokens", "thought_tokens", "tool_calls", "tool_tokens")
 # accounting's purposes -> the short name in run metrics ("read_tok_in").
+# "second look": the retired second look's call (Dec 2026): older runs only.
 _SHORT_PURPOSES = {"draft": "read", "photo sort": "sort", "second look": "look"}
 # Contract 8 D2: the zone calls (ai/zone_read.PURPOSE), "zone_tok_in"...
 _SHORT_PURPOSES["draft_zone"] = "zone"
@@ -2322,6 +2322,7 @@ def run_case(case: dict, cases_dir: Path, *, sort_cache: Path | None = None, rep
                 "status": look.get("status"), "model": look.get("model"), "note": look.get("note"),
                 "seconds": look.get("seconds"), "photos_sent": look.get("photos_sent"),
                 "candidates": look.get("candidates"), "suggested": suggested,
+                # 0 since the second look's own call was retired; kept for the result format.
                 "calls": out["calls"].get("second look", 0),
             }
             out["parts_with_second_look"] = score_second_look(case["parts"], out["parts"], drafted, suggested)
@@ -2741,7 +2742,6 @@ def _env_path(name: str) -> Path | None:
 MODEL_SETTINGS = (
     ("thinking_level_read", "gemini_thinking_level_read", "normal_thinking_levels"),
     ("thinking_level_sort", "gemini_thinking_level_sort", "normal_thinking_levels"),
-    ("thinking_level_second_look", "gemini_thinking_level_second_look", "normal_thinking_levels"),
     ("image_resolution", "gemini_image_resolution", "normal_image_resolutions"),
     ("read_tools", "gemini_read_tools", "normal_read_tools"),
 )
@@ -2794,17 +2794,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--models", type=_chain, metavar="CHAIN", help="override the reading model chain (comma-separated)")
     ap.add_argument("--triage-models", type=_chain, metavar="CHAIN",
                     help="override the sorting model chain (comma-separated)")
-    ap.add_argument("--second-look-models", type=_chain, metavar="CHAIN",
-                    help="override the second look's model chain (comma-separated)")
-    ap.add_argument("--no-second-look", action="store_true",
-                    help="leave the second look out (the reading alone, as before it existed)")
     ap.add_argument("--thinking-level-read", metavar="LEVEL",
                     help="thinking level of the reading call: minimal, low, medium or high for every model, or per "
                          "model, e.g. 'gemini-3.5-flash-lite=medium' or 'low,gemini-3-flash-preview=high' "
                          "(settings.gemini_thinking_level_read; default: none sent)")
     ap.add_argument("--thinking-level-sort", metavar="LEVEL",
                     help="the same for the sorting calls (its own sort-cache folder)")
-    ap.add_argument("--thinking-level-second-look", metavar="LEVEL", help="the same for the second look")
     ap.add_argument("--image-resolution", metavar="SPEC",
                     help="resolution of the reading call's photos by kind, e.g. "
                          "'damage=ultra_high,tyre=ultra_high,overview=medium' ('*' = every other kind; "
@@ -3620,12 +3615,6 @@ def main(argv=None) -> int:
         A.settings.gemini_model_chain = args.models
     if args.triage_models:
         A.settings.gemini_triage_model_chain = args.triage_models
-    if args.second_look_models:
-        A.settings.gemini_second_look_chain = args.second_look_models
-        # Measured even while it is off in the app (config.second_look_enabled).
-        A.settings.second_look_enabled = True
-    if args.no_second_look:
-        A.settings.second_look_enabled = False
     # Ablation: one contract-6 piece off for this run, to see what it adds.
     import app.ai.extraction as extraction
     if args.no_sorter_hints:
@@ -3681,8 +3670,7 @@ def main(argv=None) -> int:
                  if not (k in C10_ARGS and v == C10_ARGS[k]) and not (k in LIGHT_ARGS and v == LIGHT_ARGS[k])
                  and not (k in WALK_ARGS and v == WALK_ARGS[k]) and not (k in CARMAP_ARGS and v == CARMAP_ARGS[k])
                  and not (k in WAVE2_ARGS and v == WAVE2_ARGS[k]) and not (k in SET_ARGS and v == SET_ARGS[k])},
-        "models": {"model_chain": A.settings.gemini_model_chain, "triage_model_chain": A.settings.gemini_triage_model_chain,
-                   "second_look_chain": A.settings.gemini_second_look_chain if A.settings.second_look_enabled else None},
+        "models": {"model_chain": A.settings.gemini_model_chain, "triage_model_chain": A.settings.gemini_triage_model_chain},
         "ai_settings": {**ai_settings(A.settings), **({"overrides": overrides} if overrides else {})},
         "sort_cache": cache_meta,
         "started": _now(),

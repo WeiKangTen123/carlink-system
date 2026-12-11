@@ -14,7 +14,7 @@ allowance.py learns it), and until when a model is used up.
      "keys": [{"source": "own" | "company", "last4": "a91F" | null,
                "billed": bool | null,
                "models": [{"model": "...",
-                           "role": "main" | "backup" | "sorting" | "second_look",
+                           "role": "main" | "backup" | "sorting",
                            "used_today": 7, "limit": 20 | null,
                            "spent_until": ISO | null}]}]}
 
@@ -57,19 +57,13 @@ def _chain(value) -> list[str]:
 
 def model_roles() -> list[tuple[str, str]]:
     """[(model, role)] in the order shown: the reading chain (its first
-    model "main", the rest "backup"), then photo sorting's models, then the
-    second look's, when that setting exists. A model in more than one keeps
-    its first role."""
+    model "main", the rest "backup"), then photo sorting's models. A model
+    in more than one keeps its first role."""
     roles: dict[str, str] = {}
     for i, model in enumerate(_chain(settings.gemini_model_chain)):
         roles.setdefault(model, "main" if i == 0 else "backup")
     for model in _chain(settings.gemini_triage_model_chain):
         roles.setdefault(model, "sorting")
-    # Read defensively; and left out while the second look is switched off,
-    # since nothing is asking its models then.
-    if getattr(settings, "second_look_enabled", True):
-        for model in _chain(getattr(settings, "gemini_second_look_chain", None)):
-            roles.setdefault(model, "second_look")
     return list(roles.items())
 
 
