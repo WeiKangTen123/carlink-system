@@ -125,9 +125,6 @@ export function bucketReports(reports: ReportSummary[], range: ResolvedRange): B
   return buckets;
 }
 
-/** How many days since the most recent report, or null if there are none.
- * Powers the empty-state message that tells you WHY a window is empty
- * instead of leaving you at a dead end. */
 /** About how wide one date on the timeline's axis needs to be, with room
  * either side ("12-10" at 11 px). */
 const TICK_PX = 44;
@@ -142,6 +139,9 @@ export function timelineTickInterval(count: number, width: number | null): numbe
   return Math.max(0, Math.ceil(count / Math.min(12, fit)) - 1);
 }
 
+/** How many days since the most recent report, or null if there are none.
+ * Powers the empty-state message that tells you WHY a window is empty
+ * instead of leaving you at a dead end. */
 export function daysSinceMostRecent(reports: ReportSummary[]): number | null {
   if (reports.length === 0) return null;
   const newest = reports.reduce((max, r) => (r.created_at > max ? r.created_at : max), reports[0].created_at);
