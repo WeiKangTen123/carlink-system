@@ -16,7 +16,7 @@ carlink system/
 │   └── proposal.md      # system proposal: architecture, stack, roadmap, open questions
 ├── infra/
 │   └── docker-compose.yml  # Postgres/Redis/MinIO — Phase 1, not needed to run Phase 0
-└── Resource/             # sample report templates (the owner's brief is kept privately, not here)
+└── Resource/             # sample report templates
 ```
 
 ## Getting started

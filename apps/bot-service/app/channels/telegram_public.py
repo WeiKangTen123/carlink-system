@@ -183,7 +183,7 @@ def _consent_text(after_photo: bool) -> str:
         "workshop or others involved in the claim. Never for marketing.\n"
         "• Our staff may use Google's Gemini AI, which may process data outside Singapore, to read your photos and "
         "what you write. While we use Google's free AI service, Google may also use this data to improve its "
-        "products. Messages here also pass through Telegram.\n"
+        "products, and its staff may review it. Messages here also pass through Telegram.\n"
         "• Reports we haven't taken up within 30 days are deleted. You can delete yours before then with /withdraw.\n"
         + (retention_line() if public.retention_stated() else "")
         + "• Please don't send NRIC photos, and only include other people's details if the report needs them.\n\n"

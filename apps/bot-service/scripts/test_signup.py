@@ -27,7 +27,7 @@ import app.api.signup as signup_api  # noqa: E402
 from app.api.main import app  # noqa: E402
 from app.auth.core import SESSION_COOKIE, utc_now  # noqa: E402
 from app.auth.links import claim, sweep_links  # noqa: E402
-from app.auth.passwords import TOO_COMMON, TOO_PERSONAL, password_problem  # noqa: E402
+from app.auth.passwords import TOO_COMMON, TOO_PERSONAL, hash_password, password_problem  # noqa: E402
 from app.reports.db import SessionLocal, engine, init_db  # noqa: E402
 from app.reports.models import AccountLink, AuditEntry, User  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
@@ -160,6 +160,26 @@ def main() -> int:
     codes = [browser().post("/auth/login", json={"email": "ghost.user", "password": "wrong-password"}, headers=ghost_ip).status_code for _ in range(6)]
     assert codes == [401, 401, 401, 401, 429, 429], codes
     ok("sign in with the username (any case) or the email; unknown usernames lock out like unknown emails")
+
+    # A password set under the old 10-character rule still signs in: the
+    # length is checked only when a password is set (owner, 11 Dec 2026).
+    old_rule = "tenchars10"
+    db = SessionLocal()
+    try:
+        db.query(User).filter_by(username="ali.tan").one().password_hash = hash_password(old_rule)
+        db.commit()
+    finally:
+        db.close()
+    assert len(old_rule) == 10 and password_problem(old_rule) is not None
+    r = browser().post("/auth/login", json={"email": "ali.tan", "password": old_rule}, headers=fresh_ip())
+    assert r.status_code == 200, r.text
+    db = SessionLocal()
+    try:
+        db.query(User).filter_by(username="ali.tan").one().password_hash = hash_password(GOOD_PASSWORD)
+        db.commit()
+    finally:
+        db.close()
+    ok("a 10-character password set before the 12-character rule still signs in")
 
     for i, (username, status) in enumerate([("ab", 400), ("_ali", 400), ("ali tan", 400), ("x" * 31, 400), ("Admin", 400), ("ALI.TAN", 409)]):
         r = signup(anon, username, f"new{i}@example.com")

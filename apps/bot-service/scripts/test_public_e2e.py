@@ -335,7 +335,7 @@ REF_RE = re.compile(rf"\bTG-(\d{{6}})-([{ALPHABET}]{{4}})\b")
 CODE_RE = re.compile(rf"[{ALPHABET}]{{4}}-[{ALPHABET}]{{4}}")
 DEEP_RE = re.compile(rf"(?:https?://)?t\.me/{re.escape(BOT_USERNAME)}\?start=link-([A-Za-z0-9_-]+)")
 PUBLIC_CHANNEL = "telegram_public"
-CONSENT_VERSION = "2026-10-30"
+CONSENT_VERSION = "2026-12-12"
 SPEC_COLUMNS = {
     "public_submissions": {
         "report_id", "reference", "submitted_at", "expires_at", "consent_at", "consent_version",
@@ -1413,7 +1413,7 @@ def journey() -> None:
           "the welcome says: Gemini AI, deleted if not taken up within 30 days, /withdraw", welcome[:400])
     check(re.search(r"outside singapore", welcome, re.I) is not None and re.search(r"nric", welcome, re.I) is not None,
           "  and: may be processed outside Singapore; please don't send NRIC photos", welcome[:400])
-    check(re.search(r"free AI service, Google may also use this data to improve its products", welcome) is not None,
+    check(re.search(r"free AI service, Google may also use this data to improve its products, and its staff may review it", welcome) is not None,
           "  and: on Google's free AI service, Google may also use the data to improve its products", welcome[:600])
     check(first.button(NO_THANKS) is not None, "  with [No thanks] beside [I agree, start]", first.why())
     modes = {e.parse_mode for e in first.entries if e.kind == "message" and e.text}

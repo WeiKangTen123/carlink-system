@@ -1120,13 +1120,13 @@ def check_privacy_text() -> None:
     anyone = TestClient(main.app, base_url=BASE)
     set_mode("off")
     off_text = telegram_public._consent_text(False)
-    check("location pin" not in off_text and public.consent_version() == public.CONSENT_VERSION == "2026-10-30"
-          and public._cleaned(_sent_form())["consent_version"] == "2026-10-30",
+    check("location pin" not in off_text and public.consent_version() == public.CONSENT_VERSION == "2026-12-12"
+          and public._cleaned(_sent_form())["consent_version"] == "2026-12-12",
           "off: the consent text and the version saved as before (no period promised while nothing is deleted)")
     check(set(anyone.get("/privacy/contact").json()) == {"dpo_contact", "public_contact_phone"},
           "off: GET /privacy/contact as before")
     set_mode("dry_run")
-    check(telegram_public._consent_text(False) == off_text and public.consent_version() == "2026-10-30"
+    check(telegram_public._consent_text(False) == off_text and public.consent_version() == "2026-12-12"
           and "retention" not in anyone.get("/privacy/contact").json(), "dry run: the same (it only counts)")
     set_mode("on")
     try:
@@ -1138,8 +1138,8 @@ def check_privacy_text() -> None:
               "... and when they are kept longer (reopened, held, no closing date: the clean-up's exceptions)")
         check(text.replace(telegram_public.retention_line(), "") == off_text and len(text) < 4096,
               "... that line is the only change, within one Telegram message")
-        check(public.consent_version() == public.CONSENT_VERSION_RETENTION == "2026-11-30"
-              and public._cleaned(_sent_form())["consent_version"] == "2026-11-30",
+        check(public.consent_version() == public.CONSENT_VERSION_RETENTION == "2026-12-12-retention"
+              and public._cleaned(_sent_form())["consent_version"] == "2026-12-12-retention",
               "... with a new consent version, saved with the report")
         check(anyone.get("/privacy/contact").json().get("retention") == retention.periods(),
               "on: GET /privacy/contact sends the periods for /privacy")
