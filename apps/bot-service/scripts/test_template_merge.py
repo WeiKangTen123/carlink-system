@@ -119,6 +119,39 @@ def main() -> int:
                                                edits_before_details=1), actor=ACTOR).draft
         check("...and a correction typed after the template still wins", d.vehicle_info.plate_number, "ABC1234")
 
+    print("\n  a later message about something else -- the AI's guesses don't replace typed facts")
+    guesses = _ai(vehicle_info=VehicleInfo(plate_number="TST4004"), location="Read off a sign",
+                  incident_datetime="2026-09-13 16:45 UTC", cover_page={"requested_by": "Logo On The Van"},
+                  insurance_details={"claim_type": "Third party", "workshop_assigned": "Sign Shop Garage"})
+    with mock.patch.object(flow, "draft_report", guesses):
+        s = _session(pending_edits=["the time was 16:45"])
+        d = flow.build_draft("x", [], s, actor=ACTOR).draft
+        check("the corrected time wins", d.incident_datetime, "2026-09-13 16:45 UTC")
+        check("...and is the reporter's own now", s.incident_datetime, "2026-09-13 16:45 UTC")
+        check("typed plate kept", d.vehicle_info.plate_number, "SBD1234C")
+        check("typed location kept", d.location, "Bedok")
+        check("typed claim type kept", d.insurance_details.claim_type, "Own damage")
+        check("typed workshop kept", d.insurance_details.workshop_assigned, "XYZ Auto Service")
+        check("typed requester kept", d.cover_page.requested_by, "Tokio Marine Insurance")
+    with mock.patch.object(flow, "draft_report", _ai(incident_datetime="2026-09-13 16:45 UTC")):
+        for words in (["it was 4.45pm"], ["sorry, wrong date and time"]):
+            d = flow.build_draft("x", [], _session(pending_edits=words), actor=ACTOR).draft
+            check(f"a time the AI rewrites ({words[0]!r}) wins", d.incident_datetime, "2026-09-13 16:45 UTC")
+    with mock.patch.object(flow, "draft_report", _ai(vehicle_info=VehicleInfo(plate_number="SBD 1234 C"))):
+        d = flow.build_draft("x", [], _session(pending_edits=["the plate is SBD1234C"]), actor=ACTOR).draft
+        check("the typed plate written another way keeps the typed spelling", d.vehicle_info.plate_number,
+              "SBD1234C")
+    with mock.patch.object(flow, "draft_report", _ai(insurance_details={"workshop_assigned": "M/S New Garage"})):
+        d = flow.build_draft("x", [], _session(pending_edits=["the workshop is actually M/S New Garage"]),
+                             actor=ACTOR).draft
+        check("'the workshop is actually ...' wins", d.insurance_details.workshop_assigned, "M/S New Garage")
+    with mock.patch.object(flow, "draft_report", _ai(insurance_details={"workshop_assigned": "Other Garage"})):
+        s = _session(pending_edits=["the workshop is actually M/S New Garage"],
+                     details_typed_at={"workshop_name": 1}, workshop_name="M/S New Garage")
+        d = flow.build_draft("x", [], s, actor=ACTOR).draft
+        check("a correction taken can't be undone by a later guess", d.insurance_details.workshop_assigned,
+              "M/S New Garage")
+
     print("\n  reporter corrects the type of claim in chat")
     with mock.patch.object(flow, "draft_report", _ai(insurance_details={"claim_type": "Third party"})):
         d = flow.build_draft("x", [], _session(pending_edits=["it is a third party claim"]), actor=ACTOR).draft

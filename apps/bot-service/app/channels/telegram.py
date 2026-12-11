@@ -132,6 +132,7 @@ from app.conversation.flow import (
     build_template_prompt,
     combined_description,
     correction_workshop,
+    details_typed,
     detection_facts,
     detection_notes,
     parse_template_reply,
@@ -1300,9 +1301,9 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
             session.description = parsed.get("description") or caption
-            # Typed details just now: they win over the AI's reading until
-            # the reporter types something after them (flow.build_draft).
-            session.edits_before_details = len(session.pending_edits)
+            # The facts typed just now: each wins over the AI's reading
+            # until the reporter writes something after it (flow.build_draft).
+            details_typed(session, [fact for fact, value in parsed.items() if value and fact != "description"])
         else:
             session.pending_edits.append(caption)
 
@@ -2422,6 +2423,7 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return  # unknown button: don't record an insurer nobody chose
         session.insurer_name = ins_name
         session.pending_edits.append(f"insurer is {ins_name}")
+        details_typed(session, ["insurer_name"])  # the tapped insurer wins over the AI's reading
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
     elif data.startswith("body_"):
         b_type = data.replace("body_", "")

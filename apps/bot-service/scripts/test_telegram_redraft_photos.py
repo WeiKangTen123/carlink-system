@@ -39,7 +39,13 @@ photos it is sent (no AI call):
      used to make the first draft count as a redraft, where the AI's
      reading wins); a photo-only redraft keeps them; a correction typed
      after the template still wins; a template sent again as a photo's
-     caption in review wins; the flow with no caption first is unchanged.
+     caption in review wins; the flow with no caption first is unchanged;
+  8. a typed fact keeps its value unless the reporter's later words change
+     it: "the time was 16:45", then re-reads that guess another type of
+     claim, workshop, insurer and requester -- the typed ones kept, the
+     time corrected, and a later re-read guessing another time can't undo
+     it; "the workshop is actually ..." wins; a side tap and an insurer tap
+     still apply (the tapped insurer over the AI's guess).
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -116,11 +122,11 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
          6: "Left Front Door"}
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
-AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False}
+AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "when": None}
 # What the AI "reads off the photos" when AI["facts"] (made up): each loses to
 # the typed template's value.
 PHOTO_FACTS = {"plate": "AIR 0001", "when": "2026-11-30 10:00", "claim": "Third party", "workshop": "Sign Shop Garage",
-               "requested_by": "Logo On The Van"}
+               "requested_by": "Logo On The Van", "insurer": "Guess Insurance Co"}
 READS: list = []  # per AI call: (photos it was sent, the known facts it was given)
 
 
@@ -134,7 +140,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     The time: 16:45 once a message says so. AI["facts"]: the plate, date,
     type of claim, workshop and requester it reads off the photos
     (PHOTO_FACTS) -- the plate from "the plate is actually ..." when the
-    words say so."""
+    words say so, the workshop from "the workshop is actually ...". AI["when"]:
+    the time this read gives, whatever the words say."""
     READS.append((len(photo_paths), dict(known_facts or {})))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -162,12 +169,15 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     facts = {}
     if AI["facts"]:
         said = re.findall(r"plate is actually ([A-Z]{3} ?\d{4})", description)
+        shop = re.findall(r"workshop is actually (.+)", description)
         facts = dict(
             vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
-            insurance_details={"claim_type": PHOTO_FACTS["claim"], "workshop_assigned": PHOTO_FACTS["workshop"]},
+            insurance_details={"claim_type": PHOTO_FACTS["claim"], "insurer_name": PHOTO_FACTS["insurer"],
+                               "workshop_assigned": shop[-1].strip() if shop else PHOTO_FACTS["workshop"]},
             cover_page={"requested_by": PHOTO_FACTS["requested_by"]},
         )
     when = "2026-12-01 16:45" if "16:45" in description else PHOTO_FACTS["when"] if AI["facts"] else None
+    when = AI["when"] or when
     return SecurityIncidentDraft(
         description="(fake read)", damage_summary=items, damaged_parts=[i.part for i in items],
         severity_level=CANONICAL_SEVERITIES[worst] if worst is not None else None,
@@ -224,6 +234,25 @@ async def text(out: Outbox, words: str) -> None:
     await tg.handle_text(message_update(out, text=words), None)
 
 
+class FakeQuery:
+    def __init__(self, data: str, message: FakeMessage):
+        self.data = data
+        self.message = message
+
+    async def answer(self, *_a, **_kw):
+        await asyncio.sleep(0)
+
+
+async def tap(out: Outbox, data: str) -> None:
+    """A button on the draft (a side, an insurer), as the chat lock takes it."""
+    query = FakeQuery(data, FakeMessage(out))
+    await tg.handle_callback(SimpleNamespace(
+        effective_user=SimpleNamespace(id=CHAT, username=f"tg{CHAT}", full_name="Test Phone", first_name="Test"),
+        effective_chat=SimpleNamespace(id=CHAT, type="private"),
+        effective_message=query.message, message=None, callback_query=query,
+    ), None)
+
+
 def session():
     return state.find_session(str(CHAT))
 
@@ -271,7 +300,7 @@ async def album(out: Outbox, count: int, name: str, caption: str | None = None, 
 async def first_draft(photos: int = 3) -> Outbox:
     """A new chat: photos 1..photos on their own, the template, its draft."""
     state.reset_session(str(CHAT))
-    AI.update(stubborn=False, fail=0, drop=None, facts=False)
+    AI.update(stubborn=False, fail=0, drop=None, facts=False, when=None)
     READS.clear()
     out = Outbox()
     for _ in range(photos):
@@ -426,7 +455,7 @@ async def check_typed_details_win() -> None:
     for how, caption in (("an album captioned before the template", "front damage, close-ups follow"),
                          ("no caption first (unchanged)", None)):
         state.reset_session(str(CHAT))
-        AI.update(stubborn=False, fail=0, drop=None, facts=True)
+        AI.update(stubborn=False, fail=0, drop=None, facts=True, when=None)
         out = Outbox()
         await album(out, 3, f"t-{bool(caption)}", caption=caption)
         check(session().pending_edits == ([caption] if caption else []), f"{how}: the caption is kept as words",
@@ -437,13 +466,54 @@ async def check_typed_details_win() -> None:
         check(typed() == TYPED and len(parts()) == 3, f"{how}: an album later (no words): still the typed details",
               (typed(), parts()))
         await text(out, "the plate is actually TST 9999")
-        # Only the plate here: after words typed later, a value the AI gives
-        # wins over the typed one (build_draft's rule for corrections).
-        check(typed()[0] == "TST 9999", f"{how}: a plate correction typed after the template wins", typed())
+        check(typed() == ("TST 9999",) + TYPED[1:],
+              f"{how}: a plate correction typed after the template wins; the AI's other guesses don't", typed())
         await photo(out, caption="Vehicle Plate: TST 5555")
         check(typed()[0] == "TST 5555", f"{how}: the template's plate sent again as a caption in review wins",
               typed())
         check(caption is None or caption in session().pending_edits[:1], f"{how}: the caption's words kept", caption)
+
+
+async def check_typed_facts_kept() -> None:
+    print("8. a typed fact keeps its value unless the reporter's later words change it")
+    out = await first_draft()
+    AI["facts"] = True
+    await text(out, TIME_FIX)
+    check(typed() == ("TST 4321", "2026-12-01 16:45") + TYPED[2:],
+          "'the time was 16:45', the AI guessing another claim type, workshop and requester: the typed ones kept, "
+          "the time corrected", typed())
+    d = session().draft
+    check(d.insurance_details.insurer_name == PHOTO_FACTS["insurer"],
+          "...a fact nobody typed (the insurer) is the AI's, as before", d.insurance_details.insurer_name)
+    check(session().incident_datetime == "2026-12-01 16:45",
+          "...the corrected time is the reporter's own now (the next redraft's known facts say so)",
+          session().incident_datetime)
+    AI["when"] = "2026-12-01 09:30"
+    await album(out, 2, "f1")
+    check(typed() == ("TST 4321", "2026-12-01 16:45") + TYPED[2:] and len(parts()) == 3,
+          "an album later, the re-read guessing another time: still 16:45 and the typed facts", (typed(), parts()))
+    AI["when"] = None
+    await text(out, "the workshop is actually Test Garage Two")
+    check(typed() == ("TST 4321", "2026-12-01 16:45", "Own damage", "Test Garage Two", "Test Requester Co"),
+          "'the workshop is actually Test Garage Two': it wins, the rest stay", typed())
+    await photo(out)
+    check(typed()[3] == "Test Garage Two", "...and stays on the next redraft", typed())
+
+    print("   buttons")
+    out = await first_draft()
+    AI["facts"] = True
+    await tap(out, "side_left")
+    check(session().damaged_side == "left" and "left" in str(READS[-1][1]) and typed() == TYPED,
+          "a side tap: the side goes to the AI as the reporter's, the typed facts kept",
+          (session().damaged_side, READS[-1][1], typed()))
+    await tap(out, "ins_aig")
+    d = session().draft
+    check(d.insurance_details.insurer_name == "AIG Asia Pacific Insurance" and typed() == TYPED,
+          "an insurer tap: the tapped insurer, not the AI's guess; the typed facts kept",
+          (d.insurance_details.insurer_name, typed()))
+    await album(out, 2, "f2")
+    check(session().draft.insurance_details.insurer_name == "AIG Asia Pacific Insurance",
+          "...and it stays on the next redraft", session().draft.insurance_details.insurer_name)
 
 
 def make_person() -> None:
@@ -468,6 +538,7 @@ async def run_all() -> None:
         await check_failed_redraft()
         await check_correction_keeps_list()
         await check_typed_details_win()
+        await check_typed_facts_kept()
 
 
 def main() -> int:
