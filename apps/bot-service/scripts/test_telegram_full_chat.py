@@ -1281,6 +1281,7 @@ async def check_photo_costs() -> None:
     assert CALLS["read"] - calls["read"] == 1 and CALLS["sort"] - calls["sort"] == 1, CALLS
     assert sum(t.startswith("🔎 Reading the new photos") for t in out.texts) == 1, out.texts
     assert session.full_photos == 5 and session.full_reruns == 1 and LIGHT_CALLS == []
+    assert session.full_draft_id == report_id and len(drafts_of(P.max)) == 1
     ok("3 image files sent one by one: waited for as one batch, ONE more full reading")
 
     calls = dict(CALLS)
