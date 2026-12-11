@@ -1354,7 +1354,8 @@ def section_routes() -> None:
         known = {
             ("app/api/main.py", "delete_report"): "delete_case_parts",
             ("app/reports/retention.py", "delete_case"): "delete_case_parts",
-            ("app/intake/cleanup.py", "sweep"): "forget_case_rows",
+            # One idle draft per call, so one that fails is skipped (R-L2).
+            ("app/intake/cleanup.py", "_sweep_draft"): "forget_case_rows",
             ("app/intake/public.py", "_delete"): "forget_case_rows",
             ("app/reports/case_delete.py", "delete_intake_files"): None,  # called by delete_case_parts
             ("app/api/intake.py", "_finalize_claimed"): None,  # the draft's session only: the case stays
