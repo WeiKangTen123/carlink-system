@@ -58,7 +58,10 @@ photos it is sent (no AI call):
  11. captions before the first draft (M5), both orders: a caption sent
      BEFORE the typed details can't correct them (the typed plate wins over
      the AI's reading); one sent AFTER them ("sorry plate is TST 9999", a
-     photo after the template caption) is a correction the AI applies.
+     photo after the template caption) is a correction the AI applies;
+ 12. a template line sent as a photo's caption in review ("Vehicle Plate:
+     TST 5555") keeps the story typed before (review L2): the next redraft's
+     words still have it.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -646,6 +649,19 @@ async def check_caption_order() -> None:
           "a caption, then the template typed: the typed plate (as section 7)", session().draft.vehicle_info.plate_number)
 
 
+async def check_caption_keeps_story() -> None:
+    print("12. a template line as a caption in review keeps what happened")
+    out = await first_draft()
+    await photo(out, caption="Vehicle Plate: TST 5555")
+    check(session().description == "Hit a pole while parking" and "Hit a pole while parking" in READS[-1][2],
+          "the story typed before is kept, and the redraft's AI has it", (session().description, READS[-1][2]))
+    check(session().draft.vehicle_info.plate_number == "TST 5555", "the caption's plate is applied",
+          session().draft.vehicle_info.plate_number)
+    await photo(out, caption="What happened: Reversed into a bollard")
+    check(session().description == "Reversed into a bollard", "a caption with its own 'What happened:' replaces it",
+          session().description)
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -672,6 +688,7 @@ async def run_all() -> None:
         await check_added_severity()
         await check_removals_stick()
         await check_caption_order()
+        await check_caption_keeps_story()
 
 
 def main() -> int:

@@ -137,4 +137,22 @@ ok("a part is named by a word of its name other than where it is")
 assert flow._photo_numbers("P04") == [4] and flow._photo_numbers("P02, p11") == [2, 11] and flow._photo_numbers(None) == []
 ok("photo references read as photo numbers")
 
+print("\n  what a draft is made from is counted before the AI call")
+from app.conversation.state import Session  # noqa: E402
+
+live = Session(description="scraped", photo_paths=["p1.jpg"], damaged_side="Right")
+
+
+def late_arrivals(*_a, **_k):
+    """A message and a photo that come in while the AI reads (WhatsApp)."""
+    live.pending_edits.append("also the bonnet is dented")
+    live.photo_paths.append("p2.jpg")
+    return thin_redraft()
+
+
+with mock.patch.object(flow, "draft_report", late_arrivals):
+    live.draft = flow.build_draft("scraped", live.photo_paths, live, actor=ACTOR).draft
+assert (live.drafted_photos, live.drafted_edits) == (1, 0), (live.drafted_photos, live.drafted_edits)
+ok("a photo and a message that came in during the call are new to the next redraft, not drafted unread")
+
 print("\n  all redraft assertions passed\n")

@@ -1299,7 +1299,13 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
-            session.description = parsed.get("description") or caption
+            # What happened: from a "What happened:" line (parse_template_reply
+            # gives the whole caption when there is none); a caption without
+            # one ("Vehicle Plate: TST 5555" in review) leaves the story typed
+            # before as it is, and only a first one is the caption itself.
+            story = parsed.get("description") or caption
+            if story != caption or not session.description:
+                session.description = story
             # Typed details just now: they win over the AI's reading until
             # the reporter types something after them (flow.build_draft).
             session.edits_before_details = len(session.pending_edits)

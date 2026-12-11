@@ -241,6 +241,11 @@ def _carry_over_damage(
 def build_draft(description: str, photo_paths: list[str], session=None, *, actor: AiActor) -> DraftResult:
     """The draft and its chat summary. actor: who pays for the drafting call
     (the Telegram bot: the linked person, AiActor.for_user(id, "telegram"))."""
+    # What this draft is made from, taken before the AI call: a photo or a
+    # message that comes in while it runs (WhatsApp has no chat lock) is
+    # new to the next redraft, never counted as drafted unread.
+    photo_paths = list(photo_paths)
+    edits = list(session.pending_edits) if session is not None else []
     # Hand the model what the reporter already told us, so a partial
     # correction ("the time was 16:45 not 08:00") has something to be applied
     # TO. Only on a redraft: on the first pass these values are what the
@@ -254,7 +259,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # contradict it.
         if getattr(session, "damaged_side", None):
             known_facts["side of the vehicle the damage is on (stated by the reporter at the car)"] = session.damaged_side
-        if session.pending_edits:
+        if edits:
             known_facts.update({
                 "incident date and time": session.incident_datetime,
                 "location": session.location,
@@ -276,18 +281,18 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
                     known_facts["overall severity"] = previous.severity_level
     draft = draft_report(description, photo_paths, known_facts or None, actor=actor)
     taken_out = set(getattr(session, "damage_taken_out", None) or ())
-    if session is not None and session.pending_edits and getattr(session, "draft", None) is not None:
+    if session is not None and edits and getattr(session, "draft", None) is not None:
         # What is new since the draft under review was made (the counts
         # below, kept on the session): every message since then, not only
         # the last, so a damage edit whose redraft failed still counts; and
         # whether photos were added (_carry_over_damage's rule).
-        new_words = "\n".join(session.pending_edits[getattr(session, "drafted_edits", 0):])
+        new_words = "\n".join(edits[getattr(session, "drafted_edits", 0):])
         drafted = getattr(session, "drafted_photos", 0)
         previous = session.draft
         draft = _carry_over_damage(
             draft, previous, new_words, drafted if len(photo_paths) > drafted else None, taken_out,
             reporter_side=getattr(session, "damaged_side", None),
-            level_said=any(_LEVEL_SAID.search(words) for words in session.pending_edits),
+            level_said=any(_LEVEL_SAID.search(words) for words in edits),
         )
         # The parts the reporter's damage words took off the list stay off
         # (_carry_over_damage) until words put them back. Only a part those
@@ -332,7 +337,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     # typed details took effect (channels/telegram.py sets it with the
     # template and the first draft's words); none of those can correct them.
     if session is not None:
-        typed_wins = len(session.pending_edits) <= getattr(session, "edits_before_details", 0)
+        typed_wins = len(edits) <= getattr(session, "edits_before_details", 0)
 
         def keep(field: str, value) -> None:
             if not value:
@@ -386,11 +391,12 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
 
     result = DraftResult(draft=draft, summary_text=summarize(draft), ai_draft=ai_draft)
     if session is not None:
-        # What this draft is made from: the next redraft's new photos and
-        # words are the ones after these. Set here, last, in the one place
-        # every channel drafts through; the caller keeps the draft at once.
+        # What this draft was made from (counted before the AI call): the
+        # next redraft's new photos and words are the ones after these. Set
+        # here, last, in the one place every channel drafts through; the
+        # caller keeps the draft at once.
         session.drafted_photos = len(photo_paths)
-        session.drafted_edits = len(session.pending_edits)
+        session.drafted_edits = len(edits)
         session.damage_taken_out = taken_out
     return result
 
