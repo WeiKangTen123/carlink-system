@@ -212,6 +212,16 @@ def stored(report_id: str) -> Report:
         db.close()
 
 
+def give_pdf(report_id: str) -> None:
+    """Stands in for a PDF made earlier (only the stored path matters here)."""
+    db = SessionLocal()
+    try:
+        db.get(Report, report_id).pdf_path = "storage/pdfs/earlier.pdf"
+        db.commit()
+    finally:
+        db.close()
+
+
 def signed_off_history(report_id: str) -> bool:
     db = SessionLocal()
     try:
@@ -256,7 +266,8 @@ def helpers() -> None:
     both = {**blank(), "annex_b": {"items": [dict(LINE)]}, "annex_c": {"agreed_lump_sum": 800.0, "repair_days": 5}}
     check(review.still_to_fill(both) == [], "Annex B with a line and both Annex C figures: nothing to fill")
     zero = {**both, "annex_c": {"agreed_lump_sum": 0, "repair_days": 0}}
-    check(review.still_to_fill(zero) == [], "a figure of 0 is a figure, as review_state reads it")
+    check(review.still_to_fill(zero) == ["annex_c"],
+          "a figure of 0 is still to fill: the PDF's letter prints it \"(to be agreed)\" (review L2)")
     days_only = {**both, "annex_c": {"agreed_lump_sum": None, "repair_days": 5}}
     check(review.still_to_fill(days_only) == ["annex_c"], "the lump sum missing: annex_c")
     lump_na = {**days_only, "checked": {"annex_c.agreed_lump_sum": mark()}}
@@ -333,9 +344,22 @@ def sign_off_block() -> None:
           "must-have facts only (Annex B has a line): labour_missing false, no Annex B words", repr(body)[:300])
 
     # "No labour" on the Annex B tab lets it through.
+    give_pdf(case)
     r = W.o.put(f"/reports/{case}/checked", json={"set": {"annex_b": {"na": True}}})
     check(r.status_code == 200 and r.json()["review"]["labour_missing"] is False,
           "the owner presses No labour: review.labour_missing false", brief(r))
+    check(stored(case).pdf_path is None,
+          "...and the stored PDF is cleared: its Annex B row said \"Not filled in yet\" (review M1)")
+    undo = new_case(W.owner, filled(checked={"annex_b": mark()}))
+    give_pdf(undo)
+    r = W.o.put(f"/reports/{undo}/checked", json={"clear": ["annex_b"]})
+    check(r.status_code == 200 and stored(undo).pdf_path is None,
+          "Undo of No labour clears the stored PDF too (it said \"No labour on this case.\")", brief(r))
+    other = new_case(W.owner, filled())
+    give_pdf(other)
+    r = W.o.put(f"/reports/{other}/checked", json={"set": {"vehicle_info.color": {}}})
+    check(r.status_code == 200 and stored(other).pdf_path == "storage/pdfs/earlier.pdf",
+          "a confirm of another field leaves the stored PDF alone, as before", brief(r))
     rows = {row["id"]: row for row in W.a.get("/reports").json()}
     check(rows[case]["annex_b_empty"] is False, "...GET /reports: annex_b_empty false")
     r = W.a.post(f"/reports/{case}/sign-off", json=SIGN)
@@ -411,6 +435,9 @@ def pdf_wording() -> None:
           "marked No labour: \"No labour on this case.\"", na)
     plain = annex_b_page(render_html(filled(checked={"annex_b": mark(na=False)})))
     check("Not filled in yet" in plain, "a plain confirm of annex_b: still \"Not filled in yet\"", plain)
+    blank_row = annex_b_page(render_html(filled(annex_b={"items": [{"description": "  ", "workshop_est": 50.0}]})))
+    check("Not filled in yet – to be added by the surveyor." in blank_row and "50.00" not in blank_row,
+          "a stored line with a blank description isn't printed: the table says it's empty (review L3)", blank_row)
     lined = annex_b_page(render_html(filled(annex_b={"items": [dict(LINE)]})))
     check(LINE["description"] in lined and "Not filled in yet" not in lined and "No labour" not in lined,
           "with a line: the line, no empty-table words", lined)

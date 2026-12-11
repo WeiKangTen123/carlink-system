@@ -640,11 +640,13 @@ def labour_missing(data: dict | None) -> bool:
 def annex_c_missing(data: dict | None) -> bool:
     """The contract lump sum or the working days still empty, and that
     figure not marked N/A. A plain confirm of an empty figure is still
-    empty: only a value, or N/A, settles it."""
+    empty: only a value, or N/A, settles it. 0 (or less) is empty too:
+    the PDF's letter prints it "(to be agreed)" (renderer.report_view;
+    review L2, 10 Dec 2026)."""
     data = data if isinstance(data, dict) else {}
     annex_c = data.get("annex_c") if isinstance(data.get("annex_c"), dict) else {}
     checked = checked_of(data)
-    return any(is_blank(annex_c.get(key.split(".", 1)[1])) and not _na(checked.get(key)) for key in ANNEX_C_KEYS)
+    return any(_number(annex_c.get(key.split(".", 1)[1])) <= 0 and not _na(checked.get(key)) for key in ANNEX_C_KEYS)
 
 
 def still_to_fill(data: dict | None) -> list[str]:

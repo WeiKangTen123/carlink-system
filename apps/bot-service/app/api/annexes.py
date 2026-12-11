@@ -275,12 +275,17 @@ def set_case_checked(report_id: str, body: CheckedChange, user: CurrentUser = De
     false). The stored PDF is not rendered again here; a must-have fact
     marked N/A prints "N/A" from the next render (the sign-off's renders
     it). Answers data.checked and the new review; the history names the
-    must-haves marked N/A."""
+    must-haves marked N/A. "No labour" (annex_b) and its Undo do clear the
+    stored PDF (review M1, 10 Dec 2026): its empty Annex B row says which
+    ("No labour on this case." / "Not filled in yet"), so Telegram's Get
+    PDF and the download never send the other wording."""
     db = SessionLocal()
     try:
         r = _editable(db, report_id)
         checked, detail = checked_change(r.data, body, user)
         r.data = {**(r.data or {}), "checked": checked or None}
+        if "annex_b" in body.set or "annex_b" in body.clear:
+            r.pdf_path = None
         audit(db, user, "fields_confirmed", r.id, detail=detail)
         db.commit()
         data = r.data or {}
