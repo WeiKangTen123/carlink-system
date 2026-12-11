@@ -449,7 +449,11 @@ def health_deep(request: Request) -> JSONResponse:
     result = ops_health.deep_status(ops_health.sqlite_path(db_url), settings.storage_dir)
     if result["status"] != "ok":
         logger.warning("Deep health check failed: %s", result["checks"])
-    return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
+    # The answer says only which check failed; the why (an error's own text)
+    # stays in the log line above (CodeQL #55).
+    checks = {name: "ok" if str(v).startswith("ok") else "fail" for name, v in result["checks"].items()}
+    return JSONResponse({"status": result["status"], "checks": checks},
+                        status_code=200 if result["status"] == "ok" else 503)
 
 
 def _attention_fields(

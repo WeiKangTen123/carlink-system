@@ -177,7 +177,10 @@ def route() -> None:
             logging.getLogger("app.api.main").removeHandler(handler)
             health._last = None
         check(r.status_code == 503 and r.json()["status"] == "fail", "a failing check: 503", r.text)
-        check(any("Deep health check failed" in m for m in seen), "... and a warning in the log (not an ERROR)", repr(seen))
+        check(r.json()["checks"] == {"database": "fail", "storage": "ok"} and "I/O" not in r.text,
+              "... the answer names the failing check only, never the error's text (CodeQL #55)", r.text)
+        check(any("Deep health check failed" in m and "disk I/O error" in m for m in seen),
+              "... and a warning in the log (not an ERROR) keeps the why", repr(seen))
     quiet = api_main._QuietHealthProbes()
 
     def rec(path, status):
