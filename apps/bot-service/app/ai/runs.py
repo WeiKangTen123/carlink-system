@@ -69,6 +69,14 @@ KINDS += (CHECK_KIND,)
 # re-check's (relabel_check_runs).
 LINK_CHECK_KIND = "link_check"
 KINDS += (LINK_CHECK_KIND,)
+# settings.telegram_chat_full_detection: a correction typed in the
+# Telegram chat on a draft the website's pipeline read -- one light drafting
+# call whose answer is laid over the reading field by field (intake/
+# telegram_bridge.corrected). Its own kind, not a READ_KIND: the case's
+# reading, its model and stamp (relabel_last_read, read_by, knowledge.
+# case_stamp) stay the full reading's (review M3).
+CHAT_CORRECTION_KIND = "chat_correction"
+KINDS += (CHAT_CORRECTION_KIND,)
 CHANNELS = ("dashboard", "telegram", "whatsapp", "system")
 STATUSES = ("running", "ok", "failed", "refused", "aborted")
 # What counts as a failure on GET /ai-usage and in the case's list.

@@ -2022,6 +2022,8 @@ const AI_RUN_KIND_LABELS: Record<string, string> = {
   check: "Suggestion re-check",
   // Contract 10: the linked-parts check (bot-service app/ai/runs.py LINK_CHECK_KIND).
   link_check: "Linked-parts check",
+  // A correction typed in the Telegram chat (bot-service app/ai/runs.py CHAT_CORRECTION_KIND).
+  chat_correction: "Chat correction",
 };
 
 export function aiRunKindLabel(kind: string | null | undefined): string {
