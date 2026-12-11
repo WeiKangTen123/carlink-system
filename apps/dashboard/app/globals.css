@@ -1320,6 +1320,24 @@ a:hover {
   background: var(--surface-hover);
 }
 
+/* The Overview's "Oldest open cases" rows (app/page.tsx OldestCaseRow): one
+   line on a wide screen. On a phone they wrap -- plate, vehicle and owner
+   first, then the age, status and Open together on the right -- instead of
+   running past the card's edge, where it cut them off (390 px, Dec 2026).
+   scripts/check-oldest-cases-wrap.mjs. */
+.oldest-case-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.oldest-case-end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 8px;
+}
+
 /* The Overview's "Needs attention" rows (components/NeedsAttentionCard.tsx).
    The plate's link opens the worst reason's tab and, through its ::after,
    covers the whole row, so the row still clicks as one. A reason with a tab
