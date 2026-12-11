@@ -136,6 +136,11 @@ EXPECTED_PROD_NEW_ENV = {
     # app/channels/tg_pdf.py), off = the chat as before
     # (scripts/test_telegram_ready.py checks the default against config.py).
     "TELEGRAM_PDF_IN_CHAT": "off",
+    # Full detection for staff Telegram reports with the chat flow kept
+    # (app/intake/telegram_bridge.py, chat_full_on), false = the chat as
+    # before (scripts/test_telegram_full_chat.py checks the default against
+    # config.py).
+    "TELEGRAM_CHAT_FULL_DETECTION": "false",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
@@ -370,6 +375,10 @@ def staging_stack() -> None:
     check(env.get("TELEGRAM_PDF_IN_CHAT") == "off"
           and all(st["services"][svc]["environment"].get("TELEGRAM_PDF_IN_CHAT") == "off" for svc in ("api", "telegram-bot")),
           "the bot's PDF-in-chat switch: off in staging's template and its render")
+    check(env.get("TELEGRAM_CHAT_FULL_DETECTION") == "false"
+          and all(st["services"][svc]["environment"].get("TELEGRAM_CHAT_FULL_DETECTION") == "false"
+                  for svc in ("api", "telegram-bot")),
+          "the bot's full-detection-in-chat switch: false in staging's template and its render (true for the trial)")
     bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
     check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
           and bot_store[0] in st["services"]["api"]["volumes"],

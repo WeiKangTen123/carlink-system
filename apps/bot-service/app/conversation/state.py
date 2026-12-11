@@ -121,6 +121,21 @@ class Session:
     # redraft failed or couldn't run). A Confirm makes that redraft first;
     # any redraft that updates the draft clears it.
     album_redraft_owed: bool = False
+    # Telegram (staff), settings.telegram_chat_full_detection on: the
+    # website draft behind this chat's report (its id is the case's), which
+    # the website's pipeline reads (intake/telegram_bridge.py "chat-owned
+    # drafts"); how many of photo_paths it holds (those after are new);
+    # the form as the chat last showed it (full_base) and its fingerprint
+    # (full_seen), so a website edit since is kept and a draft nobody
+    # touched there is deleted with the chat's; whether a re-run ended
+    # unseen; and full_fallback once the full reading failed for this case
+    # (today's light path for the rest of it). All unused while it is off.
+    full_draft_id: Optional[str] = None
+    full_photos: int = 0
+    full_base: Optional[dict] = None
+    full_seen: Optional[str] = None
+    full_unseen: bool = False
+    full_fallback: bool = False
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.

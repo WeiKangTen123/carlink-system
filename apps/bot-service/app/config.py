@@ -835,6 +835,14 @@ class Settings(BaseSettings):
     # pipeline -- the same sort, reading, zone reads and suggestions. Off:
     # the bot drafts from them as it does today.
     telegram_full_detection: bool = False
+    # The same full detection for a staff Telegram report, with the chat
+    # flow kept (plans/2026-12-11-telegram-full-in-chat.md): the report is a
+    # website draft behind the chat, the website's pipeline reads it, and
+    # the chat still shows the draft, takes corrections and files it on
+    # Confirm (app/intake/telegram_bridge.py "chat-owned drafts",
+    # channels/telegram._chat_full_draft). Only while telegram_full_detection
+    # is off. Off: the bot drafts and files as it does today, byte for byte.
+    telegram_chat_full_detection: bool = False
     # The report PDF in the Telegram chat (owner, 4 Dec 2026, replacing
     # decision D8; app/channels/tg_pdf.py). "off": the chat gets the case's
     # link only, byte for byte as before. "on": a ready report says so with
