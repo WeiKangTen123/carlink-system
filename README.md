@@ -14,8 +14,7 @@ carlink system/
 │   └── dashboard/       # Next.js dashboard: overview/charts, reports, manual entry — see its README
 ├── docs/
 │   └── proposal.md      # system proposal: architecture, stack, roadmap, open questions
-├── infra/
-│   └── docker-compose.yml  # Postgres/Redis/MinIO — Phase 1, not needed to run Phase 0
+├── infra/               # the server stacks: compose files, deploy, backup and restore — see its README
 └── Resource/             # sample report templates
 ```
 
