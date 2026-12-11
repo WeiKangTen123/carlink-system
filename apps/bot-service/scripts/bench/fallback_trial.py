@@ -251,10 +251,10 @@ def install_round_cap(A) -> None:
     """The round's count and cap (C3 review M3), once: every try noted as
     sent (runs.note_attempt; a skipped one, "day_spent", was never sent)
     counts; once ROUND is full, every further try is refused at its
-    rate-limit slot -- call_structured's first and retry slots, the
-    Decisions API's -- as the staging lane refuses one (LaneRefused:
-    skipped, nothing sent), and the reading is marked stopped."""
-    from app.ai import decisions, quota_guard, structured
+    rate-limit slot -- call_structured's first and retry slots -- as the
+    staging lane refuses one (LaneRefused: skipped, nothing sent), and the
+    reading is marked stopped."""
+    from app.ai import quota_guard, structured
 
     runs = A.runs
     if not getattr(runs.note_attempt, "_c3_counted", False):
@@ -281,8 +281,7 @@ def install_round_cap(A) -> None:
         gate.__wrapped__ = fn
         return gate
     for module, name, model_of in ((structured, "_slot", lambda a, k: a[1] if len(a) > 1 else k.get("model_id")),
-                                   (structured, "_retry_slot", lambda a, k: a[1] if len(a) > 1 else k.get("model_id")),
-                                   (decisions, "acquire", lambda a, k: k.get("model"))):
+                                   (structured, "_retry_slot", lambda a, k: a[1] if len(a) > 1 else k.get("model_id"))):
         if not getattr(getattr(module, name), "_c3_capped", False):
             setattr(module, name, capped(getattr(module, name), model_of))
 

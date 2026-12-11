@@ -5,9 +5,9 @@ stored result file, and a whole benchmark run with a fake pipeline
 (scripts/benchmark_intake.py, scripts/bench/compare.py); contract 8: the
 found parts' sides, Replace / Repair and zones, the Annex A prices, and
 the owner's gate (scripts/bench/gate.py); contract 9: the suggestions'
-evidence and the re-check in the metrics, its flags, a run's suggestions in
-detail, scripts/bench/replay_check.py (the Decisions API on a mock
-transport) and its cut-off sweep, and scripts/bench/probe_boxes.py;
+evidence and the re-check (retired; older runs' verdicts) in the metrics,
+--zone-evidence, a run's suggestions in detail, and scripts/bench/
+probe_boxes.py;
 contract 10: the linked parts scored apart (score_links) in the metrics,
 --links / --link-check / --links-catalogue, a run with them on, shadow and
 off (as before), --keep-reads and --rescore of them
@@ -1457,57 +1457,40 @@ def test_c9_metrics() -> None:
 
 
 def test_c9_flags() -> None:
-    print("contract 9: --zone-evidence, --check and the re-check's tuning")
+    print("contract 9: --zone-evidence (the re-check's flags are retired)")
     A = bi._app()
-    args = bi.parse_args(["--read-mode", "zones", "--zone-evidence", "Reason_Box", "--check", "decision",
-                          "--decision-model", " gemini-decision-2 ", "--check-resolution", "LOW", "--check-yes", "0.8",
-                          "--check-no", "0.2"])
+    args = bi.parse_args(["--read-mode", "zones", "--zone-evidence", "Reason_Box"])
     got = bi.model_settings(args)
-    assert got == {"intake_read_mode": "zones", "intake_zone_evidence": "reason_box", "intake_check_mode": "decision",
-                   "gemini_decision_model": "gemini-decision-2", "intake_check_resolution": "low",
-                   "intake_check_yes": 0.8, "intake_check_no": 0.2}, got
-    got = bi.model_settings(bi.parse_args(["--check", "lite", "--check-models", " lite-a , lite-b ",
-                                           "--thinking-level-check", "LOW"]))
-    assert got == {"intake_check_mode": "lite", "gemini_check_chain": "lite-a,lite-b",
-                   "gemini_thinking_level_check": "low"}, got
-    ok("each flag to its setting, written the one way (config's parsers)")
+    assert got == {"intake_read_mode": "zones", "intake_zone_evidence": "reason_box"}, got
+    ok("--zone-evidence to its setting, written the one way (config's parser)")
     for bad, says in ((["--zone-evidence", "reason"], "--read-mode zones"),
-                      (["--read-mode", "zones", "--zone-evidence", "box"], "--zone-evidence"),
-                      (["--check", "on"], "--check"),
-                      (["--decision-model", "gemini-decision-2"], "give --check too"),
-                      (["--check-models", "lite-a"], "give --check too"),
-                      (["--check", "decision", "--check-yes", "1.5"], "a probability"),
-                      (["--check", "decision", "--check-yes", "0.6", "--check-no", "0.6"], "must be under"),
-                      (["--check", "decision", "--check-resolution", "4k"], "--check-resolution"),
-                      (["--check", "lite", "--thinking-level-check", "extreme"], "--thinking-level-check")):
+                      (["--read-mode", "zones", "--zone-evidence", "box"], "--zone-evidence")):
         try:
             bi.model_settings(bi.parse_args(bad))
             raise AssertionError(f"{bad} should stop the run")
         except SystemExit as exc:
             assert says in str(exc.code), (bad, exc.code)
-    ok("a value config refuses, a flag that would change nothing, or cut-offs the wrong way round stop the run")
+    for gone in (["--check", "lite"], ["--decision-model", "m"], ["--check-models", "lite-a"]):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                bi.parse_args(gone)
+                raise AssertionError(f"{gone} should be refused")
+            except SystemExit as exc:
+                assert exc.code == 2, (gone, exc.code)
+    ok("a value config refuses or a flag that would change nothing stops the run; the re-check's flags are gone")
 
     plain = bi.ai_settings(A.settings)
-    assert not {"intake_zone_evidence", "intake_check_mode", "decision_model", "check_chain"} & set(plain), plain
-    names = ("intake_read_mode", "intake_zone_evidence", "intake_check_mode", "gemini_decision_model",
-             "gemini_check_chain", "gemini_thinking_level_check", "intake_check_resolution", "intake_check_yes",
-             "intake_check_no")
+    assert "intake_zone_evidence" not in plain, plain
+    names = ("intake_read_mode", "intake_zone_evidence")
     saved = {n: getattr(A.settings, n) for n in names}
     try:
-        for field, value in {"intake_read_mode": "zones", "intake_zone_evidence": "reason", "intake_check_mode": "decision"}.items():
-            setattr(A.settings, field, value)
+        A.settings.intake_read_mode, A.settings.intake_zone_evidence = "zones", "reason"
         shown = bi.ai_settings(A.settings)
-        assert (shown["intake_zone_evidence"], shown["intake_check_mode"], shown["decision_model"],
-                shown["intake_check_resolution"], shown["intake_check_yes"], shown["intake_check_no"]) == (
-            "reason", "decision", "gemini-decision-1", "medium", 0.7, 0.3) and "check_chain" not in shown, shown
-        A.settings.intake_check_mode = "decision_then_lite"
-        A.settings.gemini_thinking_level_check = "low"
-        shown = bi.ai_settings(A.settings)
-        assert shown["check_chain"] == "gemini-3.5-flash-lite,gemini-3.1-flash-lite" and shown["thinking_level_check"] == "low"
+        assert shown["intake_zone_evidence"] == "reason" and not any("check" in k for k in shown), shown
     finally:
         for field, value in saved.items():
             setattr(A.settings, field, value)
-    ok("ai_settings: at the defaults as before; the zone evidence and the re-check's settings while they act")
+    ok("ai_settings: at the defaults as before; the zone evidence while it acts")
 
 
 def test_c9_run() -> None:
@@ -1612,99 +1595,6 @@ def _replay_fixture(base: Path) -> tuple[Path, Path, Path, dict]:
     result.write_text(json.dumps({"label": "r2", "runs": [run, dict(run, rep=2, error="RuntimeError: quota")]}),
                       encoding="utf-8")
     return cases, key_path, result, case
-
-
-def test_replay_check() -> None:
-    print("contract 9: replay_check.py -- the re-check alone on a stored result, and the cut-off sweep")
-    import httpx
-
-    replay = _load_bench("replay_check")
-    A = bi._app()
-    A.init_db()
-    from app.ai import decisions
-
-    base = Path(_tmp, "replay")
-    cases, key_path, result, case = _replay_fixture(base)
-    bodies: list[dict] = []
-    p_of = {"boot lid lock": 0.92, "rear end panel": 0.05, "right tail lamp": 0.4}
-
-    def handler(request):
-        body = json.loads(request.content)
-        bodies.append(body)
-        return httpx.Response(200, json={"answers": {
-            k: {"noul": next(p for w, p in p_of.items() if f"car's {w} damaged" in q["instructions"])}
-            for k, q in body["questions"].items()}})
-
-    saved = (decisions.TRANSPORT, decisions.acquire, {f: getattr(A.settings, f) for f in (
-        "intake_check_mode", "gemini_decision_model", "intake_check_resolution", "intake_check_yes", "intake_check_no")})
-    decisions.TRANSPORT, decisions.acquire = httpx.MockTransport(handler), lambda key=None: 0.0
-    os.environ["BENCHMARK_SCRATCH"] = "1"
-    out = base / "out" / "replay.json"
-    buf = io.StringIO()
-    try:
-        for bad, says in (([str(result), "--cases", str(cases), "--key", str(key_path), "--out", str(out)], "--check"),
-                          ([str(result), "--cases", str(cases), "--key", str(key_path), "--out", str(result),
-                            "--check", "decision"], "another file")):
-            try:
-                replay.main(bad)
-                raise AssertionError(f"{bad} should be refused")
-            except SystemExit as exc:
-                assert says in str(exc.code), exc.code
-        with contextlib.redirect_stdout(buf):
-            code = replay.main([str(result), "--cases", str(cases), "--key", str(key_path), "--out", str(out),
-                                "--check", "decision", "--check-resolution", "low", "--label", "c9-check-dec"])
-    finally:
-        decisions.TRANSPORT, decisions.acquire = saved[0], saved[1]
-        for field, value in saved[2].items():
-            setattr(A.settings, field, value)
-        os.environ.pop("BENCHMARK_SCRATCH", None)
-    text = buf.getvalue()
-    assert code == 0, text
-    ok("refused without --check, or with --out over the stored result")
-    doc = json.loads(out.read_text(encoding="utf-8"))
-    assert len(bodies) == 1 and len(doc["runs"]) == 1, (len(bodies), len(doc["runs"]))
-    body = bodies[0]
-    labels = [p["text"] for p in body["input"] if p["type"] == "text"]
-    assert labels == ["Photo P03:", "Photo P04:"] and {p["resolution"] for p in body["input"] if p["type"] == "image"} == {"low"}
-    assert len(body["questions"]) == 3, body["questions"]
-    ok("one request for the stored run that scored (an errored one is skipped): the photos by the run's labels, the "
-       "log card never sent, the flags' resolution")
-    rows = doc["runs"][0]["suggestions"]
-    assert [(r["part"], r["truth"], r["check"]["verdict"], r["check"]["p"]) for r in rows] == [
-        ("Boot Lid Lock", "real", "yes", 0.92), ("Rear End Panel", "extra", "no", 0.05),
-        ("Right Tail Lamp", "wrong_side", "unsure", 0.4)], rows
-    ok("each answer against the truth, scored again from the run's list (Right Tail Lamp: the wrong side)")
-    s = doc["summary"]
-    assert (s["real"], s["wrong"], s["real_kept"], s["wrong_no"], s["checked"]) == (1, 2, 1.0, 0.5, 1.0), s
-    assert s["gate"] == {"wrong_no": True, "real_kept": True, "median_s": True} and s["decision_s"]["n"] == 1, s
-    assert s["by_model"]["gemini-decision-1"]["answered"] == 1 and doc["ai_settings"]["intake_check_resolution"] == "low"
-    assert "REPLAY: 1 run(s), 3 suggestions: 1 real, 2 wrong" in text and "SWEEP over 1 real and 2 wrong" in text, text
-    assert doc["sweep"]["best_no"] == 0.5, doc["sweep"]
-    ok("the summary: verdicts on the real and the wrong, the gate's shares and seconds, calls per model; the sweep")
-    sweep = replay.sweep([{"truth": "real", "check": {"p": p}} for p in (0.9, 0.8, 0.6, 0.35)]
-                         + [{"truth": "extra", "check": {"p": p}} for p in (0.05, 0.1, 0.25, 0.4, 0.7)]
-                         + [{"truth": "real", "check": {"p": None}}])
-    by_no = {row["no"]: row for row in sweep["no"]}
-    assert (sweep["real"], sweep["wrong"]) == (4, 5) and by_no[0.3] == {"no": 0.3, "wrong_no": 0.6, "real_kept": 1.0,
-                                                                        "passes": True}, by_no[0.3]
-    assert by_no[0.4]["real_kept"] == 0.75 and not by_no[0.4]["passes"] and sweep["best_no"] == 0.3, sweep
-    assert {row["yes"]: row["real_yes"] for row in sweep["yes"]}[0.8] == 0.5
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert replay.main(["--sweep", str(out)]) == 0
-    assert "<= 0.3" in buf.getvalue() and "PASS" in buf.getvalue()
-    ok("--sweep, offline: wrong said no and real kept per 'no' cut-off, real and wrong per 'yes' cut-off")
-    # A case folder that isn't the run's: an error, the next run goes on.
-    Image.new("RGB", (64, 48), "yellow").save(cases / "case_r" / "r5.jpg", "JPEG")
-    os.environ["BENCHMARK_SCRATCH"] = "1"
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            replay.main([str(result), "--cases", str(cases), "--key", str(key_path), "--out", str(out), "--check", "decision"])
-    finally:
-        os.environ.pop("BENCHMARK_SCRATCH", None)
-    doc = json.loads(out.read_text(encoding="utf-8"))
-    assert "not the run's" in doc["runs"][0]["error"] and doc["summary"]["errors"], doc["runs"][0]
-    ok("photos that aren't the run's: the run is an error, never re-checked on the wrong photos")
 
 
 def test_probe_boxes() -> None:
@@ -2086,7 +1976,6 @@ def main() -> int:
     test_c9_metrics()
     test_c9_flags()
     test_c9_run()
-    test_replay_check()
     test_probe_boxes()
     # Contract 10 (M).
     test_c10_scoring()

@@ -96,7 +96,9 @@ PENDING_NAME = "Boot lid spoiler end cap"
 PENDING_OTHER = "Boot Lid Spoiler End Cap LH"
 # Taken on master 640d485 with this file (--golden, ADD_TEST_ROOT=<a git
 # archive of 640d485>/apps/bot-service): every request section 4 makes.
-GOLDEN = "c27aae027f5127ad101662a6bdc7dde84979d078928b4e85cf089271ecd457e2"
+# Re-taken the same way, this tree and 640d485 agreeing, once section 4 no
+# longer turned the re-check on (intake_check_mode, retired Dec 2026).
+GOLDEN = "e5a263dd6462d97808914df5f90ec6b04e4fe42220d763c4b60b55acac5edfd6"
 
 
 def ai_child(variant: str) -> int:
@@ -168,9 +170,6 @@ def ai_child(variant: str) -> int:
                     for ref in re.findall(r"^- (C\d+):", text, re.M)
                 ]
             }
-        if "findings" in props:
-            refs = props["findings"]["items"]["properties"]["ref"]["enum"]
-            return {"findings": [{"ref": ref, "damaged": "unsure", "reason": "Hard to tell."} for ref in refs]}
         if "parts" in props and "damage_summary" not in props:
             return {"parts": [{"part": "Rear Bumper", "lines": [{"name": "Rear bumper clips", "qty": 6}]}]}
         if "suggestions" in props or "items" in props:
@@ -232,7 +231,6 @@ def ai_child(variant: str) -> int:
         second_look_enabled=True,
         intake_links="on",
         intake_link_check="lite",
-        intake_check_mode="lite",
         gemini_model_chain="fake-strong,fake-lite",
         gemini_triage_model_chain="fake-sort",
     ).items():
@@ -363,8 +361,6 @@ def ai_child(variant: str) -> int:
             if "photos" in props
             else "link"
             if "answers" in props
-            else "check"
-            if "findings" in props
             else "read"
             if "damage_summary" in props
             else "ask_ai"

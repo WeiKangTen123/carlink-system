@@ -143,10 +143,6 @@ CALL_KINDS = {"draft": "read", "photo sort": "sort", "second look": "second_look
 # -- but never the reading's tools: zoom measured no gain, and a zone call
 # isn't asked to use them.
 CALL_KINDS["draft_zone"] = "zone"
-# Contract 9: the lite re-check of the suggestions (ai/check.py), on its
-# own chain (settings.gemini_check_chain) with its own thinking level
-# (settings.gemini_thinking_level_check, unset: none sent).
-CALL_KINDS["check"] = "check"
 # Contract 10: the linked check of the linked parts (ai/link_check.py), on
 # its own light chain (settings.gemini_link_chain) with its own thinking
 # level (settings.gemini_thinking_level_link, unset: none sent).

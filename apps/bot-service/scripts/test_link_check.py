@@ -55,7 +55,7 @@ os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for name in ("INTAKE_LINKS", "INTAKE_LINK_CHECK", "GEMINI_LINK_CHAIN", "INTAKE_LINK_CHECK_MAX_CALLS",
-             "GEMINI_THINKING_LEVEL_LINK", "GEMINI_STORE_OFF", "INTAKE_CHECK_MODE"):
+             "GEMINI_THINKING_LEVEL_LINK", "GEMINI_STORE_OFF"):
     os.environ.pop(name, None)
 
 from PIL import Image  # noqa: E402

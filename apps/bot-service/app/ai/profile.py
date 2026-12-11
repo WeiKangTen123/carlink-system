@@ -101,7 +101,9 @@ _RELEASE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}")
 # its answer: the reading, the sort, the zone reads, the linked parts, the
 # suggestions and their re-check. Grouped as config.py has them.
 INCLUDED = (
-    # The models of each kind of call, and the switches of the calls themselves.
+    # The models of each kind of call, and the switches of the calls themselves
+    # (gemini_check_chain, gemini_decision_model, gemini_thinking_level_check:
+    # RETIRED).
     "gemini_model_chain",
     "gemini_triage_model_chain",
     "gemini_second_look_chain",
@@ -159,7 +161,7 @@ INCLUDED = (
     "intake_keep_other_side",
     "intake_sorter_hints",
     "intake_intact_rule",
-    # The re-check of the suggestions.
+    # The re-check of the suggestions (all four RETIRED).
     "intake_check_mode",
     "intake_check_resolution",
     "intake_check_yes",
@@ -206,6 +208,15 @@ RETIRED = {
     # The sorter's side for a part read on the other side (pipeline.
     # side_from_sorter): no parts added, sides worse (2026-11-10).
     "intake_side_from_sorter": False,
+    # The re-check of the suggestions (ai/check.py, ai/decisions.py: the
+    # Decisions API and its lite fallback): dropped after its runs failed.
+    "intake_check_mode": "off",
+    "intake_check_resolution": "medium",
+    "intake_check_yes": 0.7,
+    "intake_check_no": 0.3,
+    "gemini_check_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_decision_model": "gemini-decision-1",
+    "gemini_thinking_level_check": None,
 }
 
 # Switches that join the profile only once they are on: {name: its off

@@ -106,7 +106,8 @@ class Evidence(BaseModel):
 
 
 class SuggestionCheck(BaseModel):
-    """The re-check's answer on one suggestion (app/ai/check.py)."""
+    """The re-check's answer on one suggestion (retired, Dec 2026: on older
+    cases only)."""
     # "yes" | "no" | "unsure"
     verdict: str
     # The Decisions API's yes-probability, 0..1; None from the lite re-check.
@@ -138,7 +139,8 @@ class SuggestionDecision(BaseModel):
 
 
 class CheckRun(BaseModel):
-    """What the re-check step did on this read."""
+    """What the re-check step did on this read (retired, Dec 2026: on older
+    cases only), or the linked check's (SecondLook.link_run)."""
     # "ok" | "skipped" | "failed"
     status: str = "skipped"
     # "decision" | "lite"

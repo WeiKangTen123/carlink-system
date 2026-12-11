@@ -45,7 +45,7 @@ from typing import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.ai import allowance, check, evidence, link_check, runs, second_look
+from app.ai import allowance, evidence, link_check, runs, second_look
 from app.ai.extraction import _model_chain as main_read_chain
 from app.ai.extraction import draft_report
 from app.ai.keys import AiActor, AiUnavailable, scrub
@@ -934,18 +934,15 @@ def _read(report_id: str, actor: AiActor, kind: str = "read") -> None:
     """The reading stage, as one run of the log (ai/runs.py): kind "read",
     or "redraft" for a re-read -- then the second look at the damage it
     found (ai/second_look.py, its own run), which only adds suggestions,
-    never raises and is time-boxed: the reading is saved by then. Then the
-    re-check of those suggestions (contract 9, ai/check.py): it labels and
-    sorts them, never raises, and does nothing while it is off."""
+    never raises and is time-boxed: the reading is saved by then."""
     with runs.recorded(report_id, kind, actor) as run:
         _read_into(report_id, actor, run)
     if not run.aborted:
         second_look.run_for_intake(report_id, actor)
         # Contract 10: the linked check of the linked parts just stored (one
-        # light call per damaged area, a closed list), before the re-check,
-        # which skips the hidden ones. Never raises; nothing while it is off.
+        # light call per damaged area, a closed list). Never raises; nothing
+        # while it is off.
         link_check.run_for_intake(report_id, actor)
-        check.run_for_intake(report_id, actor)
 
 
 def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:

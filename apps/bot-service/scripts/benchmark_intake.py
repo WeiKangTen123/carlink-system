@@ -59,22 +59,17 @@ list: the damage list, as m5/m6), and --store-on sends the requests without
 store=False, as before contract 9 -- for an A/B only. Each is in
 ai_settings while it acts.
 
-Contract 9, the evidence and the re-check: --zone-evidence reason|reason_box
-asks the zone reads for each find's reason and box (settings.
-intake_zone_evidence; needs --read-mode zones), and --check decision|lite|
-decision_then_lite re-checks the suggestions after the second look
-(settings.intake_check_mode, app/ai/check.py), tuned by --decision-model,
---check-models, --thinking-level-check, --check-resolution and the cut-offs
---check-yes / --check-no (each needs --check). Every run keeps its
-suggestions in detail ("suggestions": part, reads, photos by case label,
-evidence boxes and reasons, the re-check's verdict and p, and "truth": real,
-wrong_side or extra against the key) and the re-check's step
-(second_look.check); the metrics add the box and reason fill of the
-suggestions and of the list, the suggestions real and wrong, the re-check's
-verdicts on each, its calls and seconds, the 503s beside the 429s, and the
-summary the calls per model. scripts/bench/replay_check.py runs the
-re-check alone on a stored result's suggestions; scripts/bench/
-probe_boxes.py draws its evidence boxes for a person to judge.
+Contract 9, the evidence: --zone-evidence reason|reason_box asks the zone
+reads for each find's reason and box (settings.intake_zone_evidence; needs
+--read-mode zones). Every run keeps its suggestions in detail
+("suggestions": part, reads, photos by case label, evidence boxes and
+reasons, and "truth": real, wrong_side or extra against the key); the
+metrics add the box and reason fill of the suggestions and of the list,
+the suggestions real and wrong, the 503s beside the 429s, and the summary
+the calls per model. scripts/bench/probe_boxes.py draws the evidence boxes
+for a person to judge. (The re-check of the suggestions, --check and its
+tuning flags, was retired in Dec 2026; a result file from before keeps its
+verdicts, and they are still scored.)
 
 Contract 10, the linked parts: --links shadow|on works them out after the
 reading (intake/links.py on the frozen table, its knobs at their defaults),
@@ -1230,8 +1225,9 @@ def run_metrics(run: dict) -> dict:
     if zone_stage:
         m.update(zone_calls=zone_stage.get("calls"), zone_failed=zone_stage.get("failed_calls"),
                  zone_s=zone_stage.get("seconds"))
-    # Contract 9: the re-check's Decisions API requests and its lite call;
-    # contract 10: the linked check's (ai/link_check.PURPOSE "link").
+    # Contract 9: the re-check's Decisions API requests and its lite call
+    # (retired, Dec 2026: older runs only); contract 10: the linked check's
+    # (ai/link_check.PURPOSE "link").
     for purpose, short in (("decision", "dec"), ("check", "check"), ("link", "lchk")):
         stage = (accounting or {}).get(purpose)
         if stage:
@@ -1442,8 +1438,9 @@ TOKEN_FIELDS = ("prompt_tokens", "output_tokens", "thought_tokens", "tool_calls"
 _SHORT_PURPOSES = {"draft": "read", "photo sort": "sort", "second look": "look"}
 # Contract 8 D2: the zone calls (ai/zone_read.PURPOSE), "zone_tok_in"...
 _SHORT_PURPOSES["draft_zone"] = "zone"
-# Contract 9: the re-check -- the Decisions API's requests (ai/decisions.
-# PURPOSE) and the lite call ("dec_tok_in", "check_tok_in"...).
+# Contract 9: the re-check -- the Decisions API's requests ("decision") and
+# the lite call ("dec_tok_in", "check_tok_in"...); retired, Dec 2026: older
+# runs only.
 _SHORT_PURPOSES.update({"decision": "dec", "check": "check"})
 # Contract 10: the linked check (ai/link_check.PURPOSE): "lchk_tok_in"...
 _SHORT_PURPOSES["link"] = "lchk"
@@ -1707,19 +1704,12 @@ def _app() -> SimpleNamespace:
 
     import app.ai.zone_read as zone_read
 
-    # Contract 9: the re-check's lite call, and its Decisions API requests
-    # (not call_structured: ai/decisions.decide, counted the same way).
-    import app.ai.check as check
-    import app.ai.decisions as decisions
-
     # Contract 10: the linked check (a stub without a call until it is built).
     import app.ai.link_check as link_check
 
-    for module in (triage, extraction, second_look, zone_read, check, link_check):  # imported before the wrap (not today)
+    for module in (triage, extraction, second_look, zone_read, link_check):  # imported before the wrap (not today)
         if hasattr(module, "call_structured") and not getattr(module.call_structured, "_bench_wrapped", False):
             module.call_structured = structured.call_structured
-    if not getattr(decisions.decide, "_bench_wrapped", False):
-        decisions.decide = _counting(decisions.decide)
 
     from app.ai.keys import AiActor
     from app.config import settings
@@ -2859,24 +2849,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--zone-evidence", metavar="MODE",
                     help="the zone reads' tail fields: 'reason', 'reason_box' or 'off' "
                          "(settings.intake_zone_evidence); needs --read-mode zones")
-    ap.add_argument("--check", metavar="MODE",
-                    help="re-check the suggestions: 'decision' (the Decisions API), 'lite', 'decision_then_lite' "
-                         "or 'off' (settings.intake_check_mode; app/ai/check.py)")
-    ap.add_argument("--decision-model", metavar="MODEL",
-                    help="the Decisions API's model (settings.gemini_decision_model); needs --check")
-    ap.add_argument("--check-models", type=_chain, metavar="CHAIN",
-                    help="the lite re-check's chain (settings.gemini_check_chain); needs --check")
-    ap.add_argument("--thinking-level-check", metavar="LEVEL",
-                    help="the lite re-check's thinking level, written as --thinking-level-read "
-                         "(settings.gemini_thinking_level_check); needs --check")
-    ap.add_argument("--check-resolution", metavar="RES",
-                    help="the photos' resolution on the Decisions API: low, medium, high or ultra_high "
-                         "(settings.intake_check_resolution); needs --check")
-    ap.add_argument("--check-yes", type=float, metavar="P",
-                    help="p at or over which the Decisions API's answer is 'yes' (settings.intake_check_yes); "
-                         "needs --check")
-    ap.add_argument("--check-no", type=float, metavar="P",
-                    help="p at or under which it is 'no' (settings.intake_check_no); needs --check")
     # Contract 10: the linked parts (knobs at the L1 freeze's defaults).
     ap.add_argument("--links", metavar="MODE",
                     help="the linked parts: 'off', 'shadow' (worked out, kept in the AI draft only) or 'on' (shown "
@@ -3392,21 +3364,11 @@ def links_settings(args: argparse.Namespace, config) -> dict:
     return out
 
 
-# Contract 9: the re-check's tuning flags -> (Settings field, config's
-# normaliser). Each needs --check: alone it would change nothing.
-CHECK_FLAGS = (
-    ("decision_model", "gemini_decision_model", None),
-    ("check_models", "gemini_check_chain", "normal_chain"),
-    ("thinking_level_check", "gemini_thinking_level_check", "normal_thinking_levels"),
-    ("check_resolution", "intake_check_resolution", "normal_check_resolution"),
-)
-
-
 def check_settings(args: argparse.Namespace, config, zones_on: bool) -> dict:
-    """Contract 9's --zone-evidence, --check and the re-check's tuning, as
-    {Settings field: value}. Exits on a value config refuses, or a flag
-    that would change nothing (a benchmark spent measuring the baseline
-    under another name)."""
+    """Contract 9's --zone-evidence, as {Settings field: value}. Exits on a
+    value config refuses, or without zone reads, where it would change
+    nothing (a benchmark spent measuring the baseline under another
+    name)."""
     out: dict = {}
     if getattr(args, "zone_evidence", None) is not None:
         if not zones_on:
@@ -3415,36 +3377,6 @@ def check_settings(args: argparse.Namespace, config, zones_on: bool) -> dict:
             out["intake_zone_evidence"] = config.normal_zone_evidence(args.zone_evidence)
         except ValueError as exc:
             sys.exit(f"--zone-evidence: {exc}")
-    mode = config.settings.intake_check_mode
-    if getattr(args, "check", None) is not None:
-        try:
-            mode = out["intake_check_mode"] = config.normal_check_mode(args.check)
-        except ValueError as exc:
-            sys.exit(f"--check: {exc}")
-    for flag, field, normaliser in CHECK_FLAGS + (("check_yes", "intake_check_yes", None),
-                                                  ("check_no", "intake_check_no", None)):
-        value = getattr(args, flag, None)
-        if value is None:
-            continue
-        if mode == "off":
-            sys.exit(f"--{flag.replace('_', '-')}: tunes the re-check; give --check too")
-        if flag == "decision_model":
-            value = str(value).strip()
-            if not value:
-                sys.exit("--decision-model: a model name")
-        elif flag in ("check_yes", "check_no"):
-            if not 0.0 <= value <= 1.0:
-                sys.exit(f"--{flag.replace('_', '-')}: a probability, 0 to 1")
-        else:
-            try:
-                value = getattr(config, normaliser)(value)
-            except ValueError as exc:
-                sys.exit(f"--{flag.replace('_', '-')}: {exc}")
-        out[field] = value
-    yes = out.get("intake_check_yes", config.settings.intake_check_yes)
-    no = out.get("intake_check_no", config.settings.intake_check_no)
-    if no >= yes:
-        sys.exit(f"--check-no {no} must be under --check-yes {yes}")
     return out
 
 
@@ -3465,23 +3397,10 @@ def ai_settings(settings) -> dict:
         out["intake_zone_only"] = getattr(settings, "intake_zone_only", "suggest")
     if not getattr(settings, "gemini_store_off", True):
         out["store_off"] = False
-    # Contract 9 (G): the zone reads' evidence in zone mode when asked for,
-    # and the re-check's settings while it runs -- the Decisions API's for
-    # its modes, the lite chain's for its.
+    # Contract 9 (G): the zone reads' evidence in zone mode when asked for.
     evidence = getattr(settings, "intake_zone_evidence", "off")
     if getattr(settings, "intake_read_mode", "single") == "zones" and evidence != "off":
         out["intake_zone_evidence"] = evidence
-    mode = getattr(settings, "intake_check_mode", "off")
-    if mode != "off":
-        out["intake_check_mode"] = mode
-        if mode in ("decision", "decision_then_lite"):
-            out["decision_model"] = getattr(settings, "gemini_decision_model", None)
-            out["intake_check_resolution"] = getattr(settings, "intake_check_resolution", None)
-            out["intake_check_yes"] = getattr(settings, "intake_check_yes", None)
-            out["intake_check_no"] = getattr(settings, "intake_check_no", None)
-        if mode in ("lite", "decision_then_lite"):
-            out["check_chain"] = getattr(settings, "gemini_check_chain", None)
-            out["thinking_level_check"] = getattr(settings, "gemini_thinking_level_check", None)
     # Contract 10, while the linked parts act: their mode and knobs, the
     # link table's version and sha256 (as git keeps the file: the L1 freeze),
     # and the linked check's settings while it runs.

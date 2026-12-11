@@ -1038,8 +1038,7 @@ def split_settled(items: list[dict], data: dict) -> tuple[list[dict], list[dict]
     dismissed -- its key, or on an old draft its part, in
     second_look.dismissed -- or on the damage list already (_listed_as).
     The Review step lists the open ones; the settled ones stay in items
-    for "Show decided" and undo (_store), and the re-check never asks
-    about them (ai/check.py)."""
+    for "Show decided" and undo (_store)."""
     from app.parts.prefill import item_key
 
     look = data.get("second_look") if isinstance(data.get("second_look"), dict) else {}

@@ -305,6 +305,25 @@ def profile_section() -> None:
     got = profile.profile_id(Settings(_env_file=None, **{k.lower(): v for k, v in PRODUCTION.items()}))
     check(got == PRODUCTION_ID, f"PRODUCTION makes production's detection profile id ({PRODUCTION_ID}): the list is "
           "production's detection set", got)
+    # Each retired switch (profile.RETIRED) still set in the environment, at
+    # a value it never had: ignored -- no error, no attribute, the frozen
+    # value in the profile, production's id unchanged.
+    retired = dict(getattr(profile, "RETIRED", {}))
+    saved = {name.upper(): os.environ.get(name.upper()) for name in retired}
+    os.environ.update({name: "leftover" for name in saved})
+    try:
+        left = Settings(_env_file=None, **{k.lower(): v for k, v in PRODUCTION.items()})
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    shown = profile.values(left)
+    check(retired and not set(retired) & set(Settings.model_fields) and not any(hasattr(left, n) for n in retired)
+          and all(shown[n] == v for n, v in retired.items()) and profile.profile_id(left) == PRODUCTION_ID,
+          f"a leftover line for each of the {len(retired)} retired switches is ignored: production's id unchanged",
+          sorted(retired))
 
 
 def pinned_section() -> None:
@@ -324,7 +343,7 @@ def pinned_section() -> None:
     check(prod["profile"]["id"] == PRODUCTION_ID, f"production: the run's own profile is {PRODUCTION_ID}",
           prod["profile"]["id"])
     calls = prod["calls"]
-    check("zone" in calls and "link" in calls and calls.count("draft") == 1 and "check" not in calls,
+    check(set(calls) == {"sort", "draft", "zone", "link"} and calls.count("draft") == 1,
           "production: the sort, one main read, the zone reads and the linked check, nothing else", calls)
 
 

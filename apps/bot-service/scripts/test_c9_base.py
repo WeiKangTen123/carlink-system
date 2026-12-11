@@ -18,9 +18,9 @@ Covers:
     after a re-read; the catalogue's auto look-up seeing the list only;
     "list" as contract 8's runs; the benchmark scoring the suggestions
     with the second look off;
-  - scaffolding: section 6's settings and their checks; the re-check's
-    place right after the second look, doing nothing while off; the
-    dashboard's shared fixture loading through the draft model.
+  - scaffolding: section 6's settings and their checks (the re-check's,
+    retired in Dec 2026, gone); the dashboard's shared fixture loading
+    through the draft model.
 
     python scripts/test_c9_base.py
 
@@ -730,57 +730,27 @@ def settings_block() -> None:
     s = config.Settings()
     want = {"gemini_zone_chain": f"{LITE_A},{LITE_B}", "gemini_triage_model_chain": f"{LITE_A},{LITE_B}",
             "gemini_store_off": True, "intake_zone_only": "suggest", "intake_read_mode": "single",
-            "intake_zone_evidence": "off", "intake_sort_damage_box": False, "intake_check_mode": "off",
-            "gemini_decision_model": "gemini-decision-1", "gemini_check_chain": f"{LITE_A},{LITE_B}",
-            "gemini_thinking_level_check": None, "intake_check_resolution": "medium", "intake_check_yes": 0.7,
-            "intake_check_no": 0.3, "intake_read_crops": False, "second_look_enabled": False}
+            "intake_zone_evidence": "off", "intake_sort_damage_box": False, "intake_read_crops": False,
+            "second_look_enabled": False}
     got = {k: getattr(s, k) for k in want}
     check(got == want, "section 6's settings and defaults", {k: v for k, v in got.items() if want[k] != v})
-    check(STRONG not in s.gemini_zone_chain + s.gemini_triage_model_chain + s.gemini_check_chain,
-          "no light chain holds the strong model")
-    written = config.Settings(intake_zone_only=" LIST ", intake_zone_evidence="Reason_Box", intake_check_mode="",
-                              gemini_check_chain=" a ,b,a ", gemini_thinking_level_check=" LOW ",
-                              intake_check_resolution="", intake_check_yes="0.8", intake_check_no=0)
-    check((written.intake_zone_only, written.intake_zone_evidence, written.intake_check_mode, written.gemini_check_chain,
-           written.gemini_thinking_level_check, written.intake_check_resolution, written.intake_check_yes,
-           written.intake_check_no) == ("list", "reason_box", "off", "a,b", "low", "medium", 0.8, 0.0),
-          "each written the one way; blank is the default")
-    for field, bad in (("intake_zone_only", "both"), ("intake_zone_evidence", "box"), ("intake_check_mode", "on"),
-                       ("gemini_zone_chain", " , "), ("gemini_check_chain", ""), ("gemini_decision_model", " "),
-                       ("gemini_thinking_level_check", "extreme"), ("intake_check_resolution", "4k"),
-                       ("intake_check_yes", 1.2), ("intake_check_no", -0.1)):
+    check(STRONG not in s.gemini_zone_chain + s.gemini_triage_model_chain, "no light chain holds the strong model")
+    written = config.Settings(intake_zone_only=" LIST ", intake_zone_evidence="Reason_Box")
+    check((written.intake_zone_only, written.intake_zone_evidence) == ("list", "reason_box"),
+          "each written the one way")
+    for field, bad in (("intake_zone_only", "both"), ("intake_zone_evidence", "box"), ("gemini_zone_chain", " , ")):
         try:
             config.Settings(**{field: bad})
             check(False, f"{field}={bad!r} stops the app at start-up")
         except ValidationError:
             check(True, f"{field}={bad!r} stops the app at start-up")
-    try:
-        config.Settings(intake_check_yes=0.4, intake_check_no=0.6)
-        check(False, "the cut-offs the wrong way round stop the app")
-    except ValidationError:
-        check(True, "the cut-offs the wrong way round stop the app")
-
-
-def check_step() -> None:
-    from app.ai import check as recheck
-
-    order: list[str] = []
-    real = (pipeline.second_look.run_for_intake, pipeline.check.run_for_intake)
-    pipeline.second_look.run_for_intake = lambda rid, actor: (order.append("second_look"), real[0](rid, actor))
-    pipeline.check.run_for_intake = lambda rid, actor: (order.append("check"), real[1](rid, actor))
-    try:
-        make_case("c9-check", CASE)
-        REQUESTS.clear()
-        pipeline._read("c9-check", AiActor.cli())
-    finally:
-        pipeline.second_look.run_for_intake, pipeline.check.run_for_intake = real
-    check(order == ["second_look", "check"], "pipeline._read: the re-check right after the second look", order)
-    before = saved("c9-check")
-    REQUESTS.clear()
-    for mode in ("off", "decision"):
-        with Settings(intake_check_mode=mode):
-            check(recheck.run_for_intake("c9-check", AiActor.cli()) is None and not REQUESTS
-                  and saved("c9-check") == before, f"mode {mode}: no call, nothing written (Step 1's stub)")
+    # The re-check's settings went with it (Dec 2026): a leftover line for
+    # one (production's .env has INTAKE_CHECK_MODE=off) is ignored.
+    gone = ("intake_check_mode", "gemini_decision_model", "gemini_check_chain", "gemini_thinking_level_check",
+            "intake_check_resolution", "intake_check_yes", "intake_check_no")
+    left = config.Settings(intake_check_mode="lite", intake_check_yes=0.4, intake_check_no=0.6)
+    check(not set(gone) & set(config.Settings.model_fields) and not any(hasattr(left, n) for n in gone),
+          "the re-check's settings are gone, and a leftover one is ignored (no error)")
 
 
 def fixture() -> None:
@@ -824,7 +794,6 @@ def main() -> int:
         ("option B: the list, the suggestions, a re-read, the catalogue", option_b),
         ("option B in the benchmark: --zone-only, the suggestions scored", option_b_bench),
         ("section 6: the Contract 9 settings", settings_block),
-        ("the re-check's place (ai/check.py, Step 1's stub)", check_step),
         ("the dashboard's shared fixture", fixture),
     ):
         run_section(name, fn)

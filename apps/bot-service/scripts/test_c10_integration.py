@@ -1,14 +1,14 @@
 """Contract 10 end to end (plans/2026-11-17-linked-parts/contract10.md, agent
 I) -- offline: Gemini is the fake create(**settings), as in
 scripts/test_intake_flow.py, answering the sort, the main read, the zone
-reads, the linked check and the re-check; a scratch database and storage
-folder; no PDF render.
+reads and the linked check; a scratch database and storage folder; no PDF
+render.
 
   1. on: a zone-mode read with the linked parts "on", the linked check
-     "lite", the re-check "lite" and the catalogue's diagram neighbours ->
-     the linked parts stored (nothing ticked, a zone twin joined, the
-     catalogue's neighbour); the linked check fills verdicts and evidence;
-     the re-check skips the hidden linked parts; a hidden part added on the
+     "lite" and the catalogue's diagram neighbours -> the linked parts
+     stored (nothing ticked, a zone twin joined, the catalogue's
+     neighbour); the linked check fills verdicts and evidence; a hidden
+     part added on the
      wizard and on the case page needs strip-down, its chip ends when a
      person edits its condition; a part added by hand re-links (wizard
      autosave, case page POST /damage-items); filing relabels the AI
@@ -29,7 +29,8 @@ folder; no PDF render.
      draft, decisions, autosave, filing, the case page's damage items, the
      run log, the AI-accuracy metrics) byte for byte as master 83d93c9's,
      in single mode and in contract 9's live zone mode -- goldens taken
-     there. Two changes are contract 10's on purpose and are taken out
+     there (zone mode's without the re-check since its retirement, Dec
+     2026). Two changes are contract 10's on purpose and are taken out
      before comparing (and checked on their own): ai_draft["zone_intact"]
      (Z, zone mode) and the accuracy version, row and metrics (2 -> 3).
 
@@ -71,7 +72,7 @@ os.environ["MIN_FREE_DISK_GB"] = "0"
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 if not CHILD:
     for _name in ("SECOND_LOOK_ENABLED", "INTAKE_READ_MODE", "INTAKE_ZONE_ONLY", "INTAKE_ZONE_EVIDENCE",
-                  "INTAKE_CHECK_MODE", "INTAKE_SORT_DAMAGE_BOX", "CATALOGUE_ENABLED", "TELEGRAM_FULL_DETECTION",
+                  "INTAKE_SORT_DAMAGE_BOX", "CATALOGUE_ENABLED", "TELEGRAM_FULL_DETECTION",
                   "INTAKE_LINKS", "INTAKE_LINKS_MAX", "INTAKE_LINKS_TYPES", "INTAKE_LINKS_SIDE", "INTAKE_LINKS_INTACT",
                   "INTAKE_LINKS_UNKNOWN_HIT", "INTAKE_LINKS_CATALOGUE", "INTAKE_LINK_CHECK", "GEMINI_LINK_CHAIN",
                   "INTAKE_LINK_CHECK_MAX_CALLS", "GEMINI_THINKING_LEVEL_LINK"):
@@ -106,8 +107,6 @@ def kind_of(kwargs) -> str:
         return "zone"
     if "answers" in props:
         return "link"
-    if "findings" in props:
-        return "check"
     return "draft"
 
 
@@ -187,13 +186,8 @@ def _link_answer(kwargs, labels):
     return {"answers": answers}
 
 
-def _check_answer(kwargs, labels):
-    refs = kwargs["response_format"]["schema"]["properties"]["findings"]["items"]["properties"]["ref"]["enum"]
-    return {"findings": [{"ref": ref, "damaged": "unsure", "reason": "Hard to tell from these photos."} for ref in refs]}
-
-
 ANSWERS = {"sort": lambda kw, labels: _sort_answer(labels), "draft": lambda kw, labels: _draft_answer(labels),
-           "zone": _zone_answer, "link": _link_answer, "check": _check_answer}
+           "zone": _zone_answer, "link": _link_answer}
 
 
 class FakeInteractions:
@@ -396,7 +390,7 @@ def by_part(items: list[dict], part: str) -> dict | None:
 
 
 ON = dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason",
-          intake_check_mode="lite", intake_links="on", intake_link_check="lite")
+          intake_links="on", intake_link_check="lite")
 
 
 def links_on() -> None:
@@ -473,18 +467,6 @@ def links_on() -> None:
             answered = [it for it in linked if it["part"] in asked]
             check(answered and all(it.get("link_check") for it in answered), "every candidate asked has a verdict")
             check(any(r.kind == "link_check" and r.status == "ok" for r in runs_of(rid)), "a link_check run-log row")
-
-            # -- the contract 9 re-check skips the hidden linked parts (3)
-            check_reqs = [r for r in REQUESTS if kind_of(r) == "check"]
-            hidden = [it for it in linked if it.get("hidden")]
-            shown = [it for it in look["items"] if not it.get("hidden")]
-            check(len(check_reqs) == 1 and (look.get("check") or {}).get("status") == "ok", "the re-check ran once",
-                  look.get("check"))
-            check(hidden and all(it.get("check") is None for it in hidden), "no hidden linked part was re-checked",
-                  [it["part"] for it in hidden if it.get("check")])
-            check(any(it.get("check") for it in shown), "the other suggestions were")
-            text = check_reqs[0]["input"][0]["text"] if check_reqs else ""
-            check(not any(it["part"].lower() in text.lower() for it in hidden), "the re-check's request names none of them")
 
             # -- a part added by hand on the wizard re-links (5)
             draft = copy.deepcopy(data)
@@ -831,15 +813,17 @@ def telegram_heartbeat() -> None:
 # file: C10_TEST_ROOT=<git archive of 83d93c9>/apps/bot-service
 # python scripts/test_c10_integration.py --golden. sha256 of the normalised
 # requests and stored data (normalised(): ids, times and durations).
+# "zones" re-taken the same way, this tree and 83d93c9 agreeing, once its
+# mode lost intake_check_mode="lite" (the re-check retired, Dec 2026).
 GOLDEN_OFF = {
     "single": "62387060f1bdf0d683d60ae60445a81bd4151da1029f44036421ec50a11bb0f7",
-    "zones": "6efedc32835f47c768c5ac82932b318b6f56d36a7469e598d24a6b341ab0756a",
+    "zones": "a7bea0828adf33e92a9d640b754de328bd8eed3b90584ad579e38388fd1626db",
 }
 OFF_MODES = {
     "single": {},
-    # The live server's contract 9 reading (infra/.env), with the lite re-check.
-    "zones": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason",
-                  intake_check_mode="lite"),
+    # The live server's contract 9 reading (infra/.env); the lite re-check it
+    # ran with until Dec 2026 is retired.
+    "zones": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason"),
 }
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 # Durations, and the sign-off's hash of who signed and when.
@@ -1050,7 +1034,7 @@ def everything_off() -> None:
         # The profile of the settings the scenario ran under (zone mode's).
         with Settings(**OFF_MODES[mode]):
             want_profile = profile_id()
-        steps = ("sort", "read") + (("read_zones", "check") if mode == "zones" else ())
+        steps = ("sort", "read") + (("read_zones",) if mode == "zones" else ())
         check(c1[mode]["profile"] == want_profile and set(c1[mode]["prompts"] or {}) == set(steps)
               and (c1[mode]["lane"], c1[mode]["release"]) == ("prod", "unknown")
               and c1[f"{mode}:filed"] == c1[mode],
@@ -1088,7 +1072,7 @@ def golden() -> int:
 def main() -> int:
     init_db()
     for name, fn in (
-        ("1. links on: read, linked check, re-check, strip-down, re-link, filing, sign-off", links_on),
+        ("1. links on: read, linked check, strip-down, re-link, filing, sign-off", links_on),
         ("1b. the catalogue's neighbours: off never called, failing never fails the read", catalogue_off_and_failing),
         ("2. shadow: nothing shown, counted at sign-off", shadow),
         ("3. Telegram on: the run in the bot's process, the heartbeat across processes", telegram_heartbeat),

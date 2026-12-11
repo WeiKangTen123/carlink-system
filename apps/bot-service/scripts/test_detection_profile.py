@@ -1,7 +1,6 @@
 """C1, the detection profile stamp (plans/2026-11-26-system-check A1; owner
-29 Nov 2026) -- offline: Gemini is a fake client.interactions.create and
-the Decisions API an httpx.MockTransport; a scratch database and storage
-folder; no AI call.
+29 Nov 2026) -- offline: Gemini is a fake client.interactions.create; a
+scratch database and storage folder; no AI call.
 
   1. the profile: the same settings give the same id (12 hex), whatever
      the order; each INCLUDED name, and no EXCLUDED one, is read into it
@@ -15,9 +14,9 @@ folder; no AI call.
      a reason) -- a new switch that is neither fails here -- and nothing
      secret-, URL- or folder-shaped is INCLUDED;
   3. every kind of call -- the sort, the rescue sort, the main read (the
-     dashboard's and the bot's), each zone read, the linked check, the lite
-     re-check, the second look, the Decisions API -- carries prompt_sha
-     and schema_sha in the run log: the hashes of exactly what it sent
+     dashboard's and the bot's), each zone read, the linked check, the
+     second look -- carries prompt_sha and schema_sha in the run log: the
+     hashes of exactly what it sent
      (a tools try's system prompt with its note), packs named or not, and
      a chain that fails on every model too;
   4. the stamps: each AiRun row's knowledge has the profile, the lane, the
@@ -82,14 +81,11 @@ os.environ["GEMINI_API_KEY"] = FAKE_KEY
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 
-import httpx  # noqa: E402
-
 import app.ai.structured as structured  # noqa: E402
 
 # ------------------------------------------------------------- the fakes
 
 REQUESTS: list[dict] = []
-HTTP: list[dict] = []
 _lock = threading.Lock()
 FAIL = {"on": False}
 
@@ -139,27 +135,15 @@ structured.acquire = lambda *a, **k: 0.0
 structured.OVERLOADED_RETRY_SECONDS = 0.0
 structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
 
-from app.ai import check as recheck, decisions, extraction, link_check as lc, runs, second_look, triage, zone_read  # noqa: E402,I001
+from app.ai import extraction, link_check as lc, runs, second_look, triage, zone_read  # noqa: E402,I001
 from app.ai.keys import AiActor  # noqa: E402
 from app.config import settings  # noqa: E402
 
-decisions.acquire = lambda *a, **k: 0.0
-
-
-def _decide(request: httpx.Request) -> httpx.Response:
-    body = json.loads(request.content)
-    with _lock:
-        HTTP.append(body)
-    return httpx.Response(200, json={"answers": {k: {"noul": 0.9} for k in body["questions"]},
-                                     "usage": {"total_input_tokens": 500, "total_output_tokens": 0}})
-
-
-decisions.TRANSPORT = httpx.MockTransport(_decide)
 ACTOR = AiActor.cli()
 
 # Each kind of call on a chain of its own, so a request names its call.
 CHAINS = dict(gemini_model_chain="fake-strong", gemini_triage_model_chain="fake-sort", gemini_zone_chain="fake-zone",
-              gemini_link_chain="fake-link", gemini_check_chain="fake-check", gemini_second_look_chain="fake-look")
+              gemini_link_chain="fake-link", gemini_second_look_chain="fake-look")
 for _k, _v in CHAINS.items():
     setattr(settings, _k, _v)
 
@@ -197,10 +181,9 @@ SWITCHES_ON = dict(
     intake_sort_prompt="v3", intake_sort_damage_box=True, intake_side_geometry="shadow",
     intake_read_packs="orient,cues", intake_read_prompt="v2", intake_read_anchor=True, intake_user_fields="on",
     gemini_read_tools="code_execution", gemini_read_zoom_hint=True, gemini_thinking_level_sort="low",
-    gemini_thinking_level_check="low", gemini_thinking_level_link="low", gemini_thinking_level_second_look="low",
+    gemini_thinking_level_link="low", gemini_thinking_level_second_look="low",
     gemini_image_resolution="damage=ultra_high,*=medium",
     intake_link_skill="L2", intake_link_prompt="v2", intake_link_signs=True, intake_link_order="photos_first",
-    intake_check_resolution="high",
 )
 ZONE_ON = dict(evidence_mode="reason_box", packs=["orient", "small", "intact"], photo_half=True)
 ZONE_PHOTOS = [("P02", 1, "overview"), ("P05", 2, "damage"), ("P09", 3, "damage")]
@@ -214,13 +197,6 @@ def link_group() -> "lc.Group":
                                      "- C1: Rear Bumper Beam -- behind the Rear Bumper; hidden; confirm at strip-down"),
                         lc.Candidate("C2", "Parking Sensor", "- C2: Parking Sensor -- mounted on the Rear Bumper")]
     return group
-
-
-def check_inputs():
-    asks = [recheck.Ask("k1", "rear bumper beam", ["ph-a", "ph-b"]), recheck.Ask("k2", "parking sensor", ["ph-b"])]
-    photos = {"ph-a": recheck.Photo("ph-a", "P02", photo(1), False),
-              "ph-b": recheck.Photo("ph-b", "P05", photo(2), False)}
-    return asks, photos
 
 
 def calls(on: bool) -> dict:
@@ -238,12 +214,10 @@ def calls(on: bool) -> dict:
         "read_bot": lambda a: extraction.draft_report("Scratched my front bumper.", [photo(1)],
                                                       {"vehicle_info.make": "Honda"}, actor=ACTOR),
         "link": lambda a: lc.ask(link_group(), ACTOR, a, [] if on else None),
-        "check": lambda a: recheck.ask_lite(*check_inputs(), ACTOR, a, recheck._Calls()),
         "second_look": lambda a: second_look.look(
             actor=ACTOR, vehicle={"make": "Honda", "model": "Civic", "body_type": "Sedan"}, listed={"Rear Bumper"},
             cands=[second_look.Candidate("Rear Bumper Beam", "kit", "often renewed with the Rear Bumper")],
             sent=[second_look.SentPhoto("P02", "ph-a", photo(1), area="rear", part="Rear Bumper", note="crack")]),
-        "decision": lambda a: _decision(),
     }
     for zone in zone_read.ZONE_NAMES:
         out[f"zone_{zone}"] = (lambda z: lambda a: zone_read.read_zone(
@@ -252,26 +226,15 @@ def calls(on: bool) -> dict:
     return out
 
 
-def _decision():
-    asks, photos = check_inputs()
-    for n, ask in enumerate(asks, 1):
-        ask.ref = f"F{n}"
-    parts, questions = recheck.decision_input(asks, photos)
-    return decisions.decide(purpose=decisions.PURPOSE, input_parts=parts, questions=questions, actor=ACTOR,
-                            model=settings.gemini_decision_model)
-
-
-def run_call(fn) -> tuple[list[dict], list[dict], list[dict]]:
-    """(the create() requests, the Decisions API bodies, the run log's
-    tries) of one call."""
+def run_call(fn) -> tuple[list[dict], list[dict]]:
+    """(the create() requests, the run log's tries) of one call."""
     with _lock:
         REQUESTS.clear()
-        HTTP.clear()
     attempts = runs.Attempts()
     with runs.collecting(attempts):
         fn(attempts)
     with _lock:
-        return list(REQUESTS), list(HTTP), attempts.snapshot()
+        return list(REQUESTS), attempts.snapshot()
 
 
 def _image_free(o):
@@ -285,7 +248,7 @@ def _image_free(o):
     return o
 
 
-def sent(name: str, requests: list[dict], bodies: list[dict]) -> list:
+def sent(name: str, requests: list[dict]) -> list:
     """What a call sent, as compared with master: each request whole, in
     the order its keys were given, the images hashed -- but the linked
     check's timeout, cut to what is left of its time box (a clock)."""
@@ -293,7 +256,7 @@ def sent(name: str, requests: list[dict], bodies: list[dict]) -> list:
     for kwargs in requests:
         kept = {k: v for k, v in kwargs.items() if not (k == "timeout" and name == "link")}
         out.append(_image_free(kept))
-    return out + [_image_free(b) for b in bodies]
+    return out
 
 
 def digest(obj) -> str:
@@ -307,16 +270,15 @@ def snapshot() -> dict[str, str]:
     for label, values in (("off", {}), ("on", SWITCHES_ON)):
         with Settings(**values):
             for name, fn in calls(label == "on").items():
-                requests, bodies, _ = run_call(fn)
-                out[f"{label}:{name}"] = digest(sent(name, requests, bodies))
+                requests, _ = run_call(fn)
+                out[f"{label}:{name}"] = digest(sent(name, requests))
     return out
 
 
 # Taken on origin/master 94532da with this file (DP_TEST_ROOT=<git archive of
 # 94532da>/apps/bot-service python scripts/test_detection_profile.py --golden).
+# The re-check's ("check", "decision") left with it (Dec 2026).
 GOLDEN: dict[str, str] = {
-    "off:check": "190dace510ca4ed88fe2cb3d5caaed3e174d86f68f8b7dace815bff2559b7954",
-    "off:decision": "ac3276a4b7f0027d0d9766b7f6ca800ac01930e4ebb33b7da60a471bedff666e",
     "off:link": "ce662477f96f3114f5b2dd8df9edcf5b205a15b1cf296358dec5fb014f2ce985",
     "off:read": "ef35daded7d1566796faed0204854a0b4aae3435642dd07fa574065ef61baf03",
     "off:read_bot": "ad6c2e835ebb7a6bee4c799154c4222b33176808a4b8ebf155e9af4b3ddb5350",
@@ -328,8 +290,6 @@ GOLDEN: dict[str, str] = {
     "off:zone_left": "94eec0ae22e993af7325b9b1b3274217658d3b0ebbe23beb0d77c48de5e14fc1",
     "off:zone_rear": "ad9bbeccf7627c94f02c11c4fc49f0c97609e110286bf3a0007b7817bffadbac",
     "off:zone_right": "94eec0ae22e993af7325b9b1b3274217658d3b0ebbe23beb0d77c48de5e14fc1",
-    "on:check": "391a335d4c261df91132c43727db62844b5849ddb3b6af0d197e4f5f8342166b",
-    "on:decision": "320eddf77204937694fe0c9d2e719a2cbc47278e914f187e47600443d6984c2b",
     "on:link": "7cc6f7e125f5dd434316547a9fea59902303894cabbc27667d0e64b111b10db2",
     "on:read": "214bfef448e6abb9e6993fc67460b108cfd670b9bda025beb26ebc0067c8c1f0",
     "on:read_bot": "6eec009f6fe17a2364ba584df07fd048b4fdf3a973842009bdea64da111b1a0d",
@@ -469,15 +429,15 @@ def profile_ids() -> None:
 
     # L11: a value shaped like a URL or a key is never shown, yet still
     # moves the id (no INCLUDED setting should hold one; names can't promise).
-    url = prof.values(SimpleNamespace(**{**every, "gemini_decision_model": "https://x.example/model",
+    url = prof.values(SimpleNamespace(**{**every, "intake_link_skill": "https://x.example/model",
                                          "intake_read_packs": "orient,AIzaFAKEkeyFAKEkey"}))
-    other = prof.values(SimpleNamespace(**{**every, "gemini_decision_model": "https://y.example/model",
+    other = prof.values(SimpleNamespace(**{**every, "intake_link_skill": "https://y.example/model",
                                            "intake_read_packs": "orient,AIzaFAKEkeyFAKEkey"}))
     shown_text = json.dumps(url)
-    check(url["gemini_decision_model"].startswith(prof.MASKED) and url["intake_read_packs"].startswith(prof.MASKED)
+    check(url["intake_link_skill"].startswith(prof.MASKED) and url["intake_read_packs"].startswith(prof.MASKED)
           and "x.example" not in shown_text and "AIza" not in shown_text and prof.id_of(url) != prof.id_of(other),
           "a URL- or key-shaped value is masked in the values, and a change to it still moves the id",
-          (url["gemini_decision_model"], url["intake_read_packs"]))
+          (url["intake_link_skill"], url["intake_read_packs"]))
     check(not any(isinstance(v, str) and v.startswith(prof.MASKED) for v in prof.values(config.Settings()).values()),
           "... no default value is masked")
 
@@ -528,7 +488,7 @@ def classification() -> None:
     # Names only; a value shaped like a URL or a key is masked (section 1).
     check(not risky, "nothing key-, token-, secret-, URL- or folder-named is INCLUDED (or INCLUDED_WHEN_ON)", risky)
     for name in ("intake_sorter_hints", "intake_intact_rule", "gemini_model_chain", "gemini_thinking_level_read",
-                 "gemini_image_resolution", "gemini_image_resolution_main_read", "intake_check_mode", "intake_links"):
+                 "gemini_image_resolution", "gemini_image_resolution_main_read", "intake_links"):
         check(name in inc, f"{name} is in the profile")
 
 
@@ -536,28 +496,21 @@ def call_hashes() -> None:
     for label, values in (("defaults", {}), ("switches on", SWITCHES_ON)):
         with Settings(**values):
             for name, fn in calls(label == "switches on").items():
-                requests, bodies, tried = run_call(fn)
+                requests, tried = run_call(fn)
                 sent_tries = [a for a in tried if a.get("outcome") != "day_spent"]
-                if name == "decision":
-                    want = [runs.json_sha(b["questions"]) for b in bodies]
-                    check(bodies and [a.get("prompt_sha") for a in sent_tries] == want
-                          and not any("schema_sha" in a for a in sent_tries),
-                          f"{label}: {name}: each try carries the hash of the questions it sent, no schema hash",
-                          sent_tries)
-                    continue
                 want = [(runs.text_sha(r["system_instruction"]), runs.json_sha(r["response_format"]["schema"]))
                         for r in requests]
                 got = [(a.get("prompt_sha"), a.get("schema_sha")) for a in sent_tries]
                 check(requests and got == want and all(re.fullmatch(r"[0-9a-f]{8}", h) for pair in got for h in pair),
                       f"{label}: {name}: each try carries prompt_sha / schema_sha of exactly what it sent", (got, want))
     with Settings(**SWITCHES_ON):
-        requests, _, tried = run_call(calls(True)["read"])
+        requests, tried = run_call(calls(True)["read"])
     note = extraction.ZOOM_NOTE
     check(requests and requests[0]["system_instruction"].endswith(note)
           and tried[0]["prompt_sha"] == runs.text_sha(requests[0]["system_instruction"])
           and tried[0]["prompt_sha"] != runs.text_sha(requests[0]["system_instruction"][:-len(note) - 1]),
           "a try with tools hashes its system prompt with the zoom note it was sent")
-    _, _, tried = run_call(calls(False)["read"])
+    _, tried = run_call(calls(False)["read"])
     check(tried and "prompt" not in tried[0] and tried[0].get("prompt_sha"),
           "at the defaults no pack is named, so no prompt tag (as before) -- but the hash is there")
     # A chain that fails on every model: each try sent still carries the
@@ -600,8 +553,7 @@ def stamps() -> None:
     init_db()
     rid = "dp-case-1"
     kinds = {"sort": calls(False)["sort"], "read": calls(False)["read"], "read_zones": calls(False)["zone_rear"],
-             "second_look": calls(False)["second_look"], "check": calls(False)["check"],
-             "link_check": calls(False)["link"]}
+             "second_look": calls(False)["second_look"], "link_check": calls(False)["link"]}
     want: dict[str, list[str]] = {}
     for kind, fn in kinds.items():
         with runs.recorded(rid, kind, ACTOR) as run:

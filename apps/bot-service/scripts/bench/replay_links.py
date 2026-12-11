@@ -121,7 +121,7 @@ for _path in (str(BOT_DIR), str(SCRIPTS_DIR)):
 # and the HTTP libraries. A name or anything under it.
 BLOCKED_MODULES = (
     "google.genai", "google.generativeai", "google.ai", "app.ai.client", "app.ai.structured", "app.ai.keys",
-    "app.ai.decisions", "httpx", "requests", "urllib3", "aiohttp", "grpc", "websockets",
+    "httpx", "requests", "urllib3", "aiohttp", "grpc", "websockets",
 )
 
 

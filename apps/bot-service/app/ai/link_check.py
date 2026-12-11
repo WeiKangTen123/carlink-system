@@ -74,6 +74,12 @@ BUCKET_OF = {"seen": "seen", "likely": "likely", "strip_down": "strip_down"}
 # photo on Gemini 3, so 8 photos and the skill file stay near 7k tokens.
 MAX_PHOTOS = 8
 RESOLUTION = "medium"
+# Photos of the insured car: the damage close-ups, the walk-round shots and
+# the tyres; a cabin or "other" photo only when the sorter saw damage on it
+# (a boot photo filed as interior). Never a document, the scene or the
+# other party's car (owner decision 10).
+_CAR_KINDS = frozenset({"damage", "overview", "tyre"})
+_IF_DAMAGE_KINDS = frozenset({"interior", "other"})
 # The candidates of one call (intake_links_max is 12 by default).
 MAX_CANDIDATES = 16
 # The reason as the model is asked for it: at most this many words.
@@ -257,6 +263,14 @@ def _photo_id(ref: str, by_label: dict[str, str]) -> str | None:
     return by_label.get(f"P{int(match.group(1)):02d}") if match else None
 
 
+def is_car_photo(photo) -> bool:
+    """Whether this photo may be sent (the kinds above): never an excluded
+    or unusable one, nor one the sorter gave no kind."""
+    if photo.excluded or photo.quality == "unusable" or not photo.kind:
+        return False
+    return photo.kind in _CAR_KINDS or (photo.kind in _IF_DAMAGE_KINDS and bool(photo.shows_damage))
+
+
 def _zones_of(area: str, sides: set[str]) -> set[str]:
     if area == "wheel":
         return {s.lower() for s in sides} or {"left", "right"}
@@ -265,7 +279,7 @@ def _zones_of(area: str, sides: set[str]) -> set[str]:
 
 def pick_photos(area: str, sides: set[str], photos: list, own: set[str]) -> list:
     """An area's photos (IntakePhoto rows in camera order), at most
-    MAX_PHOTOS, in camera order: the car photos (check.is_car_photo) the
+    MAX_PHOTOS, in camera order: the car photos (is_car_photo) the
     zone reads would read for that area (zones.photo_zones), the
     underside's (sorter area "underbody"), the wheels' (their side zones
     and tyre photos with no side), and the photos of the parts themselves
@@ -273,7 +287,6 @@ def pick_photos(area: str, sides: set[str], photos: list, own: set[str]) -> list
     parts' own first, then the area's, every damaged part one photo before
     any a second (pipeline._damage_order) -- then their other photos, then
     the overviews, then the rest."""
-    from app.ai.check import is_car_photo
     from app.intake.pipeline import _by_tiers, _damage_order
     from app.intake.zones import photo_zones, shows_damage
 
@@ -1019,8 +1032,7 @@ def _store(report_id: str, mode: str, outcome: dict, results: dict[str, dict]) -
 
 def run_for_intake(report_id: str, actor: AiActor) -> None:
     """The linked check for a draft whose suggestions have just been stored
-    (intake/pipeline._read: after second_look.run_for_intake, before
-    check.run_for_intake). Never raises: a failed check leaves the linked
+    (intake/pipeline._read: after second_look.run_for_intake). Never raises: a failed check leaves the linked
     parts as they are. Nothing at all -- no call, no write -- unless
     active_mode() says so, while intake_link_check_max_calls is 0, or when
     the draft has no open linked part."""

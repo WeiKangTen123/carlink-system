@@ -48,11 +48,12 @@ sys.argv = sys.argv[:1]
 # `python scripts/test_carmap_names.py --snapshot` run there. A section that
 # changes on purpose later is re-taken the same way, with a note why.
 # "schemas": re-taken on 40b57df (where the f8d6014 one still held) by this
-# file's _schemas once the zone reads lost their grid-marks half (grid
-# marks retired, Dec 2026): the same hash there and after.
+# file's _schemas as each retired family left it (Dec 2026: the zone reads'
+# grid-marks half, then the re-check's prompt and schema): the same hash
+# there and after.
 BASE = {
     "taxonomy": "6dc255bd286b29c88b1fb1d1c2b151748fd7463487fea1c326bed0ac139b6c94",
-    "schemas": "c54b4b7400b2370127c399b0d2ed064c49be9efca7b5bcbc5bdcd627465666bd",
+    "schemas": "0638a25b4af85a7e696be0b67dfc5316f92850045397bf302c127fc264278b13",
     "links_l1": "fb90c1e2e83c2f11895efd589c3d6e2f0afbd2fc936483ab1552f8bbce2f53f5",
     "links_map": "4879bccd6f52cedde21eb1e66b3f2a771b8720ae4063bad1bb359ab962c8e77e",
     "second_look": "1c93ee8028bab2f9bf43632af0c4374f583cf0b27dacddaf700b6aaa4f58ca7a",
@@ -119,7 +120,6 @@ PHOTOS = (
 
 
 def _schemas() -> dict:
-    from app.ai import check as recheck
     from app.ai import extraction, link_check, second_look, triage, zone_read
 
     out: dict = {"triage": [[triage.system_prompt(box), triage.response_schema(box)] for box in (False, True)]}
@@ -133,7 +133,6 @@ def _schemas() -> dict:
     out["second_look"] = second_look.response_schema(second_look.ZONES["rear"] + second_look.ZONES["front"])
     out["link_check"] = [link_check.SYSTEM_PROMPT, link_check.response_schema(["C1", "C2"], ["P01"])] + [
         link_check.system_prompt(link_check.Group(area=area, skill=skill)) for area, skill in link_check.SKILL_OF.items()]
-    out["recheck"] = [recheck.LITE_PROMPT, recheck.lite_schema(["S1"], ["P01"])]
     return out
 
 
