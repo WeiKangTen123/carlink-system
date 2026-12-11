@@ -1,7 +1,8 @@
 #!/bin/bash
 # CI guard: fails when a change ADDS (or renames/copies into) a file that must
 # never be in this public repo: private case folders, databases, keys and .env
-# files, benchmark outputs and work folders, scraper scratch.
+# files, benchmark outputs and work folders, scraper scratch -- and any new
+# picture, spreadsheet or PDF outside MEDIA_ALLOWED (below).
 #
 #   bash .github/scripts/guard.sh <base> [<head>]   # files added in base..head (head defaults to HEAD)
 #   bash .github/scripts/guard.sh --all             # every tracked file (to check the patterns)
@@ -31,6 +32,32 @@ ALLOWED=(
     '(^|/)\.env\.example$'
 )
 
+# Pictures, spreadsheets and PDFs (system check S-L8): a customer's photo or
+# a surveyor's report must never get in, whatever its folder or name, and a
+# name pattern can't tell one from a harmless file. So a new one is blocked
+# anywhere but the places below, which hold no customer data. Matched on the
+# lower-cased path, so IMG_0001.JPG counts too. Tests draw the pictures they
+# need at run time (scripts/test_gps_strip.picture); a file that really has
+# to be committed gets its own line here, in the same PR, for a reviewer to
+# see.
+MEDIA='\.(jpe?g|png|heic|heif|webp|gif|tiff?|bmp|xlsx?|xlsm|csv|pdf)$'
+MEDIA_ALLOWED=(
+    # The dashboard's public assets: the 3D car models and their textures,
+    # served to every visitor (assets/vehicles/CREDIT.txt says whose).
+    '^apps/dashboard/public/assets/'
+    # Test fixtures: made-up data only (the bot-service's), and pages of a
+    # public parts catalogue (the parts worker's).
+    '^apps/bot-service/scripts/fixtures/'
+    '^tools/parts_mcp/tests/fixtures/'
+    # The blank templates and specs tracked today, by their exact names:
+    # Resource/ as a whole would let a real surveyor's report in as a "sample".
+    # ([^/]+: the space before PM is a narrow no-break one, several bytes.)
+    '^Resource/1A6D70C1\.pdf$'
+    '^Resource/WhatsApp Image 2026-07-26 at 4\.09\.36[^/]+PM\.jpeg$'
+    '^docs/Car Incident Report Template\.pdf$'
+    '^docs/Carlink Incident Reporting Dashboard [^/]+ Product Spec\.pdf$'
+)
+
 blocked_reason() {
     local path="$1" re
     for re in "${ALLOWED[@]}"; do
@@ -38,10 +65,17 @@ blocked_reason() {
     done
     for re in "${BLOCKED[@]}"; do
         if [[ "$path" =~ $re ]]; then
-            printf '%s' "$re"
+            printf 'path (pattern %s)' "$re"
             return 0
         fi
     done
+    if [[ "${path,,}" =~ $MEDIA ]]; then
+        for re in "${MEDIA_ALLOWED[@]}"; do
+            [[ "$path" =~ $re ]] && return 1
+        done
+        printf 'file type (a picture, spreadsheet or PDF outside MEDIA_ALLOWED)'
+        return 0
+    fi
     return 1
 }
 
@@ -60,7 +94,7 @@ fi
 bad=0
 for f in "${FILES[@]}"; do
     if reason=$(blocked_reason "$f"); then
-        echo "::error file=$f::blocked path (pattern $reason): $f"
+        echo "::error file=$f::blocked $reason: $f"
         bad=$((bad + 1))
     fi
 done
@@ -69,5 +103,6 @@ echo "guard: checked ${#FILES[@]} $what, $bad blocked"
 if [ "$bad" -gt 0 ]; then
     echo "guard: remove these files from the change (git rm --cached <file>) and add them to .gitignore." >&2
     echo "guard: private data, keys and benchmark outputs never go into this public repo." >&2
+    echo "guard: a made-up picture or file a test must have: add its exact path to MEDIA_ALLOWED in .github/scripts/guard.sh." >&2
     exit 1
 fi
