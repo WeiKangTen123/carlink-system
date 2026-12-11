@@ -121,6 +121,9 @@ _ADDED_COLUMNS = [
     ("components", "text_history", "JSON"),
     # Step 3C: when it was removed for privacy (models.Component.removed_at).
     ("components", "removed_at", "DATETIME"),
+    # A Telegram chat holding an intake draft (models.IntakeSession.
+    # chat_seen, settings.telegram_chat_full_detection): NULL otherwise.
+    ("intake_sessions", "chat_seen", "VARCHAR"),
 ]
 
 # Indexes added after their table first shipped. A failure (e.g. existing
