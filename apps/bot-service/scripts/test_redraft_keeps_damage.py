@@ -176,9 +176,14 @@ side = flow._stated_side
 assert side("Left") == "left" and side("right side") == "right" and side("RHS") == "right" and side("LHS") == "left"
 assert side("rh") == "right" and side("L/H") == "left" and side("nearside") == "left" and side("offside") == "right"
 assert side("Front") is None and side(None) is None and side("left and right") is None
-# No mapping in the code for these: not guessed (driver side depends on the car).
-assert side("driver side") is None and side("passenger side") is None and side("kanan") is None and side("kiri") is None
-ok("a stated side read as left/right only where the code already maps the word (L3)")
+# Malay, as whole words: kiri is left, kanan right, after a place word too.
+assert side("kiri") == "left" and side("kanan") == "right" and side("KANAN") == "right" and side("Kiri") == "left"
+assert side("sebelah kiri") == "left" and side("sebelah kanan") == "right" and side("pintu kiri") == "left"
+assert side("belakang kiri") == "left" and side("depan kanan") == "right" and side("kiri dan kanan") is None
+assert side("kirim") is None and side("kanannya") is None and side("Depan") is None
+# Not guessed: an imported left-hand-drive car's driver side is the left.
+assert side("driver side") is None and side("passenger side") is None
+ok("a stated side read as left/right: the code's side words, and Malay kiri/kanan (L3)")
 assert flow._photo_numbers("P04") == [4] and flow._photo_numbers("P02, p11") == [2, 11] and flow._photo_numbers(None) == []
 ok("photo references read as photo numbers")
 

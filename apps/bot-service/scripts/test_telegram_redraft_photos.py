@@ -72,7 +72,8 @@ photos it is sent (no AI call):
      "RHS"...): a front impact's second headlamp, a rear one's second tail
      lamp, no side stated; a "(side undetermined)" part with both sides in
      the new photo: one placed in place, the other added; a part the
-     reporter took out doesn't block its other side;
+     reporter took out doesn't block its other side; the side typed in
+     Malay ("pintu kiri", "sebelah kanan") is a stated side;
  15. (M2, L5) a part is recorded as taken out only when the words that name
      it say it is out ("fine", "not damaged", "tak rosak"...): a re-read
      dropping a part the words only mention is noise, and a later read or a
@@ -785,7 +786,15 @@ async def check_other_side() -> None:
           "the left headlamp taken out, then a new photo of the right one: added, the left still out",
           (parts(), session().damage_taken_out))
 
-    for side in ("Right side", "RHS", "rh"):
+    out = await first_draft(photos=2, template=TEMPLATE_REPLY.replace("Rear): Front", "Rear): pintu kiri"),
+                            shows={1: ["Left Front Door"], 2: ["Front Bumper"]})
+    await text(out, TIME_FIX)
+    AI["shows"] = {1: ["Left Front Door"], 2: ["Front Bumper"], 3: ["Right Front Door"]}
+    await album(out, 1, "s6")
+    check(parts() == ["Left Front Door", "Front Bumper"],
+          "the side typed as 'pintu kiri' (Malay: left door), a new photo shows the right door: not added", parts())
+
+    for side in ("Right side", "RHS", "rh", "sebelah kanan"):
         out = await first_draft(photos=2, template=TEMPLATE_REPLY.replace("Rear): Front", f"Rear): {side}"),
                                 shows={1: ["Headlamp (side undetermined)"], 2: ["Front Bumper"]})
         await text(out, TIME_FIX)

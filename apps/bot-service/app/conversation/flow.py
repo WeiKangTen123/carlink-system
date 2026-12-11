@@ -126,20 +126,23 @@ _CLAUSES = re.compile(r"[.;,!?\n]|\bbut\b|\bhowever\b", re.IGNORECASE)
 # "ok, ..." / "ok the bumper is dented": an "ok" that starts a clause is the
 # reporter's, not the part's.
 _LEADING_OK = re.compile(r"^\W*(?:ok|okay|alright)\b", re.IGNORECASE)
-# A side the reporter stated, read as left or right only where the code
-# already maps the word (parts/history.side_of, parts/library._SIDE_TOKEN):
-# left/right, LH/RH, LHS/RHS, L/H, R/H, nearside/offside (Malaysia drives on
-# the left: the near side is the left). Not "driver side"/"passenger side"
-# (which side depends on the car) nor "kiri"/"kanan": nothing in the code
-# maps them yet, so they count as no side stated (second review L3).
-_LEFT_SIDE = re.compile(r"\b(?:left|l\.?h\.?s?\.?|l/h|near-?side|n/s)(?![\w/])", re.IGNORECASE)
-_RIGHT_SIDE = re.compile(r"\b(?:right|r\.?h\.?s?\.?|r/h|off-?side|o/s)(?![\w/])", re.IGNORECASE)
+# A side the reporter stated, read as left or right (second review L3): the
+# side words the code already maps (parts/history.side_of,
+# parts/library._SIDE_TOKEN): left/right, LH/RH, LHS/RHS, L/H, R/H,
+# nearside/offside (Malaysia drives on the left: the near side is the left);
+# and, for this reader only, Malay kiri (left) and kanan (right) as whole
+# words, after a place word too ("sebelah kiri", "pintu kiri", "depan
+# kanan") -- not in side_of/_SIDE_TOKEN, which other features match parts by.
+# Not "driver side"/"passenger side": an imported left-hand-drive car's
+# driver side is the left, so they're ambiguous.
+_LEFT_SIDE = re.compile(r"\b(?:left|l\.?h\.?s?\.?|l/h|near-?side|n/s|kiri)(?![\w/])", re.IGNORECASE)
+_RIGHT_SIDE = re.compile(r"\b(?:right|r\.?h\.?s?\.?|r/h|off-?side|o/s|kanan)(?![\w/])", re.IGNORECASE)
 
 
 def _stated_side(side: Optional[str]) -> Optional[str]:
     """The reporter's stated side as "left" / "right" ("Right side", "RHS",
-    "L/H" ...); None for front, rear, both, none, or a word the code has no
-    mapping for."""
+    "L/H", "sebelah kiri" ...); None for front, rear, both, none, or a word
+    with no mapping ("driver side")."""
     left, right = bool(_LEFT_SIDE.search(side or "")), bool(_RIGHT_SIDE.search(side or ""))
     if left == right:
         return None
