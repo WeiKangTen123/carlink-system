@@ -121,6 +121,14 @@ class Session:
     # redraft failed or couldn't run). A Confirm makes that redraft first;
     # any redraft that updates the draft clears it.
     album_redraft_owed: bool = False
+    # How many of photo_paths and pending_edits the draft under review was
+    # made from (flow.build_draft): a redraft's new photos and new words are
+    # the ones after them. damage_taken_out: the parts (prefill.item_key) a
+    # redraft for the reporter's damage words took off the list, kept off
+    # when photos are added later (flow._carry_over_damage).
+    drafted_photos: int = 0
+    drafted_edits: int = 0
+    damage_taken_out: set = field(default_factory=set)
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.

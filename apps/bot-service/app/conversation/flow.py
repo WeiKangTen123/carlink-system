@@ -68,26 +68,62 @@ def edit_mentions_damage(text: str) -> bool:
     return bool(_DAMAGE_WORDS.search(text or ""))
 
 
-def _carry_over_damage(draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, latest_edit: str) -> SecurityIncidentDraft:
-    """Keeps the photo-derived findings stable across a redraft.
+def _severity_rank(level: Optional[str]) -> int:
+    """Minor < Moderate < Severe (CANONICAL_SEVERITIES); -1 for none or
+    anything else."""
+    low = (level or "").strip().lower()
+    return next((i for i, name in enumerate(CANONICAL_SEVERITIES) if low.startswith(name.lower())), -1)
 
-    The photos do not change between drafts, but every redraft is a fresh
-    model call, and on a real filing a time-only correction ("16:45 not
-    08:00") turned two parts with photo references, bounding boxes and
-    confidence into one part with none of them, and moved the severity
-    from Moderate to Severe. Reproduced 3 of 3 locally. So unless the
-    reporter's latest message is actually about the damage, the previous
-    findings are carried over whole; when it is, the model's revised list
-    stands and only metadata it left blank is filled from the matching
-    previous item.
+
+def _carry_over_damage(
+    draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, new_words: str,
+    new_photos: bool = False, taken_out: frozenset | set = frozenset(),
+) -> SecurityIncidentDraft:
+    """Keeps the photo-derived findings, and the reporter's own edits to
+    them, stable across a redraft.
+
+    Every redraft is a fresh model call, and on a real filing a time-only
+    correction ("16:45 not 08:00") turned two parts with photo references,
+    bounding boxes and confidence into one part with none of them, and
+    moved the severity from Moderate to Severe. Reproduced 3 of 3 locally.
+
+    The rule, by what is new since the draft under review was made
+    (new_words: the reporter's messages since then; new_photos: photos
+    added since then -- an album, a photo or image files in review):
+
+    * words about the damage: the model's revised list stands, and only
+      metadata it left blank is filled from the matching previous item;
+    * otherwise the previous findings are carried over whole -- they hold
+      the reporter's own damage edits -- and, when photos were added, every
+      part the new read found that they don't have is added: what the new
+      photos show. Not a part the reporter's damage words took off the list
+      (taken_out): a re-read of the old photos must not put back a part
+      they said isn't damaged. New parts can raise the overall severity,
+      never lower it.
+
+    Until 2026-12-11 only the reporter's LAST message counted and new
+    photos didn't: once a correction had been typed, the damage only the
+    photos added after it showed never reached the draft, and a damage edit
+    whose redraft failed was lost to the next correction.
     """
     if not previous.damage_summary:
         return draft
-    if not edit_mentions_damage(latest_edit):
-        draft.damage_summary = [item.model_copy(deep=True) for item in previous.damage_summary]
-        draft.damaged_parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
+    if not edit_mentions_damage(new_words):
+        kept = {item_key(item.model_dump()) for item in previous.damage_summary}
+        added = []
+        for item in (draft.damage_summary or []) if new_photos else []:
+            key = item_key(item.model_dump())
+            if key is not None and key not in kept and key not in taken_out:
+                added.append(item)
+                kept.add(key)
+        read_level = draft.severity_level
+        draft.damage_summary = [item.model_copy(deep=True) for item in previous.damage_summary] + added
+        parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
+        draft.damaged_parts = parts + [i.part for i in added if i.part not in parts]
         if previous.severity_level:
             draft.severity_level = previous.severity_level
+        if added and _severity_rank(read_level) > _severity_rank(draft.severity_level):
+            draft.severity_level = read_level
         return draft
     # By item_key: two "Other / Not Listed" items are two parts by their
     # names, and must not take each other's findings.
@@ -146,8 +182,22 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
                 if previous.severity_level:
                     known_facts["overall severity"] = previous.severity_level
     draft = draft_report(description, photo_paths, known_facts or None, actor=actor)
+    taken_out = set(getattr(session, "damage_taken_out", None) or ())
     if session is not None and session.pending_edits and getattr(session, "draft", None) is not None:
-        draft = _carry_over_damage(draft, session.draft, session.pending_edits[-1])
+        # What is new since the draft under review was made (the counts
+        # below, kept on the session): every message since then, not only
+        # the last, so a damage edit whose redraft failed still counts; and
+        # whether photos were added (_carry_over_damage's rule).
+        new_words = "\n".join(session.pending_edits[getattr(session, "drafted_edits", 0):])
+        new_photos = len(photo_paths) > getattr(session, "drafted_photos", 0)
+        previous = session.draft
+        draft = _carry_over_damage(draft, previous, new_words, new_photos, taken_out)
+        if edit_mentions_damage(new_words):
+            # The parts the reporter's damage words took off the list stay
+            # off when photos are added later (unless words put them back).
+            before = {item_key(item.model_dump()) for item in previous.damage_summary or []}
+            after = {item_key(item.model_dump()) for item in draft.damage_summary or []}
+            taken_out = (taken_out | (before - after)) - after
     # The AI's own reading (its earlier findings carried over are its own
     # too), taken before the template's answers are merged below.
     ai_draft = draft.model_dump()
@@ -225,7 +275,15 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
             draft.vehicle_info.body_type
         )
 
-    return DraftResult(draft=draft, summary_text=summarize(draft), ai_draft=ai_draft)
+    result = DraftResult(draft=draft, summary_text=summarize(draft), ai_draft=ai_draft)
+    if session is not None:
+        # What this draft is made from: the next redraft's new photos and
+        # words are the ones after these. Set here, last, in the one place
+        # every channel drafts through; the caller keeps the draft at once.
+        session.drafted_photos = len(photo_paths)
+        session.drafted_edits = len(session.pending_edits)
+        session.damage_taken_out = taken_out
+    return result
 
 
 # Only facts the report prints (2026-11-04): the cover page's requested-by
