@@ -1,5 +1,5 @@
 """The linked check of the linked parts (contract 10: app/ai/link_check.py)
--- offline: Gemini is the fake create(**settings), as in test_check.py.
+-- offline: Gemini is a fake interactions.create (structured.get_client).
 
 Covers:
   - off: intake_link_check "off" (the default), the linked parts off,

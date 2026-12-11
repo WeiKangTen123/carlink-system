@@ -248,9 +248,8 @@ export function DamageDetectionTab({
             </>
           )}
         </span>
-        {/* Phase 2: [Add photos] (POST /reports/{id}/photos) and [Re-run
-            detection] (POST /reports/{id}/redetect) go here, with the
-            redetect status line. Not built in this PR. */}
+        {/* Phase 2: [Add photos] and [Re-run detection] buttons go here.
+            Not built: there is no re-run route for a filed report. */}
       </div>
 
       <DamageMapPanel

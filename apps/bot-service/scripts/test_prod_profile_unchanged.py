@@ -9,10 +9,13 @@ a scratch database and storage folder, made-up cases only, no AI call.
      profile id production logged after its last switch change on 6 Dec
      2026 (PRODUCTION_ID), so the list is production's detection set;
   2. the routes end to end under PRODUCTION, under the code defaults
-     (DEFAULTS) and with every switch production's compose can pass turned
-     away from its default (ALL_ON): a case read (the sort, the main read,
-     the zone reads, the linked parts, the linked check), a suggestion added
-     and one dismissed, the case filed and signed off. Every Gemini request,
+     (DEFAULTS), with every switch production's compose can pass turned
+     away from its default (ALL_ON), and ALL_ON with the main read busy on
+     every model so the zone reads stand in for it ("fallback", C3): a case
+     read (the sort, the main read, the zone reads, the linked parts, the
+     linked check), read again (the re-read: a "redraft" run and
+     pipeline.merge_redraft), a suggestion added and one dismissed, the
+     case filed and signed off. Every Gemini request,
      GET /intake/{id}, the stored draft and AI draft, the run log with its
      knowledge stamps, the AI-accuracy row and the detection profile --
      normalised (ids, times, durations, image bytes as their sha256) -- is
@@ -21,6 +24,16 @@ a scratch database and storage folder, made-up cases only, no AI call.
      marks, side from sorter, the re-check, the second look's AI call, the
      redetect run kind) were retired. On a mismatch the scenarios run on a
      git archive of 40b57df too, and the first difference is named.
+
+Not covered here (each has its own tests): the Telegram lane -- the bot's
+draft and redraft (production's TELEGRAM_FULL_DETECTION=false; test_
+detection_profile's read_bot request goldens, test_c10_integration's bot
+bridge); the catalogue look-up after a reading (production's CATALOGUE_
+ENABLED=true is not a profile switch and is left off: slow and
+test-hostile; test_catalogue); and 3 of the 5 zones -- the made-up case's
+photos make zone calls for the rear and the left side only, so the front,
+right and close-up prompts and schemas are pinned by test_detection_
+profile's per-zone goldens instead. The sort runs once (no re-sort).
 
     python scripts/test_prod_profile_unchanged.py
     python scripts/test_prod_profile_unchanged.py --probe OUT.json   (the
@@ -87,10 +100,14 @@ PRODUCTION = {
 # switch change (6 Dec 2026, firm words and the L1 rule switches on).
 PRODUCTION_ID = "e1a0385a9c65"
 
-# Every switch infra/docker-compose.prod.yml passes, away from its default
-# where it has one that changes something (a slow or test-hostile one --
-# the catalogue's look-up -- left as it is): the code paths beside the ones
-# retired run too.
+# Every switch infra/docker-compose.prod.yml passes that changes what the
+# AI is asked or what becomes of its answer (profile.INCLUDED), away from
+# its default: the code paths beside the ones retired run too. Left as they
+# are: the catalogue's look-up (CATALOGUE_ENABLED: not a profile switch;
+# slow and test-hostile), the sort's pacing (INTAKE_SORT_WORKERS: the same
+# requests), the learned-links table steps (LEARNED_LINKS_*: shadow, no
+# request reads them), the retention clean-up, key sealing, the Telegram
+# PDF in chat, and every key, token, address and release name.
 ALL_ON = {
     **PRODUCTION,
     "INTAKE_READ_PACKS": "orient,cues,small",
@@ -124,8 +141,29 @@ ALL_ON = {
     "INTAKE_SIDE_GEOMETRY": "vote",
     "INTAKE_ZONE_WRONG_END": "keep",
     "INTAKE_LINK_CHECK_MAX_CALLS": "3",
+    "INTAKE_SORT_PROMPT": "v3",
+    # C3, on trial in staging: the zone reads alongside the main read,
+    # standing in for it when it fails.
+    "INTAKE_MAIN_READ_FALLBACK": "zones",
+    "INTAKE_PARALLEL_READS": "on",
 }
-PROFILES = {"production": PRODUCTION, "defaults": {}, "all_on": ALL_ON}
+PROFILES = {"production": PRODUCTION, "defaults": {}, "all_on": ALL_ON, "fallback": ALL_ON}
+# The scenarios whose main read is busy (503) on every model, every try:
+# with ALL_ON's C3 pair the zone reads stand in for it (pipeline.
+# fallback_worthy, ai_draft["main_read"]).
+MAIN_READ_BUSY = {"fallback"}
+
+
+class _Busy(Exception):
+    """Google's 503 "busy" (structured.is_overloaded)."""
+    status_code = 503
+
+    def __init__(self):
+        super().__init__("503 UNAVAILABLE: the model is overloaded, high demand")
+
+
+def _busy(kwargs, labels):
+    raise _Busy()
 
 
 def fields_of(env: dict) -> dict:
@@ -194,7 +232,17 @@ def normalised(obj, ids: dict[str, str]):
 
 def scenario(name: str) -> dict:
     """One case through the routes under PROFILES[name]: (what was asked and
-    kept, normalised)."""
+    kept, normalised). In MAIN_READ_BUSY's, every main read is busy."""
+    real_draft = t.ANSWERS["draft"]
+    if name in MAIN_READ_BUSY:
+        t.ANSWERS["draft"] = _busy
+    try:
+        return _scenario(name)
+    finally:
+        t.ANSWERS["draft"] = real_draft
+
+
+def _scenario(name: str) -> dict:
     from fastapi.testclient import TestClient
 
     from app.ai import profile
@@ -216,6 +264,18 @@ def scenario(name: str) -> dict:
         out["requests"] = sorted((normalised(t._request(r), ids) for r in t.REQUESTS),
                                  key=lambda r: json.dumps(r, sort_keys=True))
         out["calls"] = sorted(t.kind_of(r) for r in t.REQUESTS)
+        # The re-read: the same case read again, as the wizard's Re-read.
+        before = len(t.REQUESTS)
+        status = client.post(f"/intake/{rid}/process", json={"mode": "read"}).status_code
+        state = t.wait_done(client, rid)
+        session = t.db_row(IntakeSession, rid)
+        again = t.REQUESTS[before:]
+        out["reread"] = {"status": status, "state": state, "data": t.db_row(Report, rid).data,
+                         "ai_draft": session.ai_draft, "read_photo_ids": session.read_photo_ids,
+                         "runs": _run_rows(rid),
+                         "requests": sorted((normalised(t._request(r), ids) for r in again),
+                                            key=lambda r: json.dumps(r, sort_keys=True)),
+                         "calls": sorted(t.kind_of(r) for r in again)}
         data = state["data"]
         open_items = [it for it in (data.get("second_look") or {}).get("items") or []
                       if not it.get("hidden")]
@@ -287,11 +347,14 @@ def golden_env(root: Path) -> dict:
 
 
 # The scenarios on master 40b57df's tree, hashed (goldens.digest): taken
-# with --golden, which prints them only when this tree and 40b57df agree.
+# with --golden, which prints them only when this tree and 40b57df agree
+# (re-taken with the re-read, ALL_ON's C3 pair and sort prompt, and the
+# fallback scenario: both trees probed afresh).
 GOLDEN = {
-    "production": "68e2a07d70f865926d984fc1d0b8039f01f9936c41abcd6ca23432758b64dfb8",
-    "defaults": "d5d58392ecb656c2cafc495d19a78113896c5422b77f489be1dae4056b30fc74",
-    "all_on": "46d82ec31bf07a2faa5c2a8b4a909dc1ca7f41375c22c8f08f70fc3bff30218a",
+    "production": "3dd3c651937e9bb3162185ac2da32857d0b49e8614abf86b9026acca0775b86c",
+    "defaults": "8ddfd19ddf4d460712b8963975bc45982e46c5d0a4e1b62e7a1b23b8b0c5121f",
+    "all_on": "62c74b83c3c168e2464f60962caa61c43da335df6709a5d17e3b4fc95cbcd7a9",
+    "fallback": "1186bf9b720161608ee946c7d84e1bff065a117899190b8e45e92e86720eb9a9",
 }
 
 
@@ -345,6 +408,17 @@ def pinned_section() -> None:
     calls = prod["calls"]
     check(set(calls) == {"sort", "draft", "zone", "link"} and calls.count("draft") == 1,
           "production: the sort, one main read, the zone reads and the linked check, nothing else", calls)
+    again = prod["reread"]
+    check(again["status"] == 200 and again["state"]["stage"] == "ready" and set(again["calls"]) == {"draft", "zone", "link"}
+          and again["calls"].count("draft") == 1 and "redraft" in [r["kind"] for r in again["runs"]],
+          "production's re-read: one main read, the zone reads and the linked check (no sort), a redraft run",
+          (again["status"], again["calls"]))
+    fell = here["fallback"]
+    first = (fell["read"]["ai_draft"] or {}).get("main_read") or {}
+    check(first.get("fallback") == "zones" and set(fell["calls"]) == {"sort", "draft", "zone", "link"}
+          and fell["read"]["data"].get("damage_summary"),
+          "fallback: the main read busy on every model, the zone reads stand in for it (a list all the same)",
+          (first, fell["calls"]))
 
 
 def main() -> int:
