@@ -107,7 +107,10 @@ The database is **not** restored by a rollback.
      it also checks, with no kept file needed, that every one-time step,
      UNIQUE index and trigger in the data that the running release's code
      names is named by the release coming in too -- so a rollback three or
-     more releases back is checked as well:
+     more releases back is checked as well. One that neither release's code
+     names counts as unknown when its name was added or removed in the code
+     between them (a step retired since the release coming in); one retired
+     before it is left out:
      - `the same as before` or `only additions to the schema` (new tables,
        columns, plain indexes): it goes on;
      - changed, and **the release coming in knows the change**: its code
@@ -122,7 +125,9 @@ The database is **not** restored by a rollback.
        restore) or can't be read: a WARNING, and it goes on -- then look
        yourself: the running release's `data=` in `~/carlink-deploy.log`,
        and its notes. Going back with no fingerprint of its own, a loud
-       WARNING says what was checked (the names) and what wasn't.
+       WARNING says what was checked (the names) and what wasn't; if the
+       data couldn't be read, it says `NOT checked: the data couldn't be
+       read` -- nothing was checked: look yourself, as above.
      - Its limits (it errs on the side of refusing):
        - a **forward** release that drops or renames a step (or UNIQUE
          index) the running release just ran is refused like a revert.
@@ -132,6 +137,12 @@ The database is **not** restored by a rollback.
        - the names are matched anywhere in `apps/bot-service/app`, comments
          included: a partial revert that leaves a comment naming the step
          passes. Revert whole PRs;
+       - a name neither release names is looked for in git's history
+         between them as a whole name (a longer name that contains it,
+         such as `foo_v10` for `foo_v1`, doesn't count). Like the other
+         checks it matches comments too: a comment naming a retired step,
+         added or removed between them, counts (refused). Check, then
+         `--data-changed-ok`;
        - other changes (a table rebuilt, a column dropped) need the release
          coming in to contain the one that made them: a squash of a
          fast-lane commit that rebuilt a table is refused. Check, then
