@@ -119,4 +119,22 @@ with mock.patch.object(flow, "draft_report", capture):
     assert "damage already identified from the photos" not in (captured["facts"] or {})
     ok("no carry-over and no findings fact on a first draft")
 
+print("\n  one part under two names (photos added in review)")
+same = flow._same_part
+assert same("Left Front Door", "Right Front Door") and same("Door (side undetermined)", "Left Rear Door")
+assert same("Headlamp (side undetermined)", "Left Headlamp") and same("Front Bumper", "Front Bumper")
+assert not same("Left Front Door", "Left Rear Door") and not same("Front Bumper", "Rear Bumper")
+assert not same("Headlamp (side undetermined)", "Tail Lamp (side undetermined)")
+assert not same("Headlamp (side undetermined)", "Left Tail Lamp") and not same(None, "Bonnet")
+ok("sides and '(side undetermined)' twins are one part; front and rear doors, bumpers and lamps are not")
+other = "Other / Not Listed: "
+assert same(other + "rear air vent", other + "rear bumper air vent")
+assert not same(other + "rear air vent", other + "rear wiper arm") and not same(other + "bonnet", "Bonnet")
+ok("unlisted parts by most of their words")
+assert flow._named("Left Front Door", "the door is fine") and flow._named(other + "rear air vent", "the vent is ok")
+assert not flow._named("Left Front Door", "the left front is fine") and not flow._named("Bonnet", "the time was 5pm")
+ok("a part is named by a word of its name other than where it is")
+assert flow._photo_numbers("P04") == [4] and flow._photo_numbers("P02, p11") == [2, 11] and flow._photo_numbers(None) == []
+ok("photo references read as photo numbers")
+
 print("\n  all redraft assertions passed\n")

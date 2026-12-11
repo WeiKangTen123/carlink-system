@@ -39,7 +39,22 @@ photos it is sent (no AI call):
      used to make the first draft count as a redraft, where the AI's
      reading wins); a photo-only redraft keeps them; a correction typed
      after the template still wins; a template sent again as a photo's
-     caption in review wins; the flow with no caption first is unchanged.
+     caption in review wins; the flow with no caption first is unchanged;
+  8. photos added (review 2026-12-11, H1): only a part the read saw in a
+     NEW photo is added; a "(side undetermined)" part a new photo places is
+     placed in place (not if the reporter stated the other side); the
+     other side of a listed door is never added, from an old photo or a
+     new one; an unlisted part renamed ("rear bumper air vent") is the same
+     part, a different one is added;
+  9. the overall severity (M1) rises only to the most severe part added,
+     never to the read's own overall label, and never over a level the
+     reporter set ("severity should be minor");
+ 10. removals (M2): a part the reporter's words took out stays out through
+     a side tap (damage words) whose re-read lists it again, and through
+     later photos; "also the bonnet ..." puts it back; every part removed,
+     then photos: only the new photo's part; a part the model dropped on
+     its own (its name not in the words) isn't a removal: new photos can
+     bring it back.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -116,12 +131,14 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
          6: "Left Front Door"}
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
-AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False}
+AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "shows": None, "sev": {}, "level": None}
+FRESH_AI = dict(AI)
 # What the AI "reads off the photos" when AI["facts"] (made up): each loses to
 # the typed template's value.
 PHOTO_FACTS = {"plate": "AIR 0001", "when": "2026-11-30 10:00", "claim": "Third party", "workshop": "Sign Shop Garage",
                "requested_by": "Logo On The Van"}
-READS: list = []  # per AI call: (photos it was sent, the known facts it was given)
+READS: list = []  # per AI call: (photos it was sent, the known facts it was given, the words)
+OTHER = "Other: "  # in AI["shows"], "Other: rear air vent" is an unlisted part with that name
 
 
 def fake_gemini(description, photo_paths, known_facts=None, **_kw):
@@ -131,23 +148,27 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     a re-read that goes by the photos alone and ignores the words, as the
     model's fresh re-reads have done (the reason _carry_over_damage exists).
     AI["drop"]: a part this read leaves out, photos or not (a noisy re-read).
+    AI["shows"]: photo number -> the parts it shows, for this read (in place of
+    SHOWS; "Other: <name>" an unlisted part); AI["sev"]: a part's severity;
+    AI["level"]: the read's overall label, whatever its parts say.
     The time: 16:45 once a message says so. AI["facts"]: the plate, date,
     type of claim, workshop and requester it reads off the photos
     (PHOTO_FACTS) -- the plate from "the plate is actually ..." when the
     words say so."""
-    READS.append((len(photo_paths), dict(known_facts or {})))
+    READS.append((len(photo_paths), dict(known_facts or {}), description))
     if AI["fail"]:
         AI["fail"] -= 1
         raise RuntimeError("fake AI unavailable")
     found: dict[str, str | None] = {}
+    shows = AI["shows"] or {n: [part] for n, part in SHOWS.items()}
     for n in range(1, len(photo_paths) + 1):
-        part = SHOWS.get(n)
-        if part and part not in found:
-            found[part] = f"P{n:02d}"
+        for part in shows.get(n, []):
+            found.setdefault(part, f"P{n:02d}")
+    known = set(NAMED) | {part for parts in shows.values() for part in parts}
     if not AI["stubborn"]:
         for line in description.splitlines():
             low = line.lower()
-            named = [p for p in NAMED if p.lower() in low]
+            named = [p for p in known if p.lower() in low]
             if "not damaged" in low:
                 for p in named:
                     found.pop(p, None)
@@ -156,9 +177,14 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
                     found.setdefault(p, None)
     if AI["drop"]:
         found.pop(AI["drop"], None)
-    items = [DamageSummaryItem(part=p, damage_type="Dent", severity=SEVERITY[p], photo_reference=ref,
-                               ai_confidence="High" if ref else None) for p, ref in found.items()]
+    items = [DamageSummaryItem(part="Other / Not Listed" if p.startswith(OTHER) else p,
+                               other_part_name=p[len(OTHER):] if p.startswith(OTHER) else None,
+                               damage_type="Dent", severity=AI["sev"].get(p) or SEVERITY.get(p, "Moderate"),
+                               photo_reference=ref, ai_confidence="High" if ref else None)
+             for p, ref in found.items()]
     worst = max((CANONICAL_SEVERITIES.index(i.severity) for i in items), default=None)
+    if AI["level"]:
+        worst = CANONICAL_SEVERITIES.index(AI["level"])
     facts = {}
     if AI["facts"]:
         said = re.findall(r"plate is actually ([A-Z]{3} ?\d{4})", description)
@@ -224,6 +250,25 @@ async def text(out: Outbox, words: str) -> None:
     await tg.handle_text(message_update(out, text=words), None)
 
 
+class FakeQuery:
+    def __init__(self, data: str, message: FakeMessage):
+        self.data = data
+        self.message = message
+
+    async def answer(self, *_a, **_kw):
+        await asyncio.sleep(0)
+
+
+async def tap(out: Outbox, data: str) -> None:
+    """A button on the draft (a side, an insurer), as the chat lock takes it."""
+    query = FakeQuery(data, FakeMessage(out))
+    await tg.handle_callback(SimpleNamespace(
+        effective_user=SimpleNamespace(id=CHAT, username=f"tg{CHAT}", full_name="Test Phone", first_name="Test"),
+        effective_chat=SimpleNamespace(id=CHAT, type="private"),
+        effective_message=query.message, message=None, callback_query=query,
+    ), None)
+
+
 def session():
     return state.find_session(str(CHAT))
 
@@ -268,15 +313,17 @@ async def album(out: Outbox, count: int, name: str, caption: str | None = None, 
         await clock.release()
 
 
-async def first_draft(photos: int = 3) -> Outbox:
-    """A new chat: photos 1..photos on their own, the template, its draft."""
+async def first_draft(photos: int = 3, template: str = TEMPLATE_REPLY, **ai) -> Outbox:
+    """A new chat: photos 1..photos on their own, the template, its draft
+    (ai: this case's AI settings)."""
     state.reset_session(str(CHAT))
-    AI.update(stubborn=False, fail=0, drop=None, facts=False)
+    AI.update(FRESH_AI, sev={})
+    AI.update(ai)
     READS.clear()
     out = Outbox()
     for _ in range(photos):
         await photo(out)
-    await text(out, TEMPLATE_REPLY)
+    await text(out, template)
     return out
 
 
@@ -426,7 +473,7 @@ async def check_typed_details_win() -> None:
     for how, caption in (("an album captioned before the template", "front damage, close-ups follow"),
                          ("no caption first (unchanged)", None)):
         state.reset_session(str(CHAT))
-        AI.update(stubborn=False, fail=0, drop=None, facts=True)
+        AI.update(FRESH_AI, sev={}, facts=True)
         out = Outbox()
         await album(out, 3, f"t-{bool(caption)}", caption=caption)
         check(session().pending_edits == ([caption] if caption else []), f"{how}: the caption is kept as words",
@@ -444,6 +491,125 @@ async def check_typed_details_win() -> None:
         check(typed()[0] == "TST 5555", f"{how}: the template's plate sent again as a caption in review wins",
               typed())
         check(caption is None or caption in session().pending_edits[:1], f"{how}: the caption's words kept", caption)
+
+
+LEFT_TEMPLATE = TEMPLATE_REPLY.replace("Rear): Front", "Rear): Left")
+RIGHT_TEMPLATE = TEMPLATE_REPLY.replace("Rear): Front", "Rear): Right")
+
+
+def others() -> list:
+    return [i.other_part_name.lower() for i in session().draft.damage_summary if i.part == "Other / Not Listed"]
+
+
+async def check_new_photo_parts() -> None:
+    print("8. photos added: only what the NEW photos show, no second name for a listed part")
+    first = {1: ["Headlamp (side undetermined)"], 2: ["Front Bumper"], 3: ["Bonnet"]}
+    for how, album_read, want in (
+        ("the new photo places it", {2: ["Front Bumper"], 3: ["Bonnet"], 4: ["Left Headlamp", "Left Front Fender"]},
+         ["Left Headlamp", "Front Bumper", "Bonnet", "Left Front Fender"]),
+        ("only an old photo places it", {1: ["Left Headlamp"], 2: ["Front Bumper"], 3: ["Bonnet"],
+                                         4: ["Left Front Fender"]},
+         ["Headlamp (side undetermined)", "Front Bumper", "Bonnet", "Left Front Fender"]),
+    ):
+        out = await first_draft(shows=first)
+        await text(out, TIME_FIX)
+        AI["shows"] = album_read
+        await album(out, 1, f"h1a-{how[:8]}")
+        check(parts() == want, f"a '(side undetermined)' headlamp, {how}: {want}", parts())
+    out = await first_draft(template=RIGHT_TEMPLATE, shows=first)
+    await text(out, TIME_FIX)
+    AI["shows"] = {2: ["Front Bumper"], 3: ["Bonnet"], 4: ["Left Headlamp"]}
+    await album(out, 1, "h1a-right")
+    check(parts() == ["Headlamp (side undetermined)", "Front Bumper", "Bonnet"],
+          "...the reporter said Right, the new photo says Left: not placed, not added", parts())
+    upgraded = None
+    out = await first_draft(shows=first)
+    await text(out, TIME_FIX)
+    AI["shows"] = {2: ["Front Bumper"], 3: ["Bonnet"], 4: ["Left Headlamp"]}
+    await album(out, 1, "h1a-meta")
+    upgraded = session().draft.damage_summary[0]
+    check(upgraded.part == "Left Headlamp" and upgraded.photo_reference == "P01"
+          and session().draft.damaged_parts[0] == "Left Headlamp",
+          "...placed in place, keeping its own photo; damaged_parts renamed too",
+          (upgraded.part, upgraded.photo_reference, session().draft.damaged_parts))
+
+    for how, album_read in (("an old photo", {1: ["Right Front Door"], 2: ["Front Bumper"], 3: ["Left Wing Mirror"]}),
+                            ("the new photo", {2: ["Front Bumper"], 3: ["Right Front Door", "Left Wing Mirror"]})):
+        out = await first_draft(photos=2, template=LEFT_TEMPLATE, shows={1: ["Left Front Door"], 2: ["Front Bumper"]})
+        await text(out, TIME_FIX)
+        AI["shows"] = album_read
+        await album(out, 1, f"h1b-{how[:5]}")
+        check(parts() == ["Left Front Door", "Front Bumper", "Left Wing Mirror"],
+              f"the reporter said Left; the re-read calls the door 'Right' in {how}: no second door", parts())
+
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Other: rear air vent"]})
+    await text(out, TIME_FIX)
+    AI["shows"] = {1: ["Front Bumper"], 3: ["Other: rear bumper air vent", "Other: rear wiper arm"]}
+    await album(out, 1, "h1c")
+    check(others() == ["rear air vent", "rear wiper arm"],
+          "an unlisted part renamed in the new photo is the same part; a different one is added", others())
+
+
+async def check_added_severity() -> None:
+    print("9. the overall severity rises only to the parts added")
+    out = await first_draft(photos=1, shows={1: ["Front Bumper"]})
+    await text(out, TIME_FIX)
+    AI.update(shows={1: ["Front Bumper"], 2: ["Left Wing Mirror"]}, level="Severe")
+    await album(out, 1, "m1a")
+    check(parts() == ["Front Bumper", "Left Wing Mirror"] and session().draft.severity_level == "Moderate",
+          "a Minor part added, the read's overall label Severe: still Moderate", (parts(),
+                                                                                  session().draft.severity_level))
+    out = await first_draft(photos=1, shows={1: ["Bonnet"]})
+    await text(out, TIME_FIX)
+    AI.update(shows={1: ["Bonnet"], 2: ["Left Front Fender"]}, sev={"Left Front Fender": "Moderate"}, level="Severe")
+    await album(out, 1, "m1b")
+    check(session().draft.severity_level == "Moderate",
+          "a Moderate part added over Minor, the read saying Severe: Moderate, never past it",
+          session().draft.severity_level)
+    out = await first_draft(photos=1, shows={1: ["Front Bumper"]})
+    AI["level"] = "Minor"
+    await text(out, "severity should be minor")
+    check(session().draft.severity_level == "Minor", "'severity should be minor': Minor",
+          session().draft.severity_level)
+    await text(out, TIME_FIX)
+    AI.update(shows={1: ["Front Bumper"], 2: ["Left Front Door"]}, level="Severe")
+    await album(out, 1, "m1c")
+    check(parts() == ["Front Bumper", "Left Front Door"] and session().draft.severity_level == "Minor",
+          "...a Severe part added later: the reporter's Minor stands", (parts(), session().draft.severity_level))
+
+
+async def check_removals_stick() -> None:
+    print("10. a part the reporter's words removed stays removed")
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+    await text(out, NO_BONNET)
+    AI["stubborn"] = True
+    await tap(out, "side_left")
+    check(parts() == ["Front Bumper"], "'the bonnet is not damaged', then a side tap re-read listing it: still out",
+          parts())
+    AI["shows"] = {1: ["Front Bumper"], 2: ["Bonnet"], 3: ["Left Front Door"]}
+    await album(out, 1, "m2a")
+    check(parts() == ["Front Bumper", "Left Front Door"], "...and after new photos", parts())
+    AI["stubborn"] = False
+    await text(out, BONNET_BACK)
+    check("Bonnet" in parts(), "'also the bonnet is scratched after all': back", parts())
+
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+    await text(out, "the front bumper and bonnet are not damaged")
+    check(parts() == [], "every part removed by words", parts())
+    AI.update(stubborn=True, shows={1: ["Front Bumper"], 2: ["Bonnet"], 3: ["Left Front Door"]})
+    await album(out, 1, "m2z")
+    check(parts() == ["Left Front Door"], "...then photos: only the new photo's part, not the removed ones", parts())
+
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+    AI["drop"] = "Bonnet"
+    await text(out, "the front bumper is dented, not scratched")
+    check(parts() == ["Front Bumper"] and not session().damage_taken_out,
+          "the model dropping the bonnet on its own (words about the bumper): not a removal",
+          (parts(), session().damage_taken_out))
+    AI.update(drop=None, shows={1: ["Front Bumper"], 3: ["Bonnet"]})
+    await text(out, TIME_FIX)
+    await album(out, 1, "m2n")
+    check("Bonnet" in parts(), "...so a new photo of it brings it back", parts())
 
 
 def make_person() -> None:
@@ -468,6 +634,9 @@ async def run_all() -> None:
         await check_failed_redraft()
         await check_correction_keeps_list()
         await check_typed_details_win()
+        await check_new_photo_parts()
+        await check_added_severity()
+        await check_removals_stick()
 
 
 def main() -> int:

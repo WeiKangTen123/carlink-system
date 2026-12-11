@@ -14,7 +14,16 @@ from app.ai.extraction import draft_report
 from app.ai.keys import AiActor
 from app.parts.prefill import item_key, item_source
 from app.reports.schema import CoverPageInfo, InsuranceDetails, SecurityIncidentDraft, VehicleInfo
-from app.reports.taxonomy import CANONICAL_DAMAGE_TYPES, CANONICAL_PARTS, CANONICAL_SEVERITIES, body_type_for
+from app.reports.taxonomy import (
+    CANONICAL_DAMAGE_TYPES,
+    CANONICAL_PARTS,
+    CANONICAL_SEVERITIES,
+    OTHER_PART,
+    UNDETERMINED_SUFFIX,
+    body_type_for,
+    split_side,
+    unsided_part,
+)
 
 
 @dataclass
@@ -75,9 +84,59 @@ def _severity_rank(level: Optional[str]) -> int:
     return next((i for i, name in enumerate(CANONICAL_SEVERITIES) if low.startswith(name.lower())), -1)
 
 
+_OTHER_KEY = f"{OTHER_PART}: "
+# Words of a part's name that don't say which part it is ("Left Front
+# Door" is named by "door"), for _named.
+_PLACE_WORDS = {"left", "right", "front", "rear", "side", "undetermined", "other", "not", "listed", "and", "the", "of"}
+# The reporter setting the overall severity themselves: "severity should be
+# minor", or a message that is only a level ("Moderate").
+_LEVEL_SAID = re.compile(r"\bseverity\b|^\W*(?:minor|moderate|severe)\W*$", re.IGNORECASE)
+
+
+def _words(text: Optional[str]) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
+def _same_part(a: Optional[str], b: Optional[str]) -> bool:
+    """Whether two damage items' keys (prefill.item_key) are one part of
+    the car, as a redraft for new photos sees it: the same name; the same
+    part on the other side ("Left Front Door" / "Right Front Door": the
+    reporter's side stands, a photo can't be trusted for it); a sided part
+    and its "(side undetermined)" twin; two unlisted parts whose names
+    share most of their words ("rear air vent" / "rear bumper air vent")."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if a.startswith(_OTHER_KEY) or b.startswith(_OTHER_KEY):
+        if not (a.startswith(_OTHER_KEY) and b.startswith(_OTHER_KEY)):
+            return False
+        wa, wb = _words(a[len(_OTHER_KEY):]), _words(b[len(_OTHER_KEY):])
+        return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+    if a.endswith(UNDETERMINED_SUFFIX) or b.endswith(UNDETERMINED_SUFFIX):
+        twin = unsided_part(a)
+        return twin is not None and twin == unsided_part(b)
+    return split_side(a)[0] == split_side(b)[0]
+
+
+def _named(key: Optional[str], words: str) -> bool:
+    """Whether the reporter's words name the part: a word of its name
+    other than where it is ("the bonnet", "the door", "the air vent")."""
+    if not key:
+        return False
+    name = key[len(_OTHER_KEY):] if key.startswith(_OTHER_KEY) else key
+    return bool((_words(name) - _PLACE_WORDS) & _words(words))
+
+
+def _photo_numbers(reference: Optional[str]) -> list[int]:
+    """The photos a photo_reference names: "P04" -> [4], "P02, P05" -> [2, 5]."""
+    return [int(n) for n in re.findall(r"\bP(\d+)\b", reference or "", re.IGNORECASE)]
+
+
 def _carry_over_damage(
     draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, new_words: str,
-    new_photos: bool = False, taken_out: frozenset | set = frozenset(),
+    new_photos_from: Optional[int] = None, taken_out: frozenset | set = frozenset(), *,
+    reporter_side: Optional[str] = None, level_said: bool = False,
 ) -> SecurityIncidentDraft:
     """Keeps the photo-derived findings, and the reporter's own edits to
     them, stable across a redraft.
@@ -88,42 +147,76 @@ def _carry_over_damage(
     moved the severity from Moderate to Severe. Reproduced 3 of 3 locally.
 
     The rule, by what is new since the draft under review was made
-    (new_words: the reporter's messages since then; new_photos: photos
-    added since then -- an album, a photo or image files in review):
+    (new_words: the reporter's messages since then; new_photos_from: how
+    many photos it was made from, when photos were added since -- an
+    album, a photo or image files in review; None when none were):
 
+    * a part the reporter's damage words took off the list (taken_out)
+      stays off whatever a re-read says -- on any redraft, a side tap's
+      included -- unless these words name it again ("also the bonnet is
+      scratched after all");
     * words about the damage: the model's revised list stands, and only
       metadata it left blank is filled from the matching previous item;
     * otherwise the previous findings are carried over whole -- they hold
-      the reporter's own damage edits -- and, when photos were added, every
-      part the new read found that they don't have is added: what the new
-      photos show. Not a part the reporter's damage words took off the list
-      (taken_out): a re-read of the old photos must not put back a part
-      they said isn't damaged. New parts can raise the overall severity,
-      never lower it.
+      the reporter's own damage edits -- and, when photos were added, a part
+      the read saw in one of the NEW photos (its photo_reference) is added:
+      what the new photos show. Not one seen only in the old photos (a
+      re-read's noise), and not one the list already has under another
+      name (_same_part): a "(side undetermined)" part the new photo places
+      on a side is placed in place, unless that contradicts the side the
+      reporter stated; the other side of a listed part is never added. The
+      overall severity rises to the most severe part added, never past it,
+      and never over a level the reporter set (level_said).
 
     Until 2026-12-11 only the reporter's LAST message counted and new
     photos didn't: once a correction had been typed, the damage only the
     photos added after it showed never reached the draft, and a damage edit
     whose redraft failed was lost to the next correction.
     """
+    taken = [key for key in taken_out if key]
+    draft.damage_summary = [
+        item for item in draft.damage_summary or []
+        if not (any(_same_part(item_key(item.model_dump()), key) for key in taken)
+                and not _named(item_key(item.model_dump()), new_words))
+    ]
     if not previous.damage_summary:
         return draft
     if not edit_mentions_damage(new_words):
-        kept = {item_key(item.model_dump()) for item in previous.damage_summary}
-        added = []
-        for item in (draft.damage_summary or []) if new_photos else []:
-            key = item_key(item.model_dump())
-            if key is not None and key not in kept and key not in taken_out:
-                added.append(item)
-                kept.add(key)
-        read_level = draft.severity_level
-        draft.damage_summary = [item.model_copy(deep=True) for item in previous.damage_summary] + added
+        kept = [item.model_copy(deep=True) for item in previous.damage_summary]
         parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
-        draft.damaged_parts = parts + [i.part for i in added if i.part not in parts]
+        added = []
+        stated = (reporter_side or "").strip().lower()
+        for item in draft.damage_summary if new_photos_from is not None else []:
+            if not any(n > new_photos_from for n in _photo_numbers(item.photo_reference)):
+                continue
+            key = item_key(item.model_dump())
+            twin = next((k for k in kept if _same_part(item_key(k.model_dump()), key)), None)
+            if twin is None:
+                if key is not None:
+                    added.append(item)
+                    kept.append(item)
+                    if item.part not in parts:
+                        parts.append(item.part)
+                continue
+            side = split_side(item.part or "")[1]
+            if (twin.part or "").endswith(UNDETERMINED_SUFFIX) and side \
+                    and not (stated in ("left", "right") and stated != side.lower()):
+                was = twin.part
+                twin.part = item.part
+                twin.side_inferred = item.side_inferred
+                for field_name in ("damage_type", "severity", "ai_confidence", "remarks"):
+                    if getattr(twin, field_name) in (None, "", []):
+                        setattr(twin, field_name, getattr(item, field_name))
+                if not twin.photo_reference:  # a box goes with its own photo
+                    twin.photo_reference, twin.bbox_2d = item.photo_reference, item.bbox_2d
+                parts = [item.part if p == was else p for p in parts]
+        draft.damage_summary = kept
+        draft.damaged_parts = parts
         if previous.severity_level:
             draft.severity_level = previous.severity_level
-        if added and _severity_rank(read_level) > _severity_rank(draft.severity_level):
-            draft.severity_level = read_level
+        top = max((_severity_rank(i.severity) for i in added), default=-1)
+        if top > _severity_rank(draft.severity_level) and not level_said:
+            draft.severity_level = CANONICAL_SEVERITIES[top]
         return draft
     # By item_key: two "Other / Not Listed" items are two parts by their
     # names, and must not take each other's findings.
@@ -189,15 +282,23 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # the last, so a damage edit whose redraft failed still counts; and
         # whether photos were added (_carry_over_damage's rule).
         new_words = "\n".join(session.pending_edits[getattr(session, "drafted_edits", 0):])
-        new_photos = len(photo_paths) > getattr(session, "drafted_photos", 0)
+        drafted = getattr(session, "drafted_photos", 0)
         previous = session.draft
-        draft = _carry_over_damage(draft, previous, new_words, new_photos, taken_out)
+        draft = _carry_over_damage(
+            draft, previous, new_words, drafted if len(photo_paths) > drafted else None, taken_out,
+            reporter_side=getattr(session, "damaged_side", None),
+            level_said=any(_LEVEL_SAID.search(words) for words in session.pending_edits),
+        )
+        # The parts the reporter's damage words took off the list stay off
+        # (_carry_over_damage) until words put them back. Only a part those
+        # words name: one the model dropped on its own isn't the reporter's.
+        after = [item_key(item.model_dump()) for item in draft.damage_summary or []]
+        taken_out = {key for key in taken_out if not any(_same_part(key, a) for a in after)}
         if edit_mentions_damage(new_words):
-            # The parts the reporter's damage words took off the list stay
-            # off when photos are added later (unless words put them back).
-            before = {item_key(item.model_dump()) for item in previous.damage_summary or []}
-            after = {item_key(item.model_dump()) for item in draft.damage_summary or []}
-            taken_out = (taken_out | (before - after)) - after
+            taken_out |= {
+                key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
+                and _named(key, new_words) and not any(_same_part(key, a) for a in after)
+            }
     # The AI's own reading (its earlier findings carried over are its own
     # too), taken before the template's answers are merged below.
     ai_draft = draft.model_dump()
