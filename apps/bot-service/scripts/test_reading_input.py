@@ -7,7 +7,7 @@
     limit is a setting (intake_max_read_photos, default 32);
   - each photo's label is followed by the sorter's hint -- kind, front or
     rear, part without its side, note without side words -- and a request
-    with no hints (the bot, the wizard's analyze-photos) is as before;
+    with no hints (the bot) is as before;
   - the reading rules: door / sill / rear quarter by the shut lines, the
     panels either side of a damaged door, wheel = rim, door internals; the
     boot rules kept.

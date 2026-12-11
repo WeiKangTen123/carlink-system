@@ -30,14 +30,14 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      (the public bot's download) left alone; not an image, a missing
      file: left, no exception;
   3. every way in, switch off (the default): a website intake upload
-     (each format; the row's date kept), the case form's upload-photos /
-     analyze-photos save (_save_temp_photos) and POST /reports
+     (each format; the row's date kept), the case form's upload-photos
+     save (_save_temp_photos) and POST /reports
      (save_photo), save_photo itself, a public Telegram report (the bot's
      download and _store_photos), the staff Telegram bot's photo and image
      files, staff Telegram full detection (telegram_bridge.store_photos),
      WhatsApp's download;
   4. what goes to Gemini: draft_report's input (the staff bot's photos and
-     image files, analyze-photos' files) is the cleaned file -- no GPS,
+     image files) is the cleaned file -- no GPS,
      the date, the same pixels;
   5. with settings.photo_store_compress on: still no location anywhere;
   6. old photos already stored are not touched (the owner deferred that):
@@ -855,21 +855,19 @@ def _row(photo_id: str) -> IntakePhoto:
 
 
 def case_form_section() -> None:
-    """The case form's photos: /reports/analyze-photos and
-    /reports/{id}/upload-photos save through _save_temp_photos, and POST /reports
-    files them with save_photo."""
+    """The case form's photos: /reports/{id}/upload-photos saves through
+    _save_temp_photos, and POST /reports files them with save_photo."""
     samples = _samples()
     with TestClient(main.app) as client:
         user_id = sign_in(client)
         who = SimpleNamespace(id=user_id)
         uploads = [UploadFile(file=io.BytesIO(data), filename=name) for name, data in samples.values()]
         saved = main._save_temp_photos(uploads, [Path(n).suffix for n, _ in samples.values()], who)
-        need(len(saved) == len(samples), "analyze-photos / upload-photos: every format saved", saved)
+        need(len(saved) == len(samples), "upload-photos: every format saved", saved)
         for kind, path in zip(samples, saved):
             ok, why = is_clean(path)
-            check(ok and taken_kept(path), f"analyze-photos / upload-photos ({kind}): the temp file is clean, "
+            check(ok and taken_kept(path), f"upload-photos ({kind}): the temp file is clean, "
                                            "the date kept", why)
-        _check_gemini("analyze-photos", saved, [d for _, d in samples.values()])
 
         with mock.patch.object(main, "render_pdf", lambda *a, **k: None):
             r = client.post("/reports", json={"draft": {"description": "Rear bumper dented",
@@ -1155,7 +1153,7 @@ def hostile_section() -> None:
             status = exc.status_code
         left = [p for p in files.tmp_dir().iterdir() if p.name.startswith("uhostile-")]
         check(status == 400 and not left and time.perf_counter() - t0 < 5,
-              f"analyze-photos / upload-photos, a crafted {name}: 400 'isn't a readable photo', nothing kept, fast",
+              f"upload-photos, a crafted {name}: 400 'isn't a readable photo', nothing kept, fast",
               (status, left))
 
     staff_tg = 8803
@@ -1584,7 +1582,7 @@ def main_() -> int:
         ("1. each format: no location, the date and pixels kept", formats_section),
         ("2. awkward files", awkward_section),
         ("3. the website: intake upload (each format)", website_section),
-        ("3. the case form: analyze-photos / upload-photos, POST /reports, save_photo; Gemini's input",
+        ("3. the case form: upload-photos, POST /reports, save_photo",
          case_form_section),
         ("3. the staff Telegram bot: photo and image files, full detection; Gemini's input", staff_telegram_section),
         ("3. the public reporter bot: download and _store_photos", public_section),

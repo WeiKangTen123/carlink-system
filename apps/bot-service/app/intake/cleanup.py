@@ -6,8 +6,8 @@
   a VM shared with other apps. Public reports nobody has taken are not
   idle drafts: they go at their expires_at instead (30 days after they
   were sent, intake/public.sweep_untaken); once taken, the idle rule holds.
-- storage/tmp files older than TMP_MAX_AGE: /reports/analyze-photos leaves
-  its uploads there until the report is saved, which it may never be.
+- storage/tmp files older than TMP_MAX_AGE: /reports/{id}/upload-photos
+  leaves its uploads there until the report is saved, which it may never be.
 - Expired and idle sign-in sessions (app/auth/core.py).
 - Telegram link codes a day after they expired (app/auth/chat_links.py).
 - Public reports' leftovers: submission rows whose report is gone, spam

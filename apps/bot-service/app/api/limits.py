@@ -135,8 +135,8 @@ rendering_now = _OneAtATime()
 
 # --------------------------------------------------------------- photos
 
-# Photos added on the report form (POST /reports/{id}/upload-photos, and
-# /reports/analyze-photos), for unvetted accounts. Each can be 25 MB of the shared
+# Photos added on the report form (POST /reports/{id}/upload-photos), for
+# unvetted accounts. Each can be 25 MB of the shared
 # disk in storage/tmp until the case is saved (or the day-old sweep), and a
 # case rarely gets more than a few dozen: 60 an hour leaves room for a big
 # one while stopping a script filling the disk.

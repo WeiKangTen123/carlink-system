@@ -132,7 +132,6 @@ from app.auth.core import SESSION_COOKIE, create_session  # noqa: E402
 from app.intake import pipeline  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import ApiKey, IntakePhoto, IntakeSession, Report, User, UserAiKey, gen_id  # noqa: E402
-from app.storage.files import tmp_dir  # noqa: E402
 
 # ------------------------------------------------------------ the fake SDK
 # Every get_client: (key value, thread name). Every Gemini call: (key
@@ -1023,8 +1022,8 @@ def real_sdk() -> None:
 
 
 def one_at_a_time() -> None:
-    """One AI request in flight per account: analyze-photos, Annex A "Ask
-    AI" and an intake run (for as long as it runs) -> 429 ai_busy."""
+    """One AI request in flight per account: Annex A "Ask AI" and an intake
+    run (for as long as it runs) -> 429 ai_busy."""
     a_web, v_web = signed_in(W.A), signed_in(W.V)
     a_case, v_case = new_case(W.A), new_case(W.V)
     rid = new_draft(W.A, photos=2)
@@ -1036,11 +1035,9 @@ def one_at_a_time() -> None:
         return answer(model, input, response_format)
 
     def busy_checks(what: str) -> None:
-        r = a_web.post("/reports/analyze-photos", data={"description": "x"})
-        check(r.status_code == 429 and r.json() == {"detail": limits.AI_BUSY, "code": "ai_busy"},
-              f"while {what}: analyze-photos -> 429 ai_busy, plain detail", r.text[:200])
         r = a_web.post(f"/reports/{a_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
-        check(r.status_code == 429 and r.json().get("code") == "ai_busy", f"...Annex A 'Ask AI' -> 429 ai_busy", r.text[:200])
+        check(r.status_code == 429 and r.json() == {"detail": limits.AI_BUSY, "code": "ai_busy"},
+              f"while {what}: Annex A 'Ask AI' -> 429 ai_busy, plain detail", r.text[:200])
         r = a_web.post(f"/intake/{rid}/process", json={"mode": "all"})
         check(r.status_code == 429 and r.json().get("code") == "ai_busy" and session_of(rid).stage in ("uploading", "ready"),
               "...intake process -> 429 ai_busy, the stage untouched", r.text[:200])
@@ -1051,10 +1048,11 @@ def one_at_a_time() -> None:
         reset_fakes()
         BEHAVIOUR[W.A_KEY] = held
         box = {}
-        t = threading.Thread(target=lambda: box.update(r=a_web.post("/reports/analyze-photos", data={"description": "x"})))
+        t = threading.Thread(target=lambda: box.update(
+            r=a_web.post(f"/reports/{a_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})))
         t.start()
-        check(inside.wait(10), "(her analyze-photos is waiting on Gemini)")
-        busy_checks("her analyze-photos runs")
+        check(inside.wait(10), "(her Annex A 'Ask AI' is waiting on Gemini)")
+        busy_checks("her Annex A 'Ask AI' runs")
         gate.set()
         t.join(30)
         check(box.get("r") is not None and box["r"].status_code == 200, "it finishes", str(getattr(box.get("r"), "status_code", None)))
@@ -1072,54 +1070,11 @@ def one_at_a_time() -> None:
         deadline = time.monotonic() + 30
         while pipeline.is_running(other) and time.monotonic() < deadline:
             time.sleep(0.05)
-        r = a_web.post("/reports/analyze-photos", data={"description": "x"})
+        r = a_web.post(f"/reports/{a_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
         check(session_of(other).stage == "ready" and r.status_code == 200, "when it ends, she can ask again", r.text[:200])
     finally:
         gate.set()
         BEHAVIOUR.clear()
-
-
-def analyze_keeps_nothing() -> None:
-    """analyze-photos: photos count towards the hourly limit (unvetted
-    accounts), and go when the AI fails."""
-    a_web = signed_in(W.A)
-    prefix = f"u{W.A}-"
-
-    def mine():
-        return sorted(p.name for p in tmp_dir().iterdir() if p.name.startswith(prefix))
-
-    def photos(n):
-        return [("photos", (f"IMG_{i}.jpg", jpeg(), "image/jpeg")) for i in range(n)]
-
-    limits.photo_uploads.reset()
-    before = mine()
-    reset_fakes()
-    BEHAVIOUR[W.A_KEY] = busy
-    r = a_web.post("/reports/analyze-photos", data={"description": "x"}, files=photos(2))
-    check(r.status_code == 502 and W.A_KEY not in r.text, "the AI fails -> 502", r.text[:200])
-    check(mine() == before, "...and the 2 photos it saved are removed")
-    check(len(limits.photo_uploads._times.get(W.A, ())) == 0, "...and given back to her hourly count")
-    BEHAVIOUR[W.A_KEY] = refuses(W.A_KEY)
-    r = a_web.post("/reports/analyze-photos", data={"description": "x"}, files=photos(2))
-    check(r.status_code == 409 and r.json().get("code") == "ai_key_invalid" and mine() == before,
-          "her key refused mid-call -> 409 ai_key_invalid, photos removed too", r.text[:200])
-    set_row(W.A, status="ok", last_error=None)
-    BEHAVIOUR.clear()
-    r = a_web.post("/reports/analyze-photos", data={"description": "x"}, files=photos(2))
-    kept = r.json().get("temp_photo_paths") or []
-    check(r.status_code == 200 and len(kept) == 2 and len(limits.photo_uploads._times.get(W.A, ())) == 2,
-          "it works: 2 photos kept, counted for her (an unvetted account)", r.text[:200])
-    limits.photo_uploads.take(W.A, limits.PHOTOS_PER_HOUR - 3)
-    reset_fakes()
-    r = a_web.post("/reports/analyze-photos", data={"description": "x"}, files=photos(2))
-    check(r.status_code == 429 and r.json().get("code") == "rate_limited" and not CALLS,
-          "past 60 photos an hour (shared with upload-photos) -> 429 rate_limited, no Gemini call", r.text[:200])
-    r = a_web.post("/reports/analyze-photos", data={"description": "x"},
-                   files=photos(1) + [("photos", ("notes.pdf", b"%PDF-1.4", "application/pdf"))])
-    check(r.status_code == 400 and not CALLS, "a .pdf among them -> 400 before anything is saved", r.text[:200])
-    for p in kept:
-        Path(p).unlink(missing_ok=True)
-    limits.photo_uploads.reset()
 
 
 def client_cache() -> None:
@@ -1155,14 +1110,6 @@ def client_cache() -> None:
 
 
 # --------------------------------------------------------- intake threads
-def jpeg() -> bytes:
-    import io
-
-    buf = io.BytesIO()
-    Image.new("RGB", (32, 24), (90, 40, 200)).save(buf, "JPEG")
-    return buf.getvalue()
-
-
 def new_case(owner_id: str) -> str:
     """A filed case (status "confirmed"), for Annex A."""
     from app.reports.schema import SecurityIncidentDraft
@@ -1340,11 +1287,12 @@ def routes() -> None:
     reset_fakes()
     BEHAVIOUR[W.A_KEY] = refuses(W.A_KEY)
     a = signed_in(W.A)
-    r = a.post("/reports/analyze-photos", data={"description": "x"})
+    a_case = new_case(W.A)
+    r = a.post(f"/reports/{a_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
     check(r.status_code == 409 and r.json().get("code") == "ai_key_invalid" and W.A_KEY not in r.text,
-          "own key refused during analyze-photos: 409 ai_key_invalid, no key in the answer", r.text[:200])
+          "own key refused during Annex A 'Ask AI': 409 ai_key_invalid, no key in the answer", r.text[:200])
     check(row_of(W.A).status == "invalid", "...and her key is stored as invalid")
-    r = a.post("/reports/analyze-photos", data={"description": "x"})
+    r = a.post(f"/reports/{a_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
     check(r.status_code == 409 and r.json().get("code") == "ai_key_invalid" and len(CALLS) == 1,
           "the next press is refused up front, before any Gemini call", r.text[:200])
     r = a.post(f"/reports/{rid}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
@@ -1383,7 +1331,6 @@ def main() -> int:
         ("get_client cache", client_cache),
         ("the real SDK (google-genai's own errors) through call_structured", real_sdk),
         ("one AI request at a time", one_at_a_time),
-        ("analyze-photos keeps nothing when the AI fails", analyze_keeps_nothing),
         ("the actor reaches every thread of an intake run", pool_threads),
         ("routes", routes),
         ("AiActor.cli() is never reachable from HTTP", cli_never_from_http),

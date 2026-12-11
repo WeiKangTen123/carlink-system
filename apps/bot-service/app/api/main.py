@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -56,8 +56,7 @@ from app.ai import keys as own_keys
 from app.ai import quota_guard
 from app.ai import runs as run_log
 from app.ai import secretbox
-from app.ai.extraction import draft_report
-from app.ai.keys import AiActor, AiUnavailable
+from app.ai.keys import AiUnavailable
 from app.api import limits
 from app.api.ai_accuracy import router as ai_accuracy_router
 from app.api.ai_allowance import router as ai_allowance_router
@@ -979,74 +978,11 @@ def _temp_prefix(user: CurrentUser) -> str:
     return f"u{user.id}-"
 
 
-def _analysis_is_public(report_id: str, user: CurrentUser) -> bool:
-    """analyze-photos for one case (its edit form): editable_case's answers
-    -- 404 unless the user may see it, 403 not_allowed unless they may
-    change it (an untaken public report: no one) -- then whether the public
-    sent it (P6, filed ones too), whose AI takes the stricter key rule
-    (ai/keys.resolve_keys, public_case)."""
-    editable_case(report_id, user)
-    db = SessionLocal()
-    try:
-        channel = db.query(Report.channel).filter(Report.id == report_id).scalar()
-    finally:
-        db.close()
-    return channel == PUBLIC_CHANNEL
-
-
-@app.post("/reports/analyze-photos")
-async def analyze_report_photos(
-    description: str = Form(""),
-    photos: list[UploadFile] = File(default=[]),
-    report_id: Optional[str] = Form(None),
-    user: CurrentUser = Depends(current_user),
-) -> dict:
-    """Dashboard equivalent of the Telegram bot's photo+text drafting step:
-    saves the uploaded photos to a temp dir, runs the same Gemini drafting
-    call used by the bot, and returns the draft for the reporter to review
-    and edit -- nothing is saved to the database yet. The returned
-    temp_photo_paths get passed back in on POST /reports if the reporter
-    goes on to save the report, so the photos are only ever attached to a
-    report the reporter actually confirmed.
-
-    report_id: the case the edit form is for (its Re-analyze, or photos
-    added to it). Gated as the other routes about one case (404, 403), and
-    a case the public sent takes only the presser's own billed key until
-    company_key_billed (409 ai_key_missing). Left out by the New Report form.
-    """
-    # The case first, when there is one (the photos still go to it later,
-    # through PUT /reports/{id}'s checks). Then AI (the presser pays: 409
-    # {detail, code} when theirs isn't available; one request at a time,
-    # 429 ai_busy), then room on the disk, the file types and the hourly
-    # photo count, before any photo is saved.
-    public_case = await asyncio.to_thread(_analysis_is_public, report_id, user) if report_id else False
-    actor = AiActor.for_user(user.id, "dashboard", public_case=public_case)
-    await asyncio.to_thread(own_keys.ensure_ai_ready, actor)
-    limits.claim_ai_turn(user)
-    try:
-        limits.require_disk_space()
-        exts = _photo_exts(photos)
-        counted = limits.charge_photo_uploads(user, len(photos))
-        saved_paths: list[str] = []
-        try:
-            saved_paths = await asyncio.to_thread(_save_temp_photos, photos, exts, user)
-            draft = await asyncio.to_thread(draft_report, description, saved_paths, actor=actor)
-            if draft.vehicle_info:
-                draft.vehicle_info.body_type = body_type_for(draft.vehicle_info.make, draft.vehicle_info.model, draft.vehicle_info.body_type)
-        except BaseException as exc:
-            # Nothing was drafted, so nothing is kept: the photos go, and
-            # back to the hourly count.
-            for p in saved_paths:
-                Path(p).unlink(missing_ok=True)
-            if counted:
-                limits.photo_uploads.refund(user.id, len(photos))
-            if isinstance(exc, (AiUnavailable, HTTPException)) or not isinstance(exc, Exception):
-                raise  # their own key refused mid-call (the 409 with its code), a 413...
-            raise HTTPException(status_code=502, detail=f"AI drafting failed: {own_keys.scrub(str(exc))}") from exc
-    finally:
-        limits.ai_running.release(user.id)
-
-    return {"draft": draft.model_dump(), "temp_photo_paths": saved_paths}
+# POST /reports/analyze-photos (the old edit form's Analyze: photos and a
+# description drafted by the AI in one request) went on 12 Dec 2026
+# (system check R-L5): the dashboard stopped calling it on 4 Nov, when
+# the AI moved to the intake wizard (api/intake.py). Photos reach a
+# case's edit form through upload-photos below, with no AI.
 
 
 def _photo_exts(photos: list[UploadFile]) -> list[str]:
@@ -1071,7 +1007,7 @@ def _save_temp_photos(photos: list[UploadFile], exts: list[str], user: CurrentUs
     (shrink_oversized, owner 29 Nov: named .jpg; busy 503, undecodable 400)
     -- all or none. Each one's location and other metadata removed, the
     date kept (storage/photo_metadata.strip_metadata, owner decision D7):
-    analyze-photos sends these very files to Gemini."""
+    these become the case's own photos, which reports and AI asks read."""
     saved_paths: list[str] = []
     try:
         td = tmp_dir()
@@ -1124,10 +1060,10 @@ def upload_report_photos(
     user: CurrentUser = Depends(editable_case),
 ) -> dict:
     """Photos for a case's edit form, with no AI at all: saved to
-    storage/tmp just as /reports/analyze-photos saves them, and attached
-    when the form is saved (PUT /reports/{id}, temp_photo_paths). Since P4
-    analyze-photos needs AI, and was the only way in, so someone with AI
-    off couldn't add a photo to their own case.
+    storage/tmp (_save_temp_photos) and attached when the form is saved
+    (PUT /reports/{id}, temp_photo_paths). Added in P4 so someone with AI
+    off can still add a photo to their own case; since the old AI route
+    (analyze-photos) went in Dec 2026 it is the only way in.
 
     Plain `def`: FastAPI runs it in its threadpool, off the event loop."""
     limits.require_disk_space()
@@ -1147,7 +1083,7 @@ def upload_report_photos(
     finally:
         db.close()
 
-    # analyze-photos' rules: these extensions (none means .jpg), 25MB each.
+    # The photo rules: these extensions (none means .jpg), 25MB each.
     exts = _photo_exts(photos)
     counted = limits.charge_photo_uploads(user, len(photos))
     try:
@@ -1167,7 +1103,7 @@ class CreateReportRequest(BaseModel):
 
 def _checked_temp_paths(paths: list[str], user: CurrentUser) -> list[str]:
     """temp_photo_paths arrive from the browser, which only ever got them
-    from /reports/analyze-photos or /reports/{id}/upload-photos -- so
+    from /reports/{id}/upload-photos -- so
     anything not directly inside storage/tmp is refused. Each path is
     copied into the public case folder and then deleted, so before this
     check one request could publish and
@@ -1197,10 +1133,10 @@ def _checked_temp_paths(paths: list[str], user: CurrentUser) -> list[str]:
 
 @app.post("/reports")
 def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current_user)) -> dict:
-    """Manual entry from the dashboard -- optionally with photos that were
-    already analyzed via POST /reports/analyze-photos and are sitting in the
-    temp dir, which get moved into the report's permanent storage here once
-    the reporter actually confirms and saves. The case is the caller's.
+    """Manual entry from the dashboard -- optionally with photos already
+    sitting in the temp dir (temp_photo_paths, checked below), which get
+    moved into the report's permanent storage here once the reporter
+    actually confirms and saves. The case is the caller's.
     """
     temp_paths = _checked_temp_paths(body.temp_photo_paths, user)
     if body.draft.vehicle_info:

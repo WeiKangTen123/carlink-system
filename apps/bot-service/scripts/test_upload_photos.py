@@ -3,15 +3,18 @@ the edit form with no AI (app/api/main.upload_report_photos).
 
     python scripts/test_upload_photos.py
 
-Since P4, /reports/analyze-photos needs AI, and it was the only way a new
+Added in P4: /reports/analyze-photos needed AI and was the only way a new
 photo reached the edit form -- so someone with AI off couldn't add one to
-their own case. This route saves them as analyze-photos does (storage/tmp,
-named u{user id}-...) and PUT /reports/{id} attaches them, as before.
+their own case. This route saves them in storage/tmp, named u{user id}-...,
+and PUT /reports/{id} attaches them. analyze-photos itself went in Dec 2026
+(system check R-L5): nothing called it once the AI moved to the intake
+wizard, so this is the only way in.
 
 Checked: the case gate (404 / 403) and the 409s PUT would give, 507 when
 the disk is low, the file type and 25MB rules, the u{id}- names, no AI at
 all, 60 photos an hour for unvetted accounts (429 rate_limited), and that
-the paths it returns attach through PUT /reports/{id}.
+the paths it returns attach through PUT /reports/{id}; and that
+POST /reports/analyze-photos is gone.
 
 Offline and self-contained: a temporary STORAGE_DIR, SECRETS_DIR and
 database, the PDF render replaced by a stub, Gemini by a fake that fails the
@@ -265,7 +268,7 @@ def type_and_size() -> None:
     before = tmp_files()
     r = W.p.post(f"/reports/{W.case}/upload-photos", files=files("ok.jpg") + [("photos", ("notes.pdf", b"%PDF-1.4", "application/pdf"))])
     check(r.status_code == 400 and "Unsupported file format '.pdf'" in r.json().get("detail", ""),
-          "a .pdf among them -> 400, analyze-photos' message", brief(r))
+          "a .pdf among them -> 400, the format message", brief(r))
     check(tmp_files() == before, "...checked before any file is saved, so the good one isn't left behind either")
     big = b"\xff\xd8" + b"0" * (main.MAX_PHOTO_SIZE_BYTES + 10)
     r = W.p.post(f"/reports/{W.case}/upload-photos", files=files("first.jpg") + [("photos", ("huge.jpg", big, "image/jpeg"))])
@@ -274,7 +277,7 @@ def type_and_size() -> None:
     check(len(limits.photo_uploads._times.get(W.P, ())) == 0, "...and neither counted towards her hourly limit")
 
 
-def saved_like_analyze() -> None:
+def saved_to_tmp() -> None:
     before = set(tmp_files())
     gemini_before = len(GEMINI)
     r = W.p.post(f"/reports/{W.case}/upload-photos",
@@ -286,7 +289,7 @@ def saved_like_analyze() -> None:
     check(len(GEMINI) == gemini_before, "...with no AI at all")
     names = [Path(p).name for p in paths]
     check(all(Path(p).parent.resolve() == tmp_dir().resolve() for p in paths), "they are in storage/tmp")
-    check(all(n.startswith(f"u{W.P}-") for n in names), "named u{her id}-..., like analyze-photos' uploads", repr(names))
+    check(all(n.startswith(f"u{W.P}-") for n in names), "named u{her id}-..., so only she can attach them", repr(names))
     check([Path(n).suffix for n in names] == [".jpg", ".png", ".jpg"], "extensions kept (lower case), none -> .jpg", repr(names))
     check(set(tmp_files()) - before == {Path(p) for p in paths}, "exactly those files were written")
     W.pia_paths = paths
@@ -385,10 +388,15 @@ def per_case_cap() -> None:
     limits.photo_uploads.reset()
 
 
-def ai_unchanged() -> None:
+def old_ai_route_gone() -> None:
+    # R-L5: the edit form's old one-request AI route was removed; it must
+    # not come back by accident, and asking for it must not reach Gemini.
+    paths = {getattr(route, "path", "") for route in main.app.routes}
+    check("/reports/analyze-photos" not in paths, "POST /reports/analyze-photos is not a route any more", repr(sorted(paths))[:200])
+    before = set(tmp_files())
     r = W.p.post("/reports/analyze-photos", data={"description": "x"}, files=files("a.jpg"))
-    check(r.status_code == 409 and r.json().get("code") == "ai_key_missing", "analyze-photos still needs AI (409 ai_key_missing)",
-          brief(r))
+    check(r.status_code in (404, 405), "asking for it -> 404 / 405", brief(r))
+    check(set(tmp_files()) == before, "...and nothing is saved")
     check(not GEMINI, "no Gemini call or client anywhere in this test", repr(GEMINI))
 
 
@@ -398,10 +406,10 @@ def main_() -> int:
         ("the case gate", gate),
         ("disk", disk),
         ("file type and size", type_and_size),
-        ("saved like analyze-photos, attached by PUT", saved_like_analyze),
+        ("saved to storage/tmp, attached by PUT", saved_to_tmp),
         ("60 photos an hour for unvetted accounts", hourly_cap),
         ("at most 150 photos a case", per_case_cap),
-        ("AI routes unchanged", ai_unchanged),
+        ("the old AI route is gone", old_ai_route_gone),
     ):
         run_section(name, fn)
     print(f"\ntest_upload_photos: {PASSED[0]} checks passed, {len(FAILURES)} failed")

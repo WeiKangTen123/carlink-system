@@ -185,10 +185,6 @@ def main() -> int:
         print("AI and Our Ref")
         assert "report_id" not in _response_schema()["properties"]
         assert _parse_draft(json.dumps(AI_DRAFT)).report_id is None
-        r = ai_only.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("a.jpg", jpeg(), "image/jpeg"))])
-        assert r.status_code == 200 and r.json()["draft"]["report_id"] is None, r.text
-        for p in r.json()["temp_photo_paths"]:
-            Path(p).unlink(missing_ok=True)
         merged = merge_redraft({"report_id": "CL 12345"}, {}, {"report_id": None, "description": "new"})
         assert merged["report_id"] == "CL 12345" and merged["description"] == "new"
         ok("the AI never writes Our Ref, and a re-read keeps the one staff typed")
@@ -568,9 +564,10 @@ def main() -> int:
             assert not storage_files.disk_space_low()
         with mock.patch.object(shutil, "disk_usage", side_effect=OSError("gone")):
             assert not storage_files.disk_space_low()
-        r = ai_only.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("a.jpg", jpeg(), "image/jpeg"))])
-        temp = r.json()["temp_photo_paths"]
         rid = new_case(ai_only)
+        r = ai_only.c.post(f"/reports/{rid}/upload-photos", files=[("photos", ("a.jpg", jpeg(), "image/jpeg"))])
+        assert r.status_code == 200, r.text
+        temp = r.json()["temp_photo_paths"]
         with low_disk():
             r = ai_only.c.put(f"/reports/{rid}", json={"draft": draft(), "temp_photo_paths": temp})
             assert r.status_code == 507 and r.json() == {"detail": "The server is low on storage. Please tell your admin.", "code": "disk_full"}
