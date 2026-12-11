@@ -117,9 +117,10 @@
 #      (it doesn't contain the running one), also with no fingerprint kept:
 #      every step, UNIQUE index and trigger in the data that the running
 #      release's code names must be named by its code (a release three back
-#      too). The automatic rollback past a failed release that stayed checks
-#      the same; the last good one's fingerprint not kept -> exit 5. Not
-#      known -> REFUSED, unless
+#      too), and one that neither names is unknown to it when its name came
+#      or went in the code in between (a step retired since). The automatic
+#      rollback past a failed release that stayed checks the same; the last
+#      good one's fingerprint not kept -> exit 5. Not known -> REFUSED, unless
 #      --data-changed-ok (the runbook's 1b "go back": the restore of the
 #      pre-deploy copy follows); not kept, or can't be compared -> a
 #      warning. Going back (a release that doesn't contain the running one),
@@ -1397,14 +1398,18 @@ not_known_by() {
 
 # Fifth review F1: the names in a fingerprint that a release's code can
 # know -- one-time step marks, UNIQUE indexes (not a constraint's own) and
-# triggers -- one per line.
+# triggers -- one per line. Sixth review L-b: exit 1 when the data couldn't
+# be read (no file, not JSON, {"error": ...}, another version) -- not the
+# same as data with no names.
 read -r -d '' NAMES_PY <<'PY' || true
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
         d = json.load(f)
 except (OSError, ValueError):
-    sys.exit(0)
+    sys.exit(1)
+if not (isinstance(d, dict) and "marks" in d and d.get("v") == 1):
+    sys.exit(1)
 names = [m[len("upgrade:"):] for m in d.get("marks") or [] if m.startswith("upgrade:")]
 for idx in (d.get("indexes") or {}).values():
     names += [n for n, (unique, _origin) in idx.items() if unique and not n.startswith("sqlite_")]
@@ -1415,14 +1420,20 @@ PY
 # Fifth review F1, fix 2: going back, a check that needs no kept
 # fingerprint -- every step mark, UNIQUE index and trigger in the data now
 # ($2) that the running release's code names must be named by $1's code too.
-# Prints the ones it doesn't name (retired names neither names are left out).
+# Sixth review L-a: one that neither release's code names is unknown to $1
+# too when its name came or went in the code between them (a step retired
+# after $1; --full-history: also on a branch merged meanwhile). Retired
+# before $1 (it came and went before $1): left out. Prints the unknown ones.
 names_unknown_to() {
     local sha=$1 out name
     out=$(python3 -c "$NAMES_PY" "$2" 2>/dev/null | tr -d '\r') || out=
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        git -C "$DIR" grep -q -w -F -e "$name" "$RUNNING" -- apps/bot-service/app 2>/dev/null || continue
-        git -C "$DIR" grep -q -w -F -e "$name" "$sha" -- apps/bot-service/app 2>/dev/null || printf '%s\n' "$name"
+        git -C "$DIR" grep -q -w -F -e "$name" "$sha" -- apps/bot-service/app 2>/dev/null && continue
+        if git -C "$DIR" grep -q -w -F -e "$name" "$RUNNING" -- apps/bot-service/app 2>/dev/null ||
+            [ -n "$(git -C "$DIR" log -1 --format=%H --full-history -S"$name" "$sha..$RUNNING" -- apps/bot-service/app 2>/dev/null)" ]; then
+            printf '%s\n' "$name"
+        fi
     done <<<"$out"
     return 0
 }
@@ -1437,7 +1448,7 @@ names_unknown_to() {
 # BACK_VERDICT; 1 with BACK_WHY when it doesn't know them (and no
 # --data-changed-ok).
 data_known_check() {
-    local now=$1 how=${2:-} missing=() since back=0
+    local now=$1 how=${2:-} missing=() since back=0 checked
     since="since ${BACK_FROM:0:12} $([ "$BACK_FROM" = "$SHA" ] && echo "last started" || echo started)"
     git -C "$DIR" merge-base --is-ancestor "$RUNNING" "$SHA" 2>/dev/null || back=1
     if [ -n "$BACK_KEPT" ]; then
@@ -1460,9 +1471,16 @@ data_known_check() {
             *) say "data${how:+ ($how)}: changed $since ($(data_note "$BACK_VERDICT")); ${SHA:0:12} knows those changes (its code has them): going on" ;;
         esac
         # Fifth review F1, fix 3: going back with no fingerprint of its own.
+        # Sixth review L-b: "Checked" only when the data could be read
+        # (NAMES_PY exits 1 when they couldn't: nothing was checked).
         if [ "$back" = 1 ] && [ "$BACK_FROM" != "$SHA" ] && [ -z "$how" ]; then
+            if python3 -c "$NAMES_PY" "$now" >/dev/null 2>&1; then
+                checked="Checked: the one-time steps, UNIQUE indexes and triggers the code names -- none unknown to it."
+            else
+                checked="NOT checked: the data couldn't be read -- not even the one-time steps, UNIQUE indexes and triggers in them."
+            fi
             banner "WARNING: ${SHA:0:12} doesn't contain ${RUNNING:0:12}, and the data from before ${SHA:0:12} last ran here aren't kept." \
-                "Checked: the one-time steps, UNIQUE indexes and triggers the code names -- none unknown to it." \
+                "$checked" \
                 "NOT checked: anything else changed since it ran (a column retyped, a table rebuilt). Look first: the data= of the deploys since it ran (~/carlink-deploy.log)." >&2
         fi
         return 0
