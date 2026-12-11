@@ -83,12 +83,37 @@ photos it is sent (no AI call):
  17. (L2) only words that SET a level keep the overall severity: a question
      about it doesn't; a level set stays for the parts the reporter had
      seen, and a part added later above it lifts it.
+ 18. (third review M1) a caption fix in review survives the next message:
+     its labelled fields go into the words after the older corrections, so
+     the AI reads the latest; the claim type's "Own damage" in them is not
+     taken as words about the damage;
+ 19. (M2, M3) a part that was on the list and went after the reporter's
+     words is never re-added from new photos, whatever the words were ("the
+     bonnet was like that when I bought it", a side swapped by words); a
+     part never on the list is, and the chat says "New from your photos";
+     words still put a part back;
+ 20. (L2, L5) "Left/Right" or "kiri/kanan" names both sides: no side stated;
+     unlisted names a plural or a space apart are one part.
 
-Decided and left as they are (second review): L4, a part a new photo shows
-that the read gives no photo for is not added (_carry_over_damage); L6, the
-template sent as one photo's caption and an ordinary caption on a later
-photo make the ordinary one a correction, so the AI's reading of the typed
-details wins from the first draft (telegram._handle_photo).
+Known and decided, left as they are:
+  * second review L4: a part a new photo shows that the read gives no photo
+    for is not added (_carry_over_damage);
+  * second review L6: the template sent as one photo's caption and an
+    ordinary caption on a later photo make the ordinary one a correction,
+    so the AI's reading of the typed details wins from the first draft
+    (telegram._handle_photo);
+  * third review L3: before the first draft, a second labelled message (a
+    typed "What happened:", another labelled caption) re-pins every typed
+    field, so a caption's correction between them is lost (master is
+    worse: the photo's reading wins);
+  * third review L4: restating a removal ("the bonnet is ok") in damage
+    words lets a stubborn re-read bring the part back (as master);
+  * third review L6: when parts are added from new photos the overall
+    severity rises to the most severe part on the list, an old one's too;
+  * third review L7 (later list): Malay-only damage words ("bonet tak
+    rosak", "pintu kemek") are not taken as words about the damage, so the
+    list is kept as a time correction's is (as master); changing it changes
+    which AI output is used.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -187,8 +212,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     AI["level"]: the read's overall label, whatever its parts say.
     The time: 16:45 once a message says so. AI["facts"]: the plate, date,
     type of claim, workshop and requester it reads off the photos
-    (PHOTO_FACTS) -- the plate from "the plate is actually ..." when the
-    words say so."""
+    (PHOTO_FACTS) -- the plate from the words' last "the plate is actually
+    ..." or "Vehicle Plate: ..." when they say so."""
     READS.append((len(photo_paths), dict(known_facts or {}), description))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -221,7 +246,7 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
         worst = CANONICAL_SEVERITIES.index(AI["level"])
     facts = {}
     if AI["facts"]:
-        said = re.findall(r"plate is (?:actually )?([A-Z]{3} ?\d{4})", description)
+        said = re.findall(r"(?:plate is (?:actually )?|Vehicle Plate:\s*)([A-Z]{3} ?\d{4})", description)
         facts = dict(
             vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
             insurance_details={"claim_type": PHOTO_FACTS["claim"], "workshop_assigned": PHOTO_FACTS["workshop"]},
@@ -660,7 +685,10 @@ async def check_removals_stick() -> None:
     AI.update(drop=None, shows={1: ["Front Bumper"], 3: ["Bonnet"]})
     await text(out, TIME_FIX)
     await album(out, 1, "m2n")
-    check("Bonnet" in parts(), "...so a new photo of it brings it back", parts())
+    check("Bonnet" not in parts(),
+          "...but it went after words: a new photo of it doesn't bring it back (third review M2)", parts())
+    await text(out, BONNET_BACK)
+    check("Bonnet" in parts(), "...words do", parts())
 
 
 async def check_caption_order() -> None:
@@ -822,8 +850,9 @@ async def check_removal_needs_words() -> None:
     AI.update(drop=None, shows={2: ["Bonnet"], 3: ["Front Bumper"]})
     await text(out, TIME_FIX)
     await album(out, 1, "r2")
-    check("Front Bumper" in parts() and not session().damage_taken_out,
-          "...or a correction, then a new close-up of it: added", (parts(), session().damage_taken_out))
+    check("Front Bumper" not in parts() and not session().damage_taken_out,
+          "...a correction, then a new close-up of it: not re-added from the photo (it went after words), "
+          "not a removal either", (parts(), session().damage_taken_out))
 
     for words in ("the bumper is fine now, door also scratched", "bumper tak rosak, pintu calar",
                   "please remove the front bumper"):
@@ -889,6 +918,93 @@ async def check_level_set() -> None:
           session().draft.severity_level)
 
 
+async def check_caption_fix_survives() -> None:
+    print("18. a caption fix in review survives the next message")
+    out = await first_draft(facts=True)
+    await text(out, "the plate is actually TST 9999")
+    await photo(out, caption="Vehicle Plate: TST 5555")
+    check(session().draft.vehicle_info.plate_number == "TST 5555", "the caption's plate is applied",
+          session().draft.vehicle_info.plate_number)
+    await text(out, TIME_FIX)
+    check(session().draft.vehicle_info.plate_number == "TST 5555"
+          and session().draft.incident_datetime == "2026-12-01 16:45",
+          "a time correction next: still TST 5555 (it used to go back to TST 9999)",
+          (session().draft.vehicle_info.plate_number, session().draft.incident_datetime))
+    words = READS[-1][2]
+    at = [words.find(w) for w in ("the plate is actually TST 9999", "Vehicle Plate: TST 5555", TIME_FIX)]
+    check(-1 not in at and at == sorted(at), "...the AI's words have the caption's plate after the older correction",
+          words)
+    await text(out, "confirm")
+    filed = ((last_filed() or {}).get("vehicle_info") or {}).get("plate_number")
+    check(filed == "TST 5555", "...and TST 5555 is filed", filed)
+
+    out = await first_draft()
+    await text(out, TIME_FIX)
+    AI["drop"] = "Bonnet"
+    await photo(out, caption="Type of claim (Own damage / Third party): Third party")
+    check(parts() == ["Front Bumper", "Bonnet", "Left Front Door"]
+          and session().draft.insurance_details.claim_type == "Third party",
+          "a claim type caption ('Own damage' in its label) isn't words about the damage: the list kept, the type set",
+          (parts(), session().draft.insurance_details.claim_type))
+
+
+async def check_gone_parts_not_readded() -> None:
+    print("19. a part that went after words is never re-added from new photos")
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+    AI["drop"] = "Bonnet"
+    await text(out, "the bonnet was like that when I bought it")
+    check(parts() == ["Front Bumper"], "words the removal cues don't know, the AI dropping the bonnet", parts())
+    AI.update(drop=None)
+    await text(out, TIME_FIX)
+    AI.update(stubborn=True, shows={1: ["Front Bumper"], 3: ["Bonnet", "Left Front Door"]})
+    await album(out, 1, "g1")
+    check(parts() == ["Front Bumper", "Left Front Door"],
+          "a new photo showing the bonnet and a door: the door added, the bonnet not", parts())
+    check("New from your photos: Left Front Door" in last_summary(out),
+          "the chat says what came from the new photos", last_summary(out))
+    AI["stubborn"] = False
+    await text(out, BONNET_BACK)
+    check("Bonnet" in parts(), "words put the bonnet back", parts())
+
+    for how, template in (("side Front", TEMPLATE_REPLY), ("no side", NO_SIDE_TEMPLATE)):
+        out = await first_draft(photos=2, template=template, shows={1: ["Right Front Door"], 2: ["Front Bumper"]})
+        AI["shows"] = {1: ["Left Front Door"], 2: ["Front Bumper"]}
+        await text(out, "it's the left door, not the right one")
+        await text(out, TIME_FIX)
+        AI["shows"] = {1: ["Left Front Door"], 2: ["Front Bumper"], 3: ["Right Front Door"]}
+        await album(out, 1, "g2")
+        check(parts() == ["Left Front Door", "Front Bumper"],
+              f"{how}: the side swapped by words, a new photo read as the right door: not added again", parts())
+        check("New from your photos" not in last_summary(out), "...and nothing said as new", last_summary(out))
+
+    out = await first_draft(photos=2, shows={1: ["Left Front Fender"], 2: ["Front Bumper"]})
+    await text(out, TIME_FIX)
+    AI["shows"] = {1: ["Left Front Fender"], 2: ["Front Bumper"], 3: ["Right Front Fender"]}
+    await album(out, 1, "g3")
+    check(parts() == ["Left Front Fender", "Front Bumper", "Right Front Fender"]
+          and "New from your photos: Right Front Fender" in last_summary(out),
+          "side Front, a new photo read as the right fender (never listed): added, and the chat says so",
+          (parts(), last_summary(out)))
+
+
+async def check_both_sides_and_plurals() -> None:
+    print("20. both sides typed is no side; unlisted names a plural or a space apart")
+    for side in ("Left/Right", "kiri/kanan"):
+        out = await first_draft(photos=2, template=TEMPLATE_REPLY.replace("Rear): Front", f"Rear): {side}"),
+                                shows={1: ["Left Headlamp"], 2: ["Front Bumper"]})
+        await text(out, TIME_FIX)
+        AI["shows"] = {1: ["Left Headlamp"], 2: ["Front Bumper"], 3: ["Right Headlamp"]}
+        await album(out, 1, "b1")
+        check(parts() == ["Left Headlamp", "Front Bumper", "Right Headlamp"],
+              f"the side typed as {side!r}: the right headlamp a new photo shows is added", parts())
+    for old, new in (("mud flap", "mud flaps"), ("mudguard", "mud guard")):
+        out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: [OTHER + old]})
+        await text(out, TIME_FIX)
+        AI["shows"] = {1: ["Front Bumper"], 2: [OTHER + old], 3: [OTHER + new]}
+        await album(out, 1, "b2")
+        check(others() == [old], f"{old!r} listed, a new photo shows {new!r}: one part", others())
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -922,6 +1038,9 @@ async def run_all() -> None:
         await check_removal_needs_words()
         await check_unlisted_one_word_apart()
         await check_level_set()
+        await check_caption_fix_survives()
+        await check_gone_parts_not_readded()
+        await check_both_sides_and_plurals()
 
 
 def main() -> int:

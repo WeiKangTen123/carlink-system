@@ -137,7 +137,10 @@ ok("'(side undetermined)' twins are one part, stated side or not; headlamp and t
 other = "Other / Not Listed: "
 assert same(other + "rear air vent", other + "rear bumper air vent")
 assert same(other + "rear air-vent", other + "Rear Air Vent") and same(other + "cover of the tow hook", other + "tow hook cover")
-ok("unlisted parts: the same words, or one name's words all in the other's with the same last word")
+assert same(other + "mud flap", other + "mud flaps") and same(other + "mudguard", other + "mud guard")
+assert same(other + "Mud Guards", other + "mudguard") and not same(other + "mud flap", other + "mud guard")
+ok("unlisted parts: the same words (a plural or a joining space apart too), or one name's words all in the "
+   "other's with the same last word")
 for a, b in (("rear wiper arm", "rear wiper blade"), ("front tow hook cover", "rear tow hook cover"),
              ("bumper", "bumper lip"), ("number plate holder", "number plate lamp"), ("left mud flap", "right mud flap"),
              ("left front door moulding", "left rear door moulding"), ("rear air vent", "rear wiper arm")):
@@ -151,7 +154,11 @@ ok("a part is named by a word of its name other than where it is")
 assert not named("Front Bumper", "the rear bumper is also dented") and named("Front Bumper", "the front bumper is fine")
 assert named("Front Bumper", "the bumper is fine") and named("Front Bumper", "the rear bumper and the front bumper")
 assert not named("Left Headlamp", "the right headlamp is cracked") and named("Left Front Door", "left door")
-ok("...not by its sibling: 'rear bumper' doesn't name the Front Bumper, 'right headlamp' the left one (L5)")
+assert not named("Front Bumper", "bumper belakang kemek") and not named("Left Headlamp", "headlamp kanan pecah")
+assert not named("Left Front Door", "the door on the right is dented") and named("Left Front Door", "pintu depan kiri")
+assert named("Bonnet", "bonet calar") and named("Left Front Door", "the door on the left")
+ok("...not by its sibling: 'rear bumper' doesn't name the Front Bumper, 'right headlamp' the left one (L5); "
+   "place words after it too ('on the right', Malay 'belakang', 'kanan'); Malay 'bonet', 'pintu'")
 out = flow._said_out
 assert out("Front Bumper", "the bumper is fine now, door also scratched") and not out("Bonnet", "the bumper is fine now")
 assert out("Front Bumper", "bumper tak rosak, pintu calar") and out("Front Bumper", "please remove the front bumper")
@@ -164,6 +171,34 @@ assert not out("Left Front Door", "the bumper is fine but the door is dented")
 assert not out("Front Bumper", "ok the bumper is badly dented") and not out("Front Bumper", "the bumper has fine scratches")
 assert not out("Front Bumper", "the rear bumper is not damaged")
 ok("taken out only by words that say so in the clause that names it (M2)")
+# Third review: the phrasings it found missed (M2) and false cues (L1).
+for key, words in (
+    ("Bonnet", "the bonnet scratch is old"), ("Bonnet", "it's not the bonnet, it's the bumper"),
+    ("Bonnet", "ignore the bonnet"), ("Bonnet", "bonnet was already like that before"),
+    ("Bonnet", "the bonnet has no dent"), ("Bonnet", "no bonnet"), ("Bonnet", "wrong part, not bonnet"),
+    ("Bonnet", "bonnet damage is from before"), ("Bonnet", "bonnet tu kerosakan lama"),
+    ("Bonnet", "bonnet xde rosak"), ("Bonnet", "bonnet takde rosak"), ("Bonnet", "bonnet tak kena"),
+    ("Bonnet", "buang bonnet"), ("Bonnet", "bonnet takpe"), ("Bonnet", "bonnet tak apa"), ("Bonnet", "bonnet elok"),
+    ("Bonnet", "bonnet sedia ada calar"), ("Bonnet", "bonet tak rosak"), ("Left Front Door", "pintu depan kiri tak rosak"),
+    ("Left Headlamp", "the left headlamp is not broken"), ("Left Headlamp", "left headlamp no damage"),
+    ("Front Bumper", "remove the bumper from the report"), ("Front Bumper", "take the bumper out of the list"),
+):
+    assert out(key, words), (key, words)
+for key, words in (
+    ("Front Bumper", "bumper paint damaged"), ("Front Bumper", "the bumper mount broken"),
+    ("Left Front Door", "door accident damaged badly"), ("Front Bumper", "front bumper front hit the pillar"),
+    ("Front Bumper", "bukan sahaja bumper, bonnet pun kemek"), ("Front Bumper", "the bumper needs to be removed for repair"),
+    ("Front Bumper", "take the bumper off to check the bracket"), ("Front Bumper", "the bumper has a fine hairline crack"),
+    ("Front Bumper", "bumper dented ok"), ("Front Bumper", "is the bumper ok to repair or must replace?"),
+    ("Left Front Door", "the door on the right is not damaged"), ("Bonnet", "bumper ok tapi bonnet kemek"),
+    ("Bonnet", "the bumper is ok and the bonnet is dented"),
+    ("Bonnet", "the bonnet is cracked, nothing wrong with the bumper"),
+    ("Front Bumper", "not only the bumper, the bonnet too"),
+):
+    assert not out(key, words), (key, words)
+ok("third review: 'is old', 'not the bonnet', 'ignore', 'no dent', 'already like that', 'xde rosak', 'tak kena', "
+   "'buang', 'takpe', 'lama', 'sedia ada', 'bonet' take a part out; 'paint damaged', 'needs to be removed for "
+   "repair', 'bumper dented ok', 'bukan sahaja', 'tapi' don't")
 level = flow._LEVEL_SET.search
 for words in ("severity should be minor", "Severity: moderate", "it's severe", "Moderate", "the overall severity is minor",
               "change the severity to minor", "  severity: minor", "it was at the exit. Severity should be severe",
@@ -181,6 +216,8 @@ assert side("kiri") == "left" and side("kanan") == "right" and side("KANAN") == 
 assert side("sebelah kiri") == "left" and side("sebelah kanan") == "right" and side("pintu kiri") == "left"
 assert side("belakang kiri") == "left" and side("depan kanan") == "right" and side("kiri dan kanan") is None
 assert side("kirim") is None and side("kanannya") is None and side("Depan") is None
+# Both sides named, with a slash too (third review L2): no side stated.
+assert side("Left/Right") is None and side("Right/Left") is None and side("kiri/kanan") is None and side("LH/RH") is None
 # Not guessed: an imported left-hand-drive car's driver side is the left.
 assert side("driver side") is None and side("passenger side") is None
 ok("a stated side read as left/right: the code's side words, and Malay kiri/kanan (L3)")

@@ -110,6 +110,9 @@ class Session:
     # field's value wins until the reporter types something after it; the
     # others keep their corrections (flow.pin_caption_details).
     typed_pins: dict = field(default_factory=dict)
+    # Which of pending_edits are such a caption's fields put into the words
+    # (flow.pin_caption_details): not words about the damage.
+    labelled_edits: set = field(default_factory=set)
     # Telegram (channels/telegram.py): set while a Confirm is being saved, so
     # a second tap saves nothing; and when the chat was last active, so a
     # draft left for over a day expires instead of being confirmed after the
@@ -140,6 +143,10 @@ class Session:
     drafted_photos: int = 0
     drafted_edits: int = 0
     damage_taken_out: set = field(default_factory=set)
+    # damage_gone: the parts (item_key) that were on the list and went after
+    # the reporter's words, however; never re-added from new photos, only by
+    # words (flow.build_draft).
+    damage_gone: set = field(default_factory=set)
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.
