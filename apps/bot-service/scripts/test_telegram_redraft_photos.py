@@ -32,7 +32,14 @@ photos it is sent (no AI call):
      (the redraft looks at every message since the last draft, not only
      the last one);
   6. a correction with no new photos still keeps the list whole, even when
-     the re-read drops a part (the original reason for the carry-over).
+     the re-read drops a part (the original reason for the carry-over);
+  7. the typed details (plate, date/time, type of claim, workshop,
+     requested by) win over what the AI reads off the photos even when an
+     album captioned "front damage" came before the template (the caption
+     used to make the first draft count as a redraft, where the AI's
+     reading wins); a photo-only redraft keeps them; a correction typed
+     after the template still wins; a template sent again as a photo's
+     caption in review wins; the flow with no caption first is unchanged.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -109,7 +116,11 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
          6: "Left Front Door"}
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
-AI = {"stubborn": False, "fail": 0, "drop": None}
+AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False}
+# What the AI "reads off the photos" when AI["facts"] (made up): each loses to
+# the typed template's value.
+PHOTO_FACTS = {"plate": "AIR 0001", "when": "2026-11-30 10:00", "claim": "Third party", "workshop": "Sign Shop Garage",
+               "requested_by": "Logo On The Van"}
 READS: list = []  # per AI call: (photos it was sent, the known facts it was given)
 
 
@@ -120,7 +131,10 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     a re-read that goes by the photos alone and ignores the words, as the
     model's fresh re-reads have done (the reason _carry_over_damage exists).
     AI["drop"]: a part this read leaves out, photos or not (a noisy re-read).
-    The time: 16:45 once a message says so."""
+    The time: 16:45 once a message says so. AI["facts"]: the plate, date,
+    type of claim, workshop and requester it reads off the photos
+    (PHOTO_FACTS) -- the plate from "the plate is actually ..." when the
+    words say so."""
     READS.append((len(photo_paths), dict(known_facts or {})))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -145,10 +159,19 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     items = [DamageSummaryItem(part=p, damage_type="Dent", severity=SEVERITY[p], photo_reference=ref,
                                ai_confidence="High" if ref else None) for p, ref in found.items()]
     worst = max((CANONICAL_SEVERITIES.index(i.severity) for i in items), default=None)
+    facts = {}
+    if AI["facts"]:
+        said = re.findall(r"plate is actually ([A-Z]{3} ?\d{4})", description)
+        facts = dict(
+            vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
+            insurance_details={"claim_type": PHOTO_FACTS["claim"], "workshop_assigned": PHOTO_FACTS["workshop"]},
+            cover_page={"requested_by": PHOTO_FACTS["requested_by"]},
+        )
+    when = "2026-12-01 16:45" if "16:45" in description else PHOTO_FACTS["when"] if AI["facts"] else None
     return SecurityIncidentDraft(
         description="(fake read)", damage_summary=items, damaged_parts=[i.part for i in items],
         severity_level=CANONICAL_SEVERITIES[worst] if worst is not None else None,
-        incident_datetime="2026-12-01 16:45" if "16:45" in description else None,
+        incident_datetime=when, **facts,
     )
 
 
@@ -248,7 +271,7 @@ async def album(out: Outbox, count: int, name: str, caption: str | None = None, 
 async def first_draft(photos: int = 3) -> Outbox:
     """A new chat: photos 1..photos on their own, the template, its draft."""
     state.reset_session(str(CHAT))
-    AI.update(stubborn=False, fail=0, drop=None)
+    AI.update(stubborn=False, fail=0, drop=None, facts=False)
     READS.clear()
     out = Outbox()
     for _ in range(photos):
@@ -388,6 +411,41 @@ async def check_correction_keeps_list() -> None:
           "the list and the severity kept whole, as before", (parts(), session().draft.severity_level))
 
 
+def typed() -> tuple:
+    """The draft's plate, date/time, type of claim, workshop and requester."""
+    d = session().draft
+    return (d.vehicle_info.plate_number, d.incident_datetime, d.insurance_details.claim_type,
+            d.insurance_details.workshop_assigned, d.cover_page.requested_by)
+
+
+TYPED = ("TST 4321", "2026-12-01 08:00", "Own damage", "Test Workshop", "Test Requester Co")
+
+
+async def check_typed_details_win() -> None:
+    print("7. the typed details win over what the AI reads off the photos")
+    for how, caption in (("an album captioned before the template", "front damage, close-ups follow"),
+                         ("no caption first (unchanged)", None)):
+        state.reset_session(str(CHAT))
+        AI.update(stubborn=False, fail=0, drop=None, facts=True)
+        out = Outbox()
+        await album(out, 3, f"t-{bool(caption)}", caption=caption)
+        check(session().pending_edits == ([caption] if caption else []), f"{how}: the caption is kept as words",
+              session().pending_edits)
+        await text(out, TEMPLATE_REPLY)
+        check(typed() == TYPED, f"{how}: the first draft has the typed details, not the AI's photo reading", typed())
+        await album(out, 2, f"t2-{bool(caption)}")
+        check(typed() == TYPED and len(parts()) == 3, f"{how}: an album later (no words): still the typed details",
+              (typed(), parts()))
+        await text(out, "the plate is actually TST 9999")
+        # Only the plate here: after words typed later, a value the AI gives
+        # wins over the typed one (build_draft's rule for corrections).
+        check(typed()[0] == "TST 9999", f"{how}: a plate correction typed after the template wins", typed())
+        await photo(out, caption="Vehicle Plate: TST 5555")
+        check(typed()[0] == "TST 5555", f"{how}: the template's plate sent again as a caption in review wins",
+              typed())
+        check(caption is None or caption in session().pending_edits[:1], f"{how}: the caption's words kept", caption)
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -409,6 +467,7 @@ async def run_all() -> None:
         await check_damage_edits_stick()
         await check_failed_redraft()
         await check_correction_keeps_list()
+        await check_typed_details_win()
 
 
 def main() -> int:

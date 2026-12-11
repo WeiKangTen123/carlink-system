@@ -1300,6 +1300,9 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
             session.description = parsed.get("description") or caption
+            # Typed details just now: they win over the AI's reading until
+            # the reporter types something after them (flow.build_draft).
+            session.edits_before_details = len(session.pending_edits)
         else:
             session.pending_edits.append(caption)
 
@@ -1713,6 +1716,11 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         description = text
 
     session.description = description
+    # The first draft: every caption sent before it came before the typed
+    # details took effect, so none of them counts as a correction of them
+    # -- the template wins over a plate or date the AI reads off a photo
+    # (flow.build_draft), as it does when no caption came first.
+    session.edits_before_details = len(session.pending_edits)
     await draft_and_reply(update, session, description, user=user)
 
 

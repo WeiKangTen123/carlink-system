@@ -218,17 +218,25 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     #     stored empty, and the typed plate was replaced by one the model
     #     read off the photo.
     #
-    # One rule covers both: the template wins outright on the FIRST draft,
-    # where it is freshly-stated ground truth; on any redraft it only fills
-    # what the AI left empty, so a real correction still wins while nothing
-    # the AI cannot know gets silently lost.
+    # One rule covers both: the template wins outright until the reporter
+    # has typed something after it, where it is freshly-stated ground truth;
+    # after that it only fills what the AI left empty, so a real correction
+    # still wins while nothing the AI cannot know gets silently lost.
+    #
+    # "After it", not "any message at all" (until 2026-12-11: "not
+    # session.pending_edits"): a photo caption sent before the template
+    # (an album captioned "front damage") made the very first draft count
+    # as a redraft, so a plate the AI read off a photo beat the typed one.
+    # edits_before_details is how many of the messages came before the
+    # typed details took effect (channels/telegram.py sets it with the
+    # template and the first draft's words); none of those can correct them.
     if session is not None:
-        first_draft = not session.pending_edits
+        typed_wins = len(session.pending_edits) <= getattr(session, "edits_before_details", 0)
 
         def keep(field: str, value) -> None:
             if not value:
                 return
-            if first_draft or not getattr(draft, field, None):
+            if typed_wins or not getattr(draft, field, None):
                 setattr(draft, field, value)
 
         keep("location", session.location)
@@ -241,7 +249,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if session.vehicle_plate:
             if draft.vehicle_info is None:
                 draft.vehicle_info = VehicleInfo()
-            if first_draft or not draft.vehicle_info.plate_number:
+            if typed_wins or not draft.vehicle_info.plate_number:
                 draft.vehicle_info.plate_number = session.vehicle_plate
 
         insurer = getattr(session, "insurer_name", None)
@@ -250,11 +258,11 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if insurer or workshop or claim_type:
             if draft.insurance_details is None:
                 draft.insurance_details = InsuranceDetails()
-            if insurer and (first_draft or not draft.insurance_details.insurer_name):
+            if insurer and (typed_wins or not draft.insurance_details.insurer_name):
                 draft.insurance_details.insurer_name = insurer
-            if workshop and (first_draft or not draft.insurance_details.workshop_assigned):
+            if workshop and (typed_wins or not draft.insurance_details.workshop_assigned):
                 draft.insurance_details.workshop_assigned = workshop
-            if claim_type and (first_draft or not draft.insurance_details.claim_type):
+            if claim_type and (typed_wins or not draft.insurance_details.claim_type):
                 draft.insurance_details.claim_type = claim_type
         # Who asked for the report goes on the cover page (section 1), which
         # the AI never drafts: typed once, it stays.
@@ -262,7 +270,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if requested_by:
             if draft.cover_page is None:
                 draft.cover_page = CoverPageInfo()
-            if first_draft or not draft.cover_page.requested_by:
+            if typed_wins or not draft.cover_page.requested_by:
                 draft.cover_page.requested_by = requested_by
         if getattr(session, "vehicle_body_type", None):
             if draft.vehicle_info:

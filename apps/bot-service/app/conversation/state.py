@@ -99,6 +99,11 @@ class Session:
     claim_type: Optional[str] = None
     requested_by: Optional[str] = None
     clarifying_field: Optional[str] = None
+    # How many of pending_edits came before the typed details above took
+    # effect (the template, or the first draft's words): a photo caption
+    # sent before them can't correct them, so they win outright until the
+    # reporter types something after them (flow.build_draft).
+    edits_before_details: int = 0
     # Telegram (channels/telegram.py): set while a Confirm is being saved, so
     # a second tap saves nothing; and when the chat was last active, so a
     # draft left for over a day expires instead of being confirmed after the

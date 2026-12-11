@@ -104,6 +104,21 @@ def main() -> int:
         check("corrected location wins over the stale template", d.location, "Tampines")
         check("requested by preserved alongside", d.cover_page.requested_by, "Tokio Marine Insurance")
 
+    print("\n  a photo caption sent before the template -- the typed details still win")
+    photo_read = _ai(vehicle_info=VehicleInfo(plate_number="TST4004"), location="Read off a sign",
+                     incident_datetime="2026-09-01 10:00", insurance_details={"claim_type": "Third party"})
+    with mock.patch.object(flow, "draft_report", photo_read):
+        d = flow.build_draft("x", [], _session(pending_edits=["front damage, close-ups below"], edits_before_details=1),
+                             actor=ACTOR).draft
+        check("typed plate beats the AI's photo reading", d.vehicle_info.plate_number, "SBD1234C")
+        check("typed date/time beats the AI's", d.incident_datetime, "2026-09-13 05:02 UTC")
+        check("typed location beats the AI's", d.location, "Bedok")
+        check("typed claim type beats the AI's", d.insurance_details.claim_type, "Own damage")
+    with mock.patch.object(flow, "draft_report", _ai(vehicle_info=VehicleInfo(plate_number="ABC1234"))):
+        d = flow.build_draft("x", [], _session(pending_edits=["front damage", "the plate is actually ABC1234"],
+                                               edits_before_details=1), actor=ACTOR).draft
+        check("...and a correction typed after the template still wins", d.vehicle_info.plate_number, "ABC1234")
+
     print("\n  reporter corrects the type of claim in chat")
     with mock.patch.object(flow, "draft_report", _ai(insurance_details={"claim_type": "Third party"})):
         d = flow.build_draft("x", [], _session(pending_edits=["it is a third party claim"]), actor=ACTOR).draft
