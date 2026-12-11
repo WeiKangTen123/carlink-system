@@ -138,8 +138,10 @@ The database is **not** restored by a rollback.
          included: a partial revert that leaves a comment naming the step
          passes. Revert whole PRs;
        - a name neither release names is looked for in git's history
-         between them as plain text: a longer name that contains it, added
-         or removed there, counts too (refused). Check, then
+         between them as a whole name (a longer name that contains it,
+         such as `foo_v10` for `foo_v1`, doesn't count). Like the other
+         checks it matches comments too: a comment naming a retired step,
+         added or removed between them, counts (refused). Check, then
          `--data-changed-ok`;
        - other changes (a table rebuilt, a column dropped) need the release
          coming in to contain the one that made them: a squash of a

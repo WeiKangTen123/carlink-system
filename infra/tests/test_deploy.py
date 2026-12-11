@@ -1669,6 +1669,24 @@ def going_back(w: World) -> None:
           " says what was checked (sixth review L-a, the edge)", out)
     fresh_prod(w)
 
+    # Batch review (12 Dec): the history search matches whole names -- a longer name that contains the retired
+    # one (old_step_v10 holds old_step_v1), added between them, doesn't make the retired one unknown.
+    old = commit_on(w, "ops/lw-old", w.M, {db_py: '_once("old_step_v1", step)\n', "README": "lw-old\n"})
+    target = commit_on(w, "ops/lw-target", old, {db_py: "# a retired one-time step (its name gone)\n",
+                                                  "README": "lw-target\n"})
+    later = commit_on(w, "ops/lw-later", target, {db_py: '_once("old_step_v10", step)\n', "README": "lw-later\n"})
+    prod_db(w, marks=("upgrade:case_owners_v1", "upgrade:old_step_v1"))
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    code2, out2 = w.run("deploy.sh", "--env", "prod", "--ref", later, *lane)
+    code, out = max(code, code2), out + out2
+    (w.prod / f".data-before-{target[:12]}.json").unlink(missing_ok=True)
+    check(code == 0 and w.head("prod") == later, "(a release after the retired step, then one adding a longer name)",
+          out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    check(code == 0 and w.head("prod") == target and "doesn't know" not in out and "none unknown to it" in out,
+          "back by hand to it: old_step_v1 is not mistaken for old_step_v10 (whole names only)", out)
+    fresh_prod(w)
+
     # Sixth review L-b: the same going back, but the data can't be read -- the banner must not say "Checked".
     good = commit_on(w, "ops/lb-good", w.M, {"README": "lb-good\n"})
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane)

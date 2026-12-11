@@ -1425,13 +1425,21 @@ PY
 # after $1; --full-history: also on a branch merged meanwhile). Retired
 # before $1 (it came and went before $1): left out. Prints the unknown ones.
 names_unknown_to() {
-    local sha=$1 out name
+    local sha=$1 out name pick
     out=$(python3 -c "$NAMES_PY" "$2" 2>/dev/null | tr -d '\r') || out=
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         git -C "$DIR" grep -q -w -F -e "$name" "$sha" -- apps/bot-service/app 2>/dev/null && continue
+        # The history search matches the whole name, as the greps do: a longer
+        # name that contains it (foo_v10 holds foo_v1) isn't it (batch review,
+        # 12 Dec). A name that isn't a plain identifier is looked for as text.
+        if [[ $name =~ ^[A-Za-z0-9_]+$ ]]; then
+            pick=(--pickaxe-regex "-S(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|\$)")
+        else
+            pick=("-S$name")
+        fi
         if git -C "$DIR" grep -q -w -F -e "$name" "$RUNNING" -- apps/bot-service/app 2>/dev/null ||
-            [ -n "$(git -C "$DIR" log -1 --format=%H --full-history -S"$name" "$sha..$RUNNING" -- apps/bot-service/app 2>/dev/null)" ]; then
+            [ -n "$(git -C "$DIR" log -1 --format=%H --full-history "${pick[@]}" "$sha..$RUNNING" -- apps/bot-service/app 2>/dev/null)" ]; then
             printf '%s\n' "$name"
         fi
     done <<<"$out"
