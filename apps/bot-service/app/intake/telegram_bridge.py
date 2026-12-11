@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import and_, exists, func, or_, update
+from sqlalchemy import func, update
 
 from app.ai.keys import AiActor
 from app.auth.core import audit
@@ -91,6 +91,9 @@ class Created:
     skipped: int = 0
     problem: Optional[str] = None
     linked: bool = True
+    # The website's code for a refusal it has one for (ApiError.code:
+    # "draft_limit", ...), so the chat can say why it reads lightly instead.
+    code: Optional[str] = None
 
 
 @dataclass
@@ -236,7 +239,7 @@ def _check_can_start(db, owner: User) -> None:
 
 def create_draft(*, external_id: str, photo_paths, facts: dict, notes: str,
                  who: Callable[[object], tuple[Optional[User], Optional[str]]],
-                 report_id: Optional[str] = None, detail: str = CREATED_DETAIL) -> Created:
+                 report_id: Optional[str] = None, detail: str = CREATED_DETAIL, chat: bool = False) -> Created:
     """Saves the chat's report as an intake draft owned by the linked
     person, ready for the pipeline (stage "sorting": start() follows at
     once). who(db) -> (the account, None) when this Telegram may start a
@@ -244,6 +247,8 @@ def create_draft(*, external_id: str, photo_paths, facts: dict, notes: str,
     step 8 check (channels/telegram._may_file). report_id: the id to give
     it (a chat-owned draft takes the chat's case id, so every AI run of the
     case is logged under it); None, a new one. detail: its history entry's.
+    chat: a chat keeps the draft (IntakeSession.chat_seen: its reading
+    starts at once, on the draft as made).
 
     As public.save_submission: the files first, with no lock held; then ONE
     transaction -- the Report row goes in first, with no owner yet, which
@@ -279,15 +284,17 @@ def create_draft(*, external_id: str, photo_paths, facts: dict, notes: str,
         db.add(report)
         db.flush()  # the write lock, until the commit
         owner, problem = who(db)
+        code = None
         if problem is None:
             try:
                 _check_can_start(db, owner)
             except HTTPException as exc:  # ApiError too: the words the website shows
                 problem = str(exc.detail)
+                code = getattr(exc, "code", None)
         if problem:
             db.rollback()
             remove_intake_dir(report_id)
-            return Created(problem=problem, linked=owner is not None)
+            return Created(problem=problem, linked=owner is not None, code=code)
         report.owner_id = owner.id
         db.add(IntakeSession(
             report_id=report_id,
@@ -299,6 +306,7 @@ def create_draft(*, external_id: str, photo_paths, facts: dict, notes: str,
             # start()'s first beat.
             run_heartbeat_at=now,
             reporter_notes=notes or "",
+            chat_seen=CHAT_RUN if chat else None,
         ))
         for position, photo in enumerate(photos):
             db.add(IntakePhoto(
@@ -437,8 +445,15 @@ def outcome(report_id: str) -> Outcome:
 # on the website meanwhile -- a suggestion ticked, a field changed -- is
 # kept. A correction typed in the chat is made as the light path makes it
 # (one drafting call: conversation/flow.build_draft's rules) and laid over
-# the draft (corrected), never over what the person changed on the website
-# since the chat last showed it.
+# the draft field by field (corrected): only what the person's words are
+# about, never over what the person changed on the website since the chat
+# last showed the draft, and never a part off the full reading's list.
+#
+# The chat's state lives in the bot's memory only, so a restart forgets
+# it. IntakeSession.chat_seen marks a draft a chat holds (and how the chat
+# left it), so the bot can find and let go of the ones no chat reaches any
+# more (sweep_orphans), and the open-draft caps don't count them (api/
+# limits.not_chat_held).
 
 CHAT_CREATED_DETAIL = "Sent from the Telegram bot for a full reading, finished in the chat"
 CHAT_DISCARDED_DETAIL = "Unfinished intake (dropped in the Telegram chat)"
@@ -449,6 +464,9 @@ MAX_CHAT_INPUTS = 40
 # own run (Re-read pressed there: the api's process doesn't beat), never
 # taken for a stopped one; one older is (a restart cut it off).
 ELSEWHERE_FRESH = timedelta(minutes=15)
+# IntakeSession.chat_seen while a reading the chat started on an unchanged
+# draft goes on (chat_run_ended puts the fingerprint back when it ends).
+CHAT_RUN = "run"
 _LABEL_RE = re.compile(r"^P0*(\d+)$")
 
 
@@ -488,6 +506,11 @@ def fingerprint(data, photo_ids) -> str:
     """The draft's data and photos, hashed: equal only when neither changed."""
     blob = json.dumps([data or {}, list(photo_ids)], sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _fingerprint_of(db, report: Report) -> str:
+    return fingerprint(report.data if isinstance(report.data, dict) else {},
+                       [p.id for p in ordered_photos(db, report.id)])
 
 
 def open_suggestions(data: dict) -> list[dict]:
@@ -555,21 +578,212 @@ def view(report_id: str) -> ChatView:
         db.close()
 
 
-def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[int, Optional[str]]:
+# --- who holds the draft (IntakeSession.chat_seen)
+
+
+def _set_chat_seen(report_id: str, value: Optional[str], *, only_if: Optional[str] = None) -> None:
+    """chat_seen = value on a draft a chat holds (never on one let go:
+    chat_seen NULL stays NULL); only_if: only while it is that. Never
+    raises: a missed mark only makes a later let-go keep the draft."""
+    db = SessionLocal()
+    try:
+        held = IntakeSession.chat_seen.isnot(None) if only_if is None else IntakeSession.chat_seen == only_if
+        db.execute(
+            update(IntakeSession)
+            .where(IntakeSession.report_id == report_id, held)
+            .values(chat_seen=value)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Telegram draft %s: its chat mark wasn't saved (%s)", report_id, type(exc).__name__)
+    finally:
+        db.close()
+
+
+def mark_left(report_id: str, seen: Optional[str]) -> None:
+    """The chat has just shown the draft (its fingerprint seen): as it then
+    stood is how the chat left it -- a let-go deletes it only while it is
+    still so (let_go)."""
+    if seen:
+        _set_chat_seen(report_id, seen)
+
+
+def chat_run_ended(report_id: str) -> None:
+    """A reading the chat started on an unchanged draft has ended (the
+    run's on_done, in its thread): the draft as the run left it is how the
+    chat left it, so a restart before the chat shows it still finds it
+    unchanged and drops it, while an edit on the website after it is kept.
+    Never raises."""
+    db = SessionLocal()
+    try:
+        from app.api.intake import hold_write_lock
+
+        hold_write_lock(db, report_id)
+        report = db.get(Report, report_id)
+        session = db.get(IntakeSession, report_id)
+        if report is not None and session is not None and session.chat_seen == CHAT_RUN:
+            session.chat_seen = _fingerprint_of(db, report)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Telegram draft %s: its chat mark wasn't saved (%s)", report_id, type(exc).__name__)
+    finally:
+        db.close()
+
+
+def release(report_id: str) -> None:
+    """No chat holds the draft any more, and it stays as the person's
+    website draft (it counts toward their open drafts from now): the
+    Telegram was disconnected, or connected to another account."""
+    _set_chat_seen(report_id, None)
+
+
+def let_go(report_id: str, *, owner_id: Optional[str] = None, force: bool = False, startup: bool = False) -> str:
+    """The chat lets go of its draft (/cancel, /start, expiry, a fall back
+    to the light read, a restart's sweep). Deleted -- as DELETE /reports
+    deletes a draft (reports/case_delete.delete_case_parts and a history
+    entry) -- when force, or when nobody changed it since the chat left it
+    (chat_seen); else kept as the person's website draft. A draft never
+    filed has no part observations (they come from signed-off cases), so
+    there is no learned-links purge to ask for.
+
+    "dropped" (deleted), "kept" (now an ordinary website draft), "gone"
+    (no such draft any more), or "running" (this process's run on it goes
+    on and force wasn't given: let go when it ends). force deletes it even
+    while this process's run reads it (the run stops at its next step,
+    pipeline's draft_gone): a reading the person never saw. A run of the
+    website's (Re-read pressed there) or a filing under way: kept.
+    startup: the bot has just started, so a reading of the chat's that is
+    still marked running was cut off by the restart, before anyone saw it:
+    dropped."""
+    from app.api.intake import hold_write_lock
+    from app.reports.case_delete import delete_case_parts
+
+    db = SessionLocal()
+    try:
+        hold_write_lock(db, report_id)
+        report = db.get(Report, report_id)
+        session = db.get(IntakeSession, report_id)
+        if report is None or session is None or report.status != "intake":
+            db.rollback()
+            return "gone"
+        here = pipeline.is_running(report_id)
+        theirs = (session.stage in pipeline.RUNNING_STAGES and not here and session.run_heartbeat_at is None
+                  and _run_state(session) == "running")
+        if session.chat_seen is None or _filing_now(session) or theirs:
+            outcome = "kept"
+        elif owner_id is not None and report.owner_id != owner_id:
+            outcome = "kept"  # given to someone else meanwhile: theirs now
+        elif report.channel != CHANNEL:
+            outcome = "kept"
+        elif force:
+            outcome = "dropped"
+        elif here:
+            db.rollback()
+            return "running"
+        elif session.chat_seen == CHAT_RUN:
+            outcome = "dropped" if startup else "kept"
+        else:
+            outcome = "dropped" if _fingerprint_of(db, report) == session.chat_seen else "kept"
+        if outcome == "dropped":
+            delete_case_parts(db, report_id)
+            audit(db, db.get(User, report.owner_id) if report.owner_id else None, "deleted", report_id,
+                  detail=CHAT_DISCARDED_DETAIL)
+            db.delete(report)
+        else:
+            session.chat_seen = None
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+    logger.info("Telegram draft %s: let go by its chat (%s)", report_id, outcome)
+    return outcome
+
+
+def sweep_orphans(held=frozenset(), *, owner_id: Optional[str] = None,
+                  startup: bool = False) -> list[tuple[str, str, Optional[str]]]:
+    """Lets go of every draft a chat holds but no chat here reaches (held:
+    the drafts this process's chats hold): at start-up, every one (a
+    restart forgets every chat); before a person's new chat draft, theirs
+    (owner_id). [(draft id, "dropped" or "kept", the Telegram it came
+    from)], to tell each person. One that can't be let go now is left for
+    the next sweep."""
+    db = SessionLocal()
+    try:
+        query = (db.query(Report.id, Report.reporter_chat_id)
+                 .join(IntakeSession, IntakeSession.report_id == Report.id)
+                 .filter(IntakeSession.chat_seen.isnot(None), Report.status == "intake"))
+        if owner_id is not None:
+            query = query.filter(Report.owner_id == owner_id)
+        rows = [(rid, chat) for rid, chat in query.all() if rid not in held]
+    finally:
+        db.close()
+    out = []
+    for report_id, chat in rows:
+        try:
+            outcome = let_go(report_id, owner_id=owner_id, startup=startup)
+        except Exception as exc:
+            logger.warning("Telegram draft %s: not let go (%s)", report_id, type(exc).__name__)
+            continue
+        if outcome in ("dropped", "kept"):
+            out.append((report_id, outcome, chat))
+    return out
+
+
+# --- the shared day allowance (review M2)
+
+
+def day_room(actor: AiActor) -> Optional[str]:
+    """Whether today's AI allowance has room for a full reading -- about 8
+    calls at production's settings (sort, main read, zone reads, linked
+    parts' check), where a light read is 1, on a free tier of about 500 a
+    day that the website shares: None when it has; "day_spent" when the
+    actor's first key has none left for the tier model; "day_low" when
+    under a quarter is left (quota_guard's LEAN tier, known only with the
+    shared quota folder). Never raises: when it can't tell, there is room."""
+    from app.ai import allowance, quota_guard
+    from app.ai.keys import resolve_keys
+
+    try:
+        key = resolve_keys(actor)[0]
+    except Exception:
+        return None  # no key at all: the reading's own checks say so
+    try:
+        model = settings.gemini_quota_tier_model
+        if allowance.spent_until(key.fingerprint, model) is not None:
+            return "day_spent"
+        state = quota_guard.extras_state(api_key=key.value, model=model, fingerprint=key.fingerprint)
+        if state.get("known") and state.get("tier") == "LEAN":
+            return "day_low"
+    except Exception as exc:
+        logger.warning("Telegram: today's AI allowance couldn't be read (%s)", type(exc).__name__)
+    return None
+
+
+# --- photos and runs
+
+
+def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[list[str], Optional[str]]:
     """The chat's new photos into its draft, after the ones it has (as a
-    website upload stores them: store_photos), each photo once: (how many
-    were added, None), or (0, why not): "gone", "filed", "finalizing", or
-    the words for a full disk."""
-    from app.api.intake import _remove_photo_files
+    website upload stores them: store_photos), each photo once: (the ids
+    added, None), or ([], why not): "gone", "filed", "finalizing", or the
+    words for a full disk. A draft unchanged since the chat left it stays
+    so (chat_seen moves on with the photos the chat itself added)."""
+    from app.api.intake import _remove_photo_files, hold_write_lock
 
     if disk_space_low():
-        return 0, DISK_LOW
+        return [], DISK_LOW
     kept, _ = store_photos(report_id, photo_paths)
-    added: set[str] = set()
+    added: list[str] = []
     problem: Optional[str] = None
     no_draft = False
     db = SessionLocal()
     try:
+        hold_write_lock(db, report_id)
         report = db.get(Report, report_id)
         session = db.get(IntakeSession, report_id)
         if report is None or session is None or report.status != "intake":
@@ -581,6 +795,7 @@ def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[int, Optiona
         elif _filing_now(session):
             problem = "finalizing"
         else:
+            clean = session.chat_seen not in (None, CHAT_RUN) and _fingerprint_of(db, report) == session.chat_seen
             rows = db.query(IntakePhoto.sha256, IntakePhoto.position).filter(IntakePhoto.report_id == report_id).all()
             have = {sha for sha, _ in rows}
             position = max((pos for _, pos in rows), default=-1) + 1
@@ -599,8 +814,11 @@ def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[int, Optiona
                     taken_at=photo.get("taken_at"),
                 ))
                 have.add(photo["sha256"])
-                added.add(photo["id"])
+                added.append(photo["id"])
                 position += 1
+            db.flush()
+            if clean and added:
+                session.chat_seen = _fingerprint_of(db, report)
             db.commit()
     except BaseException:
         db.rollback()
@@ -613,47 +831,69 @@ def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[int, Optiona
                 _remove_photo_files(photo["path"])
         if no_draft:
             remove_intake_dir(report_id)
-    return len(added), problem
+    return added, problem
+
+
+def chat_notes(stored: Optional[str], words: str, written: Optional[str] = None) -> str:
+    """The reporter's notes the chat saves: its words so far (the reading
+    takes them as the reporter's) -- but notes typed on the website since
+    the chat last wrote them (written) are kept, the chat's new lines added
+    after them (review L8)."""
+    stored = stored or ""
+    words = words or ""
+    if not stored.strip() or stored == (written or "") or words.startswith(stored):
+        return words
+    have = {line.strip() for line in stored.splitlines()}
+    extra = [line for line in words.splitlines() if line.strip() and line.strip() not in have]
+    return stored.rstrip("\n") + ("\n" + "\n".join(extra) if extra else "")
 
 
 def rerun(report_id: str, owner_id: str, actor: AiActor, notes: str,
-          on_done: Callable[[], None] | None = None) -> bool:
+          on_done: Callable[[], None] | None = None, *, written: Optional[str] = None) -> tuple[bool, Optional[str]]:
     """The website's run once more on the chat's draft (pipeline mode
     "all": the new photos sorted, then every photo read; the reading is
     merged into the draft as the wizard's Re-read is: pipeline.
     merge_redraft keeps what a person changed), with the chat's words so
-    far as the reporter's notes. False, nothing started, while the draft
-    is being read or filed, or isn't the person's open draft any more."""
+    far as the reporter's notes (chat_notes: written, the notes the chat
+    last saved). (whether it started, the notes saved): (False, None),
+    nothing started, while the draft is being read or filed, or isn't the
+    person's open draft any more."""
+    from app.api.intake import hold_write_lock
+
     if not pipeline.reserve(report_id):
-        return False
+        return False, None
     claimed = started = False
+    saved_notes: Optional[str] = None
     try:
         now = datetime.now(timezone.utc)
-        began = func.coalesce(IntakeSession.stage_started_at, IntakeSession.updated_at)
         db = SessionLocal()
         try:
-            result = db.execute(
-                update(IntakeSession)
-                .where(
-                    IntakeSession.report_id == report_id,
-                    or_(
-                        IntakeSession.stage.notin_(sorted(pipeline.RUNNING_STAGES | {"finalizing"})),
-                        and_(IntakeSession.stage == "finalizing", began < pipeline.finalize_cutoff()),
-                        and_(IntakeSession.stage.in_(sorted(pipeline.RUNNING_STAGES)), began < now - ELSEWHERE_FRESH),
-                    ),
-                    exists().where(Report.id == report_id, Report.owner_id == owner_id, Report.status == "intake"),
-                )
-                .values(stage="sorting", progress_done=0, progress_total=0, error=None, error_code=None,
-                        error_by=None, stage_started_at=now, run_heartbeat_at=now, reporter_notes=notes or "")
-                .execution_options(synchronize_session=False)
+            hold_write_lock(db, report_id)
+            report = db.get(Report, report_id)
+            session = db.get(IntakeSession, report_id)
+            began = _aware(session.stage_started_at or session.updated_at) if session is not None else None
+            free = session is not None and (
+                session.stage not in pipeline.RUNNING_STAGES | {"finalizing"}
+                or (session.stage == "finalizing" and began is not None
+                    and began < _aware(pipeline.finalize_cutoff()))
+                or (session.stage in pipeline.RUNNING_STAGES and began is not None and began < now - ELSEWHERE_FRESH)
             )
+            if free and report is not None and report.owner_id == owner_id and report.status == "intake":
+                saved_notes = chat_notes(session.reporter_notes, notes, written)
+                if session.chat_seen not in (None, CHAT_RUN) and _fingerprint_of(db, report) == session.chat_seen:
+                    session.chat_seen = CHAT_RUN
+                session.stage = "sorting"
+                session.progress_done = session.progress_total = 0
+                session.error = session.error_code = session.error_by = None
+                session.stage_started_at = session.run_heartbeat_at = now
+                session.reporter_notes = saved_notes
+                claimed = True
             db.commit()
-            claimed = result.rowcount == 1
         finally:
             db.close()
         if not claimed:
-            return False
-        pipeline.start_reserved(report_id, "all", actor, on_done=on_done)
+            return False, None
+        pipeline.start_reserved(report_id, "all", actor, on_done=_after_chat_run(report_id, on_done))
         started = True
     finally:
         if not started:
@@ -661,7 +901,24 @@ def rerun(report_id: str, owner_id: str, actor: AiActor, notes: str,
             if claimed:
                 _mark_not_started(report_id)
     pipeline.keep_beating(report_id)
-    return True
+    return True, saved_notes
+
+
+def _after_chat_run(report_id: str, on_done: Callable[[], None] | None) -> Callable[[], None]:
+    """on_done for a run the chat started: chat_run_ended first (the run's
+    thread, before its last stage is written), then the caller's."""
+    def done() -> None:
+        try:
+            chat_run_ended(report_id)
+        finally:
+            if on_done is not None:
+                on_done()
+    return done
+
+
+def start_chat_run(report_id: str, actor: AiActor, on_done: Callable[[], None] | None = None) -> bool:
+    """start() for a chat-owned draft's first reading."""
+    return start(report_id, actor, _after_chat_run(report_id, on_done))
 
 
 def _api_state(exc: HTTPException) -> tuple[str, Optional[str]]:
@@ -695,19 +952,31 @@ def _acting(report_id: str, user_id: str):
     return editable_case(report_id, user=user)
 
 
-def save_edit(report_id: str, user_id: str, data: dict, notes: Optional[str]) -> tuple[str, Optional[str]]:
-    """The chat's corrected draft saved as the wizard's autosave saves one
-    (api/intake.save_intake_data: its checks and the server's own parts --
-    the suggestions, the review marks -- kept as stored), with the chat's
-    words as the reporter's notes. ("saved", None), else _api_state's."""
-    from app.api.intake import IntakeDataRequest, save_intake_data
+def save_edit(report_id: str, user_id: str, change: Callable[[dict], dict], words: str,
+              written: Optional[str] = None) -> tuple[str, Optional[str], Optional[str]]:
+    """The chat's change saved as the wizard's autosave saves a draft
+    (api/intake.save_draft: its checks and the server's own parts -- the
+    suggestions, the review marks -- kept as stored). change(the draft's
+    data as stored) -> the data to save: called under the save's write
+    lock with the stored copy, so an edit made on the website while the
+    chat's AI call ran is kept (review M4). The chat's words go into the
+    reporter's notes (chat_notes). ("saved", None, the notes saved), else
+    _api_state's (state, problem, None)."""
+    from app.api.intake import IntakeDataRequest, save_draft
+
+    saved: dict = {}
+
+    def rebase(stored: dict, stored_notes: str) -> tuple[dict, str]:
+        saved["notes"] = chat_notes(stored_notes, words, written)
+        return change(stored), saved["notes"]
 
     try:
         user = _acting(report_id, user_id)
-        save_intake_data(report_id, IntakeDataRequest(data=data, reporter_notes=notes), user=user)
+        save_draft(report_id, IntakeDataRequest(data={}, reporter_notes=words), user, rebase=rebase)
     except HTTPException as exc:  # ApiError too
-        return _api_state(exc)
-    return "saved", None
+        state, problem = _api_state(exc)
+        return state, problem, None
+    return "saved", None, saved.get("notes")
 
 
 @dataclass
@@ -723,9 +992,13 @@ class Filed:
 
 def file_draft(report_id: str, user_id: str) -> Filed:
     """Files the chat's draft as the wizard's File case does (api/intake.
-    finalize_intake: the daily cap, the disk, the claim, filing, the
-    photos copied, the PDF), as it stands now."""
-    from app.api.intake import FinalizeRequest, finalize_intake
+    file_intake: the daily cap, the disk, the claim, filing, the photos
+    copied, the PDF -- waiting for a Chromium slot as the light path's
+    filing does, renderer.BOT_RENDER_SLOT_WAIT_SECONDS), as it stands now.
+    Never while a run reads it -- the website's too, which this process
+    can't see beating (review L3)."""
+    from app.api.intake import FinalizeRequest, file_intake
+    from app.rendering.renderer import BOT_RENDER_SLOT_WAIT_SECONDS
 
     db = SessionLocal()
     try:
@@ -734,6 +1007,11 @@ def file_draft(report_id: str, user_id: str) -> Filed:
             return Filed(state="gone")
         if report.status != "intake":
             return Filed(state="already")
+        session = db.get(IntakeSession, report_id)
+        if session is None:
+            return Filed(state="gone")
+        if session.stage in pipeline.RUNNING_STAGES and _run_state(session) == "running":
+            return Filed(state="running")
         stored = dict(report.data or {})
     finally:
         db.close()
@@ -742,7 +1020,7 @@ def file_draft(report_id: str, user_id: str) -> Filed:
         # The suggestions are the server's: finalize keeps them as stored.
         body = FinalizeRequest(data=SecurityIncidentDraft.model_validate(
             {k: v for k, v in stored.items() if k != "second_look"}))
-        finalize_intake(report_id, body, user=user)
+        file_intake(report_id, body, user, slot_wait=BOT_RENDER_SLOT_WAIT_SECONDS)
     except HTTPException as exc:  # ApiError too
         state, problem = _api_state(exc)
         return Filed(state="already" if state == "filed" else state, problem=problem)
@@ -754,44 +1032,42 @@ def file_draft(report_id: str, user_id: str) -> Filed:
         db.close()
 
 
-def discard_draft(report_id: str, owner_id: str, seen: Optional[str], force: bool = False) -> bool:
-    """Deletes the chat's draft when its chat report is dropped (/cancel,
-    expiry) or fell back to the light path -- as DELETE /reports deletes a
-    draft (reports/case_delete.delete_case_parts and a history entry) --
-    only while it is still that person's Telegram draft, nothing reads or
-    files it, and (unless force) nobody changed it since the chat last
-    showed it (seen): a draft worked on in the website stays there.
-    Whether it was deleted. A draft never filed has no part observations
-    (they come from signed-off cases), so unlike DELETE /reports there is
-    no learned-links purge to ask for; delete_case_parts does the rest."""
-    from app.api.intake import hold_write_lock
-    from app.reports.case_delete import delete_case_parts
+# --- a tap, laid over the draft at once (no AI call: review H1)
 
-    db = SessionLocal()
-    try:
-        hold_write_lock(db, report_id)
-        report = db.get(Report, report_id)
-        session = db.get(IntakeSession, report_id)
-        if (report is None or session is None or report.status != "intake" or report.channel != CHANNEL
-                or report.owner_id != owner_id or _filing_now(session) or _run_state(session) == "running"):
-            db.rollback()
-            return False
-        if not force and (seen is None or fingerprint(
-                report.data if isinstance(report.data, dict) else {},
-                [p.id for p in ordered_photos(db, report_id)]) != seen):
-            db.rollback()
-            return False
-        delete_case_parts(db, report_id)
-        audit(db, db.get(User, owner_id), "deleted", report_id, detail=CHAT_DISCARDED_DETAIL)
-        db.delete(report)
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
-    finally:
-        db.close()
-    logger.info("Telegram draft %s: dropped with its chat report", report_id)
-    return True
+
+def place_side(data: dict, side: str, end: Optional[str] = None) -> tuple[dict, list[str]]:
+    """A side tap ("Left" / "Right", and the front or rear end a tap
+    before it said) on the draft's damage list: each "(side undetermined)"
+    part nobody checked is put on that side where the name exists
+    (taxonomy.sided_part: doors aren't placed, a wheel needs its end), its
+    evidence kept; every other part stays as it is. (the data, the parts
+    placed)."""
+    from app.reports.taxonomy import sided_part
+
+    out = copy.deepcopy(data)
+    items = [it for it in out.get("damage_summary") or [] if isinstance(it, dict)]
+    listed = {str(it.get("part") or "") for it in items}
+    placed = []
+    for item in items:
+        part = str(item.get("part") or "")
+        if item.get("human_verified"):
+            continue
+        name = sided_part(part, side, end)
+        if name is None or name in listed:
+            continue
+        item["part"] = name
+        listed.add(name)
+        placed.append(name)
+    out["damage_summary"] = items
+    out["damaged_parts"] = [it["part"] for it in items if it.get("part")]
+    return out, placed
+
+
+def set_fact(data: dict, section: str, key: str, value: str) -> dict:
+    """A tap's fact (the insurer, the car type) into its section."""
+    out = copy.deepcopy(data)
+    out[section] = {**_section(out, section), key: value}
+    return out
 
 
 # --- a light correction laid over the draft (corrected)
@@ -809,6 +1085,99 @@ _LIGHT_SECTIONS = ("vehicle_info", "insurance_details", "police_report", "third_
 _ITEM_FINDINGS = ("damage_type", "severity", "remarks", "ai_confidence")
 # corrected(workshop=...) not given: the workshop as the sections rule has it.
 KEEP = object()
+
+# What a person's words must be about for the light read's value of a fact
+# to replace the full reading's (review M3: the light model re-reads every
+# fact on each call, so a time-only correction used to replace the make and
+# the description too). Plain words, lower case.
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
+_DAYS = "mon|tue|wed|thu|fri|sat|sun"
+_TOPICS = {
+    "incident_datetime": rf"\b(time|date|when|today|yesterday|tonight|morning|afternoon|evening|night|noon|midnight|"
+                         rf"o'?clock|am|pm|({_MONTHS})[a-z]*|({_DAYS})[a-z]*day)\b|\d{{1,2}}[:.]\d{{2}}|"
+                         r"\d{1,2}\s*(am|pm)\b|\d{1,2}/\d{1,2}",
+    "location": r"\b(location|place|where|address|road|street|jalan|jln|lorong|lebuh|highway|expressway|"
+                r"car ?park|parking|junction|roundabout|toll|mall|station|plaza|taman|near|outside|opposite)\b",
+    "weather_condition": r"\b(weather|rain|raining|rainy|wet|dry|sunny|clear|storm|fog|foggy|haze|hazy|cloudy)\b",
+    "road_condition": r"\b(road (was|is)|road condition|wet|dry|slippery|pothole|gravel|surface|flooded)\b",
+    "traffic_condition": r"\b(traffic|jam|congest\w*|heavy|light|quiet|busy)\b",
+    "severity_level": r"\b(severity|minor|major|severe|serious|moderate|total loss|write[- ]?off)\b",
+    "accident_type": r"\b(rear[- ]?end\w*|head[- ]?on|side ?swipe|t[- ]?bone\w*|revers\w*|hit and run|"
+                     r"single[- ]vehicle|multi[- ]vehicle|vandal\w*|flood\w*|theft|stolen|fire)\b",
+    "vehicle_details": r"\b(vehicle|make|model|colou?r|year|plate|registration|chassis|vin|engine)\b",
+    "immediate_actions": r"\b(tow\w*|police|called|reported|ambulance|action)\b",
+    "people_involved": r"\b(driver|passenger|injur\w*|hurt|person|people|owner)\b",
+    "witnesses": r"\bwitness\w*\b",
+}
+_SECTION_TOPICS = {
+    "vehicle_info": r"\b(vehicle|car|make|model|colou?r|year|plate|registration|chassis|vin|body|suv|sedan|"
+                    r"hatch\w*|mpv|van|pickup|wagon|coupe)\b",
+    "insurance_details": r"\b(insur\w*|policy|claim|workshop|cover\w*|own damage|third party|od|tp)\b",
+    "police_report": r"\b(police|report (no|number)|ipd|balai)\b",
+    "third_party_info": r"\b(third party|other (car|driver|vehicle|party)|tp)\b",
+}
+# Words that say what happened: the description is rewritten only for
+# them -- "nothing else to add" or a part's condition never rewrites it.
+_NARRATIVE = re.compile(
+    r"\b(happen\w*|hit|crash\w*|collid\w*|bump(ed|s|ing)?|scrap(e|ed|ing)|knock\w*|revers\w*|rear[- ]?end\w*|accident|"
+    r"swerv\w*|skid\w*|drove|driv\w*|parked|overtak\w*|brak\w*|stopp\w*|turn\w*|cut in|ran|red light|"
+    r"description|story)\b")
+_SIDE_WORDS = re.compile(r"\b(left|right|lh|rh|driver'?s?|passenger'?s?|near ?side|off ?side)\b")
+# Words in a part's name that place it rather than name it.
+_PLACE_WORDS = {"left", "right", "front", "rear", "side", "undetermined", "lh", "rh", "upper", "lower",
+                "inner", "outer", "assy", "assembly", "other", "not", "listed"}
+_STOP = {"the", "and", "was", "were", "with", "for", "not", "but", "that", "this", "from", "its", "has", "had"}
+
+
+def _tokens(text) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+
+def _value_named(value, words: str) -> bool:
+    """Whether the words carry the value itself: a distinctive word of it
+    ("Toyota" in "it's a toyota, not a honda")."""
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, default=str)
+    said = _tokens(words)
+    return any(len(t) >= 3 and t not in _STOP and t in said for t in _tokens(value))
+
+
+def _part_words(part: str) -> set[str]:
+    """The words that name a part, not place it: "Left Front Fender" ->
+    {"fender"}; "Rear Bumper" -> {"bumper"}."""
+    from app.reports.taxonomy import split_side
+
+    base, _ = split_side(str(part or ""))
+    return {t for t in _tokens(base) if t not in _PLACE_WORDS and not t.isdigit()}
+
+
+def _names_part(words: str, item: dict) -> bool:
+    """Whether the words name this part (each word of its name, a plural
+    too: "bumpers", "lamps")."""
+    from app.reports.taxonomy import other_part_name
+
+    need = _part_words(other_part_name(item) or item.get("part"))
+    if not need:
+        return False
+    said = _tokens(words)
+    return all(any(w == t or w == t + "s" or w == t + "es" for w in said) for t in need)
+
+
+def _touches(key: str, words: str, value) -> bool:
+    topic = _TOPICS.get(key)
+    if topic and re.search(topic, words):
+        return True
+    return key != "description" and _value_named(value, words)
+
+
+def _about_description(words: str) -> bool:
+    """Words that tell what happened rewrite the description: narrative
+    words, in a sentence of its own ("a van reversed into us while we were
+    parked at the mall") or about no other fact -- not a short fix of one
+    ("the accident was at 17:30, not 16:45" is about the time)."""
+    if not _NARRATIVE.search(words):
+        return False
+    return len(words.split()) >= 8 or not any(re.search(t, words) for t in _TOPICS.values())
 
 
 def _filled(value) -> bool:
@@ -834,83 +1203,135 @@ def photo_ref(ref, ids: dict[str, str]) -> Optional[str]:
     return f"@{photo_id}" if photo_id else None
 
 
-def merged_items(current: list, new: list, ids: dict[str, str], *, drop: bool) -> list:
-    """The damage list after a light correction, by flow's rules: each part
-    the correction lists keeps the draft's item (its evidence, fittings,
-    links, a person's check) with the correction's findings where it gives
-    them -- never on an item a person checked (human_verified); a part
-    only the correction lists is added; a part only the draft lists stays,
-    unless the correction was about the damage (drop: flow.
-    edit_mentions_damage), whose list then stands -- but a checked item
-    always stays."""
-    items = [it for it in current or [] if isinstance(it, dict)]
+def merged_items(current: list, base: list, new: list, ids: dict[str, str], *, words: str = "",
+                 new_photos=frozenset()) -> tuple[list, list[str]]:
+    """The damage list after a light correction. The full reading's list is
+    the one that counts (review H1): no part on it is ever taken off by a
+    correction -- the light read is one call that sees less, and a part
+    silently gone from the printed list is worse than one too many, which
+    the person can take off in Carlink (the chat says so: the second
+    answer). A part both list takes the light read's findings only where
+    the words name that part, never on one a person checked
+    (human_verified) or changed on the website since the chat showed it
+    (base). A part only the light read lists is added only when the words
+    name it, or it was seen on a photo this correction brought (new_photos:
+    their ids); and when its "(side undetermined)" twin is listed and the
+    words name that part and give a side, that item is put on the side
+    instead (its evidence kept). (the list, the parts the words named that the light read left
+    out: kept, as above)."""
+    from app.reports.taxonomy import UNDETERMINED_SUFFIX, unsided_part
+
+    items = [dict(it) for it in current or [] if isinstance(it, dict)]
     at_key: dict = {}
     for i, item in enumerate(items):
         at_key.setdefault(item_key(item), i)
-    updated: dict[int, dict] = {}
+    before = {}
+    for item in base or []:
+        if isinstance(item, dict):
+            before.setdefault(item_key(item), item)
+    matched: set[int] = set()
     added: list[dict] = []
     for item in new or []:
         if not isinstance(item, dict) or not item.get("part"):
             continue
         ref = photo_ref(item.get("photo_reference"), ids)
         at = at_key.get(item_key(item))
-        if at is None or at in updated:
-            fresh = dict(item, photo_reference=ref)
-            if ref is None:
-                fresh["bbox_2d"] = None
-            added.append(fresh)
+        if at is None:
+            twin = unsided_part(str(item["part"]))
+            twin_at = at_key.get(item_key({"part": twin})) if twin and twin != item["part"] else None
+            if (twin_at is not None and twin_at not in matched and _SIDE_WORDS.search(words)
+                    and _names_part(words, items[twin_at])
+                    and str(items[twin_at].get("part", "")).endswith(UNDETERMINED_SUFFIX)
+                    and not items[twin_at].get("human_verified")):
+                items[twin_at]["part"] = item["part"]
+                matched.add(twin_at)
+                continue
+            named = _names_part(words, item)
+            seen_new = bool(ref) and ref[1:] in new_photos
+            if named or seen_new:
+                fresh = dict(item, photo_reference=ref)
+                if ref is None:
+                    fresh["bbox_2d"] = None
+                added.append(fresh)
             continue
-        merged = dict(items[at])
-        if not merged.get("human_verified"):
-            for name in _ITEM_FINDINGS:
-                if _filled(item.get(name)):
-                    merged[name] = item[name]
-            if item.get("condition"):
-                merged["condition"] = item["condition"]
-                merged["condition_tokens"] = list(item.get("condition_tokens") or [])
-            if ref:
-                merged["photo_reference"] = ref
-                merged["bbox_2d"] = item.get("bbox_2d")
-        updated[at] = merged
-    out = []
-    for i, item in enumerate(items):
-        if i in updated:
-            out.append(updated[i])
-        elif not drop or item.get("human_verified"):
-            out.append(item)
-    return out + added
+        if at in matched:
+            continue
+        matched.add(at)
+        mine = items[at]
+        if mine.get("human_verified") or not _names_part(words, mine):
+            continue
+        was = before.get(item_key(mine)) or {}
+        for name in _ITEM_FINDINGS:
+            if _filled(item.get(name)) and mine.get(name) == was.get(name):
+                mine[name] = item[name]
+        if item.get("condition") and mine.get("condition") == was.get("condition"):
+            mine["condition"] = item["condition"]
+            mine["condition_tokens"] = list(item.get("condition_tokens") or [])
+        if ref and mine.get("photo_reference") == was.get("photo_reference"):
+            mine["photo_reference"] = ref
+            mine["bbox_2d"] = item.get("bbox_2d")
+    kept = [str(items[i].get("part")) for i in range(len(items))
+            if i not in matched and _names_part(words, items[i])]
+    listed = {item_key(it) for it in items}
+    out = items + [it for it in added if item_key(it) not in listed]
+    return out, kept
 
 
-def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, drop: bool,
-              workshop=KEEP) -> dict:
-    """The draft (current) with a light correction (new: flow.build_draft's
-    draft, given the draft as it stood) laid over it: a fact the
-    correction gives takes the draft's place unless a person changed it on
-    the website since the chat last showed the draft (base); the damage
-    list by merged_items. The server's and the person's own parts (Our
-    Ref, the suggestions, the marks, the annexes, sign-off) are never
-    touched. workshop (INTAKE_USER_FIELDS on): the chat's workshop, set or
-    cleared, unless changed on the website."""
+def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, words: str = "",
+              previous: Optional[dict] = None, new_photos=frozenset(), workshop=KEEP) -> tuple[dict, list[str]]:
+    """The draft (current: as stored now) with a light correction (new:
+    flow.build_draft's draft, given the draft as it stood) laid over it,
+    field by field (review M3). A fact takes the light read's value only
+    when nobody changed it on the website since the chat last showed the
+    draft (base), the value is new, and either the draft had none or the
+    person's words are about it (_TOPICS, or the value itself in the
+    words) -- and, when the chat made a light read before (previous), only
+    if this one says something else than that one did: the light read's
+    standing view isn't a correction. The damage list by merged_items. The
+    server's and the person's own parts (Our Ref, the suggestions, the
+    marks, the annexes, sign-off) are never touched. workshop
+    (INTAKE_USER_FIELDS on): the chat's workshop, set or cleared, unless
+    changed on the website. (the data, the parts kept though the words
+    named them: merged_items)."""
+    words = (words or "").lower()
     out = copy.deepcopy(current)
+    prev = previous or {}
+
+    def take(cur, old, value, key, touched) -> bool:
+        if cur != old or not _filled(value) or value == cur:
+            return False
+        if not _filled(cur):
+            return True
+        return touched and (previous is None or value != prev.get(key))
+
     for key in _LIGHT_FIELDS:
-        if current.get(key) == base.get(key) and _filled(new.get(key)):
-            out[key] = copy.deepcopy(new[key])
+        value = new.get(key)
+        touched = _about_description(words) if key == "description" else _touches(key, words, value)
+        if take(current.get(key), base.get(key), value, key, touched):
+            out[key] = copy.deepcopy(value)
     for key in _LIGHT_SECTIONS:
         cur, old, fresh = _section(current, key), _section(base, key), _section(new, key)
         if not (cur or fresh):
             continue
         merged = dict(cur)
+        topic = bool(re.search(_SECTION_TOPICS[key], words))
+        prev_section = _section(prev, key)
         for sub, value in fresh.items():
-            if cur.get(sub) == old.get(sub) and _filled(value):
+            touched = _value_named(value, words) or (topic and _value_named(sub.replace("_", " "), words))
+            if cur.get(sub) == old.get(sub) and _filled(value) and value != cur.get(sub) and (
+                    not _filled(cur.get(sub)) or (touched and (previous is None or value != prev_section.get(sub)))):
                 merged[sub] = copy.deepcopy(value)
         out[key] = merged
     asked = _section(new, "cover_page").get("requested_by")
-    if asked and _section(current, "cover_page").get("requested_by") == _section(base, "cover_page").get("requested_by"):
+    cur_asked = _section(current, "cover_page").get("requested_by")
+    if (asked and asked != cur_asked and cur_asked == _section(base, "cover_page").get("requested_by")
+            and (not cur_asked or "request" in words or _value_named(asked, words))):
         out["cover_page"] = {**_section(current, "cover_page"), "requested_by": asked}
     if workshop is not KEEP:
         cur_ws = _section(current, "insurance_details").get("workshop_assigned")
         if cur_ws == _section(base, "insurance_details").get("workshop_assigned"):
             out["insurance_details"] = {**_section(out, "insurance_details"), "workshop_assigned": workshop}
-    out["damage_summary"] = merged_items(current.get("damage_summary"), new.get("damage_summary"), ids, drop=drop)
+    out["damage_summary"], kept = merged_items(current.get("damage_summary"), base.get("damage_summary"),
+                                               new.get("damage_summary"), ids, words=words, new_photos=new_photos)
     out["damaged_parts"] = [it["part"] for it in out["damage_summary"] if it.get("part")]
-    return out
+    return out, kept

@@ -1362,7 +1362,7 @@ def section_routes() -> None:
             ("app/api/intake.py", "_finalize_claimed"): None,  # the draft's session only: the case stays
             # A chat-owned Telegram draft dropped with its chat report
             # (settings.telegram_chat_full_detection), as DELETE /reports.
-            ("app/intake/telegram_bridge.py", "discard_draft"): "delete_case_parts",
+            ("app/intake/telegram_bridge.py", "let_go"): "delete_case_parts",
         }
         unknown = sorted(set(found) - set(known))
         missing = sorted(

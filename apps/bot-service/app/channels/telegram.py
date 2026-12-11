@@ -57,6 +57,7 @@ through the same checks, in this order:
 /start, /help, /whoami and /link get an answer at most every 5 seconds.
 """
 import asyncio
+import copy
 import functools
 import html
 import io
@@ -136,7 +137,6 @@ from app.conversation.flow import (
     correction_workshop,
     detection_facts,
     detection_notes,
-    edit_mentions_damage,
     parse_template_reply,
     summarize,
     summarize_detection,
@@ -853,6 +853,8 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
     stale = False
     if session.carlink_user_id not in (None, user.id):
         _stop_album_ack(session)
+        # A chat-owned draft stays the other account's, on the website.
+        _release_full_draft(session)
         _discard_temp_files(session)
         session = reset_session(chat_id)
         stale = has_draft
@@ -1190,6 +1192,8 @@ async def unlink_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         # connected is filling in isn't, and stays.
         session = find_session(chat_id)
         if gone or (session is not None and session.public is None):
+            if session is not None:
+                _release_full_draft(session)  # stays the account's draft, on the website
             _drop(chat_id)
         withdrawn_note = f"\n{YES_WITHDRAWN}" if withdrawn else ""
         if not gone:
@@ -1423,7 +1427,13 @@ async def _album_ack_later(chat_id: str, session, update: Update) -> None:
         session.album_ack = None
         if find_session(chat_id) is not session or not session.photo_paths:
             return
-        if session.stage == Stage.AWAITING_PHOTOS:
+        if _chat_full_reading(session):
+            # A full reading is under way: these are read after it
+            # (_chat_full_after_read), not now.
+            if await _send_quietly(update.message, f"{_photos_added_line(session)} {CHAT_FULL_BUSY_PHOTOS}",
+                                   about="an album's photos"):
+                session.album_resized = 0
+        elif session.stage == Stage.AWAITING_PHOTOS:
             # Quietly: one reply stands for the whole album now, so a
             # network blip gets one more try; a failure is logged, never
             # raised.
@@ -1485,12 +1495,17 @@ async def _flush_album_ack(session, target, redraft: tuple | None = None) -> boo
     if getattr(session, "album_ack", None) is None:
         return False
     _stop_album_ack(session)
-    if session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
+    reading = _chat_full_reading(session)
+    if reading and session.photo_paths:
+        if await _send_quietly(target, f"{_photos_added_line(session)} {CHAT_FULL_BUSY_PHOTOS}",
+                               about="an album's photos"):
+            session.album_resized = 0
+    elif session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
         await _photos_received(target, session, quietly=True)
     elif session.stage == Stage.AWAITING_CONFIRMATION and session.photo_paths:
         if await _send_quietly(target, _photos_added_line(session), about="an album's photos"):
             session.album_resized = 0
-    if redraft is not None:
+    if redraft is not None and not reading:
         update, user = redraft
         await _owed_redraft(session, update, user)
     return True
@@ -1510,7 +1525,22 @@ async def _ready_to_confirm(session, target, update: Update, user: Linked) -> bo
     is made now. If it can't be (the AI failing or off, an account's one AI
     turn busy), nothing is saved: the person is told, and the redraft is no
     longer owed -- a second Confirm saves the draft as it is, as they were
-    told; a message tries the update again."""
+    told; a message tries the update again.
+
+    A chat-owned draft: never while its reading is under way (answered at
+    once); with new photos, their reading first (it answers by itself, or
+    a light correction shows them) and nothing saved -- the person sees the
+    draft with them, then Confirms again (review L1)."""
+    if getattr(session, "full_draft_id", None):
+        if _chat_full_reading(session):
+            if target is not None:
+                await target.reply_text(CHAT_FULL_BUSY)
+            return False
+        if len(session.photo_paths) > session.full_photos:
+            await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
+            return False
+        session.album_redraft_owed = False
+        return True
     if not getattr(session, "album_redraft_owed", False):
         return True
     if await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user):
@@ -1534,8 +1564,11 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not doc:
             return
         # Image files sent together share media_group_id, as an album's
-        # photos do, and are answered as an album is (_album_later).
-        batch = getattr(update.message, "media_group_id", None)
+        # photos do, and are answered as an album is (_album_later). On a
+        # chat-owned draft under review or being read, a file on its own
+        # waits the same way: files picked one at a time make one more
+        # reading, not one each (review M2).
+        batch = getattr(update.message, "media_group_id", None) or _chat_full_review(session)
         at_cap = len(session.photo_paths) >= MAX_PHOTOS_PER_DRAFT
         flushed = False
         if not batch or at_cap:
@@ -1681,6 +1714,11 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     # Confirm saves only a draft that has an album's photos
     # (_ready_to_confirm).
     await _flush_album_ack(session, update.message)
+    if _chat_full_reading(session):
+        # Answered at once (review M5): words laid over a draft about to
+        # change would be lost; the reading replies when it's done.
+        await update.message.reply_text(CHAT_FULL_BUSY)
+        return
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if text.lower() in CONFIRM_WORDS:
@@ -1738,14 +1776,16 @@ def _case_id_for(session) -> str:
     return case_id
 
 
-def _draft_logged(description: str, session, actor: AiActor, report_id: str, photos: list | None = None):
+def _draft_logged(description: str, session, actor: AiActor, report_id: str, photos: list | None = None,
+                  kind: str = "redraft"):
     """build_draft as one run of the AI run log (ai/runs.py), kind
     "redraft" on every call -- the first draft too: each is a whole draft
     from every photo and the words so far. Runs in the worker thread, so
     the log's collector sees the call's tries and its writes stay off the
     event loop. photos: [(the case's label, the file)] to read instead of
-    the chat's own (a chat-owned draft's: _chat_full_correct)."""
-    with runs.recorded(report_id, "redraft", actor) as run:
+    the chat's own, and kind runs.CHAT_CORRECTION_KIND (a chat-owned
+    draft's correction: _chat_full_correct, not a reading of the case)."""
+    with runs.recorded(report_id, kind, actor) as run:
         if photos is not None:
             run.photos_sent = [label for label, _ in photos]
             result = build_draft(description, [path for _, path in photos], session, actor=actor)
@@ -2152,22 +2192,34 @@ def _detection_ready_text(result, user: Linked) -> str:
 # settings.telegram_chat_full_detection (plans/2026-12-11-telegram-full-in-
 # chat.md), only while settings.telegram_full_detection is off: a staff
 # report's photos and words become an intake draft, as above, and the
-# website's pipeline reads it -- but the chat keeps the report. Under the
-# chat lock, as a light draft is made: one line saying it reads, the wait
-# for the run, then the draft for Confirm as the light path shows it, with
-# how many suggestions wait on the website and an [Open in Carlink] button
-# to tick them. More photos (an album, or photos one by one: debounced as
-# an album) make one more full reading; typed words and taps are made as
-# the light path makes them (one drafting call, flow.build_draft's rules)
-# and saved on the draft. Confirm files it as the wizard's File case does.
-# A reading that fails or takes too long gives the light read instead,
-# said only in the logs. A public report is never one of these.
+# website's pipeline reads it -- but the chat keeps the report. One line
+# says it reads; the wait for the run is a background task (_chat_full_
+# watch), so the chat lock isn't held for those minutes (review M5): words,
+# taps and Confirm meanwhile get a quick "still reading", photos are kept
+# for after it, and /cancel drops the report at once. Then the draft for
+# Confirm as the light path shows it, with how many suggestions wait on the
+# website and an [Open in Carlink] button to tick them. More photos (an
+# album, photos or image files one by one: debounced as an album) make one
+# more full reading -- one per report, and none while the day's AI
+# allowance runs low (review M2): past that a light read takes the new
+# photos, said in plain words. Typed words are made as the light path makes
+# them (one drafting call, flow.build_draft's rules) and laid over the
+# draft field by field, only what the words are about, never a part off
+# the full reading's list (review H1, M3); a side, insurer or car-type tap
+# is applied at once with no AI call. Confirm files it as the wizard's File
+# case does. A first reading that fails or takes too long gives the light
+# read instead, said only in the logs. A public report is never one of
+# these.
 
 # How often the chat looks whether the run has ended, and how long it waits
 # (tests set them small): past it, the light read drafts a new report, and
 # a later reading's draft is shown at Confirm.
 CHAT_FULL_POLL_SECONDS = 2.0
 CHAT_FULL_WAIT_SECONDS = 10 * 60
+# Full readings of new photos per report, after the first (review M2: each
+# is about 8 AI calls at production's settings, on a free day allowance the
+# website shares). Past it, a light read takes new photos.
+CHAT_FULL_MAX_RERUNS = 1
 # Telegram's message cap is 4096 characters; kept under, with room for
 # characters Telegram counts as two.
 CHAT_FULL_MAX_CHARS = 4000
@@ -2175,6 +2227,8 @@ CHAT_FULL_STILL_READING = (
     "⏳ I'm still reading this report's photos with the full check. "
     "Try again in a minute: send your change again, or tap ✅ Confirm & save."
 )
+CHAT_FULL_BUSY = "⏳ I'm still reading your photos – I'll reply here when it's done. Send your change after that."
+CHAT_FULL_BUSY_PHOTOS = "I'm still reading the earlier ones; I'll read these after that."
 CHAT_FULL_SLOW = (
     "⏳ The full check of the new photos is taking longer than usual. When it's done, tap ✅ Confirm & save "
     "and I'll show you the updated draft first."
@@ -2182,6 +2236,27 @@ CHAT_FULL_SLOW = (
 CHAT_FULL_UPDATED = "🔄 The full check of your new photos has finished. Here is the updated draft:\n\n"
 CHAT_FULL_NOT_UPDATED = ("⚠️ The full check of your new photos didn't finish, so they aren't read in this draft. "
                          "Tap ✅ Confirm & save to save it as it is, or send /new to start again.\n\n")
+CHAT_FULL_CHANGED = ("🔄 This draft was changed in Carlink since I last showed it. Here it is now: "
+                     "tap ✅ Confirm & save to save it.\n\n")
+CHAT_FULL_RERUN_CAP_NOTE = ("ℹ️ This report has had its full check of new photos already, so I read these with the "
+                            "quick check. For a full check of every photo, open it in Carlink and press Re-read.\n\n")
+CHAT_FULL_DAY_NOTE = ("ℹ️ Today's AI allowance is nearly used up, so I read {what} with the quick check "
+                      "instead of the full one.")
+CHAT_FULL_CAP_NOTE = ("ℹ️ You have {n} unfinished drafts in Carlink, so I read this report with the quick check. "
+                      "Finish or delete one there to get the full check again.")
+CHAT_FULL_KEPT_NOTE = "ℹ️ I kept {parts} on the list. To take a part off, open the draft in Carlink.\n\n"
+CHAT_FULL_SAME_PHOTOS = "📸 Those photos are in this report already."
+CHAT_FULL_NOT_FILED = ("Sorry, I couldn't save this report just now. Your draft is kept: tap ✅ Confirm & save to "
+                       "try again, or open it in Carlink.")
+CHAT_FULL_RESTARTED_DROPPED = ("🔄 The Carlink bot was restarted, so the report you were working on here was "
+                               "stopped. Please send its photos again to start over.")
+CHAT_FULL_RESTARTED_KEPT = ("🔄 The Carlink bot was restarted. The report you were working on here is kept as "
+                            "a draft in Carlink:\n{link}")
+INSURER_TAPS = {
+    "ins_tokio": "Tokio Marine Insurance Singapore",
+    "ins_income": "NTUC Income Insurance Co-operative",
+    "ins_aig": "AIG Asia Pacific Insurance",
+}
 
 
 def _chat_full_for(session) -> bool:
@@ -2199,9 +2274,18 @@ def _chat_full_for(session) -> bool:
     return session.draft is None and not getattr(session, "full_fallback", False)
 
 
+def _chat_full_reading(session) -> bool:
+    """A full reading of this chat's draft is under way (its watcher waits)."""
+    task = getattr(session, "full_watch", None)
+    return task is not None and not task.done()
+
+
 def _chat_full_review(session) -> bool:
-    """A chat-owned draft under review (_handle_photo: a photo on its own
-    waits as an album's does)."""
+    """A chat-owned draft under review or being read: a photo or an image
+    file on its own waits as an album's does (_handle_photo,
+    handle_document), so photos sent one by one make one more reading."""
+    if _chat_full_reading(session):
+        return True
     return bool(getattr(session, "full_draft_id", None)) and session.stage == Stage.AWAITING_CONFIRMATION
 
 
@@ -2216,23 +2300,35 @@ def _suggestions_line(n: int) -> str:
     return f"🔎 {n} more possible part{'' if n == 1 else 's'} to check — tick them on Carlink"
 
 
+def _chat_words(session) -> str:
+    """The words typed since the chat's last correction (or the reading):
+    what this correction is about."""
+    return "\n".join(session.pending_edits[getattr(session, "full_edits", 0):])
+
+
 async def _chat_full_draft(update: Update, session, description: str, redrafting: bool, *, user: Linked) -> bool:
     """draft_and_reply for a chat-owned draft: the first full reading; one
-    more for new photos; else the words or tap as a light correction."""
+    more for new photos; else the words as a light correction. False when
+    the draft wasn't updated now -- a reading answers later, by itself."""
     if not getattr(session, "full_draft_id", None):
         return await _chat_full_first(update, session, description, redrafting, user=user)
+    if _chat_full_reading(session):
+        await _send_quietly(_reply_target(update), CHAT_FULL_BUSY)
+        return False
     if len(session.photo_paths) > session.full_photos:
-        return await _chat_full_rerun(update, session, description, user=user)
-    return await _chat_full_correct(update, session, description, user=user)
+        return await _chat_full_rerun(update, session, user=user)
+    return await _chat_full_correct(update, session, user=user)
 
 
 async def _chat_full_start(update: Update, session, *, user: Linked):
     """Saves the chat's report as the person's intake draft (under the
     chat's case id) and starts the website's run on it, on their AI, as
     _detect_and_reply does -- but the chat keeps its photos and words.
-    (draft id, photos, skipped, None) when it runs; (None, 0, 0, why) to
-    fall back to the light read; (None, 0, 0, None) when it was said why
-    not (the AI off, the Telegram no longer connected)."""
+    (draft id, photos, skipped, None, None) when it runs; (None, 0, 0, why,
+    note) to fall back to the light read, note: what to tell the person
+    first (or None: said only in the logs); (None, 0, 0, None, None) when
+    it was said why not (the AI off, the Telegram no longer connected)."""
+    from app.conversation.state import full_drafts
     from app.intake import telegram_bridge as bridge
 
     msg_target = _reply_target(update)
@@ -2240,11 +2336,11 @@ async def _chat_full_start(update: Update, session, *, user: Linked):
     external_id = str(update.effective_user.id)
     present = [p for p in session.photo_paths if Path(p).exists()]
     if not present:
-        return None, 0, 0, "no photos"
+        return None, 0, 0, "no photos", None
     # One reading at a time for each person, as on the website (api/limits.
     # ai_turn); the run holds it to its end.
     if not limits.ai_running.claim(user.id):
-        return None, 0, 0, "busy"
+        return None, 0, 0, "busy", None
     started = False
     try:
         try:
@@ -2252,7 +2348,20 @@ async def _chat_full_start(update: Update, session, *, user: Linked):
         except AiUnavailable as exc:
             if msg_target:
                 await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
-            return None, 0, 0, None
+            return None, 0, 0, None, None
+        # About 8 calls, where the light read is 1: not when the day's
+        # allowance the website shares is nearly gone (review M2).
+        low = await asyncio.to_thread(bridge.day_room, user.actor)
+        if low:
+            return None, 0, 0, low, CHAT_FULL_DAY_NOTE.format(what="your photos")
+        # This person's drafts that a chat here held before a restart and
+        # no chat reaches now: let go first, so they don't stand in for a
+        # report nobody can finish (review M1; the start-up sweep takes
+        # them too, this is the back-up).
+        try:
+            await asyncio.to_thread(bridge.sweep_orphans, full_drafts(), owner_id=user.id)
+        except Exception as exc:
+            logger.warning("Telegram drafts left by a restart weren't checked (%s)", type(exc).__name__)
         try:
             created = await asyncio.to_thread(
                 bridge.create_draft,
@@ -2263,27 +2372,32 @@ async def _chat_full_start(update: Update, session, *, user: Linked):
                 who=lambda db: _may_file(db, external_id, user.id),
                 report_id=_case_id_for(session),
                 detail=bridge.CHAT_CREATED_DETAIL,
+                chat=True,
             )
         except Exception as exc:
-            return None, 0, 0, f"not saved: {type(exc).__name__}"
+            return None, 0, 0, f"not saved: {type(exc).__name__}", None
         if created.problem:
             if not created.linked:
                 _drop(chat_id)  # the photos were for an account this Telegram no longer files as
                 if msg_target:
                     await msg_target.reply_text(created.problem)
-                return None, 0, 0, None
-            return None, 0, 0, "refused"  # a draft cap, the disk, no readable photo
+                return None, 0, 0, None, None
+            # The disk, no readable photo: in the logs. The person's own
+            # draft cap: said, so they know how to get the full check back.
+            note = CHAT_FULL_CAP_NOTE.format(n=limits.MAX_OPEN_DRAFTS_PER_PERSON) \
+                if created.code == "draft_limit" else None
+            return None, 0, 0, f"refused: {created.code or 'no code'}", note
         session.full_draft_id = created.report_id
         session.full_photos = len(session.photo_paths)
         try:
             started = await asyncio.to_thread(
-                bridge.start, created.report_id, user.actor, lambda: limits.ai_running.release(user.id)
+                bridge.start_chat_run, created.report_id, user.actor, lambda: limits.ai_running.release(user.id)
             )
         except Exception as exc:
-            return None, 0, 0, f"not started: {type(exc).__name__}"
+            return None, 0, 0, f"not started: {type(exc).__name__}", None
         if not started:
-            return None, 0, 0, "not started"
-        return created.report_id, created.photos, created.skipped, None
+            return None, 0, 0, "not started", None
+        return created.report_id, created.photos, created.skipped, None, None
     finally:
         if not started:
             limits.ai_running.release(user.id)
@@ -2310,12 +2424,105 @@ async def _chat_full_wait(report_id: str, target):
     return await asyncio.to_thread(bridge.view, report_id)
 
 
+def _chat_full_watch_later(update: Update, session, report_id: str, user: Linked, *, first: bool,
+                           description: str = "", redrafting: bool = False) -> None:
+    """Starts the wait for the draft's reading in the background (kept in
+    _watchers and as session.full_watch): the handler returns at once, so
+    the chat lock and PTB's update slot aren't held for minutes."""
+    task = asyncio.create_task(_chat_full_watch(update, session, report_id, user, first=first,
+                                                description=description, redrafting=redrafting))
+    session.full_watch = task
+    _watchers.add(task)
+    task.add_done_callback(_watchers.discard)
+
+
+async def _chat_full_watch(update: Update, session, report_id: str, user: Linked, *, first: bool,
+                           description: str, redrafting: bool) -> None:
+    """The reading's answer, once its run ends: under the chat lock, only
+    while the chat's report is still this one (/cancel, /start, expiry
+    cancel this task). Who the sender files as is read again now. No
+    handler is there to catch an error: each is logged with its type and
+    answered (review L10)."""
+    chat_id = str(update.effective_chat.id)
+    target = _reply_target(update)
+    try:
+        view = await _chat_full_wait(report_id, target)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("Telegram draft %s: waiting for its reading failed (%s)", report_id, type(exc).__name__)
+        view = None
+    async with _lock_for(chat_id):
+        if (session.full_watch is not asyncio.current_task() or find_session(chat_id) is not session
+                or session.full_draft_id != report_id):
+            return
+        session.full_watch = None
+        try:
+            who = await _lookup_who(update)
+        except Exception as exc:
+            logger.warning("Telegram draft %s: who files it wasn't read again (%s)", report_id, type(exc).__name__)
+            who = user
+        if who is None or who.id != user.id:
+            # This Telegram files as nobody, or someone else, now: the
+            # draft stays the account's, on the website.
+            _release_full_draft(session)
+            return
+        try:
+            await _chat_full_after_read(update, session, view, user=who, first=first, description=description,
+                                        redrafting=redrafting)
+        except Exception as exc:
+            logger.warning("Telegram draft %s: the reading's answer failed (%s)", report_id, type(exc).__name__)
+            await _send_quietly(target, DRAFT_FAILED)
+
+
+async def _chat_full_after_read(update: Update, session, view, *, user: Linked, first: bool, description: str,
+                                redrafting: bool) -> None:
+    from app.intake import telegram_bridge as bridge
+
+    target = _reply_target(update)
+    report_id = session.full_draft_id
+    if view is None:
+        if first:
+            await _chat_full_fallback(update, session, description, redrafting, user=user, why="timed out")
+            return
+        # The photos are in the draft and the reading goes on: Confirm
+        # shows its draft first (full_unseen).
+        session.full_unseen = True
+        session.album_redraft_owed = False
+        await _send_quietly(target, CHAT_FULL_SLOW)
+        return
+    if view.state in ("filed", "gone", "finalizing"):
+        # Deleted or filed on the website meanwhile (review L5: "gone" on a
+        # first reading too, never a light draft of a deleted report).
+        await _chat_full_left(update, session, view.state)
+        return
+    if view.state != "ready" or not _apply_view(session, view):
+        why = f"{view.state}: {view.error_code or 'no code'}"
+        if first:
+            await _chat_full_fallback(update, session, description, redrafting, user=user, why=why)
+            return
+        logger.warning("Telegram draft %s: the full reading of new photos gave no draft (%s); "
+                       "a light correction reads them", report_id, why)
+        await _chat_full_correct(update, session, user=user, new_photos=getattr(session, "full_new", []))
+        return
+    await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
+    # The next correction is laid over this reading: the light read before
+    # it says nothing about it.
+    session.full_light = None
+    await _show_chat_full(target, session, view, user, note="" if first else CHAT_FULL_UPDATED)
+    if len(session.photo_paths) > session.full_photos:
+        # Photos sent while it read: theirs now.
+        await _chat_full_rerun(update, session, user=user)
+
+
 async def _chat_full_first(update: Update, session, description: str, redrafting: bool, *, user: Linked) -> bool:
     msg_target = _reply_target(update)
-    report_id, photos, skipped, why = await _chat_full_start(update, session, user=user)
+    report_id, photos, skipped, why, note = await _chat_full_start(update, session, user=user)
     if report_id is None:
         if why is None:
             return False
+        if note:
+            await _send_quietly(msg_target, note)
         return await _chat_full_fallback(update, session, description, redrafting, user=user, why=why)
     least, most = _chat_full_minutes(photos)
     left_out = (f"\n{skipped} photo{'' if skipped == 1 else 's'} couldn't be read and "
@@ -2325,26 +2532,26 @@ async def _chat_full_first(update: Update, session, description: str, redrafting
         f"🔎 Reading {_photos(photos)} with the full check… about {least}–{most} min. "
         f"I'll send the draft here.{left_out}",
     )
-    view = await _chat_full_wait(report_id, msg_target)
-    if view is None:
-        return await _chat_full_fallback(update, session, description, redrafting, user=user, why="timed out")
-    if view.state in ("filed", "finalizing"):
-        await _chat_full_left(update, session, view.state)
-        return False
-    if view.state != "ready" or not _apply_view(session, view):
-        return await _chat_full_fallback(update, session, description, redrafting, user=user,
-                                         why=f"{view.state}: {view.error_code or 'no code'}")
-    await _show_chat_full(msg_target, session, view, user)
-    return True
+    # The words so far went to the reading as the reporter's notes: the
+    # first correction's words are the ones after.
+    session.full_edits = len(session.pending_edits)
+    session.full_notes = detection_notes(session)
+    session.full_reruns = 0
+    session.full_light = None
+    _chat_full_watch_later(update, session, report_id, user, first=True, description=description,
+                           redrafting=redrafting)
+    return False
 
 
 async def _chat_full_fallback(update: Update, session, description: str, redrafting: bool, *, user: Linked,
                               why: str) -> bool:
     """The light read instead (flow.build_draft), for the rest of this
     report: said in the logs only -- the draft's id and why, never its
-    contents. A draft made for the reading is deleted once its run has
-    ended (the person never saw it), under a case id of its own: the light
-    draft's AI runs are logged under a new one."""
+    contents. A draft made for the reading is deleted at once, even while
+    its run goes on (the run stops at its next step; the call in flight is
+    still paid for): the person never saw it, and it mustn't sit half read
+    on the website (review L4). The light draft's AI runs are logged under
+    a case id of its own."""
     from app.intake import telegram_bridge as bridge
 
     report_id = getattr(session, "full_draft_id", None)
@@ -2357,17 +2564,18 @@ async def _chat_full_fallback(update: Update, session, description: str, redraft
     if report_id:
         session.ai_case_id = None
         still_running = bridge.running(report_id)
-        _discard_later(report_id, user.id, None, force=True)
+        _let_go_later(report_id, user.id, force=True)
     # An unvetted account's one AI request at a time is still the run's.
     return await _light_draft_and_reply(update, session, description, redrafting, user=user, claim=not still_running)
 
 
-async def _chat_full_rerun(update: Update, session, description: str, *, user: Linked) -> bool:
+async def _chat_full_rerun(update: Update, session, *, user: Linked) -> bool:
     """New photos on a chat-owned draft: into the draft, and one more full
     reading of it (pipeline mode "all": the new ones sorted, then read with
-    the rest; what the person changed kept, as the wizard's Re-read). One
-    that can't run, or fails, gives a light correction (every photo of the
-    draft, the new ones too); one that takes too long is shown at Confirm."""
+    the rest; what the person changed kept, as the wizard's Re-read) --
+    once per report, and not while the day's AI allowance is low (review
+    M2): then, or when it can't run, a light correction reads them (said
+    why). Its answer comes from _chat_full_watch."""
     from app.intake import telegram_bridge as bridge
 
     msg_target = _reply_target(update)
@@ -2378,60 +2586,80 @@ async def _chat_full_rerun(update: Update, session, description: str, *, user: L
         await _chat_full_left(update, session, problem)
         return False
     if problem:
+        # Not in the draft (the disk): out of the chat's list too, so the
+        # next words correct the draft rather than try these again (review
+        # L9). The person was told; they send them again later.
+        _discard_temp_files_of(session.photo_paths[session.full_photos:])
+        del session.photo_paths[session.full_photos:]
+        session.album_redraft_owed = False
         if msg_target:
             await msg_target.reply_text(problem)
         return False
     session.full_photos = len(session.photo_paths)
+    session.album_redraft_owed = False
+    session.full_new = list(added)
     if not added:
-        return await _chat_full_correct(update, session, description, user=user)
+        if _chat_words(session):
+            return await _chat_full_correct(update, session, user=user)
+        await _send_quietly(msg_target, CHAT_FULL_SAME_PHOTOS)
+        return False
+    note = None
+    if session.full_reruns >= CHAT_FULL_MAX_RERUNS:
+        note = CHAT_FULL_RERUN_CAP_NOTE
+    elif await asyncio.to_thread(bridge.day_room, user.actor):
+        note = CHAT_FULL_DAY_NOTE.format(what="the new photos") + "\n\n"
+    if note is not None:
+        logger.info("Telegram draft %s: new photos read with the light read (%s)", report_id,
+                    "rerun cap" if session.full_reruns >= CHAT_FULL_MAX_RERUNS else "day allowance")
+        return await _chat_full_correct(update, session, user=user, new_photos=added, note=note)
     if not limits.ai_running.claim(user.id):
         logger.info("Telegram draft %s: this person's AI turn is busy; a light correction reads the new photos",
                     report_id)
-        return await _chat_full_correct(update, session, description, user=user)
-    started = False
+        return await _chat_full_correct(update, session, user=user, new_photos=added)
+    started, notes = False, None
     try:
-        started = await asyncio.to_thread(bridge.rerun, report_id, user.id, user.actor, detection_notes(session),
-                                          lambda: limits.ai_running.release(user.id))
+        started, notes = await asyncio.to_thread(
+            functools.partial(bridge.rerun, report_id, user.id, user.actor, detection_notes(session),
+                              lambda: limits.ai_running.release(user.id), written=session.full_notes))
     except Exception as exc:
         logger.warning("Telegram draft %s: the full reading didn't start again (%s)", report_id, type(exc).__name__)
     finally:
         if not started:
             limits.ai_running.release(user.id)
     if not started:
-        return await _chat_full_correct(update, session, description, user=user)
+        return await _chat_full_correct(update, session, user=user, new_photos=added)
+    session.full_reruns += 1
+    session.full_notes = notes
+    session.full_edits = len(session.pending_edits)
     view = await asyncio.to_thread(bridge.view, report_id)
     least, most = _chat_full_minutes(view.photos)
     await _send_quietly(
         msg_target,
-        f"🔎 Reading the new photo{'' if added == 1 else 's'} with the full check ({_photos(view.photos)} in all)… "
-        f"about {least}–{most} min.",
+        f"🔎 Reading the new photo{'' if len(added) == 1 else 's'} with the full check ({_photos(view.photos)} "
+        f"in all)… about {least}–{most} min. I'll send the draft here.",
     )
-    view = await _chat_full_wait(report_id, msg_target)
-    if view is None:
-        # The photos are in the draft and the reading goes on: Confirm
-        # shows its draft first (full_unseen), no album redraft is owed.
-        session.full_unseen = True
-        session.album_redraft_owed = False
-        await _send_quietly(msg_target, CHAT_FULL_SLOW)
-        return False
-    if view.state in ("filed", "gone", "finalizing"):
-        await _chat_full_left(update, session, view.state)
-        return False
-    if view.state != "ready" or not _apply_view(session, view):
-        logger.warning("Telegram draft %s: the full reading of new photos gave no draft (%s: %s); "
-                       "a light correction reads them", report_id, view.state, view.error_code or "no code")
-        return await _chat_full_correct(update, session, description, user=user)
-    await _show_chat_full(msg_target, session, view, user)
-    return True
+    _chat_full_watch_later(update, session, report_id, user, first=False)
+    return False
 
 
-async def _chat_full_correct(update: Update, session, description: str, *, user: Linked) -> bool:
-    """Words or a tap for a chat-owned draft, made as the light path makes
+def _discard_temp_files_of(paths) -> None:
+    for raw in paths:
+        try:
+            Path(raw).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+async def _chat_full_correct(update: Update, session, *, user: Linked, new_photos=(), note: str = "") -> bool:
+    """Words typed for a chat-owned draft -- or new photos a full reading
+    doesn't take (new_photos: their ids) -- made as the light path makes
     them: one drafting call on every photo of the draft, given the draft as
-    it stands (flow.build_draft's rules: the typed facts, the damage list
-    carried over unless the words are about the damage), laid over the
-    draft (telegram_bridge.corrected: never over what the person changed on
-    the website since) and saved as the wizard's autosave saves it."""
+    it stands (flow.build_draft's rules), logged as a chat correction (not
+    a reading: review M3), laid over the draft field by field
+    (telegram_bridge.corrected: only what the words are about, never a
+    part off the list, never over what the person changed on the website
+    since) and saved as the wizard's autosave saves it, on the draft as
+    stored then (review M4)."""
     from app.intake import telegram_bridge as bridge
     from app.reports import user_fields
 
@@ -2445,6 +2673,7 @@ async def _chat_full_correct(update: Update, session, description: str, *, user:
         if msg_target:
             await msg_target.reply_text(CHAT_FULL_STILL_READING)
         return False
+    words = _chat_words(session)
     actor = user.actor
     claimed = user.unvetted
     if claimed and not limits.ai_running.claim(user.id):
@@ -2468,10 +2697,20 @@ async def _chat_full_correct(update: Update, session, description: str, *, user:
                 await msg_target.reply_text(DRAFT_FAILED)
             return False
         queued = await asyncio.to_thread(_queued_seconds)
+        if note:
+            await _send_quietly(msg_target, note.rstrip("\n"))
         if msg_target:
             await msg_target.reply_text(_progress_line(len(view.inputs), True, queued))
         photos = [(label, path) for label, _, path in view.inputs]
-        result = await asyncio.to_thread(_draft_logged, description, session, actor, report_id, photos)
+        reading = session
+        if new_photos and not words:
+            # New photos, no words: read as a first draft is (no earlier
+            # findings carried over whole), so what the new photos show
+            # can come back; only their parts are added (corrected).
+            reading = copy.copy(session)
+            reading.pending_edits = []
+        result = await asyncio.to_thread(_draft_logged, combined_description(session), reading, actor, report_id,
+                                         photos, kind=runs.CHAT_CORRECTION_KIND)
     except AiUnavailable as exc:
         if msg_target:
             await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
@@ -2488,19 +2727,28 @@ async def _chat_full_correct(update: Update, session, description: str, *, user:
             limits.ai_running.release(user.id)
 
     ids = {photo_label(i): photo_id for i, (_, photo_id, _) in enumerate(view.inputs)}
-    edits = session.pending_edits
-    data = bridge.corrected(
-        view.data, session.full_base or view.data, result.draft.model_dump(), ids,
-        drop=bool(edits) and edit_mentions_damage(edits[-1]),
-        workshop=getattr(session, "workshop_name", None) if user_fields.on() else bridge.KEEP,
-    )
-    state, problem = await asyncio.to_thread(bridge.save_edit, report_id, user.id, data, detection_notes(session))
+    light = result.draft.model_dump()
+    base = session.full_base or view.data
+    previous = getattr(session, "full_light", None)
+    workshop = getattr(session, "workshop_name", None) if user_fields.on() else bridge.KEEP
+    kept: list = []
+
+    def change(stored: dict) -> dict:
+        data, kept[:] = bridge.corrected(stored, base, light, ids, words=words, previous=previous,
+                                         new_photos=frozenset(new_photos), workshop=workshop)
+        return data
+
+    state, problem, notes = await asyncio.to_thread(
+        bridge.save_edit, report_id, user.id, change, detection_notes(session), session.full_notes)
     if state != "saved":
         if state in ("filed", "gone", "finalizing"):
             await _chat_full_left(update, session, state)
         elif msg_target:
             await msg_target.reply_text(CHAT_FULL_STILL_READING if state == "running" else problem)
         return False
+    session.full_light = light
+    session.full_edits = len(session.pending_edits)
+    session.full_notes = notes
     view = await asyncio.to_thread(bridge.view, report_id)
     if view.state in ("filed", "gone", "finalizing"):
         await _chat_full_left(update, session, view.state)
@@ -2509,8 +2757,76 @@ async def _chat_full_correct(update: Update, session, description: str, *, user:
         if msg_target:
             await msg_target.reply_text(DRAFT_FAILED)
         return False
-    await _show_chat_full(msg_target, session, view, user)
+    await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
+    said = CHAT_FULL_KEPT_NOTE.format(parts=", ".join(kept)) if kept else ""
+    await _show_chat_full(msg_target, session, view, user, note=said)
     return True
+
+
+async def _chat_full_tap(update: Update, session, data: str, *, user: Linked) -> None:
+    """A side, insurer or car-type tap on a chat-owned draft: applied to
+    the draft at once, as the tap says, with no AI call (review H1: a
+    light call there used to take the full reading's parts off). A side
+    puts the "(side undetermined)" parts nobody checked on it (a front or
+    rear tap before it gives a wheel's end: telegram_bridge.place_side);
+    every other part stays."""
+    from app.intake import telegram_bridge as bridge
+
+    msg_target = _reply_target(update)
+    report_id = session.full_draft_id
+    if data.startswith("side_"):
+        tapped = data.removeprefix("side_")
+        before = str(getattr(session, "damaged_side", None) or "").lower()
+        session.damaged_side = tapped
+        session.pending_edits.append(f"the damage is on the {tapped} side")
+        if tapped in ("left", "right"):
+            side, end = tapped.title(), (before.title() if before in ("front", "rear") else None)
+        else:
+            side, end = (before.title() if before in ("left", "right") else None), tapped.title()
+
+        def change(stored: dict) -> dict:
+            return bridge.place_side(stored, side, end)[0] if side in ("Left", "Right") else stored
+    elif data.startswith("ins_"):
+        name = INSURER_TAPS.get(data)
+        if not name:
+            return  # unknown button: don't record an insurer nobody chose
+        session.insurer_name = name
+        session.pending_edits.append(f"insurer is {name}")
+
+        def change(stored: dict) -> dict:
+            return bridge.set_fact(stored, "insurance_details", "insurer_name", name)
+    else:
+        b_type = data.removeprefix("body_")
+        session.vehicle_body_type = b_type
+        session.pending_edits.append(f"vehicle body type is {b_type}")
+
+        def change(stored: dict) -> dict:
+            return bridge.set_fact(stored, "vehicle_info", "body_type", b_type)
+
+    # The tap's words are in the notes, not for the next correction.
+    session.full_edits = len(session.pending_edits)
+    state, problem, notes = await asyncio.to_thread(
+        bridge.save_edit, report_id, user.id, change, detection_notes(session), session.full_notes)
+    if state != "saved":
+        if state in ("filed", "gone", "finalizing"):
+            await _chat_full_left(update, session, state)
+        elif msg_target:
+            await msg_target.reply_text(CHAT_FULL_STILL_READING if state == "running" else problem)
+        return
+    session.full_notes = notes
+    view = await asyncio.to_thread(bridge.view, report_id)
+    if view.state in ("filed", "gone", "finalizing"):
+        await _chat_full_left(update, session, view.state)
+        return
+    if not _apply_view(session, view):
+        if msg_target:
+            await msg_target.reply_text(DRAFT_FAILED)
+        return
+    await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
+    await _show_chat_full(msg_target, session, view, user)
+    if len(session.photo_paths) > session.full_photos:
+        # An album sent just before the tap: its reading now.
+        await _chat_full_rerun(update, session, user=user)
 
 
 def _apply_view(session, view) -> bool:
@@ -2545,14 +2861,24 @@ def _fit_summary(summary: str, room: int) -> str:
     return f"{head}{mark}{description[:keep].rstrip()}…{foot_mark}{foot}"
 
 
+_PRESS_REREAD = re.compile(r"\b([Pp])ress Re-read")
+
+
+def _chat_notice(notice: str) -> str:
+    """The reading's notice as the chat says it: Re-read is a button in
+    Carlink, not here (review L7)."""
+    return _PRESS_REREAD.sub(lambda m: f"{'O' if m.group(1) == 'P' else 'o'}pen it in Carlink and press Re-read",
+                             notice or "")
+
+
 def _chat_full_text(session, view, user: Linked, *, plain: bool, note: str = "") -> str:
     """The light path's draft message (_light_draft_and_reply), with the
     reading's notice when it has one and the suggestions still open."""
     warning = f"\n{UNVETTED_WARNING}" if user.unvetted else ""
     filing_as = user.filing_label or user.label
-    notice = view.read_notice or ""
+    notice = _chat_notice(view.read_notice or "")
     if not plain:
-        filing_as, notice = escape_markdown(filing_as), escape_markdown(notice)
+        filing_as, notice, note = escape_markdown(filing_as), escape_markdown(notice), escape_markdown(note)
     head = f"{note}👤 Filing as {filing_as}{warning}" + (f"\n⚠️ {notice}" if notice else "")
     block = ""
     if view.suggestions:
@@ -2571,11 +2897,11 @@ def _chat_full_text(session, view, user: Linked, *, plain: bool, note: str = "")
     return f"{head}\n\n{_fit_summary(summary, room)}{block}{hints}"
 
 
-def _chat_full_keyboard(session, report_id: str, suggestions: int) -> InlineKeyboardMarkup:
-    """The light path's buttons, and [Open in Carlink] where the
-    suggestions are ticked when any wait."""
+def _chat_full_keyboard(session, report_id: str, suggestions: int, notice: bool = False) -> InlineKeyboardMarkup:
+    """The light path's buttons, and [Open in Carlink] when suggestions
+    wait to be ticked there, or a notice says to press Re-read there."""
     markup = _build_inline_keyboard(session)
-    if not suggestions:
+    if not (suggestions or notice):
         return markup
     return InlineKeyboardMarkup([*markup.inline_keyboard,
                                  [InlineKeyboardButton(OPEN_IN_CARLINK, url=_case_link(report_id))]])
@@ -2585,7 +2911,8 @@ async def _show_chat_full(target, session, view, user: Linked, note: str = "") -
     if target is None:
         return
     report_id = session.full_draft_id
-    markup = _chat_full_keyboard(session, report_id, len(view.suggestions))
+    linked = bool(view.suggestions or view.read_notice)
+    markup = _chat_full_keyboard(session, report_id, len(view.suggestions), bool(view.read_notice))
     try:
         await target.reply_text(_chat_full_text(session, view, user, plain=False, note=note), parse_mode="Markdown",
                                 reply_markup=markup, link_preview_options=NO_PREVIEW)
@@ -2594,7 +2921,7 @@ async def _show_chat_full(target, session, view, user: Linked, note: str = "") -
         # plain text, the link in it.
         logger.warning("A full-reading draft was refused as sent (%s); sending it plainly", type(exc).__name__)
         text = _chat_full_text(session, view, user, plain=True, note=note)
-        if view.suggestions:
+        if linked:
             text += f"\n{_case_link(report_id)}"
         await target.reply_text(text, reply_markup=_without_links(markup), link_preview_options=NO_PREVIEW)
 
@@ -2602,14 +2929,20 @@ async def _show_chat_full(target, session, view, user: Linked, note: str = "") -
 async def _chat_full_left(update: Update, session, state: str) -> None:
     """The draft became a case, is being filed, or was deleted on the
     website: the chat's report ends (its draft is left as it is)."""
+    from app.intake import telegram_bridge as bridge
+
     target = _reply_target(update)
     chat_id = str(update.effective_chat.id)
     report_id = getattr(session, "full_draft_id", None)
     session.full_draft_id = None
+    _stop_full_watch(session)
     _stop_album_ack(session)
     _discard_temp_files(session)
     if find_session(chat_id) is session:
         reset_session(chat_id)
+    if report_id and state == "finalizing":
+        # Filed on the website now: no chat holds it.
+        await asyncio.to_thread(bridge.release, report_id)
     if target is None:
         return
     if state == "filed":
@@ -2625,8 +2958,10 @@ async def _finalize_chat_full(update: Update, session, chat_id: str, user: Linke
     """Confirm on a chat-owned draft: step 8's checks as for a light draft,
     then the draft as it stands filed as the wizard's File case files it
     (telegram_bridge.file_draft), and the answer a light draft's filing
-    gets, with the suggestions still open on the case. A full reading the
-    person hasn't seen yet is shown first, not filed."""
+    gets, with the suggestions still open on the case. A draft the person
+    hasn't seen as it now stands -- a full reading that ended unseen, an
+    edit on the website since the chat showed it (review L2) -- is shown
+    first, not filed: the next Confirm files it."""
     from app.intake import telegram_bridge as bridge
 
     msg_target = _reply_target(update)
@@ -2634,25 +2969,43 @@ async def _finalize_chat_full(update: Update, session, chat_id: str, user: Linke
     still_linked, problem = await asyncio.to_thread(_check_filing, external_id, user.id)
     if problem:
         if not still_linked:
+            _release_full_draft(session)  # stays the account's draft, on the website
             _drop(chat_id)  # the draft was for an account this Telegram no longer files as
         if msg_target:
             await msg_target.reply_text(problem)
         return
     report_id = session.full_draft_id
-    if session.full_unseen:
-        view = await asyncio.to_thread(bridge.view, report_id)
-        if view.state == "running":
-            if msg_target:
-                await msg_target.reply_text(CHAT_FULL_STILL_READING)
-            return
-        if view.state in ("filed", "gone", "finalizing"):
-            await _chat_full_left(update, session, view.state)
-            return
-        if _apply_view(session, view):
+    if _chat_full_reading(session):
+        if msg_target:
+            await msg_target.reply_text(CHAT_FULL_BUSY)
+        return
+    view = await asyncio.to_thread(bridge.view, report_id)
+    if view.state == "running":
+        if msg_target:
+            await msg_target.reply_text(CHAT_FULL_STILL_READING)
+        return
+    if view.state in ("filed", "gone", "finalizing"):
+        await _chat_full_left(update, session, view.state)
+        return
+    if session.full_unseen or view.seen != session.full_seen:
+        if session.full_unseen:
             note = CHAT_FULL_UPDATED if view.state == "ready" else CHAT_FULL_NOT_UPDATED
+        else:
+            note = CHAT_FULL_CHANGED
+        if _apply_view(session, view):
+            await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
             await _show_chat_full(msg_target, session, view, user, note=note)
             return
-    filed = await asyncio.to_thread(bridge.file_draft, report_id, user.id)
+    try:
+        filed = await asyncio.to_thread(bridge.file_draft, report_id, user.id)
+    except Exception as exc:
+        # Not one of the website's refusals (a file that couldn't be
+        # copied, stored data that doesn't read): the draft is as it was
+        # (filing puts it back), and the person is told (review L10).
+        logger.error("Telegram draft %s: filing failed (%s)", report_id, type(exc).__name__)
+        if msg_target:
+            await msg_target.reply_text(CHAT_FULL_NOT_FILED)
+        return
     if filed.state == "filed":
         # Saved: the chat's report ends before the reply (as a light one).
         session.full_draft_id = None
@@ -2667,47 +3020,102 @@ async def _finalize_chat_full(update: Update, session, chat_id: str, user: Linke
         await msg_target.reply_text(CHAT_FULL_STILL_READING if filed.state == "running" else filed.problem)
 
 
+def _stop_full_watch(session) -> bool:
+    """Stops the wait for the draft's reading, if any (its answer is never
+    sent). Whether a reading was under way."""
+    task, session.full_watch = getattr(session, "full_watch", None), None
+    if task is None or task.done():
+        return False
+    if task is not asyncio.current_task():
+        task.cancel()
+    return True
+
+
 def _forget_full_draft(session) -> None:
     """The chat's report dropped (/cancel, /start, expiry): its chat-owned
-    draft is deleted too -- unless the person changed it on the website
-    since the chat last showed it, where it then stays."""
+    draft goes too -- at once while its first reading is still under way
+    (the person never saw it; the run stops at its next step), else once
+    no run of the chat's reads it, and only if nobody changed it on the
+    website since the chat left it, where it then stays (let_go)."""
+    reading = _stop_full_watch(session)
     report_id = getattr(session, "full_draft_id", None)
     if not report_id:
         return
     session.full_draft_id = None
-    _discard_later(report_id, getattr(session, "carlink_user_id", None), getattr(session, "full_seen", None),
-                   force=False)
+    _let_go_later(report_id, getattr(session, "carlink_user_id", None), force=reading and session.draft is None)
 
 
-def _discard_later(report_id: str, owner_id, seen, *, force: bool) -> None:
-    """telegram_bridge.discard_draft once the draft's run (if any) has ended,
-    in the background (kept in _watchers)."""
+def _release_full_draft(session) -> None:
+    """The Telegram files as another account now, or none: the chat's
+    draft stays the account's, as an ordinary website draft (it counts
+    toward their open drafts from now)."""
+    from app.intake import telegram_bridge as bridge
+
+    _stop_full_watch(session)
+    report_id = getattr(session, "full_draft_id", None)
+    if not report_id:
+        return
+    session.full_draft_id = None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(asyncio.to_thread(bridge.release, report_id))
+    _watchers.add(task)
+    task.add_done_callback(_watchers.discard)
+
+
+def _let_go_later(report_id: str, owner_id, *, force: bool) -> None:
+    """telegram_bridge.let_go in the background (kept in _watchers): at
+    once with force, else once the chat's run on it (if any) has ended."""
     if not owner_id:
         return
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        logger.info("Telegram draft %s: left on the website (no loop to drop it)", report_id)
+        logger.info("Telegram draft %s: left for the next sweep (no loop to let it go)", report_id)
         return
-    task = loop.create_task(_discard_when_done(report_id, owner_id, seen, force))
+    task = loop.create_task(_let_go_when_done(report_id, owner_id, force))
     _watchers.add(task)
     task.add_done_callback(_watchers.discard)
 
 
-async def _discard_when_done(report_id: str, owner_id: str, seen, force: bool) -> None:
+async def _let_go_when_done(report_id: str, owner_id: str, force: bool) -> None:
     from app.intake import telegram_bridge as bridge
 
     try:
         begun = time.monotonic()
-        while bridge.running(report_id):
+        while True:
+            outcome = await asyncio.to_thread(bridge.let_go, report_id, owner_id=owner_id, force=force)
+            if outcome != "running":
+                return
             if time.monotonic() - begun >= DETECTION_WAIT_SECONDS:
-                logger.info("Telegram draft %s: still being read, so left on the website", report_id)
+                logger.info("Telegram draft %s: still being read, so left for the next sweep", report_id)
                 return
             await asyncio.sleep(CHAT_FULL_POLL_SECONDS)
-        if not await asyncio.to_thread(bridge.discard_draft, report_id, owner_id, seen, force):
-            logger.info("Telegram draft %s: left on the website (changed there, or in use)", report_id)
     except Exception as exc:
-        logger.warning("Telegram draft %s: not dropped (%s)", report_id, type(exc).__name__)
+        logger.warning("Telegram draft %s: not let go (%s)", report_id, type(exc).__name__)
+
+
+async def _sweep_chat_drafts(bot) -> None:
+    """At start-up: the chats' state went with the restart, so each draft a
+    chat held is let go -- deleted if nobody changed it since the chat left
+    it (or its reading was cut off before anyone saw it), else kept as the
+    person's website draft -- and its person told, so they don't wait for
+    an answer that won't come (review M1)."""
+    from app.intake import telegram_bridge as bridge
+
+    swept = await asyncio.to_thread(bridge.sweep_orphans, frozenset(), startup=True)
+    for report_id, outcome, chat in swept:
+        if not chat:
+            continue
+        text = (CHAT_FULL_RESTARTED_DROPPED if outcome == "dropped"
+                else CHAT_FULL_RESTARTED_KEPT.format(link=_case_link(report_id)))
+        try:
+            await bot.send_message(chat_id=chat, text=text, link_preview_options=NO_PREVIEW)
+        except Exception as exc:
+            logger.warning("Telegram draft %s: its person wasn't told about the restart (%s)", report_id,
+                           type(exc).__name__)
 
 
 # ------------------------------------------- the PDF in the chat (tg_pdf)
@@ -2982,6 +3390,13 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     redraws = data.startswith(("side_", "ins_", "body_"))
     confirming = data == "confirm"
     await _flush_album_ack(session, query.message, redraft=None if redraws or confirming else (update, user))
+    if (redraws or confirming) and _chat_full_reading(session):
+        await query.message.reply_text(CHAT_FULL_BUSY)
+        return
+    if redraws and getattr(session, "full_draft_id", None) and session.draft is not None:
+        # A chat-owned draft: the tap is applied at once, no AI call.
+        await _chat_full_tap(update, session, data, user=user)
+        return
 
     if confirming:
         if not session.draft:
@@ -2995,12 +3410,7 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         session.pending_edits.append(f"the damage is on the {side} side")
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
     elif data.startswith("ins_"):
-        insurer_map = {
-            "ins_tokio": "Tokio Marine Insurance Singapore",
-            "ins_income": "NTUC Income Insurance Co-operative",
-            "ins_aig": "AIG Asia Pacific Insurance",
-        }
-        ins_name = insurer_map.get(data)
+        ins_name = INSURER_TAPS.get(data)
         if not ins_name:
             return  # unknown button: don't record an insurer nobody chose
         session.insurer_name = ins_name
@@ -3204,6 +3614,13 @@ async def _post_init(app: Application) -> None:
     # Public forms idle past a day are closed every hour, even if their
     # sender never writes again; stopped by _post_shutdown.
     tg_public.start_pruning()
+    # Drafts the chats held before this start (settings.
+    # telegram_chat_full_detection; none while it was off): let go, and
+    # their people told.
+    try:
+        await _sweep_chat_drafts(app.bot)
+    except Exception as exc:
+        logger.warning("Telegram drafts left by the restart weren't checked (%s)", type(exc).__name__)
     # Settings > My Telegram's "Open Telegram" deep link needs the bot's
     # @username, which only the bot knows (initialize() ran getMe).
     try:
