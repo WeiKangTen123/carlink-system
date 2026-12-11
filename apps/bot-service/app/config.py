@@ -442,6 +442,13 @@ class Settings(BaseSettings):
     # full disk breaks SQLite writes for both processes, and the VM's ~10GB
     # disk is shared with another app. See storage/files.disk_space_low.
     min_free_disk_gb: float = 3.0
+    # How long one PDF render may take, from starting Chromium to the file
+    # (rendering/renderer.py; system check R-L8). Past it that Chromium is
+    # stopped, its slot freed, and the person told to try again: a hung
+    # Chromium used to hold one of the two slots until the api restarted.
+    # A big report takes about 30 s; the Telegram bot's longer wait for a
+    # slot (BOT_RENDER_SLOT_WAIT_SECONDS) comes before this and isn't in it.
+    pdf_render_timeout_seconds: float = 120.0
     # /docs, /redoc and /openapi.json. Off: they list every route to anyone
     # who signs up.
     enable_api_docs: bool = False
@@ -583,6 +590,14 @@ class Settings(BaseSettings):
         if float(value) <= 0:
             raise ValueError("gemini_read_tools_timeout: seconds, more than 0")
         return float(value)
+
+    @field_validator("pdf_render_timeout_seconds")
+    @classmethod
+    def _render_timeout(cls, value):
+        # 0 or less would stop every render at once.
+        if value <= 0:
+            raise ValueError("pdf_render_timeout_seconds: seconds, more than 0")
+        return value
 
     @field_validator("intake_read_crops_max")
     @classmethod
