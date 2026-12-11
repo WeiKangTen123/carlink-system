@@ -4,8 +4,6 @@
 1 @next/next/no-html-link-for-pages apps/dashboard/app/global-error.tsx
 2 react-hooks/set-state-in-effect apps/dashboard/app/inbox/InboxClient.tsx
 1 react-hooks/set-state-in-effect apps/dashboard/app/inbox/[id]/InboxDetailClient.tsx
-1 react-hooks/purity apps/dashboard/app/inbox/[id]/page.tsx
-1 react-hooks/purity apps/dashboard/app/inbox/page.tsx
 1 react-hooks/refs apps/dashboard/app/invite/InviteForm.tsx
 1 react-hooks/set-state-in-effect apps/dashboard/app/invite/InviteForm.tsx
 2 @typescript-eslint/no-unused-vars apps/dashboard/app/knowledge/KnowledgeClient.tsx
