@@ -814,7 +814,7 @@ def test_benchmark_run() -> None:
                                   "thinking_level_second_look": None, "image_resolution": "damage=ultra_high,*=medium",
                                   "read_tools": "code_execution",
                                   # Contract 8 D2: zone reading, at its defaults.
-                                  "intake_read_mode": "single", "intake_grid_marks": False}, doc["ai_settings"]
+                                  "intake_read_mode": "single"}, doc["ai_settings"]
     assert settings_seen[0] == ("low,test-strong=high", "damage=ultra_high,*=medium", "code_execution"), settings_seen
     assert doc["sort_cache"]["thinking_level_sort"] == "minimal"
     ok("the model-setting flags are on the app's settings while it reads, and in the result file (ai_settings)")

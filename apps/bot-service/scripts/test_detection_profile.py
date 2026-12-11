@@ -403,10 +403,19 @@ def profile_ids() -> None:
     # is section 2's guard and the reasons written in EXCLUDED.
     base = prof.profile_id(settings)
     every = {n: getattr(settings, n) for n in config.Settings.model_fields}
-    moved = [n for n in prof.INCLUDED
-             if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) == base]
-    check(not moved, f"each of the {len(prof.INCLUDED)} INCLUDED names is read into the id (no typo, none twice)",
+    retired = dict(getattr(prof, "RETIRED", {}))
+    live = [n for n in prof.INCLUDED if n not in retired]
+    moved = [n for n in live if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) == base]
+    check(not moved, f"each of the {len(live)} live INCLUDED names is read into the id (no typo, none twice)",
           moved)
+    # RETIRED: a removed setting's name stays in the values at its frozen
+    # value, whatever a leftover attribute says -- so no id moves.
+    frozen = [n for n, v in retired.items()
+              if prof.values(SimpleNamespace(**{**every, n: _changed(v)}))[n] != v
+              or prof.profile_id(SimpleNamespace(**{**every, n: _changed(v)})) != base]
+    check(not frozen and set(retired) <= set(prof.INCLUDED),
+          f"each of the {len(retired)} RETIRED names keeps its frozen value in the values, and never moves the id",
+          frozen)
     still = [n for n in prof.EXCLUDED
              if prof.profile_id(SimpleNamespace(**{**every, n: _changed(every[n])})) != base]
     check(not still, f"none of the {len(prof.EXCLUDED)} EXCLUDED names is read into it", still)
@@ -508,7 +517,10 @@ def classification() -> None:
           "every setting is in app/ai/profile.py's INCLUDED (it can change what the AI finds or suggests) or EXCLUDED "
           "(with the reason it can't): put each new one in one of them", unclassified)
     check(not inc & exc, "none in both", sorted(inc & exc))
-    check(not (inc | exc) - names, "no stale name in either", sorted((inc | exc) - names))
+    retired = set(getattr(prof, "RETIRED", {}))
+    check(not (inc | exc) - names - retired, "no stale name in either (bar RETIRED's)", sorted((inc | exc) - names - retired))
+    check(retired <= inc and not retired & names and not retired & exc,
+          "RETIRED: INCLUDED names whose settings are gone", sorted(retired))
     check(len(prof.INCLUDED) == len(inc), "INCLUDED names each setting once")
     check(all(isinstance(r, str) and r.strip() for r in prof.EXCLUDED.values()), "every EXCLUDED one says why")
     unsafe = {"key", "token", "secret", "password", "pass", "url", "dir", "path", "sid"}

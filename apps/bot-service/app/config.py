@@ -639,10 +639,6 @@ class Settings(BaseSettings):
     # on one photo, is marked Low for a person to check. Measured before it
     # is turned on (scripts/benchmark_intake.py --read-mode zones).
     intake_read_mode: str = "single"
-    # Zone calls only: each photo goes as a copy with a light 3x3 grid
-    # (A1..C3) drawn on it (ai/grid.py), and the model gives the cells the
-    # damage covers before it names the panel. Off: the photos as they are.
-    intake_grid_marks: bool = False
 
     @field_validator("intake_read_mode")
     @classmethod
@@ -1201,10 +1197,6 @@ def normal_read_mode(value) -> str:
     return mode
 
 
-def normal_grid_marks(value) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
 # (end of Contract 8 D2)
 
 

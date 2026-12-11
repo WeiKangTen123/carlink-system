@@ -47,9 +47,12 @@ sys.argv = sys.argv[:1]
 # The names-off digests at the branch base (f8d6014, K1b), from
 # `python scripts/test_carmap_names.py --snapshot` run there. A section that
 # changes on purpose later is re-taken the same way, with a note why.
+# "schemas": re-taken on 40b57df (where the f8d6014 one still held) by this
+# file's _schemas once the zone reads lost their grid-marks half (grid
+# marks retired, Dec 2026): the same hash there and after.
 BASE = {
     "taxonomy": "6dc255bd286b29c88b1fb1d1c2b151748fd7463487fea1c326bed0ac139b6c94",
-    "schemas": "8e5a2888e19aa037bbbde4062f374b4201e06d2a738b22273ab792869377812d",
+    "schemas": "c54b4b7400b2370127c399b0d2ed064c49be9efca7b5bcbc5bdcd627465666bd",
     "links_l1": "fb90c1e2e83c2f11895efd589c3d6e2f0afbd2fc936483ab1552f8bbce2f53f5",
     "links_map": "4879bccd6f52cedde21eb1e66b3f2a771b8720ae4063bad1bb359ab962c8e77e",
     "second_look": "1c93ee8028bab2f9bf43632af0c4374f583cf0b27dacddaf700b6aaa4f58ca7a",
@@ -122,11 +125,10 @@ def _schemas() -> dict:
     out: dict = {"triage": [[triage.system_prompt(box), triage.response_schema(box)] for box in (False, True)]}
     out["extraction"] = [extraction.SYSTEM_PROMPT, extraction._response_schema()]
     out["zone_read"] = {
-        f"{zone}/{grid}/{mode}": [zone_read.system_prompt(zone, grid, mode),
-                                  zone_read.response_schema(zone, ["P01", "P02"], grid, mode),
-                                  zone_read.checklist(zone)]
-        for zone in zone_read.ZONE_NAMES for grid in (False, True)
-        for mode in (zone_read.EVIDENCE_OFF, *zone_read.EVIDENCE_SENTENCE)
+        f"{zone}/{mode}": [zone_read.system_prompt(zone, evidence_mode=mode),
+                           zone_read.response_schema(zone, ["P01", "P02"], evidence_mode=mode),
+                           zone_read.checklist(zone)]
+        for zone in zone_read.ZONE_NAMES for mode in (zone_read.EVIDENCE_OFF, *zone_read.EVIDENCE_SENTENCE)
     }
     out["second_look"] = second_look.response_schema(second_look.ZONES["rear"] + second_look.ZONES["front"])
     out["link_check"] = [link_check.SYSTEM_PROMPT, link_check.response_schema(["C1", "C2"], ["P01"])] + [

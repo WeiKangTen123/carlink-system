@@ -1,6 +1,7 @@
 """Reading the car one area at a time (contract 8 D2): intake/zones.py,
-ai/zone_read.py, ai/grid.py and the shared fields seen_in / found_by /
-grid_cells -- offline, Gemini is a fake.
+ai/zone_read.py and the shared fields seen_in / found_by / grid_cells
+(grid marks retired, Dec 2026: an item keeps the field, empty) -- offline,
+Gemini is a fake.
 
 Covers: the draft schema Gemini sees unchanged; old items without the
 fields still load; single mode (the default) sending the same request and
@@ -11,8 +12,8 @@ first, 6 zone calls, 7 calls a case); the zone call's prompt, schema and
 answer (a side zone named from the side seen, the other end dropped); the
 merge rules (both reads, zone only, sides undetermined and disputed); the
 agreement rule; a zone call that is busy, out of quota, times out or
-answers bad JSON leaving the overall reading as it was; grid marks drawn on
-a derived copy, made once; the run log's zone row; filing turning seen_in
+answers bad JSON leaving the overall reading as it was; the run log's zone
+row; filing turning seen_in
 and the zone row's photos into P-numbers; the benchmark's flags and stage.
 
     python scripts/test_detect_zones.py
@@ -112,7 +113,7 @@ structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
 
 from PIL import Image  # noqa: E402
 
-from app.ai import allowance, grid, runs, zone_read  # noqa: E402
+from app.ai import allowance, runs, zone_read  # noqa: E402
 from app.ai.extraction import _response_schema  # noqa: E402
 from app.ai.keys import AiActor  # noqa: E402
 from app.config import settings  # noqa: E402
@@ -385,7 +386,7 @@ def zone_call_shape() -> None:
           and schema["properties"]["zone_side_seen"]["enum"] == ["left", "right", "unclear"],
           "zone_side_seen first, then damage and checked_intact")
     check(set(item) <= set(DamageSummaryItem.model_fields) and "grid_cells" not in item,
-          "the item fields are DamageSummaryItem's (no grid without grid marks)")
+          "the item fields are DamageSummaryItem's (no grid_cells: grid marks are retired)")
     check(item["photo_reference"]["enum"] == labels, "photo_reference: only the photos sent")
     check(item["part"]["enum"][-1] == "Other / Not Listed" and "Front Door" in item["part"]["enum"]
           and not any(p.startswith(("Left ", "Right ")) for p in item["part"]["enum"]),
@@ -396,17 +397,12 @@ def zone_call_shape() -> None:
     close = zone_read.checklist("close")
     check("Tail Lamp (side undetermined)" in close and not any(p.startswith(("Left ", "Right ")) for p in close),
           "close-ups: every outside part, without a side")
-    gschema = zone_read.response_schema("rear", labels, grid=True)
-    gitem = gschema["properties"]["damage"]["items"]
-    check(list(gitem["properties"])[:3] == ["photo_reference", "grid_cells", "part"] and "grid_cells" in gitem["required"]
-          and gitem["properties"]["grid_cells"]["items"]["enum"] == grid.CELLS,
-          "grid marks: grid_cells (A1..C3) after the photo and before the part")
-    prompt, gprompt = zone_read.system_prompt("rear"), zone_read.system_prompt("rear", grid=True)
-    check(len(prompt) < 2500 and "A1 to C3" not in prompt and gprompt.count("A1 to C3") == 1,
-          "a short prompt; grid marks add one sentence", f"{len(prompt)} characters")
+    prompt = zone_read.system_prompt("rear")
+    check(len(prompt) < 2500 and "A1 to C3" not in prompt and "grid" not in prompt.lower(),
+          "a short prompt, with no grid", f"{len(prompt)} characters")
 
-    def parse(zone, answer, grid_on=False):
-        return zone_read.parse_answer(zone, json.dumps(answer), labels, grid_on)
+    def parse(zone, answer):
+        return zone_read.parse_answer(zone, json.dumps(answer), labels)
 
     a = parse("left", {"zone_side_seen": "right", "damage": [
         {"photo_reference": "P07", "part": "Rear Door", "ai_confidence": "High", "condition_tokens": ["Dented"]},
@@ -427,10 +423,8 @@ def zone_call_shape() -> None:
     c = parse("front", {"zone_side_seen": "rear", "damage": [{"photo_reference": "P07", "part": "Front Bumper"}]})
     check(c.items == [] and c.note and "rear" in c.note, "an end zone whose photos show the other end: finds dropped")
     d = parse("rear", {"zone_side_seen": "rear", "damage": [
-        {"photo_reference": "P07", "grid_cells": ["b2", "B2", "D9", "C3"], "part": "Left Tail Lamp", "ai_confidence": "Medium"},
-        {"grid_cells": ["A1"], "part": "Boot Lid", "ai_confidence": "Medium"}]}, grid_on=True)
-    check(d.items[0]["grid_cells"] == ["B2", "C3"] and d.items[1]["grid_cells"] == [],
-          "grid cells kept when valid, and only with a photo")
+        {"photo_reference": "P07", "grid_cells": ["B2"], "part": "Left Tail Lamp", "ai_confidence": "Medium"}]})
+    check(d.items[0]["grid_cells"] == [], "grid cells in an answer are not read (grid marks are retired): empty")
     for bad in ("not json {", "[1, 2]"):
         try:
             zone_read.parse_answer("rear", bad, labels)
@@ -721,76 +715,6 @@ def failures() -> None:
     check(not zone_requests(), "out of time: no zone call made")
 
 
-# ---------------------------------------------------------------- grid marks
-
-
-def grid_marks() -> None:
-    REQUESTS.clear()
-
-    def with_cells(kwargs, labels):
-        answer = copy.deepcopy(ZONE_ANSWERS[which_zone(labels)])
-        for it in answer["damage"]:
-            it["grid_cells"] = ["B2", "B3"]
-        return answer
-
-    HANDLERS.update(draft=zone_draft, zone=with_cells)
-    folder = grid.grid_dir()
-    with Settings(gemini_model_chain=LITE, intake_read_mode="zones", intake_grid_marks=True):
-        paths = make_case("zt-grid", ZONE_CASE)
-        originals = {p: p.read_bytes() for p in paths}
-        pipeline._read("zt-grid", AiActor.cli())
-        made = sorted(folder.glob("*.jpg"))
-        contents = {p: p.read_bytes() for p in made}
-        first = len(zone_requests())
-        # Counted, not told by the files' times: a copy used again is
-        # touched (grid._reused), so the age sweep keeps it.
-        drawn = []
-        real_draw = grid.draw_grid
-        grid.draw_grid = lambda data: drawn.append(1) or real_draw(data)
-        try:
-            pipeline._read("zt-grid", AiActor.cli(), kind="redraft")
-        finally:
-            grid.draw_grid = real_draw
-    check(made and len(made) == 11 - 1, "a derived copy per zone photo (the wide shot in two zones made once)",
-          len(made))
-    check(sorted(folder.glob("*.jpg")) == made and not drawn and all(p.read_bytes() == contents[p] for p in made),
-          "a re-read reuses them: none drawn again", len(drawn))
-    check(all(p.read_bytes() == data for p, data in originals.items()), "the stored photos are untouched")
-    check(folder == Path(settings.storage_dir) / "ai_derived" / "grid"
-          and all(re.fullmatch(r"[0-9a-f]{64}\.jpg", p.name) for p in made),
-          "STORAGE_DIR/ai_derived/grid/<sha256>.jpg")
-    req = zone_requests()[0]
-    texts = [p["text"] for p in req["input"] if p.get("type") == "text"]
-    images = [p for p in req["input"] if p.get("type") == "image"]
-    import base64
-
-    check(any(t.endswith("with grid marks:") for t in texts) and all(
-        re.fullmatch(r"Photo P\d+:", t) or t.endswith("with grid marks:") or t.endswith("photos follow.") for t in texts),
-        "'Photo P07:' stays as it is; the grid copy has its own text part")
-    derived = {base64.b64encode(p.read_bytes()).decode() for p in made}
-    every = zone_requests()
-    check(all(img["data"] in derived for r in every for img in r["input"] if img.get("type") == "image")
-          and all(sum(1 for p in r["input"] if p.get("type") == "text" and p["text"].endswith("with grid marks:"))
-                  == len(_labels(r["input"])) for r in every),
-          "every zone call sends only grid copies (the wide shot both zones wanted, drawn once)")
-    check("grid_cells" in req["response_format"]["schema"]["properties"]["damage"]["items"]["properties"]
-          and "A1 to C3" in req["system_instruction"], "the schema asks for grid_cells; the prompt says how")
-    items = saved("zt-grid")["data"]["damage_summary"]
-    lock = next(i for i in items if i["part"] == "Boot Lid Lock")
-    bumper = next(i for i in items if i["part"] == "Rear Bumper")
-    check(lock["grid_cells"] == ["B2", "B3"] and bumper["grid_cells"] == ["B2", "B3"],
-          "grid_cells stored on the item (for its own photo)")
-    check(not any("grid" in r["system_instruction"] for r in draft_requests()) and first == 4,
-          "the overall reading gets no grid")
-    with Settings(intake_grid_marks=False):
-        plain = zone_read.build_input([("P01", str(paths[2]), "damage")])
-    check(len(plain) == 3 and plain[2]["data"] == base64.b64encode(paths[2].read_bytes()).decode(),
-          "grid marks off: the photo as it is")
-    data = paths[3].read_bytes()
-    image = grid.draw_grid(data)
-    check(image.size == Image.open(io.BytesIO(data)).size, "the copy keeps the photo's size")
-
-
 # ---------------------------------------------------------------- filing
 
 
@@ -861,13 +785,13 @@ def filing() -> None:
 def benchmark() -> None:
     import benchmark_intake as bench
 
-    args = bench.parse_args(["--read-mode", "zones", "--grid-marks"])
-    check(bench.model_settings(args) == {"intake_read_mode": "zones", "intake_grid_marks": True},
-          "--read-mode zones --grid-marks set the two settings", bench.model_settings(args))
+    args = bench.parse_args(["--read-mode", "zones"])
+    check(bench.model_settings(args) == {"intake_read_mode": "zones"},
+          "--read-mode zones sets the setting", bench.model_settings(args))
     check(bench.model_settings(bench.parse_args([])) == {}, "without them nothing is set (the defaults)")
     shown = bench.ai_settings(settings)
-    check(shown.get("intake_read_mode") == "single" and shown.get("intake_grid_marks") is False,
-          "the result file records them under ai_settings")
+    check(shown.get("intake_read_mode") == "single" and "intake_grid_marks" not in shown,
+          "the result file records it under ai_settings (grid marks, retired, no more)")
     calls = [{"purpose": "draft", "seconds": 20.0, "ok": True}, {"purpose": "draft_zone", "seconds": 9.0, "ok": True},
              {"purpose": "draft_zone", "seconds": 4.0, "ok": False}]
     tries = [{"purpose": "draft", "model": LITE, "outcome": "ok", "seconds": 20.0, "slot_wait_s": 0.0, "wait_429_s": 0.0,
@@ -918,7 +842,6 @@ def main() -> int:
         ("zone mode through the pipeline", zone_mode_pipeline),
         ("zone mode keeps the overall reading's request", zone_mode_keeps_overall_request),
         ("a zone call failing never fails the reading", failures),
-        ("grid marks", grid_marks),
         ("filing: seen_in and the zone row in P-numbers", filing),
         ("the benchmark: flags and the zone stage", benchmark),
     ):

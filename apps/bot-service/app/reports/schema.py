@@ -353,8 +353,9 @@ class DamageSummaryItem(BaseModel):
     # ("@<photo id>" in a draft, "P07" once filed: api/intake relabels both).
     # found_by: "overall" and/or "zone:front", "zone:rear", "zone:left",
     # "zone:right", "zone:close". grid_cells: the cells (A1..C3) of
-    # photo_reference the damage covers, when a zone read had grid marks
-    # (settings.intake_grid_marks).
+    # photo_reference the damage covers, from the zone reads' grid marks --
+    # retired (Dec 2026): always empty now, kept so every stored item keeps
+    # its shape and one saved with cells still loads.
     seen_in: SkipJsonSchema[list[str]] = Field(default_factory=list)
     found_by: SkipJsonSchema[list[str]] = Field(default_factory=list)
     grid_cells: SkipJsonSchema[list[str]] = Field(default_factory=list)

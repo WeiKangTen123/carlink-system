@@ -780,7 +780,7 @@ def benchmark_flags() -> None:
     # and store_off while this test turns it off (its header); what this
     # checks is that none of D1's are while D1 is off.
     shown = {k: v for k, v in bi.ai_settings(settings).items()
-             if k not in ("intake_read_mode", "intake_grid_marks", "store_off")}
+             if k not in ("intake_read_mode", "store_off")}
     check(shown == {"thinking_level_read": settings.gemini_thinking_level_read,
                     "thinking_level_sort": settings.gemini_thinking_level_sort,
                     "thinking_level_second_look": settings.gemini_thinking_level_second_look,

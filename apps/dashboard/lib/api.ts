@@ -933,7 +933,8 @@ export type DamageSummaryItem = {
   /** Contract 8 D2 (zone reading): the photos the part was seen in, as
    * photo_reference is written ("@<photo id>" in a draft, "P07" once
    * filed); the reads that found it ("overall", "zone:rear"...); the grid
-   * cells of photo_reference (grid marks, off). Empty on older cases. */
+   * cells of photo_reference (grid marks, retired Dec 2026: always empty
+   * now). Empty on older cases. */
   seen_in?: string[];
   found_by?: string[];
   grid_cells?: string[];

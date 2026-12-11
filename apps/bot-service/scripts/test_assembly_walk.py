@@ -466,8 +466,7 @@ class FakeInteractions:
             REQUESTS.append(kwargs)
         props = kwargs["response_format"]["schema"].get("properties", {})
         labels = [p["text"].split()[1].rstrip(":") for p in kwargs["input"]
-                  if p.get("type") == "text" and p["text"].startswith("Photo ") and p["text"].endswith(":")
-                  and "grid" not in p["text"]]
+                  if p.get("type") == "text" and p["text"].startswith("Photo ") and p["text"].endswith(":")]
         if "zone_side_seen" in props:
             zone = next(z for z, (wanted, _) in ZONE_ANSWERS.items() if wanted & set(labels))
             out = ZONE_ANSWERS[zone][1]

@@ -157,8 +157,6 @@ def _zone_answer(kwargs, labels):
             out["reason"] = f"The {part.lower()} looks cracked."
         if "box_2d" in props:
             out["box_2d"] = [120, 140, 520, 600]
-        if "grid_cells" in props:
-            out["grid_cells"] = []
         return out
     damage = []
     if "P03" in labels:

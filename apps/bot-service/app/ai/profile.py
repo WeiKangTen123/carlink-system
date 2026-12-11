@@ -59,7 +59,11 @@ the profile. Never in it: keys, tokens, secrets, URLs, folders, and settings
 that only pace or cap the calls (the same requests, sent sooner or later) or
 belong to sign-in, storage or housekeeping. INCLUDED_WHEN_ON holds the
 switches added since that join the values only once they are on (the L1
-rule switches): off, the id is the one made before they existed.
+rule switches): off, the id is the one made before they existed. RETIRED
+holds the INCLUDED names whose settings were removed with their code
+(measured as no gain or worse, never on in production): each keeps
+the one value it ever had on a stack, so the id is the one made before they
+went.
 
 Where it goes (app/reports/knowledge.py): each AI run's stamp (AiRun.
 knowledge["profile"], with "lane" and "release"), the case's stamp at filing
@@ -142,7 +146,7 @@ INCLUDED = (
     "intake_parallel_reads",
     "intake_firm_words",
     "intake_user_fields",
-    # The zone reads.
+    # The zone reads (intake_grid_marks: RETIRED).
     "intake_grid_marks",
     "intake_zone_only",
     "intake_zone_evidence",
@@ -187,6 +191,17 @@ INCLUDED = (
     "intake_links_stripdown_max",
     "intake_keep_cut",
 )
+
+# Settings removed with their code (chore/retire-dead-switches, Dec 2026):
+# {INCLUDED name: the value it held}. Each was measured as no gain or worse,
+# and production's compose never passed it (or passed only its default), so
+# this was its value on every stack: it stays in the values at that value,
+# in its place in INCLUDED, and every id made before -- production's
+# included -- is unchanged. Never edit a value here: every id would move.
+RETIRED = {
+    # Grid marks on the zone reads' photos (ai/grid.py): measured worse.
+    "intake_grid_marks": False,
+}
 
 # Switches that join the profile only once they are on: {name: its off
 # value}. Off, the setting is not in the values at all, so every id made
@@ -291,10 +306,11 @@ def _value(name: str, value):
 
 def values(source=None) -> dict:
     """{name: value} of every INCLUDED setting, in INCLUDED's order, from
-    `source` (default: the app's settings); then each INCLUDED_WHEN_ON one
-    that is not off."""
+    `source` (default: the app's settings) -- a RETIRED one at its frozen
+    value; then each INCLUDED_WHEN_ON one that is not off."""
     source = settings if source is None else source
-    out = {name: _value(name, getattr(source, name, None)) for name in INCLUDED}
+    out = {name: _value(name, RETIRED[name] if name in RETIRED else getattr(source, name, None))
+           for name in INCLUDED}
     for name, off in INCLUDED_WHEN_ON.items():
         value = getattr(source, name, off)
         if value is not None and value != off:

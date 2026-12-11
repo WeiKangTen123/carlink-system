@@ -23,7 +23,7 @@ BACKEND findings):
       them;
   L4  the re-check's run-log photos are renumbered at filing; a reason
       quoting a photo label leaves it out;
-  L5  a close-up or grid copy used again is touched, so the clean-up's
+  L5  a close-up used again is touched, so the clean-up's
       age sweep doesn't take it before the read that sends it.
 
     python scripts/test_c9_review.py
@@ -58,7 +58,7 @@ import app.api.annexes as annexes_api  # noqa: E402
 import app.api.intake as intake_api  # noqa: E402
 import app.api.main as main_api  # noqa: E402
 from app.ai import check as recheck  # noqa: E402
-from app.ai import grid, runs, second_look  # noqa: E402
+from app.ai import runs, second_look  # noqa: E402
 from app.intake import cleanup, crops  # noqa: E402
 from app.reports import accuracy, suggestions  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
@@ -451,18 +451,16 @@ def derived_copies_touched() -> None:
     old = time.time() - 30 * 24 * 3600
 
     crop = crops.make_crop([str(src)], [100, 100, 400, 400])
-    copy_ = grid.grid_path(str(src))
     stale = Path(crops.crop_dir()) / "left-over.jpg"
     stale.write_bytes(b"x")
-    for path in (crop, copy_, stale):
+    for path in (crop, stale):
         os.utime(path, (old, old))
-    check(crop and crops.make_crop([str(src)], [100, 100, 400, 400]) == crop and grid.grid_path(str(src)) == copy_,
-          "a close-up and a grid copy made before are used again")
-    check(Path(crop).stat().st_mtime > time.time() - 60 and Path(copy_).stat().st_mtime > time.time() - 60,
-          "...and touched when used")
+    check(crop and crops.make_crop([str(src)], [100, 100, 400, 400]) == crop,
+          "a close-up made before is used again")
+    check(Path(crop).stat().st_mtime > time.time() - 60, "...and touched when used")
     removed = cleanup._sweep_ai_derived(datetime.now(timezone.utc))
-    check(Path(crop).exists() and Path(copy_).exists() and not stale.exists() and removed == 1,
-          "the age sweep keeps the ones just used (and still removes an old one nobody used)", removed)
+    check(Path(crop).exists() and not stale.exists() and removed == 1,
+          "the age sweep keeps the one just used (and still removes an old one nobody used)", removed)
 
 
 def main() -> int:

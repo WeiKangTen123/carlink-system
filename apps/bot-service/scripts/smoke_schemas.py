@@ -48,9 +48,8 @@ carlink_api), and takes a slot from the shared rate-limit window per call
 are scrubbed (ai/keys.scrub).
 
 Contract 8 D2: --zones adds the zone calls' schemas (ai/zone_read.py, purpose
-"draft_zone", on the reading's chain): "zone_rear" as sent without grid marks
-and "zone_close_grid", the largest (every outside part, grid cells) --
-2 x (models) calls more.
+"draft_zone", on the reading's chain): "zone_rear" and "zone_close", the
+largest (every outside part) -- 2 x (models) calls more.
 
 Contract 9: --zone-evidence reason|reason_box smokes the zone schemas with
 the tail fields (settings.intake_zone_evidence; the zone schemas as
@@ -168,7 +167,7 @@ def _schemas(image: str) -> dict[str, dict]:
 
 def _zone_schemas(image: str) -> dict[str, dict]:
     """Contract 8 D2: a zone call's request as intake/zones sends it, for
-    the rear (no grid) and close-ups with grid marks (the largest)."""
+    the rear and close-ups (the largest)."""
     from app.ai import zone_read
 
     out = {}
@@ -188,14 +187,13 @@ def _zone_schemas(image: str) -> dict[str, dict]:
 
     walk = zones.walk_index()
 
-    for name, zone, grid in (("zone_rear", "rear", False), ("zone_close_grid", "close", True)):
+    for name, zone in (("zone_rear", "rear"), ("zone_close", "close")):
         PURPOSES[name] = zone_read.PURPOSE
         out[name] = {
-            "system": zone_read.system_prompt(zone, grid, **evidence(zone_read.system_prompt)),
-            "input": zone_read.build_input([("P01", image, "damage")], grid),
-            "schema": zone_read.response_schema(zone, ["P01"], grid, **evidence(zone_read.response_schema)),
-            "parse": lambda raw, zone=zone, grid=grid: zone_read.parse_answer(
-                zone, raw, ["P01"], grid, **evidence(zone_read.parse_answer)),
+            "system": zone_read.system_prompt(zone, **evidence(zone_read.system_prompt)),
+            "input": zone_read.build_input([("P01", image, "damage")]),
+            "schema": zone_read.response_schema(zone, ["P01"], **evidence(zone_read.response_schema)),
+            "parse": lambda raw, zone=zone: zone_read.parse_answer(zone, raw, ["P01"], **evidence(zone_read.parse_answer)),
         }
     return out
 

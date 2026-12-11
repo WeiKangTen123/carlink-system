@@ -38,10 +38,9 @@ Gemini call's tokens (prompt, output, thinking) and seconds under each
 run's "ai_calls".
 
 Contract 8 D2: --read-mode zones reads the car one area at a time after the
-overall reading (intake/zones.py), --grid-marks draws the grid on the zone
-calls' photos. The zone calls are their own stage ("draft_zone": calls,
-tokens, seconds), and each run keeps what every zone sent and saw under
-"zones".
+overall reading (intake/zones.py). The zone calls are their own stage
+("draft_zone": calls, tokens, seconds), and each run keeps what every zone
+sent and saw under "zones".
 
 Contract 8 D1 (the light reader looking closer): --read-tools takes the
 per-model form ("gemini-3.1-flash-lite=code_execution"), with
@@ -2775,10 +2774,9 @@ MODEL_SETTINGS = (
     ("image_resolution", "gemini_image_resolution", "normal_image_resolutions"),
     ("read_tools", "gemini_read_tools", "normal_read_tools"),
 )
-# Contract 8 D2: zone reading and its grid marks (--read-mode, --grid-marks).
+# Contract 8 D2: zone reading (--read-mode).
 MODEL_SETTINGS += (
     ("read_mode", "intake_read_mode", "normal_read_mode"),
-    ("grid_marks", "intake_grid_marks", "normal_grid_marks"),
 )
 # Contract 8 D1: flag -> the Settings field it turns on (model_settings).
 # In the result file's ai_settings only while on, so a run without them
@@ -2868,9 +2866,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--read-mode", choices=("single", "zones"),
                     help="'zones': after the overall reading, one call per area of the car with that area's "
                          "checklist, merged in (settings.intake_read_mode; default single)")
-    ap.add_argument("--grid-marks", action="store_const", const=True, default=None,
-                    help="zone calls only: a 3x3 grid (A1..C3) drawn on each photo's copy, the model asked for the "
-                         "cells the damage covers (settings.intake_grid_marks)")
     # Contract 9.
     ap.add_argument("--zone-models", type=_chain, metavar="CHAIN",
                     help="the zone calls' model chain (settings.gemini_zone_chain; default the two lites, never the "

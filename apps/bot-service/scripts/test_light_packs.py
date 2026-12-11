@@ -47,7 +47,7 @@ os.environ["MIN_FREE_DISK_GB"] = "0"
 for name in ("GEMINI_MODEL_CHAIN", "GEMINI_TRIAGE_MODEL_CHAIN", "GEMINI_ZONE_CHAIN", "GEMINI_LINK_CHAIN",
              "GEMINI_THINKING_LEVEL_READ", "GEMINI_THINKING_LEVEL_SORT", "GEMINI_THINKING_LEVEL_LINK",
              "GEMINI_IMAGE_RESOLUTION", "GEMINI_READ_ZOOM_HINT", "GEMINI_READ_TOOLS", "INTAKE_SORT_DAMAGE_BOX",
-             "INTAKE_READ_MODE", "INTAKE_ZONE_EVIDENCE", "INTAKE_GRID_MARKS", "INTAKE_LINKS", "INTAKE_LINK_CHECK",
+             "INTAKE_READ_MODE", "INTAKE_ZONE_EVIDENCE", "INTAKE_LINKS", "INTAKE_LINK_CHECK",
              "INTAKE_READ_PACKS", "INTAKE_READ_PROMPT", "INTAKE_READ_ANCHOR", "INTAKE_ZONE_PACKS",
              "INTAKE_ZONE_PHOTO_HALF", "INTAKE_SORT_PROMPT", "INTAKE_LINK_SKILL", "INTAKE_LINK_PROMPT",
              "INTAKE_LINK_SIGNS", "INTAKE_LINK_ORDER"):
@@ -152,8 +152,8 @@ def recorded(module, fn, answer=None) -> list[dict]:
 
 
 def _part(part: dict) -> dict:
-    """An input part with an image's bytes left out (a grid copy or a
-    preview is another file each run): its type, mime type and resolution."""
+    """An input part with an image's bytes left out (a preview is another
+    file each run): its type, mime type and resolution."""
     if part.get("type") == "image":
         return {"type": "image", "mime_type": part.get("mime_type"), "resolution": part.get("resolution")}
     return part
@@ -205,9 +205,9 @@ def sort_call() -> dict:
 ZONE_PHOTOS = [("P02", 1, "overview"), ("P05", 2, "damage"), ("P09", 3, "damage")]
 
 
-def zone_call(zone: str, grid: bool = False, evidence_mode: str = "off") -> dict:
+def zone_call(zone: str, evidence_mode: str = "off") -> dict:
     photos = [(label, photo(i), kind) for label, i, kind in ZONE_PHOTOS]
-    calls = recorded(zone_read, lambda: zone_read.read_zone(zone, photos, actor=ACTOR, models=["lite-z"], grid=grid,
+    calls = recorded(zone_read, lambda: zone_read.read_zone(zone, photos, actor=ACTOR, models=["lite-z"],
                                                             evidence_mode=evidence_mode))
     return calls[0]
 
@@ -239,8 +239,8 @@ def snapshot() -> dict[str, str]:
         out["sort_box"] = digest(sent(sort_call()))
     for zone in zone_read.ZONE_NAMES:
         out[f"zone_{zone}"] = digest(sent(zone_call(zone)))
-        out[f"zone_{zone}_grid_reason_box"] = digest(sent(zone_call(zone, True, "reason_box")))
-    out["zone_rear_reason"] = digest(sent(zone_call("rear", False, "reason")))
+        out[f"zone_{zone}_reason_box"] = digest(sent(zone_call(zone, "reason_box")))
+    out["zone_rear_reason"] = digest(sent(zone_call("rear", "reason")))
     for area, skill in (("rear", "rear"), ("front", "front"), ("left", "side"), ("underbody", "underbody"),
                         ("wheel", "wheel")):
         out[f"link_{area}"] = digest(sent(link_call(link_group(area, skill))))
@@ -248,21 +248,24 @@ def snapshot() -> dict[str, str]:
 
 
 # Taken on master ad597a5 with this file's snapshot(), before any change.
+# The zone_*_reason_box ones (until Dec 2026 zone_*_grid_reason_box, with
+# grid marks, since retired) were re-taken without the grid on 40b57df,
+# where every other one here still held: the same hashes there and after.
 MASTER = {
     "read": "e533d18189cfd12602c1e3f17c77f14fa949c3085a402b88416ba41fc33de50d",
     "read_bot": "b29f98912472fa594a90e85eb2973624b70abc0ce8aa7593806a9bfd10e01ccf",
     "sort": "282f8c9dba362aee81bb3ece32998b710ef0c09762754f0853cfd028c9c8a1a3",
     "sort_box": "5be119487e0088ce7de6cf0c0ca9f71fb607c9286464737fa268b22ee0183978",
     "zone_front": "dbaa30f8f78fc8e45777e5da676cc29c2972b319db336e95b65f0e1241b48d6e",
-    "zone_front_grid_reason_box": "57071a4fd7678bfda153a05bf4abc1ef7edfab5f794803d5d69f617170c6e242",
+    "zone_front_reason_box": "0cd72a82fcda21a9973382606a130aab6ce852b17b3caa161cc5f87859e51a4b",
     "zone_rear": "680c6cb78ce88c4e60a1796fdf5daa6dcbb60036c7678c846383c7a2e4512849",
-    "zone_rear_grid_reason_box": "34983269d7119553393a9c14d63e2623ec163f2618b5c7e2916e431c9e176d30",
+    "zone_rear_reason_box": "a3283fd1afdc3ed2b2bdc62b2c11a7db4faded9b4071289f51c3c8975ac07a9d",
     "zone_left": "615ae81170a00de88baab3e998bfa5cdc376dcdd800c71d9f531cb73cf9f58eb",
-    "zone_left_grid_reason_box": "815569daff68477ef1f55f12c1b8640aaad26f19ae6e2dcb0cabc72a14b20acb",
+    "zone_left_reason_box": "67cd2bf8195a0e5edf3d1abc23a740989f943ed63806af42e5497ea513c163c0",
     "zone_right": "615ae81170a00de88baab3e998bfa5cdc376dcdd800c71d9f531cb73cf9f58eb",
-    "zone_right_grid_reason_box": "815569daff68477ef1f55f12c1b8640aaad26f19ae6e2dcb0cabc72a14b20acb",
+    "zone_right_reason_box": "67cd2bf8195a0e5edf3d1abc23a740989f943ed63806af42e5497ea513c163c0",
     "zone_close": "ec97dcb9a87b24d067381073cc85ec50fa96e18379d218b526ea0089f8bbd142",
-    "zone_close_grid_reason_box": "befd9d5ec98c344931f9d6b5a4fcd992f1f0d2e1174c845756f720d73d99afbc",
+    "zone_close_reason_box": "f02c4d8ab24fa2f5d3726f63589d95c8ef1f7d91fa14c44536c910b8e353506f",
     "zone_rear_reason": "d197b936c1587dba0b61d3b822d00d02d92ba3edba422b16cac4f82b6c6df2c4",
     "link_rear": "057e8cfb086ad707b8e7625b8f7ee9eea0e833c3ac1ae30cf9015c4674bb982e",
     "link_front": "6d629baed06c2f48a91c3c3c7797857d5136a8dd7769355d8da21c82609b2493",
@@ -472,11 +475,11 @@ def zone_switches() -> None:
         check(oc.replace(pk("orient") + "\n" + extra + pk("cues") + "\n", zone_read._SIDES_LINE) == off,
               f"Z3 {zone}: orient-v1 in place of the sides line" + (" with P's no-side line" if extra else "")
               + ", cues-v1 after it")
-        every = zone_read.system_prompt(zone, True, "reason_box", ["small", "intact", "orient", "cues"])
-        base = zone_read.system_prompt(zone, True, "reason_box")
+        every = zone_read.system_prompt(zone, evidence_mode="reason_box", packs=["small", "intact", "orient", "cues"])
+        base = zone_read.system_prompt(zone, evidence_mode="reason_box")
         check(every.replace(pk("intact") + "\n", zone_read._INTACT_LINE)
               .replace(pk("orient") + "\n" + extra + pk("cues") + "\n" + rows + "\n", zone_read._SIDES_LINE) == base,
-              f"{zone}: all four with grid and reason_box -- intact, orient, cues, small, each in its place")
+              f"{zone}: all four with reason_box -- intact, orient, cues, small, each in its place")
     check([r.split(":")[0] for r in prompt_packs.small_rows("rear").split("\n")[2:]]
           == ["- Rear Bumper", "- Boot Lid or tailgate", "- Rear Quarter Panel"]
           and len(prompt_packs.small_rows("close").split("\n")) == len(pk("small").split("\n"))
@@ -520,9 +523,9 @@ def photo_half() -> None:
               and zone_read.response_schema(zone, labels, photo_half=True) == zone_read.response_schema(zone, labels),
               f"Z5: a {zone} zone is not asked (end zones only)")
     for zone in zone_read.END_ZONES:
-        on = zone_read.response_schema(zone, labels, True, photo_half=True)
+        on = zone_read.response_schema(zone, labels, photo_half=True)
         item = on["properties"]["damage"]["items"]
-        check(list(item["properties"])[:3] == ["photo_reference", "photo_half", "grid_cells"]
+        check(list(item["properties"])[:3] == ["photo_reference", "photo_half", "part"]
               and item["required"][:2] == ["photo_reference", "photo_half"]
               and item["properties"]["photo_half"] == {"type": "string", "enum": ["left", "centre", "right"]},
               f"Z5 {zone}: photo_half right after photo_reference, required")
