@@ -1712,16 +1712,21 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
         if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
         description = parsed.get("description") or text
+        # The typed details, now: a caption sent before them can't correct
+        # them, so they win over a plate or date the AI reads off a photo
+        # (flow.build_draft). One sent after them (after a template sent as
+        # a caption) is a correction the AI applies: only the template moves
+        # this, never words alone.
+        session.edits_before_details = len(session.pending_edits)
     else:
         description = text
 
     session.description = description
-    # The first draft: every caption sent before it came before the typed
-    # details took effect, so none of them counts as a correction of them
-    # -- the template wins over a plate or date the AI reads off a photo
-    # (flow.build_draft), as it does when no caption came first.
-    session.edits_before_details = len(session.pending_edits)
-    await draft_and_reply(update, session, description, user=user)
+    # With the photos' captions, as every redraft has them
+    # (combined_description): a caption sent after the template caption
+    # ("sorry plate is TST 9999") is applied on the first draft too. With
+    # no caption, the description alone, as before.
+    await draft_and_reply(update, session, combined_description(session), user=user)
 
 
 def _case_id_for(session) -> str:

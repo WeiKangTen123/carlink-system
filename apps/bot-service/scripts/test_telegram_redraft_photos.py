@@ -54,7 +54,11 @@ photos it is sent (no AI call):
      later photos; "also the bonnet ..." puts it back; every part removed,
      then photos: only the new photo's part; a part the model dropped on
      its own (its name not in the words) isn't a removal: new photos can
-     bring it back.
+     bring it back;
+ 11. captions before the first draft (M5), both orders: a caption sent
+     BEFORE the typed details can't correct them (the typed plate wins over
+     the AI's reading); one sent AFTER them ("sorry plate is TST 9999", a
+     photo after the template caption) is a correction the AI applies.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -187,7 +191,7 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
         worst = CANONICAL_SEVERITIES.index(AI["level"])
     facts = {}
     if AI["facts"]:
-        said = re.findall(r"plate is actually ([A-Z]{3} ?\d{4})", description)
+        said = re.findall(r"plate is (?:actually )?([A-Z]{3} ?\d{4})", description)
         facts = dict(
             vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
             insurance_details={"claim_type": PHOTO_FACTS["claim"], "workshop_assigned": PHOTO_FACTS["workshop"]},
@@ -342,6 +346,8 @@ async def check_correction_then_photos() -> None:
     out = await first_draft()
     check(parts() == ["Front Bumper", "Bonnet"] and session().draft.incident_datetime == "2026-12-01 08:00",
           "first draft: the 2 parts photos 1-3 show, the template's time", (parts(), session().draft.incident_datetime))
+    check(READS[0][2] == "Hit a pole while parking", "...its AI given what happened, nothing else (no captions)",
+          READS[0][2])
     await text(out, TIME_FIX)
     check(parts() == ["Front Bumper", "Bonnet"] and session().draft.incident_datetime == "2026-12-01 16:45",
           "the correction: same parts, the time corrected", (parts(), session().draft.incident_datetime))
@@ -612,6 +618,34 @@ async def check_removals_stick() -> None:
     check("Bonnet" in parts(), "...so a new photo of it brings it back", parts())
 
 
+async def check_caption_order() -> None:
+    print("11. captions before the first draft: before the details or after them")
+    for how, captions, want in (
+        ("a caption, then the template as a caption", ["front damage, close-ups follow", TEMPLATE_REPLY], "TST 4321"),
+        ("the template as a caption, then 'sorry plate is TST 9999'", [TEMPLATE_REPLY, "sorry plate is TST 9999"],
+         "TST 9999"),
+    ):
+        state.reset_session(str(CHAT))
+        AI.update(FRESH_AI, sev={}, facts=True)
+        READS.clear()
+        out = Outbox()
+        for caption in captions:
+            await photo(out, caption=caption)
+        await text(out, "Hit a pole while parking")
+        check(session().draft.vehicle_info.plate_number == want, f"{how}: the first draft's plate is {want}",
+              session().draft.vehicle_info.plate_number)
+        words = next(c for c in captions if c != TEMPLATE_REPLY)
+        check(len(READS) == 1 and words in READS[0][2], f"{how}: the first draft's AI is given the caption's words",
+              READS)
+    state.reset_session(str(CHAT))
+    AI.update(FRESH_AI, sev={}, facts=True)
+    out = Outbox()
+    await photo(out, caption="front damage, close-ups follow")
+    await text(out, TEMPLATE_REPLY)
+    check(session().draft.vehicle_info.plate_number == "TST 4321",
+          "a caption, then the template typed: the typed plate (as section 7)", session().draft.vehicle_info.plate_number)
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -637,6 +671,7 @@ async def run_all() -> None:
         await check_new_photo_parts()
         await check_added_severity()
         await check_removals_stick()
+        await check_caption_order()
 
 
 def main() -> int:
