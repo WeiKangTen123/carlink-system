@@ -125,6 +125,20 @@ export function bucketReports(reports: ReportSummary[], range: ResolvedRange): B
   return buckets;
 }
 
+/** About how wide one date on the timeline's axis needs to be, with room
+ * either side ("12-10" at 11 px). */
+const TICK_PX = 44;
+
+/** The timeline's x-axis shows every (interval + 1)th date: about a dozen
+ * whatever the range, fewer when the chart is narrow (a phone), so the dates
+ * don't run into each other. width: the chart's width in px, or null before
+ * it is measured (then the dozen alone, as on a wide screen). From 588 px up
+ * it is the dozen either way: 60 px go to the count axis and the margins. */
+export function timelineTickInterval(count: number, width: number | null): number {
+  const fit = width === null ? 12 : Math.max(2, Math.floor((width - 60) / TICK_PX));
+  return Math.max(0, Math.ceil(count / Math.min(12, fit)) - 1);
+}
+
 /** How many days since the most recent report, or null if there are none.
  * Powers the empty-state message that tells you WHY a window is empty
  * instead of leaving you at a dead end. */

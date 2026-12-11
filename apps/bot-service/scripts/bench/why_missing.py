@@ -29,7 +29,8 @@ triage chain, prompt version) and the reading settings. Per run of the case:
   - a verdict: FOUND, WRONG SIDE, UNDETERMINED, LISTED OTHERWISE, SUGGESTED
     ONLY, NOT READ (the overall reading listed no part of the family), or
     RUN FAILED -- and the likeliest cause (H2-H7 as in the plan's P0;
-    H7: side_from_sorter gave the item its photo's tagged side).
+    H7: side_from_sorter gave the item its photo's tagged side -- files
+    from before it was retired, Dec 2026, only).
 
 --rates: instead, per file, how often each of the case's key parts was on
 the list (exact / wrong side / as "(side undetermined)") -- to see whether one part's
@@ -156,8 +157,9 @@ def cause(run: dict, part: str, zone_mode: bool) -> str:
             return "H5: the side resolver placed it from the sorter's areas"
         if zone_mode and len(by) > 1:
             return f"H4: a zone read's side taken ({by})"
-        # side_from_sorter (both modes, before the merge) gives an item the
-        # side the sorter tagged its photo with, and leaves no trace.
+        # side_from_sorter (both modes, before the merge; retired Dec 2026,
+        # so in older files only) gave an item the side the sorter tagged
+        # its photo with, and left no trace.
         ref = str(it.get("photo_reference") or "")
         tag = next((ph.get("part") for ph in run.get("sorted_photos") or [] if f"P{ph.get('n', 0):02d}" == ref), None)
         if tag == drafted:

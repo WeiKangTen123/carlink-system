@@ -13,8 +13,9 @@
 - Public reports' leftovers: submission rows whose report is gone, spam
   blocks that have run out, and intake/ folders with no draft behind them
   (a finalize or save stopped half-way) once ORPHAN_FOLDER_AGE old.
-- STORAGE_DIR/ai_derived/ files (the zone calls' grid copies, the reading's
-  close-ups) unchanged for DRAFT_MAX_IDLE (contract 9).
+- STORAGE_DIR/ai_derived/ files (the reading's close-ups; the zone calls'
+  grid copies of before their retirement, Dec 2026) unchanged for
+  DRAFT_MAX_IDLE (contract 9).
 - Part observations (step 2B) signed off over 7 years ago, and any left
   behind by a case gone or no longer signed off (reports/observations.py
   sweep_old; the owner's retention rule, 24 Nov 2026).
@@ -151,8 +152,9 @@ def _sweep_intake_folders(now: datetime) -> int:
 
 
 def _sweep_ai_derived(now: datetime) -> int:
-    """Files under STORAGE_DIR/ai_derived/ -- the zone calls' grid copies
-    (ai/grid.py), the reading's close-ups (intake/crops.py) -- last changed
+    """Files under STORAGE_DIR/ai_derived/ -- the reading's close-ups
+    (intake/crops.py), and any grid copy left from the zone calls' grid marks
+    (retired, Dec 2026) -- last changed
     over DRAFT_MAX_IDLE ago. Named by their photo's content, they outlive
     the draft and nothing else removes them; one a reading needs again is
     made again from its photo. Returns how many were removed."""

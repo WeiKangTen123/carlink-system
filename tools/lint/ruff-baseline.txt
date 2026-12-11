@@ -10,7 +10,6 @@
 1 F402 apps/bot-service/app/reports/accuracy.py
 1 F401 apps/bot-service/app/reports/db.py
 2 F401 apps/bot-service/scripts/bench/probe_crops.py
-1 F401 apps/bot-service/scripts/bench/replay_check.py
 1 F401 apps/bot-service/scripts/bench/replay_link_check.py
 1 E741 apps/bot-service/scripts/check_link_table.py
 2 E702 apps/bot-service/scripts/eval_parts_kits.py
@@ -27,7 +26,6 @@
 1 F401 apps/bot-service/scripts/test_carmap_review.py
 1 F541 apps/bot-service/scripts/test_case_access.py
 1 F401 apps/bot-service/scripts/test_damage_items.py
-1 F841 apps/bot-service/scripts/test_detect_zones.py
 2 F401 apps/bot-service/scripts/test_enh_batching.py
 1 F841 apps/bot-service/scripts/test_enh_batching.py
 1 F841 apps/bot-service/scripts/test_enh_wave2.py

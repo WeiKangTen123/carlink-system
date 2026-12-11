@@ -63,11 +63,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "AIzaFAKEc10reviewKEY0000000000000000001"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 for _name in ("INTAKE_LINKS", "INTAKE_LINK_CHECK", "GEMINI_LINK_CHAIN", "INTAKE_LINK_CHECK_MAX_CALLS",
               "INTAKE_LINKS_MAX", "INTAKE_LINKS_TYPES", "INTAKE_LINKS_SIDE", "INTAKE_LINKS_INTACT",
               "INTAKE_LINKS_UNKNOWN_HIT", "INTAKE_LINKS_CATALOGUE", "GEMINI_THINKING_LEVEL_LINK",
-              "GEMINI_STORE_OFF", "INTAKE_CHECK_MODE", "CATALOGUE_ENABLED"):
+              "GEMINI_STORE_OFF", "CATALOGUE_ENABLED"):
     os.environ.pop(_name, None)
 
 from PIL import Image  # noqa: E402

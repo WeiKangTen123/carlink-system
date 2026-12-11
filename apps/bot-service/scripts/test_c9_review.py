@@ -19,11 +19,10 @@ BACKEND findings):
   L3  second_look._store keeps the decided suggestions after the open
       ones (outside the 16): "Show decided" and undo work after a re-read;
       a part listed by hand stays out; each key once; AI accuracy's shown
-      count unchanged; the re-check neither asks about them nor reorders
-      them;
-  L4  the re-check's run-log photos are renumbered at filing; a reason
-      quoting a photo label leaves it out;
-  L5  a close-up or grid copy used again is touched, so the clean-up's
+      count unchanged;
+  L4  the re-check's run-log photos (a case read before it was retired)
+      are renumbered at filing;
+  L5  a close-up used again is touched, so the clean-up's
       age sweep doesn't take it before the read that sends it.
 
     python scripts/test_c9_review.py
@@ -34,7 +33,6 @@ suggestions); the photos are coloured squares.
 """
 import copy
 import io
-import json
 import os
 import sys
 import threading
@@ -57,8 +55,7 @@ from PIL import Image  # noqa: E402
 import app.api.annexes as annexes_api  # noqa: E402
 import app.api.intake as intake_api  # noqa: E402
 import app.api.main as main_api  # noqa: E402
-from app.ai import check as recheck  # noqa: E402
-from app.ai import grid, runs, second_look  # noqa: E402
+from app.ai import runs, second_look  # noqa: E402
 from app.intake import cleanup, crops  # noqa: E402
 from app.reports import accuracy, suggestions  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
@@ -389,19 +386,6 @@ def decided_kept_over_a_reread() -> None:
     check(keys_ == ["Boot Lid Hinge", "Left Tail Lamp", "Rear Windscreen"],
           "another re-read: the open one first, the decided after it", keys_)
 
-    # The re-check asks about the open one only and leaves the decided ones
-    # where and as they are.
-    plan = recheck._plan(rid)
-    check(plan is not None and plan.total == 1, "the re-check plans for the open suggestions only",
-          plan and plan.total)
-    before_items = copy.deepcopy(data["second_look"]["items"])
-    answer = {"verdict": "no", "p": 0.1, "by": "decision", "model": "gemini-decision-1", "reason": None}
-    recheck._store(rid, recheck._check_run("ok", by="decision", model="gemini-decision-1", calls=1),
-                   {"Boot Lid Hinge": answer}, {})
-    items = stored(rid)[0]["second_look"]["items"]
-    check([it["key"] for it in items] == keys_ and items[0]["check"] == answer and items[1:] == before_items[1:],
-          "...and its answer goes on the open one; the decided ones after it, untouched", [it["key"] for it in items])
-
 
 # ---------------------------------------------------------------- L4
 
@@ -432,10 +416,6 @@ def check_run_relabelled() -> None:
     check(r.status_code == 200 and sent == [["P02"], ["P01", "P03"]],
           "filing: the re-check's photos as the case's P-numbers, a deleted photo's dropped; an old row's labels as they were",
           sent)
-    lite = recheck.parse_lite(json.dumps({"findings": [
-        {"ref": "F1", "damaged": "yes", "photo_reference": "P03", "reason": "lens cracked, see P03"}]}), ["F1"], ["P03"])
-    check(lite["F1"]["reason"] == "lens cracked, see", "a lite re-check reason quoting a photo label: the label left out",
-          lite["F1"]["reason"])
 
 
 # ---------------------------------------------------------------- L5
@@ -451,18 +431,16 @@ def derived_copies_touched() -> None:
     old = time.time() - 30 * 24 * 3600
 
     crop = crops.make_crop([str(src)], [100, 100, 400, 400])
-    copy_ = grid.grid_path(str(src))
     stale = Path(crops.crop_dir()) / "left-over.jpg"
     stale.write_bytes(b"x")
-    for path in (crop, copy_, stale):
+    for path in (crop, stale):
         os.utime(path, (old, old))
-    check(crop and crops.make_crop([str(src)], [100, 100, 400, 400]) == crop and grid.grid_path(str(src)) == copy_,
-          "a close-up and a grid copy made before are used again")
-    check(Path(crop).stat().st_mtime > time.time() - 60 and Path(copy_).stat().st_mtime > time.time() - 60,
-          "...and touched when used")
+    check(crop and crops.make_crop([str(src)], [100, 100, 400, 400]) == crop,
+          "a close-up made before is used again")
+    check(Path(crop).stat().st_mtime > time.time() - 60, "...and touched when used")
     removed = cleanup._sweep_ai_derived(datetime.now(timezone.utc))
-    check(Path(crop).exists() and Path(copy_).exists() and not stale.exists() and removed == 1,
-          "the age sweep keeps the ones just used (and still removes an old one nobody used)", removed)
+    check(Path(crop).exists() and not stale.exists() and removed == 1,
+          "the age sweep keeps the one just used (and still removes an old one nobody used)", removed)
 
 
 def main() -> int:
@@ -481,7 +459,7 @@ def main() -> int:
             ("L1: an added suggestion's box is the AI's only", builder_box_kind),
             ("L2: POST /reports keeps no second_look", create_ignores_second_look),
             ("L3: decided suggestions kept over a re-read", decided_kept_over_a_reread),
-            ("L4: the re-check's photos renumbered at filing; labels out of reasons", check_run_relabelled),
+            ("L4: the re-check's photos renumbered at filing (older cases)", check_run_relabelled),
             ("L5: derived copies touched when used again", derived_copies_touched),
         ):
             T.run_section(name, fn)

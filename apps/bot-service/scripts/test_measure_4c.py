@@ -91,8 +91,8 @@ os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 DB_FILE = _tmp / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE.as_posix()}"
 for _name in list(os.environ):
-    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "SECOND_LOOK_ENABLED",
-                                                             "TELEGRAM_FULL_DETECTION", "PHOTO_STORE_COMPRESS",
+    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "TELEGRAM_FULL_DETECTION",
+                                                             "PHOTO_STORE_COMPRESS",
                                                              "LEARN_FROM_SIGNED_OFF", "CARLINK_RELEASE",
                                                              "LEARNED_LINKS_EXCLUDE", "LEARNED_LINKS_AUTO_PAUSE",
                                                              "RETENTION_CLEANUP"):

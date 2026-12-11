@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import Link from "next/link";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { Lock } from "lucide-react";
@@ -11,6 +12,13 @@ export const metadata: Metadata = {
   // turned into a link by the browser (iOS Safari does that by default).
   formatDetection: { telephone: false, email: false, address: false },
 };
+
+/** The server's clock for this request, the same however often it is read
+ * (React's cache lasts one request). Passed down as renderedAt, the
+ * countdowns' "now" for the first render, so the browser's first render
+ * matches the server's HTML. Read here, not with Date.now() in the page:
+ * a render must give the same result every time it runs. */
+const requestTime = cache((): number => Date.now());
 
 /** Who may not open the inbox: everyone but admins and staff who see all
  * cases (the API answers them 403 not_allowed). */
@@ -67,7 +75,7 @@ export default async function InboxPage({
       list={list}
       error={error}
       discarded={typeof discarded === "string" && discarded.length <= 32 ? discarded : null}
-      renderedAt={Date.now()}
+      renderedAt={requestTime()}
     />
   );
 }

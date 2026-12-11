@@ -8,7 +8,7 @@ unset, every request is exactly what it was before they existed.
 Covers: the settings' parsing and start-up checks; the request with
 nothing set (no generation_config, no tools, no "resolution" on an image);
 each call kind getting its own level (by call_structured's purpose,
-through the real draft_report / triage_photos / second look); a level for
+through the real draft_report / triage_photos); a level for
 one model of the chain only; tools on the reading call only; resolution by
 kind; thinking tokens and code runs in the run log; and the same through
 the real google-genai client on a mock transport: the JSON it sends, byte
@@ -40,11 +40,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = COMPANY_KEY
 os.environ["GEMINI_MIN_CALL_INTERVAL_SECONDS"] = "0"
 os.environ["GEMINI_MAX_REQUESTS_PER_MINUTE"] = "100000"
-os.environ["SECOND_LOOK_ENABLED"] = "true"
 # Today's requests exactly: contract 9's store=False (on by default) is
 # tested both ways in test_c9_base.py.
 os.environ["GEMINI_STORE_OFF"] = "false"
-for name in ("GEMINI_THINKING_LEVEL_READ", "GEMINI_THINKING_LEVEL_SORT", "GEMINI_THINKING_LEVEL_SECOND_LOOK",
+for name in ("GEMINI_THINKING_LEVEL_READ", "GEMINI_THINKING_LEVEL_SORT",
              "GEMINI_IMAGE_RESOLUTION", "GEMINI_READ_TOOLS"):
     os.environ.pop(name, None)
 
@@ -81,7 +80,6 @@ from pydantic import ValidationError  # noqa: E402
 from app import config  # noqa: E402
 from app.ai import client as ai_client  # noqa: E402
 from app.ai import extraction, keys, runs, triage  # noqa: E402
-from app.ai import second_look as sl  # noqa: E402
 from app.ai.keys import AiActor  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.reports.db import init_db  # noqa: E402
@@ -109,7 +107,7 @@ structured.acquire = lambda rate_limit_id: 0.0
 PASSED = [0]
 FAILURES: list[tuple[str, str]] = []
 _section = {"name": "setup"}
-SETTINGS = ("gemini_thinking_level_read", "gemini_thinking_level_sort", "gemini_thinking_level_second_look",
+SETTINGS = ("gemini_thinking_level_read", "gemini_thinking_level_sort",
             "gemini_image_resolution", "gemini_read_tools")
 # The keyword arguments call_structured sent before contract 6.
 BEFORE = {"model", "system_instruction", "input", "response_format", "timeout"}
@@ -197,7 +195,7 @@ def parsing() -> None:
           == ("low,gemini-x=high", None, "damage=ultra_high", "code_execution"),
           "Settings keeps each written one way; blank is unset",
           repr((s.gemini_thinking_level_read, s.gemini_thinking_level_sort, s.gemini_image_resolution)))
-    for field, bad in (("gemini_thinking_level_second_look", "extreme"), ("gemini_image_resolution", "damage=4k"),
+    for field, bad in (("gemini_thinking_level_sort", "extreme"), ("gemini_image_resolution", "damage=4k"),
                        ("gemini_read_tools", "url_context")):
         try:
             config.Settings(**{field: bad})
@@ -211,7 +209,7 @@ def parsing() -> None:
 
 def unset() -> None:
     image = photo("unset.jpg")
-    for purpose in ("draft", "photo sort", "second look", "annex suggestions"):
+    for purpose in ("draft", "photo sort", "annex suggestions"):
         SENT.clear()
         call(purpose, inputs=[{"type": "text", "text": "Photo P01:"}, structured.image_part(image)])
         check(len(SENT) == 1 and set(SENT[0]) == BEFORE, f"{purpose}: the same keyword arguments as before",
@@ -225,8 +223,7 @@ def unset() -> None:
 def by_kind() -> None:
     settings.gemini_thinking_level_read = "medium"
     settings.gemini_thinking_level_sort = "low"
-    settings.gemini_thinking_level_second_look = "high"
-    want = {"draft": "medium", "photo sort": "low", "second look": "high"}
+    want = {"draft": "medium", "photo sort": "low"}
     for purpose, level in want.items():
         SENT.clear()
         call(purpose)
@@ -256,7 +253,7 @@ def by_kind() -> None:
 
     ANSWER["text"] = json.dumps({"ok": True})
     settings.gemini_read_tools = "code_execution"
-    for purpose in ("draft", "photo sort", "second look"):
+    for purpose in ("draft", "photo sort"):
         SENT.clear()
         call(purpose)
         has = SENT[0].get("tools") if SENT else None
@@ -268,7 +265,6 @@ def real_callers() -> None:
     """The purposes the settings key on are the ones the real callers pass."""
     settings.gemini_thinking_level_read = "medium"
     settings.gemini_thinking_level_sort = "low"
-    settings.gemini_thinking_level_second_look = "high"
     settings.gemini_read_tools = "code_execution"
     image = photo("caller.jpg", "red")
 
@@ -287,13 +283,6 @@ def real_callers() -> None:
     check(len(SENT) == 1 and SENT[0].get("generation_config") == {"thinking_level": "low"} and "tools" not in SENT[0],
           "triage.triage_photos: the sorting level, no tools")
 
-    SENT.clear()
-    ANSWER["text"] = json.dumps({"items": []})
-    sl.look(actor=AiActor.cli(), vehicle={}, listed={"Rear Bumper"},
-            cands=[sl.Candidate("Boot Lid", "nearby", "test")], sent=[sl.SentPhoto("P01", "photo-1", image)])
-    check(len(SENT) == 1 and SENT[0].get("generation_config") == {"thinking_level": "high"} and "tools" not in SENT[0],
-          "second_look.look: the second look's level, no tools")
-
 
 def resolution() -> None:
     image = photo("res.jpg")
@@ -301,7 +290,7 @@ def resolution() -> None:
     got = {kind: structured.image_part(image, kind=kind).get("resolution")
            for kind in ("damage", "tyre", "overview", "unsorted", None)}
     check(got == {"damage": "ultra_high", "tyre": "ultra_high", "overview": "medium", "unsorted": "medium", None: None},
-          "by kind; '*' for every other kind; no kind (sorting, second look, bot): none", repr(got))
+          "by kind; '*' for every other kind; no kind (sorting, bot): none", repr(got))
     settings.gemini_image_resolution = "damage=low"
     check(structured.image_part(image, kind="overview").get("resolution") is None
           and structured.image_resolution("damage") == "low", "a kind not named, with no '*': no resolution")

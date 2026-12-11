@@ -10,9 +10,10 @@
    before the staging work. Only the differences in EXPECTED_PROD_CHANGES may
    appear, each with its reason, plus the release's new switch lines
    (EXPECTED_PROD_NEW_ENV), each added at config.py's default, and the
-   hardening (EXPECTED_PROD_HARDENING: caps, read-only code, pinned nginx).
+   hardening (EXPECTED_PROD_HARDENING: caps, read-only code, pinned nginx),
+   and the retired switches' lines taken out (EXPECTED_PROD_RETIRED_ENV).
    With PUBLIC_BASE_URL set (as a server's infra/.env may set it), only
-   those added switch lines and the hardening. A deliberate change to
+   those added and removed switch lines and the hardening. A deliberate change to
    production's compose updates the snapshot (or this list) in the same pull
    request, so the reviewer sees exactly what production will get.
 2. THE SHARED AI FOLDER OVERRIDE (docker-compose.ai-shared.yml) on top of
@@ -198,6 +199,35 @@ def _check_new_switches(found, label: str) -> None:
     check(added == want, label, f"missing {sorted(want - added)}")
 
 
+# Retired switches (chore/retire-dead-switches, Dec 2026): lines production's
+# compose passed to api and telegram-bot at their default, taken out with
+# their setting and its code. Each may appear only as REMOVED, from exactly
+# this value. A server's infra/.env that still sets one is harmless: compose
+# no longer passes it, and the app ignores a setting it doesn't have
+# (config.Settings, extra="ignore"; scripts/test_prod_profile_unchanged.py).
+EXPECTED_PROD_RETIRED_ENV = {
+    "INTAKE_CHECK_MODE": "off",  # the re-check of the suggestions (ai/check.py)
+}
+
+
+def _retired_switch(difference) -> bool:
+    """One of the retired switches' lines, removed from its default."""
+    path, before, after = difference
+    for svc in NEW_ENV_SERVICES:
+        prefix = f"services.{svc}.environment."
+        if path.startswith(prefix):
+            name = path[len(prefix):]
+            return (name in EXPECTED_PROD_RETIRED_ENV and before == EXPECTED_PROD_RETIRED_ENV[name]
+                    and after == "<absent>")
+    return False
+
+
+def _check_retired_switches(found, label: str) -> None:
+    gone = {d[0] for d in found if _retired_switch(d)}
+    want = {f"services.{svc}.environment.{name}" for svc in NEW_ENV_SERVICES for name in EXPECTED_PROD_RETIRED_ENV}
+    check(gone == want, label, f"missing {sorted(want - gone)}")
+
+
 def check(cond, label: str, detail: str = "") -> bool:
     if cond:
         PASSED[0] += 1
@@ -224,13 +254,15 @@ def prod_unchanged() -> None:
     found = cr.diff(snapshot, after)
     unexpected = [d for d in found
                   if d[0] not in EXPECTED_PROD_CHANGES and d[0] not in EXPECTED_OPS_CHANGES
-                  and not _new_switch(d) and not _hardening(d)]
+                  and not _new_switch(d) and not _retired_switch(d) and not _hardening(d)]
     check(not unexpected, "with the prod env defaults, nothing differs but the expected PUBLIC_BASE_URL default"
-          " (and the release's new switch lines, added at their defaults, the hardening, and the images and"
-          " healthchecks: section 4)",
+          " (and the release's new switch lines, added at their defaults, the retired ones taken out, the"
+          " hardening, and the images and healthchecks: section 4)",
           "; ".join(f"{p}: {b!r} -> {a!r}" for p, b, a in unexpected))
     _check_new_switches(found, f"api and telegram-bot each get the {len(EXPECTED_PROD_NEW_ENV)} new switch lines,"
                                " at their defaults (off / keep / drop / 3 / 2 / blank)")
+    _check_retired_switches(found, f"api and telegram-bot each lose the {len(EXPECTED_PROD_RETIRED_ENV)} retired switch"
+                                   " line(s), from their defaults")
     _check_hardening(found, "hardening: caps api 4G/2, telegram-bot 2G/1.5, dashboard 1G/1, nginx 128M/0.5;"
                             " the code read-only in api and telegram-bot; nginx pinned by digest")
     check(after["services"]["parts-worker"].get("deploy") == {"resources": {"limits": {"memory": "512M"}}},
@@ -256,10 +288,13 @@ def prod_unchanged() -> None:
     before_full = cr.render([(cr.PROD_FILE, _snapshot_source())], full) if _snapshot_source() else None
     if before_full is not None:
         found = cr.diff(before_full, render([cr.PROD_FILE], full))
-        others = [d for d in found if not _new_switch(d) and not _hardening(d) and d[0] not in EXPECTED_OPS_CHANGES]
+        others = [d for d in found if not _new_switch(d) and not _retired_switch(d) and not _hardening(d)
+                  and d[0] not in EXPECTED_OPS_CHANGES]
         check(not others, "with a full infra/.env (PUBLIC_BASE_URL set), production renders exactly as before"
-              " (but the release's new switch lines at their defaults, and the hardening)", repr(others[:3]))
+              " (but the release's new switch lines at their defaults, the retired ones taken out, and the"
+              " hardening)", repr(others[:3]))
         _check_new_switches(found, "with a full infra/.env: the same new switch lines, nothing else")
+        _check_retired_switches(found, "with a full infra/.env: the same retired switch lines taken out")
         _check_hardening(found, "with a full infra/.env: the same hardening")
     else:
         print("    skip the full-.env comparison: no git history here (the snapshot check above still ran)")

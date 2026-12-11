@@ -1,7 +1,8 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { timelineTickInterval } from "@/lib/dateRange";
 
 export interface TimelinePoint {
   date: string;
@@ -21,17 +22,19 @@ export function TimelineBarChart({
    * became wrong the moment the window was selectable. */
   emptyState?: ReactNode;
 }) {
+  // The chart's width once drawn: a narrow one gets fewer dates on its axis.
+  const [width, setWidth] = useState<number | null>(null);
   const total = data.reduce((sum, d) => sum + d.count, 0);
   if (total === 0) {
     return <div className="chart-empty">{emptyState ?? "No reports in this range."}</div>;
   }
 
   // Keep tick labels from colliding once the range gets long: show roughly
-  // a dozen ticks regardless of how many bars there are.
-  const tickInterval = Math.max(0, Math.ceil(data.length / 12) - 1);
+  // a dozen ticks regardless of how many bars there are, fewer on a phone.
+  const tickInterval = timelineTickInterval(data.length, width);
 
   return (
-    <ResponsiveContainer width="100%" height={260}>
+    <ResponsiveContainer width="100%" height={260} onResize={(w) => setWidth(w)}>
       <BarChart data={data} margin={{ left: -16, right: 16, top: 8, bottom: 8 }}>
         <CartesianGrid vertical={false} stroke="var(--gridline)" />
         <XAxis dataKey="date" stroke="var(--muted)" fontSize={11} interval={tickInterval} />
@@ -44,6 +47,9 @@ export function TimelineBarChart({
             fontSize: 12,
           }}
           cursor={{ fill: "var(--gridline)" }}
+          // The line has no name ("" below), so no " : " before the count
+          // either (it showed ": 5 reports").
+          separator=""
           labelFormatter={(_, payload) => payload?.[0]?.payload?.label ?? ""}
           formatter={(value) => {
             const n = typeof value === "number" ? value : Number(value ?? 0);
