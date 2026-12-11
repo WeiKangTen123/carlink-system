@@ -81,10 +81,9 @@ import test_c10_integration as t  # noqa: E402
 
 PROBE_MODES = {
     "single": {},
-    "zones": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason",
-                  intake_check_mode="lite"),
+    "zones": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason"),
     "links_on": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason",
-                     intake_check_mode="lite", intake_links="on", intake_link_check="lite"),
+                     intake_links="on", intake_link_check="lite"),
     "links_shadow": dict(intake_read_mode="zones", intake_zone_only="suggest", intake_zone_evidence="reason",
                          intake_links="shadow", intake_link_check="lite"),
 }
@@ -417,10 +416,13 @@ def golden_env(root: Path) -> dict:
 # gave at 75b9bb6, where section 4 still ran both trees and found them
 # equal. --golden prints them anew, and only when this tree and that commit
 # still agree (scripts/goldens.py).
+# "zones" and "links_on" re-taken the same way (--golden, both trees agreeing)
+# once their probe modes lost intake_check_mode="lite": the re-check was
+# retired in Dec 2026.
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
-    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
-    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "zones": "a6820bae00225424348f606641d8b1c9a9b1623d4572eca5e80c0a019d1cfa43",
+    "links_on": "a6bfb922fe5a6e3aa2a93906d54bbc6b768766a565133acad50b32e30cba4db0",
     "links_shadow": "737a8e2d0bdbf013a3797c871d8b38f63e7a78e46f46d7e028fe92f1cf7a6c06",
 }
 

@@ -126,18 +126,6 @@ class Settings(BaseSettings):
     # of its ~20 calls a day; now that batch fails, the finished ones stay
     # sorted and the wizard offers Retry.
     gemini_triage_model_chain: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
-    # The second look after an intake reading (ai/second_look.py): ONE call
-    # per read on its own chain, so it never draws on the reading model's
-    # small free daily allowance. Provisional: chosen after measuring models
-    # with scripts/benchmark_intake.py --second-look-models. NB on the free
-    # tier gemini-3.5-flash and gemini-3.6-flash share ONE allowance of 20 a
-    # day (Google's 429 for 3.5 names 3.6), the backup reader's.
-    gemini_second_look_chain: str = "gemini-3.5-flash,gemini-3.6-flash"
-    # Off until the benchmark shows it finds more parts without many wrong
-    # ones (owner's gate, 2026-11-09): no second-look call at all and the
-    # Review step shows no suggestions. The benchmark turns it on for a run
-    # given --second-look-models.
-    second_look_enabled: bool = False
     # Generation settings for each kind of reading call, all unset by
     # default: an unset one sends nothing, so the request is exactly what
     # it was before they existed (contract 6, 2026-11-10). The lite models
@@ -156,12 +144,11 @@ class Settings(BaseSettings):
     # the free tier. The strong models keep their own default (high).
     gemini_thinking_level_read: str | None = "gemini-3.5-flash-lite=high,gemini-3.1-flash-lite=high"
     gemini_thinking_level_sort: str | None = None
-    gemini_thinking_level_second_look: str | None = None
     # Per photo kind on the reading call, e.g. "damage=ultra_high,
     # tyre=ultra_high,overview=medium" (image_resolutions). Each image item
     # gets that "resolution" (low/medium/high/ultra_high = 280/560/1120/2240
     # tokens on Gemini 3; Gemini's default is high); a kind not named is sent
-    # without one. Sorting and the second look are never given one.
+    # without one. Sorting is never given one.
     gemini_image_resolution: str | None = None
     # Tools for the reading call only: "code_execution" lets the model crop
     # and zoom into a photo itself (Agentic Vision). With a JSON schema this
@@ -283,12 +270,6 @@ class Settings(BaseSettings):
     # hit; for a clean trial run it with A1 "off" or "shadow". "old": the
     # zone reads' intact lists act as before.
     intake_intact_rule: str = "old"
-    # A part the reader names on a photo the sorter tagged with the same
-    # part on the other side takes the sorter's side (intake/pipeline.
-    # side_from_sorter). Off: the reader's side stands, as before.
-    # Off: measured on the light reader (2026-11-10) it added no parts and
-    # made sides worse when the sorter's own side was wrong.
-    intake_side_from_sorter: bool = False
     # F3 (plans/2026-11-22-enhance-staging): the side resolver
     # (intake/pipeline.resolve_sides) drops a "(side undetermined)" find it
     # places on a side whose name is already listed. "on": when that find
@@ -549,7 +530,7 @@ class Settings(BaseSettings):
 
     # A typo in one of the model settings stops the app at start-up rather
     # than being sent to Gemini (a 400 on every call) or silently ignored.
-    @field_validator("gemini_thinking_level_read", "gemini_thinking_level_sort", "gemini_thinking_level_second_look")
+    @field_validator("gemini_thinking_level_read", "gemini_thinking_level_sort")
     @classmethod
     def _thinking_level(cls, value):
         return normal_thinking_levels(value)
@@ -639,10 +620,6 @@ class Settings(BaseSettings):
     # on one photo, is marked Low for a person to check. Measured before it
     # is turned on (scripts/benchmark_intake.py --read-mode zones).
     intake_read_mode: str = "single"
-    # Zone calls only: each photo goes as a copy with a light 3x3 grid
-    # (A1..C3) drawn on it (ai/grid.py), and the model gives the cells the
-    # damage covers before it names the panel. Off: the photos as they are.
-    intake_grid_marks: bool = False
 
     @field_validator("intake_read_mode")
     @classmethod
@@ -679,27 +656,6 @@ class Settings(BaseSettings):
     # its box_2d. Turned on after the R2 run (reason_box only with R3's box
     # probe at 14/20 or better).
     intake_zone_evidence: str = "off"
-    # The re-check of the suggestions (ai/check.py, section 4.7): "off";
-    # "decision", the Decisions API; "lite", one batched call on
-    # gemini_check_chain; "decision_then_lite", the lite call when the
-    # Decisions API fails. It labels and sorts the suggestions, never adds
-    # or removes one. Turned on after the R4 / R5 runs.
-    intake_check_mode: str = "off"
-    # The Decisions API's model (a plain httpx call: it is not in the SDK).
-    gemini_decision_model: str = "gemini-decision-1"
-    # The lite re-check's models: never the strong one.
-    gemini_check_chain: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
-    # The lite re-check's thinking level, written like the others above
-    # (thinking_levels); unset sends none.
-    gemini_thinking_level_check: str | None = None
-    # The resolution of the photos sent to the Decisions API: low, medium,
-    # high or ultra_high (266 tokens a photo at low).
-    intake_check_resolution: str = "medium"
-    # The Decisions API's yes-probability p: "yes" at intake_check_yes or
-    # more, "no" at intake_check_no or less, "unsure" between. Set from
-    # R4's offline sweep.
-    intake_check_yes: float = 0.7
-    intake_check_no: float = 0.3
     # F1 (plans/2026-11-22-enhance-staging, owner decision 9): when the
     # main read fails (every model busy, out of allowance, the person's AI
     # unavailable) -- "zones": the zone reads still run (zone mode), then
@@ -729,7 +685,7 @@ class Settings(BaseSettings):
     def _parallel_reads(cls, value):
         return _one_of(value, OFF_ON, "intake_parallel_reads")
 
-    @field_validator("gemini_zone_chain", "gemini_check_chain")
+    @field_validator("gemini_zone_chain")
     @classmethod
     def _chains(cls, value, info):
         return normal_chain(value, info.field_name)
@@ -743,44 +699,6 @@ class Settings(BaseSettings):
     @classmethod
     def _zone_evidence(cls, value):
         return normal_zone_evidence(value)
-
-    @field_validator("intake_check_mode")
-    @classmethod
-    def _check_mode(cls, value):
-        return normal_check_mode(value)
-
-    @field_validator("gemini_decision_model")
-    @classmethod
-    def _decision_model(cls, value):
-        model = str(value or "").strip()
-        if not model:
-            raise ValueError("gemini_decision_model: a model name")
-        return model
-
-    @field_validator("gemini_thinking_level_check")
-    @classmethod
-    def _thinking_level_check(cls, value):
-        return normal_thinking_levels(value)
-
-    @field_validator("intake_check_resolution")
-    @classmethod
-    def _check_resolution(cls, value):
-        return normal_check_resolution(value)
-
-    @field_validator("intake_check_yes", "intake_check_no")
-    @classmethod
-    def _check_cut(cls, value, info):
-        if not 0.0 <= float(value) <= 1.0:
-            raise ValueError(f"{info.field_name}: a probability, 0 to 1")
-        return float(value)
-
-    @model_validator(mode="after")
-    def _check_cuts_in_order(self):
-        # "no" at or under intake_check_no, "yes" at or over intake_check_yes:
-        # the other way round, one p would be both.
-        if self.intake_check_no >= self.intake_check_yes:
-            raise ValueError("intake_check_no must be under intake_check_yes")
-        return self
 
     # Contract 10: linked parts in detection (plans/2026-11-17-linked-parts/
     # contract10.md section 4.6). A part on the damage list brings the parts
@@ -1201,10 +1119,6 @@ def normal_read_mode(value) -> str:
     return mode
 
 
-def normal_grid_marks(value) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
 # (end of Contract 8 D2)
 
 
@@ -1252,7 +1166,6 @@ def _one_of(value, choices: tuple, name: str) -> str:
 
 ZONE_ONLY = ("suggest", "list")
 ZONE_EVIDENCE = ("off", "reason", "reason_box")
-CHECK_MODES = ("off", "decision", "lite", "decision_then_lite")
 
 
 def normal_zone_only(value) -> str:
@@ -1265,17 +1178,6 @@ def normal_zone_evidence(value) -> str:
     return _one_of(value, ZONE_EVIDENCE, "intake_zone_evidence")
 
 
-def normal_check_mode(value) -> str:
-    """intake_check_mode written the one way; None or blank is "off"."""
-    return _one_of(value, CHECK_MODES, "intake_check_mode")
-
-
-def normal_check_resolution(value) -> str:
-    """intake_check_resolution: one of IMAGE_RESOLUTIONS; blank is medium."""
-    resolution = str(value or "").strip().lower() or "medium"
-    if resolution not in IMAGE_RESOLUTIONS:
-        raise ValueError(f"intake_check_resolution {value!r}: use one of {', '.join(IMAGE_RESOLUTIONS)}")
-    return resolution
 # (end of Contract 9)
 
 

@@ -54,8 +54,6 @@ os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TWILIO_ACCOUNT_SID"] = ""
 os.environ["TWILIO_AUTH_TOKEN"] = ""
 os.environ["MIN_FREE_DISK_GB"] = "0"
-# One reading call per run; the second look has its own test.
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 
 _real_connect = socket.socket.connect
 

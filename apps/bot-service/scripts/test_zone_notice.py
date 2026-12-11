@@ -88,7 +88,7 @@ def busy_main(kwargs, labels):
 # Section 5's reads: (settings, the fake's answers).
 SCENARIOS = {
     "single": ({}, {}),
-    "zones": (dict(ZONES, intake_check_mode="lite"), {}),
+    "zones": (dict(ZONES), {}),
     "b2_f1": (dict(ZONES, intake_parallel_reads="on", intake_main_read_fallback="zones"), {}),
     "zone_busy": (dict(ZONES), {"zone": busy_left}),
 }

@@ -1,7 +1,6 @@
 """The AI run log (round 3, B3): one models.AiRun row per piece of AI work
 on a case -- an intake sorting or reading stage and its second look, a
-Telegram (re)draft, Annex A suggestions, and Phase 2's re-detection and
-price lookups.
+Telegram (re)draft, Annex A suggestions, and Phase 2's price lookups.
 
 Before this the only trace of an AI call was a log line without a case id:
 nobody could see, per case or across cases, which photos the AI read, how
@@ -21,7 +20,7 @@ as it was. Work spread over threads (the sorting stage's pool) binds each
 worker to the same run: `with runs.collecting(run.attempts): ...`.
 
 start_run / finish_run are the same two steps for work that can't sit in
-one with-block (Phase 2's re-detection, whose run outlives the request).
+one with-block (a run that outlives the request).
 
 The log never stops the AI work: a row that can't be written is logged and
 the work goes on unrecorded. It never holds a key (only its last 4
@@ -47,10 +46,12 @@ from app.reports.models import AiRun, iso_utc
 
 logger = logging.getLogger(__name__)
 
-# second_look: the one call after an intake reading that suggests parts to
+# second_look: the one call after an intake reading that suggested parts to
 # check (ai/second_look.py) -- its own row, so the reading's time and model
-# ("AI read 14 of 41 photos (48 s)") stay the reading's.
-KINDS = ("sort", "read", "redraft", "annex_suggest", "redetect", "lookup", "second_look")
+# ("AI read 14 of 41 photos (48 s)") stayed the reading's. Retired; its old
+# rows still read.
+# (redetect: Phase 2's re-detection, never built; no run ever had it.)
+KINDS = ("sort", "read", "redraft", "annex_suggest", "lookup", "second_look")
 # Contract 8 D2: the zone calls after an intake reading (intake/zones.py,
 # settings.intake_read_mode "zones"), one row for all of them, like the
 # sorting stage's batches. Its photos_sent says per zone what was sent and
@@ -58,9 +59,9 @@ KINDS = ("sort", "read", "redraft", "annex_suggest", "redetect", "lookup", "seco
 # read 14 of 41 photos" stays the overall reading's.
 ZONES_KIND = "read_zones"
 KINDS += (ZONES_KIND,)
-# Contract 9: the re-check of the suggestions after the second look
-# (ai/check.py) -- its Decisions API requests and the lite call it falls
-# back to, one row. Not a READ_KIND either.
+# Contract 9: the re-check of the suggestions after the second look -- its
+# Decisions API requests and the lite call it fell back to, one row. Not a
+# READ_KIND either. Retired (Dec 2026): no new row; kept for older ones.
 CHECK_KIND = "check"
 KINDS += (CHECK_KIND,)
 # Contract 10: the linked check of the linked parts after the second look
@@ -135,7 +136,7 @@ class Attempts:
 
     def snapshot(self) -> list[dict]:
         """The attempts so far, left in place (the run log still writes
-        them): which model answered, while the run goes on (ai/check.py)."""
+        them): which model answered, while the run goes on."""
         with self._lock:
             return [dict(a) for a in self._items]
 
@@ -213,14 +214,13 @@ def current_prompt_tag() -> str | None:
 # candidates or parts, so theirs differ from case to case --
 #   - a zone read's, the linked check's and the re-check's (photo labels and
 #     candidate refs);
-#   - the second look's (second_look.response_schema: an enum of the case's
-#     candidate parts);
+#   - the retired second look's (an enum of the case's candidate parts);
 #   - the rescue sort's (triage.rescue_schema: the photos' labels).
 # And not every prompt's: the linked check's system prompt is its area's
 # skill file, so expect one prompt hash per area of the car. The Decisions
-# API (ai/decisions.py) has no system prompt or schema: its prompt_sha is its
-# questions', which name the case's photos and parts, so it differs per case
-# too. Prompt text sent as input (the v2 reading's tail, framing lines) is
+# API (the retired re-check's) had no system prompt or schema: its
+# prompt_sha was its questions', which named the case's photos and parts.
+# Prompt text sent as input (the v2 reading's tail, framing lines) is
 # not hashed at all (ai/profile.py, known limits).
 SENT_SHA = 8
 
@@ -707,8 +707,8 @@ def relabel_zone_reads(db, report_id: str, label_of: dict[str, str]) -> None:
 
 def relabel_check_runs(db, report_id: str, label_of: dict[str, str]) -> None:
     """Contract 9, at filing beside relabel_zone_reads (no commit here): the
-    re-check rows' photos (ai/check.py) -- contract 10: and the linked
-    check's (ai/link_check.py) -- kept as "@<photo id>", under the
+    re-check rows' photos (retired: a case read before) -- contract 10: and
+    the linked check's (ai/link_check.py) -- kept as "@<photo id>", under the
     case's final P-numbers; a photo deleted since drops out. A label from
     a row written before the "@id"s is left as it is."""
     rows = db.query(AiRun).filter(AiRun.report_id == report_id, AiRun.kind.in_((CHECK_KIND, LINK_CHECK_KIND))).all()

@@ -45,9 +45,6 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "fake-evidence-company-key"
-# The suggestions here are the zone reads'; the second look's own items are
-# handed to _store directly.
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for name in ("GEMINI_THINKING_LEVEL_READ", "GEMINI_THINKING_LEVEL_SORT", "GEMINI_READ_TOOLS", "GEMINI_MODEL_CHAIN",
@@ -116,9 +113,11 @@ from app.storage.files import generate_preview  # noqa: E402
 # Taken on feat/c9-base (34e1440), before D1, by the same code as
 # zone_requests_digest / zone_shapes_digest below: the zone-mode requests of
 # GOLDEN_CASE (the reading and three zone calls), and every zone's prompt
-# and schema with and without grid marks.
+# and schema. The shapes' golden was re-taken without the grid-marks half
+# when grid marks were retired (Dec 2026), on 40b57df, where the c9-base
+# one still held: the same hash on that commit and after.
 GOLDEN_ZONE_REQUESTS = "4e1cd4a554a81ff80e5f000b0cbfccff499f42435fe60aaf1d4dd49427acf7c4"
-GOLDEN_ZONE_SHAPES = "3c2118678eb09cb4299f84f3ed1692bda84ef8989aa07fa731f4788898d402e1"
+GOLDEN_ZONE_SHAPES = "4c7648357ef765933d85aabbf321a3d44b3743344dc7bb590188aebd853f9325"
 # test_c9_base's: json.dumps of the drafting schema (shared with the bot).
 GOLDEN_DRAFT_SCHEMA = "7ccb5ce425dc1fe68971672f41992753e1431b535edf941c45aa648e3d6d18d0"
 # A reason that quotes what it must never show.
@@ -231,9 +230,8 @@ def zone_requests_digest(rid: str) -> tuple[str, list[dict]]:
 
 def zone_shapes_digest(mode=None) -> str:
     extra = {} if mode is None else {"evidence_mode": mode}
-    shapes = {f"{zone}/{grid}": [zone_read.system_prompt(zone, grid, **extra),
-                                 zone_read.response_schema(zone, ["P01", "P07"], grid, **extra)]
-              for zone in zone_read.ZONE_NAMES for grid in (False, True)}
+    shapes = {zone: [zone_read.system_prompt(zone, **extra), zone_read.response_schema(zone, ["P01", "P07"], **extra)]
+              for zone in zone_read.ZONE_NAMES}
     return hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
 
 
@@ -250,30 +248,29 @@ def requests_unchanged() -> None:
     check(hashlib.sha256(json.dumps(_response_schema()).encode()).hexdigest() == GOLDEN_DRAFT_SCHEMA,
           "the drafting schema (shared with the Telegram bot) is byte for byte as before")
     check(zone_shapes_digest() == GOLDEN_ZONE_SHAPES and zone_shapes_digest("off") == GOLDEN_ZONE_SHAPES,
-          "\"off\": every zone's prompt and schema, grid or not, as on feat/c9-base (golden)")
+          "\"off\": every zone's prompt and schema as on feat/c9-base (golden)")
     digest, sent = zone_requests_digest("ev-golden")
     check(digest == GOLDEN_ZONE_REQUESTS and len(sent) == 4,
           "\"off\": the zone-mode reading's requests (one reading, three zones) byte for byte (golden)", digest)
 
     labels = ["P03", "P07"]
-    for grid in (False, True):
-        off = zone_read.response_schema("rear", labels, grid)
-        for mode, tail in (("reason", ["reason"]), ("reason_box", ["reason", "box_2d"])):
-            schema = zone_read.response_schema("rear", labels, grid, evidence_mode=mode)
-            item, off_item = schema["properties"]["damage"]["items"], off["properties"]["damage"]["items"]
-            names = list(item["properties"])
-            check(names == list(off_item["properties"]) + tail and names.index("reason") > names.index("ai_confidence"),
-                  f"{mode}{' + grid' if grid else ''}: {', '.join(tail)} after ai_confidence, last", names)
-            check(item["required"] == off_item["required"], f"{mode}{' + grid' if grid else ''}: required unchanged")
-            check(item["properties"]["reason"] == {"type": "string"}
-                  and (mode != "reason_box" or item["properties"]["box_2d"] == {"type": "array",
-                                                                                  "items": {"type": "integer"}}),
-                  f"{mode}: reason a string, box_2d an integer array")
-            check(not {"minItems", "maxItems"} & _keys(schema), f"{mode}: no minItems / maxItems anywhere")
-            stripped = copy.deepcopy(schema)
-            for name in tail:
-                stripped["properties"]["damage"]["items"]["properties"].pop(name)
-            check(stripped == off, f"{mode}: nothing else differs from \"off\"")
+    off = zone_read.response_schema("rear", labels)
+    for mode, tail in (("reason", ["reason"]), ("reason_box", ["reason", "box_2d"])):
+        schema = zone_read.response_schema("rear", labels, evidence_mode=mode)
+        item, off_item = schema["properties"]["damage"]["items"], off["properties"]["damage"]["items"]
+        names = list(item["properties"])
+        check(names == list(off_item["properties"]) + tail and names.index("reason") > names.index("ai_confidence"),
+              f"{mode}: {', '.join(tail)} after ai_confidence, last", names)
+        check(item["required"] == off_item["required"], f"{mode}: required unchanged")
+        check(item["properties"]["reason"] == {"type": "string"}
+              and (mode != "reason_box" or item["properties"]["box_2d"] == {"type": "array",
+                                                                              "items": {"type": "integer"}}),
+              f"{mode}: reason a string, box_2d an integer array")
+        check(not {"minItems", "maxItems"} & _keys(schema), f"{mode}: no minItems / maxItems anywhere")
+        stripped = copy.deepcopy(schema)
+        for name in tail:
+            stripped["properties"]["damage"]["items"]["properties"].pop(name)
+        check(stripped == off, f"{mode}: nothing else differs from \"off\"")
     sentence = zone_read.EVIDENCE_SENTENCE["reason_box"]
     full = zone_read.system_prompt("rear", evidence_mode="reason_box")
     check(full == zone_read.system_prompt("rear").replace("In 'checked_intact'", sentence + "In 'checked_intact'")

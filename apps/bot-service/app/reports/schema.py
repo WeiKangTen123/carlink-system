@@ -106,7 +106,8 @@ class Evidence(BaseModel):
 
 
 class SuggestionCheck(BaseModel):
-    """The re-check's answer on one suggestion (app/ai/check.py)."""
+    """The re-check's answer on one suggestion (retired, Dec 2026: on older
+    cases only)."""
     # "yes" | "no" | "unsure"
     verdict: str
     # The Decisions API's yes-probability, 0..1; None from the lite re-check.
@@ -138,7 +139,8 @@ class SuggestionDecision(BaseModel):
 
 
 class CheckRun(BaseModel):
-    """What the re-check step did on this read."""
+    """What the re-check step did on this read (retired, Dec 2026: on older
+    cases only), or the linked check's (SecondLook.link_run)."""
     # "ok" | "skipped" | "failed"
     status: str = "skipped"
     # "decision" | "lite"
@@ -353,8 +355,9 @@ class DamageSummaryItem(BaseModel):
     # ("@<photo id>" in a draft, "P07" once filed: api/intake relabels both).
     # found_by: "overall" and/or "zone:front", "zone:rear", "zone:left",
     # "zone:right", "zone:close". grid_cells: the cells (A1..C3) of
-    # photo_reference the damage covers, when a zone read had grid marks
-    # (settings.intake_grid_marks).
+    # photo_reference the damage covers, from the zone reads' grid marks --
+    # retired (Dec 2026): always empty now, kept so every stored item keeps
+    # its shape and one saved with cells still loads.
     seen_in: SkipJsonSchema[list[str]] = Field(default_factory=list)
     found_by: SkipJsonSchema[list[str]] = Field(default_factory=list)
     grid_cells: SkipJsonSchema[list[str]] = Field(default_factory=list)

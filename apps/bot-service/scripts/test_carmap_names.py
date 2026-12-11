@@ -8,7 +8,7 @@ app/parts/history.py, app/parts/prefill.py, app/api/main.py).
     python scripts/test_carmap_names.py --snapshot   # the names-off digests only
 
 1. Names off is today, byte for byte: the Gemini prompts and schemas, the
-   linked parts (L1 and the car map's table), the second look's candidates,
+   linked parts (L1 and the car map's table), the "already listed" rules,
    the side names and the Annex A wording on fixed fixtures hash to what the
    branch base (f8d6014) gave -- BASE below, printed there by --snapshot,
    which uses nothing the base lacks. The prompts and schemas hash the same
@@ -47,12 +47,17 @@ sys.argv = sys.argv[:1]
 # The names-off digests at the branch base (f8d6014, K1b), from
 # `python scripts/test_carmap_names.py --snapshot` run there. A section that
 # changes on purpose later is re-taken the same way, with a note why.
+# "schemas" and "second_look": re-taken on 40b57df (where the f8d6014 ones
+# still held) by this file's _schemas and _second_look as each retired
+# family left them (Dec 2026: the zone reads' grid-marks half, then the
+# re-check's prompt and schema, then the second look's own call -- its
+# schema and candidates): the same hash there and after.
 BASE = {
     "taxonomy": "6dc255bd286b29c88b1fb1d1c2b151748fd7463487fea1c326bed0ac139b6c94",
-    "schemas": "8e5a2888e19aa037bbbde4062f374b4201e06d2a738b22273ab792869377812d",
+    "schemas": "8093017d12cebe84f13210134167a5222e230840fb01c49ab417e4f26a190133",
     "links_l1": "fb90c1e2e83c2f11895efd589c3d6e2f0afbd2fc936483ab1552f8bbce2f53f5",
     "links_map": "4879bccd6f52cedde21eb1e66b3f2a771b8720ae4063bad1bb359ab962c8e77e",
-    "second_look": "1c93ee8028bab2f9bf43632af0c4374f583cf0b27dacddaf700b6aaa4f58ca7a",
+    "second_look": "d33ab0f64f88cd105741a915d6dc63698eabf5776aa9f0fe6dfece9ed50589ae",
     "annex": "a01332ede9f6f891523b71b338b38fed2b3a5c4cb06a7b69ad95fd8211bc4f6f",
 }
 
@@ -116,22 +121,18 @@ PHOTOS = (
 
 
 def _schemas() -> dict:
-    from app.ai import check as recheck
-    from app.ai import extraction, link_check, second_look, triage, zone_read
+    from app.ai import extraction, link_check, triage, zone_read
 
     out: dict = {"triage": [[triage.system_prompt(box), triage.response_schema(box)] for box in (False, True)]}
     out["extraction"] = [extraction.SYSTEM_PROMPT, extraction._response_schema()]
     out["zone_read"] = {
-        f"{zone}/{grid}/{mode}": [zone_read.system_prompt(zone, grid, mode),
-                                  zone_read.response_schema(zone, ["P01", "P02"], grid, mode),
-                                  zone_read.checklist(zone)]
-        for zone in zone_read.ZONE_NAMES for grid in (False, True)
-        for mode in (zone_read.EVIDENCE_OFF, *zone_read.EVIDENCE_SENTENCE)
+        f"{zone}/{mode}": [zone_read.system_prompt(zone, evidence_mode=mode),
+                           zone_read.response_schema(zone, ["P01", "P02"], evidence_mode=mode),
+                           zone_read.checklist(zone)]
+        for zone in zone_read.ZONE_NAMES for mode in (zone_read.EVIDENCE_OFF, *zone_read.EVIDENCE_SENTENCE)
     }
-    out["second_look"] = second_look.response_schema(second_look.ZONES["rear"] + second_look.ZONES["front"])
     out["link_check"] = [link_check.SYSTEM_PROMPT, link_check.response_schema(["C1", "C2"], ["P01"])] + [
         link_check.system_prompt(link_check.Group(area=area, skill=skill)) for area, skill in link_check.SKILL_OF.items()]
-    out["recheck"] = [recheck.LITE_PROMPT, recheck.lite_schema(["S1"], ["P01"])]
     return out
 
 
@@ -185,15 +186,12 @@ def _links_map() -> dict:
 
 def _second_look() -> dict:
     from app.ai import second_look
+    from app.reports.taxonomy import CANONICAL_PARTS
 
     out = {}
     for n, listed in enumerate(FIXTURES):
-        names = {it["part"] for it in listed}
-        cands, scope = second_look.candidates(None, make=None, model=None, listed=names, dismissed=set(),
-                                              sorter_parts=["Left Fog Lamp", "Rear Bumper Beam", "Left Front Door Glass"])
-        out[str(n)] = [[c.part, c.source, c.reason, c.hints] for c in cands] + [scope]
         out[f"listed/{n}"] = sorted(second_look.listed_parts({"damage_summary": listed}))
-    parts = list(second_look.CANONICAL_PARTS)
+    parts = list(CANONICAL_PARTS)
     out["covers"] = {p: second_look.covers_of(p) for p in parts}
     out["other_side"] = {p: second_look.other_side_listed(p, set(parts)) for p in parts}
     return out
@@ -376,7 +374,6 @@ def check_covers() -> None:
 
 def check_read_enums() -> None:
     print("the reads' enums: never a new name, names on or off")
-    from app.ai import second_look
     from app.config import settings
     from app.reports.taxonomy import CAR_MAP_PARTS
 
@@ -386,13 +383,8 @@ def check_read_enums() -> None:
         try:
             text = json.dumps(_schemas())
             found = [q for q in quoted if q in text]
-            check(not found, f"names {value}: no car map name in the sort, drafting, zone, second look, link check or "
-                             "re-check prompts and schemas", str(found[:3]))
-            cands, _ = second_look.candidates(None, make=None, model=None,
-                                              listed={"Front Bumper", "Left Front Door Lock", "Boot Lid Striker"},
-                                              dismissed=set(), sorter_parts=["Left Front Door Lock", "Radiator Support"])
-            check(not {c.part for c in cands} & set(CAR_MAP_PARTS) and cands,
-                  f"names {value}: the second look's candidates stay canonical, with new names listed or sorter-named")
+            check(not found, f"names {value}: no car map name in the sort, drafting, zone or link check prompts "
+                             "and schemas", str(found[:3]))
         finally:
             settings.intake_car_map_names = "off"
 

@@ -96,7 +96,11 @@ PENDING_NAME = "Boot lid spoiler end cap"
 PENDING_OTHER = "Boot Lid Spoiler End Cap LH"
 # Taken on master 640d485 with this file (--golden, ADD_TEST_ROOT=<a git
 # archive of 640d485>/apps/bot-service): every request section 4 makes.
-GOLDEN = "c27aae027f5127ad101662a6bdc7dde84979d078928b4e85cf089271ecd457e2"
+# Re-taken the same way, this tree and 640d485 agreeing, once section 4 no
+# longer turned the re-check on (intake_check_mode, retired Dec 2026), and
+# again once it no longer turned the second look on (second_look_enabled,
+# retired Dec 2026).
+GOLDEN = "569e2ea7d79ef232887e335d26bc3c6feed498fe807ad910fbbac1c987919c29"
 
 
 def ai_child(variant: str) -> int:
@@ -168,9 +172,6 @@ def ai_child(variant: str) -> int:
                     for ref in re.findall(r"^- (C\d+):", text, re.M)
                 ]
             }
-        if "findings" in props:
-            refs = props["findings"]["items"]["properties"]["ref"]["enum"]
-            return {"findings": [{"ref": ref, "damaged": "unsure", "reason": "Hard to tell."} for ref in refs]}
         if "parts" in props and "damage_summary" not in props:
             return {"parts": [{"part": "Rear Bumper", "lines": [{"name": "Rear bumper clips", "qty": 6}]}]}
         if "suggestions" in props or "items" in props:
@@ -229,10 +230,8 @@ def ai_child(variant: str) -> int:
     main_api.render_pdf = fake_render
     intake_api.render_pdf = fake_render
     for name, value in dict(
-        second_look_enabled=True,
         intake_links="on",
         intake_link_check="lite",
-        intake_check_mode="lite",
         gemini_model_chain="fake-strong,fake-lite",
         gemini_triage_model_chain="fake-sort",
     ).items():
@@ -363,8 +362,6 @@ def ai_child(variant: str) -> int:
             if "photos" in props
             else "link"
             if "answers" in props
-            else "check"
-            if "findings" in props
             else "read"
             if "damage_summary" in props
             else "ask_ai"

@@ -372,8 +372,7 @@ export function CaseRecordDrawer({
 
           {/* AI RUNS (round 3, B3) -- every Gemini call on this case or its
               draft: what for, when, which photos, which model, how long, how
-              it ended, who pressed it and on which key. Phase 2 adds a
-              "Retry on tab 1" link beside a failed redetect. */}
+              it ended, who pressed it and on which key. */}
           <section>
             <div className="record-section-title">
               <Bot style={{ width: 12, height: 12 }} /> AI runs ({aiRuns.length})

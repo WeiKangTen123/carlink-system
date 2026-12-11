@@ -12,12 +12,11 @@ grey square: no vehicle, no person, nothing real), says pass or 400 for
 each.
 
     docker exec carlink_api python scripts/smoke_schemas.py --live
-        [--models a,b] [--triage-models c,d] [--second-look-models e,f]
-        [--thinking-level-read L] [--thinking-level-sort L] [--thinking-level-second-look L]
+        [--models a,b] [--triage-models c,d]
+        [--thinking-level-read L] [--thinking-level-sort L]
         [--read-tools code_execution] [--resolution R]
         [--read-tools-timeout S] [--zoom-hint] [--sort-damage-box]
-        [--zones] [--zone-evidence reason|reason_box] [--check] [--check-models c,d]
-        [--thinking-level-check L] [--decision]
+        [--zones] [--zone-evidence reason|reason_box]
 
 The model settings (app/config.py) are sent as the app would send them
 (structured.request_settings): the configured ones, or these flags in their
@@ -36,33 +35,26 @@ says how many code steps the model ran ("code runs"), and its answer is
 read as call_structured reads it (structured._parse_answer).
 
 Schemas: "draft" (ai/extraction._response_schema, the wizard's reading and
-the bot's drafting), "sort" (ai/triage._RESPONSE_SCHEMA) and "second_look"
-(ai/second_look.response_schema at its largest: MAX_CANDIDATES parts in the
-enum). Each is tried on every distinct model of the three chains
-(settings.gemini_model_chain, gemini_triage_model_chain and
-gemini_second_look_chain, or the overrides), since a fallback can put a
-schema on any of them. Uses the first company key (the env key inside
+the bot's drafting) and "sort" (ai/triage._RESPONSE_SCHEMA). Each is tried
+on every distinct model of the two chains (settings.gemini_model_chain and
+gemini_triage_model_chain, or the overrides), since a fallback can put a
+schema on any of them. (The second look's schema and its
+--second-look-models / --thinking-level-second-look went with its call,
+retired in Dec 2026.) Uses the first company key (the env key inside
 carlink_api), and takes a slot from the shared rate-limit window per call
 (ai/rate_limit), so it queues behind live traffic rather than tripping the
-12-per-minute quota. ~3 x (models) calls. The key is never printed: errors
+12-per-minute quota. ~2 x (models) calls. The key is never printed: errors
 are scrubbed (ai/keys.scrub).
 
 Contract 8 D2: --zones adds the zone calls' schemas (ai/zone_read.py, purpose
-"draft_zone", on the reading's chain): "zone_rear" as sent without grid marks
-and "zone_close_grid", the largest (every outside part, grid cells) --
-2 x (models) calls more.
+"draft_zone", on the reading's chain): "zone_rear" and "zone_close", the
+largest (every outside part) -- 2 x (models) calls more.
 
 Contract 9: --zone-evidence reason|reason_box smokes the zone schemas with
 the tail fields (settings.intake_zone_evidence; the zone schemas as
 ai/zone_read builds them with it on -- implies --zones), and says whether
-the schema carries them. --check adds the lite re-check's schema at its
-largest (ai/check.lite_schema: 16 questions, 12 photos; purpose "check",
-settings.gemini_thinking_level_check or --thinking-level-check) on the
-check chain only (settings.gemini_check_chain or --check-models): it never
-runs on another. --decision makes one Decisions API request (ai/decisions:
-one question about the grey square, at settings.intake_check_resolution or
---resolution) and says the probability and the seconds, or why not: a 400
-(Google's "safety" among them) counts as a rejection.
+the schema carries them. (The re-check's --check and --decision went with
+the re-check, retired in Dec 2026.)
 
 The assembly walk (plans/2026-11-18-car-knowledge/K1-design.md 5a):
 --zone-walk smokes the zone schemas with the `assembly_walk` field (nested
@@ -82,7 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.ai import extraction, second_look, triage  # noqa: E402
+from app.ai import extraction, triage  # noqa: E402
 from app.ai.client import get_client  # noqa: E402
 from app.ai.keys import company_keys, http_status, scrub  # noqa: E402
 from app.ai.rate_limit import acquire  # noqa: E402
@@ -98,16 +90,13 @@ from app.ai.structured import (  # noqa: E402
 )
 from app.config import (  # noqa: E402
     IMAGE_RESOLUTIONS,
-    chain,
-    normal_chain,
     normal_read_tools,
     normal_thinking_levels,
     settings,
 )
-from app.reports.taxonomy import CANONICAL_PARTS  # noqa: E402
 
 # Each schema's call_structured purpose: the one its model settings follow.
-PURPOSES = {"draft": "draft", "sort": "photo sort", "second_look": "second look"}
+PURPOSES = {"draft": "draft", "sort": "photo sort"}
 
 TIMEOUT = 60.0
 
@@ -137,12 +126,6 @@ def _schemas(image: str) -> dict[str, dict]:
             raise ValueError("no photos list")
         return data
 
-    # The second look's enum is built per case from its candidates; the
-    # longest it can be is MAX_CANDIDATES names.
-    parts = [p for p in CANONICAL_PARTS if p != "Other / Not Listed"][: second_look.MAX_CANDIDATES]
-    cands = [second_look.Candidate(p, "nearby", "schema smoke test") for p in parts]
-    sent = [second_look.SentPhoto("P01", "smoke", image)]
-
     return {
         "draft": {
             "system": extraction.SYSTEM_PROMPT,
@@ -157,18 +140,12 @@ def _schemas(image: str) -> dict[str, dict]:
             "schema": triage.response_schema(),
             "parse": parse_sort,
         },
-        "second_look": {
-            "system": second_look.SYSTEM_PROMPT,
-            "input": second_look.build_input({}, {"Roof"}, cands, sent),
-            "schema": second_look.response_schema(parts),
-            "parse": lambda raw: second_look.parse_answer(raw, set(parts), {"P01": "smoke"}),
-        },
     }
 
 
 def _zone_schemas(image: str) -> dict[str, dict]:
     """Contract 8 D2: a zone call's request as intake/zones sends it, for
-    the rear (no grid) and close-ups with grid marks (the largest)."""
+    the rear and close-ups (the largest)."""
     from app.ai import zone_read
 
     out = {}
@@ -188,57 +165,15 @@ def _zone_schemas(image: str) -> dict[str, dict]:
 
     walk = zones.walk_index()
 
-    for name, zone, grid in (("zone_rear", "rear", False), ("zone_close_grid", "close", True)):
+    for name, zone in (("zone_rear", "rear"), ("zone_close", "close")):
         PURPOSES[name] = zone_read.PURPOSE
         out[name] = {
-            "system": zone_read.system_prompt(zone, grid, **evidence(zone_read.system_prompt)),
-            "input": zone_read.build_input([("P01", image, "damage")], grid),
-            "schema": zone_read.response_schema(zone, ["P01"], grid, **evidence(zone_read.response_schema)),
-            "parse": lambda raw, zone=zone, grid=grid: zone_read.parse_answer(
-                zone, raw, ["P01"], grid, **evidence(zone_read.parse_answer)),
+            "system": zone_read.system_prompt(zone, **evidence(zone_read.system_prompt)),
+            "input": zone_read.build_input([("P01", image, "damage")]),
+            "schema": zone_read.response_schema(zone, ["P01"], **evidence(zone_read.response_schema)),
+            "parse": lambda raw, zone=zone: zone_read.parse_answer(zone, raw, ["P01"], **evidence(zone_read.parse_answer)),
         }
     return out
-
-
-def _check_schemas(image: str) -> dict[str, dict]:
-    """Contract 9: the lite re-check's request at its largest -- MAX_QUESTIONS
-    parts over MAX_PHOTOS photos (the grey square each time) -- on the check
-    chain alone."""
-    from app.ai import check
-
-    photos = {f"s{i}": check.Photo(f"s{i}", f"P{i:02d}", image, False) for i in range(1, check.MAX_PHOTOS + 1)}
-    request = [check.Ask(key=f"k{n}", words="rear bumper", photos=[f"s{(n - 1) % check.MAX_PHOTOS + 1}"], ref=f"F{n}")
-               for n in range(1, check.MAX_QUESTIONS + 1)]
-    refs = [ask.ref for ask in request]
-    labels = [photo.label for photo in check.sent_photos(request, photos)]
-    PURPOSES["check"] = "check"
-    return {"check": {
-        "system": check.LITE_PROMPT,
-        "input": check.lite_input(request, photos),
-        "schema": check.lite_schema(refs, labels),
-        "parse": lambda raw: check.parse_lite(raw, refs, labels),
-        "models": chain(settings.gemini_check_chain),
-    }}
-
-
-def smoke_decision(image: str, resolution: str | None) -> tuple[str, str]:
-    """Contract 9: one Decisions API request, as ai/check asks one (the
-    company key, a rate-limit slot, the run log's tries): (verdict, detail).
-    A 400 -- Google's "safety" among them -- is "400"."""
-    from app.ai import decisions
-    from app.ai.keys import AiActor
-
-    part = image_part(image)
-    part["resolution"] = resolution or settings.intake_check_resolution
-    questions = {"F1": {"type": "noul", "instructions": "In photo P01, is the grey square's dark block cracked, "
-                                                        "broken, dented, scratched or missing?"}}
-    try:
-        got = decisions.decide(input_parts=[{"type": "text", "text": "Photo P01:"}, part], questions=questions,
-                               actor=AiActor.cli())
-    except decisions.DecisionFailed as exc:
-        return ("400" if exc.status == 400 else f"no answer ({exc.why})"), str(exc)
-    p = got["answers"].get("F1")
-    return f"pass (p {p:.2f}, {got['seconds']}s)", ""
 
 
 def request(name: str, spec: dict, model: str, resolution: str | None = None) -> dict:
@@ -282,11 +217,9 @@ def main() -> int:
     parser.add_argument("--live", action="store_true", help="required: this makes real Gemini calls on the company key")
     parser.add_argument("--models", help="drafting chain to try instead of settings.gemini_model_chain")
     parser.add_argument("--triage-models", help="sorting chain to try instead of settings.gemini_triage_model_chain")
-    parser.add_argument("--second-look-models", help="second-look chain to try instead of settings.gemini_second_look_chain")
     parser.add_argument("--thinking-level-read", help="instead of settings.gemini_thinking_level_read (e.g. low, or "
                                                       "gemini-3.5-flash-lite=medium)")
     parser.add_argument("--thinking-level-sort", help="instead of settings.gemini_thinking_level_sort")
-    parser.add_argument("--thinking-level-second-look", help="instead of settings.gemini_thinking_level_second_look")
     parser.add_argument("--read-tools", help="instead of settings.gemini_read_tools (code_execution)")
     parser.add_argument("--resolution", choices=IMAGE_RESOLUTIONS, help="every image sent with this resolution")
     parser.add_argument("--read-tools-timeout", type=float, metavar="S",
@@ -303,12 +236,6 @@ def main() -> int:
     parser.add_argument("--zone-walk", action="store_true",
                         help="the zone schemas with the assembly walk field, from the loaded car map "
                              "(settings.intake_assembly_walk on); implies --zones")
-    parser.add_argument("--check", action="store_true",
-                        help="also the lite re-check's schema (ai/check.py), on the check chain only")
-    parser.add_argument("--check-models", help="the check chain to try instead of settings.gemini_check_chain")
-    parser.add_argument("--thinking-level-check", help="instead of settings.gemini_thinking_level_check")
-    parser.add_argument("--decision", action="store_true",
-                        help="also one Decisions API request (ai/decisions.py, settings.gemini_decision_model)")
     args = parser.parse_args()
     if not args.live:
         print("Refusing to run without --live: every line is a real Gemini call on the company key.")
@@ -316,10 +243,7 @@ def main() -> int:
     try:
         for flag, field, normal in (("thinking_level_read", "gemini_thinking_level_read", normal_thinking_levels),
                                     ("thinking_level_sort", "gemini_thinking_level_sort", normal_thinking_levels),
-                                    ("thinking_level_second_look", "gemini_thinking_level_second_look", normal_thinking_levels),
-                                    ("read_tools", "gemini_read_tools", normal_read_tools),
-                                    ("thinking_level_check", "gemini_thinking_level_check", normal_thinking_levels),
-                                    ("check_models", "gemini_check_chain", normal_chain)):
+                                    ("read_tools", "gemini_read_tools", normal_read_tools)):
             if getattr(args, flag) is not None:
                 setattr(settings, field, normal(getattr(args, flag)))
     except ValueError as exc:
@@ -349,7 +273,6 @@ def main() -> int:
     models = list(dict.fromkeys(
         (_chain(args.models) if args.models else extraction._model_chain())
         + (_chain(args.triage_models) if args.triage_models else triage._triage_chain())
-        + (_chain(args.second_look_models) if args.second_look_models else second_look._chain())
     ))
     keys = company_keys()
     if not keys:
@@ -359,7 +282,7 @@ def main() -> int:
     client = get_client(key)
     print(f"Key: {key.label}. Models: {', '.join(models)}.")
     tried = {f: getattr(settings, f) for f in ("gemini_thinking_level_read", "gemini_thinking_level_sort",
-                                                 "gemini_thinking_level_second_look", "gemini_read_tools",
+                                                 "gemini_read_tools",
                                                  "gemini_read_tools_timeout", "gemini_read_zoom_hint",
                                                  "intake_sort_damage_box")
              if getattr(settings, f)}
@@ -375,8 +298,6 @@ def main() -> int:
                 carried = [f for f in ("reason", "box_2d") if f in json.dumps(schemas["zone_rear"]["schema"])]
                 print(f"Zone schemas with intake_zone_evidence={args.zone_evidence}: tail fields "
                       f"{', '.join(carried) if carried else 'NONE (this branch has no zone evidence yet)'}")
-        if args.check:
-            schemas.update(_check_schemas(_tiny_image(Path(folder))))
         for name, spec in schemas.items():
             print(f"\n{name} schema: {len(json.dumps(spec['schema']))} characters")
             for model in spec.get("models") or models:
@@ -400,12 +321,6 @@ def main() -> int:
                     verdict, detail = _verdict(exc, key.value)
                 results.append((name, model, verdict, detail))
                 print(f"  {model:<28} {verdict}{f'  -- {detail}' if detail else ''}")
-
-        if args.decision:
-            print(f"\ndecision request ({settings.gemini_decision_model})")
-            verdict, detail = smoke_decision(_tiny_image(Path(folder)), args.resolution)
-            results.append(("decision", settings.gemini_decision_model, verdict, detail))
-            print(f"  {settings.gemini_decision_model:<28} {verdict}{f'  -- {detail}' if detail else ''}")
 
     rejected = [(n, m) for n, m, v, _ in results if v == "400"]
     no_verdict = [(n, m) for n, m, v, _ in results if not v.startswith("pass") and v != "400"]

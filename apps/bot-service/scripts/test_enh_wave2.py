@@ -82,8 +82,8 @@ LINKS = dict(ZONES, intake_links="on", intake_link_check="lite")
 CAPPED = dict(LINKS, intake_links_max=2, intake_links_stripdown_cap="out", intake_links_stripdown_max=1)
 PROBE_MODES = {
     "single": {},
-    "zones": dict(ZONES, intake_check_mode="lite"),
-    "links_on": dict(LINKS, intake_check_mode="lite"),
+    "zones": dict(ZONES),
+    "links_on": dict(LINKS),
     "links_capped": CAPPED,
 }
 BASE_REF = "94db193"  # fix/enh-backend, merged with master: what this branch starts from
@@ -155,8 +155,6 @@ def _zone_item(props: dict, label: str, part: str, confidence: str = "Medium", t
         out["reason"] = f"The {part.lower()} looks damaged."
     if "box_2d" in props:
         out["box_2d"] = [120, 140, 520, 600]
-    if "grid_cells" in props:
-        out["grid_cells"] = []
     return out
 
 
@@ -425,10 +423,13 @@ def golden_env(root: Path) -> dict:
 # gave at 75b9bb6, where section 1 still ran both trees and found them
 # equal. --golden prints them anew, and only when this tree and that commit
 # still agree (scripts/goldens.py).
+# "zones" and "links_on" re-taken the same way (--golden, both trees agreeing)
+# once their probe modes lost intake_check_mode="lite": the re-check was
+# retired in Dec 2026.
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
-    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
-    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "zones": "a6820bae00225424348f606641d8b1c9a9b1623d4572eca5e80c0a019d1cfa43",
+    "links_on": "a6bfb922fe5a6e3aa2a93906d54bbc6b768766a565133acad50b32e30cba4db0",
     "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
     "big_case_links": "fe303c1c683a6322c32fcea6a2c38c4e1164c9f3272f7a0f6601ce79d21fe277",
     "wrong_end": "0818fd07f5bf94a3b66489e7f78ea0f0da234f827721cf8f838a9545b44bfb21",
@@ -1159,7 +1160,7 @@ def replay_section() -> None:
     structured.acquire = counting_acquire
     os.environ["BENCHMARK_SCRATCH"] = "1"
     keep = {k: getattr(settings, k) for k in ("intake_links", "intake_link_check", "intake_link_check_max_calls",
-                                              "intake_link_skill", "second_look_enabled", "intake_check_mode",
+                                              "intake_link_skill",
                                               "intake_links_stripdown_cap", "intake_links_order",
                                               "l1_rule_switches")}
     try:
