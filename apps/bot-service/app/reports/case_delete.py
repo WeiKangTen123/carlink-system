@@ -59,8 +59,10 @@ def forget_sign_off(db, report_id: str) -> None:
                          ("part observations", observations.forget)):
         try:
             forget(db, report_id)
-        except Exception:
-            logger.exception("Could not drop the %s of case %s", what, report_id)
+        except Exception as exc:
+            # The error's kind only, as above -- no case id, no message, no
+            # traceback (a database error's text can carry values; CodeQL #70).
+            logger.error("Could not drop the %s of a case leaving (%s)", what, type(exc).__name__)
 
 
 def forget_case_rows(db, report_id: str) -> None:

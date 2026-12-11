@@ -828,6 +828,8 @@ check_health() {
                 smoke_fail "$name: its healthcheck says '$st'$([ "$st" = starting ] && echo " after ${START_WAIT}s")"
                 docker inspect -f '{{if .State.Health}}{{range .State.Health.Log}}{{.Output}}{{end}}{{end}}' "$name" 2>/dev/null |
                     tail -n 3 | cut -c1-200 | masked || true
+                # /health/deep answers only ok/fail; the why is the api's log line.
+                if [ "$svc" = api ]; then say "  the reason: docker logs $name 2>&1 | grep 'Deep health check failed' | tail -n 1"; fi
                 ;;
         esac
     done
