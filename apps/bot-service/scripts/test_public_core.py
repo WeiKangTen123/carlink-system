@@ -505,7 +505,7 @@ def saving() -> None:
     check((row.photo_count_sent, row.forwarded_count) == (11, 2), "photo_count_sent and forwarded_count")
     check((row.telegram_user_id, row.telegram_username, row.telegram_name) == (f.telegram_user_id, "ahhuat", "Ah Huat"),
           "telegram_user_id, @username and name kept (until filing)")
-    check(row.consent_version == public.CONSENT_VERSION == "2026-10-30" and row.consent_at is not None, "consent version and time")
+    check(row.consent_version == public.CONSENT_VERSION == "2026-12-12" and row.consent_at is not None, "consent version and time")
     check(row.taken_at is None and row.taken_by is None and row.filed_at is None, "not taken, not filed")
     h = history(rid)
     check([e.action for e in h] == ["created"] and h[0].detail == f"Sent by the public through Telegram · {ref}" and h[0].user_id is None,

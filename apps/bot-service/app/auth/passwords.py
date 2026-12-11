@@ -42,9 +42,10 @@ def _scrypt(password: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> b
         _SLOTS.release()
 
 
-# The basic rule the login system shipped with. On 2026-10-23 the owner chose
-# to keep it while the system settles, rather than the stricter rules below.
-MIN_PASSWORD_LENGTH = 10
+# The basic rule. The login system shipped with 10 (the owner, 2026-10-23:
+# keep it simple while the system settles); on 2026-12-11 the owner chose 12
+# for every new password. Existing passwords keep working.
+MIN_PASSWORD_LENGTH = 12
 # NIST SP 800-63B-4: 15 characters when the password is the only factor, plus
 # checks against common, predictable and personal passwords. Switched on with
 # STRICT_PASSWORD_RULES=true (config.strict_password_rules). Either way the
