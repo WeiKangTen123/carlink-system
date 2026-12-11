@@ -242,7 +242,9 @@ function tags(markup) {
   }));
 }
 const attr = (t, name) => (t.attrs.match(new RegExp(`\\s${name}="([^"]*)"`)) || [])[1] ?? null;
-const decode = (s) => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+// One pass, so "&amp;lt;" reads as "&lt;" and is not decoded twice (CodeQL).
+const ENTITIES = { "&amp;": "&", "&quot;": '"', "&#x27;": "'", "&lt;": "<", "&gt;": ">" };
+const decode = (s) => s.replace(/&(?:amp|quot|#x27|lt|gt);/g, (e) => ENTITIES[e]);
 /** The links, in page order: href, class, title and the words inside. */
 function links(markup) {
   const out = [];
