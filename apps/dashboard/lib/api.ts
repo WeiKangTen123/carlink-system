@@ -1869,7 +1869,6 @@ export type AiRunKind =
   | "read"
   | "redraft"
   | "annex_suggest"
-  | "redetect"
   | "lookup"
   | "second_look"
   | "read_zones"
@@ -2016,7 +2015,6 @@ const AI_RUN_KIND_LABELS: Record<string, string> = {
   read: "Read case",
   redraft: "Re-draft",
   annex_suggest: "Annex A suggestions",
-  redetect: "Re-run detection",
   lookup: "Price lookup",
   second_look: "Second look",
   read_zones: "Zone reads",

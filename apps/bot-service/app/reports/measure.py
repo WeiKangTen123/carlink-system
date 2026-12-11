@@ -162,8 +162,8 @@ def _int(value) -> int:
 
 def read_hash(st: dict) -> str | None:
     """What the read step sent, in 8 hex: a sha256 of the reading runs'
-    C1 "<prompt_sha>/<schema_sha>" entries (prompts.read, .redraft,
-    .redetect), sorted, once each. None for a stamp from before C1."""
+    C1 "<prompt_sha>/<schema_sha>" entries (prompts.read, .redraft),
+    sorted, once each. None for a stamp from before C1."""
     prompts = st.get(PROMPTS_KEY) if isinstance(st.get(PROMPTS_KEY), dict) else {}
     entries = sorted({e for kind in READ_KINDS for e in (prompts.get(kind) or []) if isinstance(e, str)})
     if not entries:

@@ -1,7 +1,6 @@
 """The AI run log (round 3, B3): one models.AiRun row per piece of AI work
 on a case -- an intake sorting or reading stage and its second look, a
-Telegram (re)draft, Annex A suggestions, and Phase 2's re-detection and
-price lookups.
+Telegram (re)draft, Annex A suggestions, and Phase 2's price lookups.
 
 Before this the only trace of an AI call was a log line without a case id:
 nobody could see, per case or across cases, which photos the AI read, how
@@ -21,7 +20,7 @@ as it was. Work spread over threads (the sorting stage's pool) binds each
 worker to the same run: `with runs.collecting(run.attempts): ...`.
 
 start_run / finish_run are the same two steps for work that can't sit in
-one with-block (Phase 2's re-detection, whose run outlives the request).
+one with-block (a run that outlives the request).
 
 The log never stops the AI work: a row that can't be written is logged and
 the work goes on unrecorded. It never holds a key (only its last 4
@@ -51,7 +50,8 @@ logger = logging.getLogger(__name__)
 # check (ai/second_look.py) -- its own row, so the reading's time and model
 # ("AI read 14 of 41 photos (48 s)") stayed the reading's. Retired; its old
 # rows still read.
-KINDS = ("sort", "read", "redraft", "annex_suggest", "redetect", "lookup", "second_look")
+# (redetect: Phase 2's re-detection, never built; no run ever had it.)
+KINDS = ("sort", "read", "redraft", "annex_suggest", "lookup", "second_look")
 # Contract 8 D2: the zone calls after an intake reading (intake/zones.py,
 # settings.intake_read_mode "zones"), one row for all of them, like the
 # sorting stage's batches. Its photos_sent says per zone what was sent and

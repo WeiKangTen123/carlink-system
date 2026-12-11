@@ -287,10 +287,10 @@ def main() -> int:
             "annex_suggest", "ok", 1, None, None), annex
         ok("POST /annex-suggestions/ai: an annex_suggest row (no photos, 1 part with lines)")
 
-        print("Phase 2's start_run / finish_run, and a run that lost its process")
+        print("start_run / finish_run, and a run that lost its process")
         db = SessionLocal()
         try:
-            row = runs.start_run(db, report_id=rid, kind="redetect", channel="dashboard",
+            row = runs.start_run(db, report_id=rid, kind="read_zones", channel="dashboard",
                                  actor=AiActor.for_user(admin_id, "dashboard"))
             assert db.get(AiRun, row.id).status == "running"
             runs.finish_run(db, row, "failed", error=TimeoutError("no answer within 75s"), photos_sent=["P01"], attempts=[
@@ -300,7 +300,7 @@ def main() -> int:
                 "failed", "timeout", "own", "9z9z", None), row_text(done)
             assert done.error_text == "TimeoutError: no answer within 75s", done.error_text
             # Left "running" by a restart two hours ago; and one from 40 days ago.
-            db.add(AiRun(report_id=rid, kind="redetect", channel="dashboard", actor_user_id=admin_id, status="running",
+            db.add(AiRun(report_id=rid, kind="read_zones", channel="dashboard", actor_user_id=admin_id, status="running",
                          started_at=datetime.now(timezone.utc) - timedelta(hours=2)))
             db.add(AiRun(report_id=rid, kind="lookup", channel="system", status="ok",
                          started_at=datetime.now(timezone.utc) - timedelta(days=40),
@@ -309,7 +309,7 @@ def main() -> int:
         finally:
             db.close()
         listed = client.get(f"/reports/{rid}").json()["ai_runs"]
-        stale = next(r for r in listed if r["kind"] == "redetect" and r["finished_at"] is None)
+        stale = next(r for r in listed if r["kind"] == "read_zones" and r["finished_at"] is None)
         assert (stale["status"], stale["error_code"]) == ("aborted", "interrupted"), stale
         ok("start_run / finish_run (timeout code, own key last 4); a run 'running' for 2 hours shows aborted / interrupted")
 
