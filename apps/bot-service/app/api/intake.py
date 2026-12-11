@@ -293,13 +293,14 @@ def _shared_open_drafts(db) -> int:
     admins and ticked staff (limits.counts_toward_shared_drafts, in SQL),
     and never public reports nobody has taken: up to public.MAX_OPEN of
     those would otherwise stop every plain user's New Intake (review H2).
-    NULL-safe, so an older row with no channel still counts."""
+    NULL-safe, so an older row with no channel still counts. Nor a draft a
+    Telegram chat holds (limits.not_chat_held: IntakeSession.chat_seen)."""
     staff = or_(User.role == "admin", User.sees_all_cases.is_(True), User.may_sign_off.is_(True))
     return (
         db.query(func.count(IntakeSession.report_id))
         .outerjoin(Report, Report.id == IntakeSession.report_id)
         .outerjoin(User, User.id == Report.owner_id)
-        .filter(or_(User.id.is_(None), ~staff), public.not_untaken_clause())
+        .filter(or_(User.id.is_(None), ~staff), public.not_untaken_clause(), IntakeSession.chat_seen.is_(None))
         .scalar()
     )
 
