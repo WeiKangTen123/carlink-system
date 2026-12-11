@@ -974,7 +974,6 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         # Every photo in camera order with where the sorter saw it taken,
         # read or not: resolve_sides places side-undetermined findings by it.
         photo_areas = voting_areas(photos)
-        sorter_parts = {p.id: p.part for p in photos if p.part}
         facts = {p.id: photo_facts(p) for p in photos}
         if zone_mode:
             # The areas to read one at a time, from every photo of the case.
@@ -1136,8 +1135,6 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         own = evidence.own_entry(item, zones.OVERALL)
         item["evidence"] = [own] if own else []
 
-    if settings.intake_side_from_sorter:
-        side_from_sorter(data.get("damage_summary") or [], sorter_parts)
     # Contract 8 D2: the zone calls, their finds merged into the reading's
     # (found_by / seen_in on every item). Never raises: a zone call that
     # fails is skipped, and the overall reading is kept either way.
@@ -1646,30 +1643,6 @@ def _clear_side(votes: Counter) -> str | None:
     if lead == 0 or left == right or loser * 2 > lead:
         return None
     return winner
-
-
-def side_from_sorter(items: list[dict], sorter_parts: dict[str, str]) -> list[dict]:
-    """Each item whose photo the sorter tagged with the same part on the
-    other side ("Left Front Door" read on a photo tagged "Right Front Door")
-    takes the sorter's side, in place. The sorter names a photo's side only
-    after working out which way the car faces in it (triage._SIDES, an
-    "angle" per photo); a light reader, asked for a whole case at once,
-    flips a side all the way through a case (a benchmark case, 2026-11-10:
-    every right-side part read as left, every photo tagged right). Same part only:
-    a different part on the photo says nothing about this one.
-
-    sorter_parts: {photo id: the sorter's part}; items' photo_reference is
-    "@<photo id>" by now."""
-    for item in items:
-        base, side = split_side(item.get("part") or "")
-        tag = sorter_parts.get((item.get("photo_reference") or "").lstrip("@"))
-        if side is None or not tag:
-            continue
-        tag_base, tag_side = split_side(tag)
-        if tag_side and tag_base == base and tag_side != side:
-            logger.info("Side of %r taken from the sorter's tag on its photo: %r", item.get("part"), tag)
-            item["part"] = tag
-    return items
 
 
 def _photos_of(item: dict) -> set[str]:

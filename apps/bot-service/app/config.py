@@ -283,12 +283,6 @@ class Settings(BaseSettings):
     # hit; for a clean trial run it with A1 "off" or "shadow". "old": the
     # zone reads' intact lists act as before.
     intake_intact_rule: str = "old"
-    # A part the reader names on a photo the sorter tagged with the same
-    # part on the other side takes the sorter's side (intake/pipeline.
-    # side_from_sorter). Off: the reader's side stands, as before.
-    # Off: measured on the light reader (2026-11-10) it added no parts and
-    # made sides worse when the sorter's own side was wrong.
-    intake_side_from_sorter: bool = False
     # F3 (plans/2026-11-22-enhance-staging): the side resolver
     # (intake/pipeline.resolve_sides) drops a "(side undetermined)" find it
     # places on a side whose name is already listed. "on": when that find

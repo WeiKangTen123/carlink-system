@@ -4,8 +4,8 @@ offline, Gemini is a fake.
 Why: a benchmark case lost a part in zone mode that the single read found.
 These replays show what intake/zones.py and the side resolver do with each
 shape of reads, through the same steps in the same order as
-pipeline._read_into (side_from_sorter -> merge_reads -> split_suggestions ->
-evidence.finish -> resolve_sides -> apply_agreement):
+pipeline._read_into (merge_reads -> split_suggestions -> evidence.finish ->
+resolve_sides -> apply_agreement):
 
   - option B never loses a part the overall reading listed: every overall
     item stays on the list, renamed at most (a dispute makes it "(side
@@ -17,7 +17,6 @@ evidence.finish -> resolve_sides -> apply_agreement):
     photo and on another one;
   - the side resolver after a zone read gave an item its photo;
   - split_suggestions after a dispute;
-  - side_from_sorter, before the merge, in both modes;
   - known, pinned as today: a same-photo contradiction caught or not by
     the order the zone reads are merged in;
   - contract 10 (4.1): the zone reads' intact lists kept in
@@ -52,7 +51,7 @@ os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for name in ("GEMINI_MODEL_CHAIN", "GEMINI_ZONE_CHAIN", "INTAKE_READ_MODE", "INTAKE_ZONE_ONLY",
-             "INTAKE_ZONE_EVIDENCE", "INTAKE_SIDE_FROM_SORTER"):
+             "INTAKE_ZONE_EVIDENCE"):
     os.environ.pop(name, None)
 
 import app.ai.structured as structured  # noqa: E402
@@ -157,13 +156,12 @@ AREAS = [("l2", "rear-left"), ("l", "rear-left"), ("a", "rear"), ("c", "rear"), 
          ("r2", "rear-right"), ("s", "left")]
 
 
-def zone_chain(overall: list[dict], reads: list[tuple[str, list[dict]]], areas=AREAS,
-               sorter_parts: dict | None = None) -> tuple[list[dict], list[dict], set[str]]:
+def zone_chain(overall: list[dict], reads: list[tuple[str, list[dict]]],
+               areas=AREAS) -> tuple[list[dict], list[dict], set[str]]:
     """What pipeline._read_into does in zone mode with option B, on items
     already in "@<photo id>" form: (the list, the suggestions, the
     disputed names). Inputs are not changed."""
     overall = copy.deepcopy(overall)
-    pipeline.side_from_sorter(overall, sorter_parts or {})
     merged, disputed = zones.merge_reads(overall, reads)
     listed, suggested = zones.split_suggestions(merged)
     evidence.finish(listed, suggested, {})
@@ -172,10 +170,9 @@ def zone_chain(overall: list[dict], reads: list[tuple[str, list[dict]]], areas=A
     return listed, suggested, disputed
 
 
-def single_chain(overall: list[dict], areas=AREAS, sorter_parts: dict | None = None) -> list[dict]:
-    """The same reading in single mode: side_from_sorter, then resolve_sides."""
+def single_chain(overall: list[dict], areas=AREAS) -> list[dict]:
+    """The same reading in single mode: resolve_sides."""
     overall = copy.deepcopy(overall)
-    pipeline.side_from_sorter(overall, sorter_parts or {})
     return pipeline.resolve_sides(overall, areas)
 
 
@@ -316,16 +313,6 @@ def suggestions_after_dispute() -> None:
                                       [("zone:rear", [item("Right Rear Bumper Reflector", "@c")])])
     check(names(listed) == ["Rear Bumper Reflector (side undetermined)"] and not suggested,
           "an overall item disputed: still on the list, undetermined")
-
-
-def sorter_side_first() -> None:
-    # side_from_sorter runs before the merge, in both modes: a Left read on
-    # a photo the sorter tagged with the Right lamp becomes Right.
-    overall = [item("Left Tail Lamp", "@r", "High")]
-    tags = {"r": "Right Tail Lamp"}
-    listed, _, _ = zone_chain(overall, [], sorter_parts=tags)
-    check(names(listed) == ["Right Tail Lamp"] and names(single_chain(overall, sorter_parts=tags)) == ["Right Tail Lamp"],
-          "the sorter's side on its own photo wins in both modes, with no trace on the item", names(listed))
 
 
 def zone_order() -> None:
@@ -480,7 +467,6 @@ def main() -> int:
         ("an undetermined overall item meets a zone's side", undetermined_meets_side),
         ("the side resolver after a zone gave an item its photo", resolver_after_credit),
         ("split_suggestions after a dispute", suggestions_after_dispute),
-        ("side_from_sorter, before the merge", sorter_side_first),
         ("known: the merge depends on the zones' order", zone_order),
         ("ai_draft[\"zone_intact\"] (contract 10)", zone_intact),
     ):

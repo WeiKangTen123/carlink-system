@@ -153,7 +153,8 @@ INCLUDED = (
     "intake_zone_packs",
     "intake_zone_photo_half",
     "intake_zone_wrong_end",
-    # Sides, and what the photo sorter's own words add.
+    # Sides, and what the photo sorter's own words add
+    # (intake_side_from_sorter: RETIRED).
     "intake_side_from_sorter",
     "intake_keep_other_side",
     "intake_sorter_hints",
@@ -193,14 +194,18 @@ INCLUDED = (
 )
 
 # Settings removed with their code (chore/retire-dead-switches, Dec 2026):
-# {INCLUDED name: the value it held}. Each was measured as no gain or worse,
-# and production's compose never passed it (or passed only its default), so
-# this was its value on every stack: it stays in the values at that value,
-# in its place in INCLUDED, and every id made before -- production's
-# included -- is unchanged. Never edit a value here: every id would move.
+# {INCLUDED name: its default, the value it was removed at}. Each was
+# measured as no gain or worse and never turned on in production (its
+# compose never passed it, or passed only the default), so production's ids
+# were all made with this value. It stays in the values at that value, in
+# its place in INCLUDED, and every id made at the defaults -- production's
+# included -- is unchanged. Never edit a value here: those ids would move.
 RETIRED = {
     # Grid marks on the zone reads' photos (ai/grid.py): measured worse.
     "intake_grid_marks": False,
+    # The sorter's side for a part read on the other side (pipeline.
+    # side_from_sorter): no parts added, sides worse (2026-11-10).
+    "intake_side_from_sorter": False,
 }
 
 # Switches that join the profile only once they are on: {name: its off

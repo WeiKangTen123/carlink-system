@@ -1992,8 +1992,7 @@ def test_c10_keep_reads() -> None:
     A = bi._app()
     A.init_db()
     case, cases_dir = _c10_case("c10-reads")
-    originals = (A.pipeline.draft_report, A.pipeline.side_from_sorter, zones.merge_reads, A.pipeline._sort,
-                 A.pipeline._read)
+    originals = (A.pipeline.draft_report, zones.merge_reads, A.pipeline._sort, A.pipeline._read)
 
     def fake_draft(*args, **kwargs):
         return SimpleNamespace(model_dump=lambda: {"damage_summary": [
@@ -2007,7 +2006,6 @@ def test_c10_keep_reads() -> None:
             db.close()
         A.pipeline.draft_report("notes", [])
         items = [{"part": "Left Tail Lamp", "photo_reference": f"@{ids[1]}", "ai_confidence": "High"}]
-        A.pipeline.side_from_sorter(items, {ids[1]: "Right Tail Lamp"})
         zones.merge_reads(items, [("zone:rear", [{"part": "Boot Lid Lock", "photo_reference": f"@{ids[2]}",
                                                   "ai_confidence": "Medium", "evidence": []}])])
 
@@ -2020,22 +2018,21 @@ def test_c10_keep_reads() -> None:
         out = bi.run_case(case, cases_dir, keep_reads=True)
         plain = bi.run_case(case, cases_dir)
     finally:
-        (A.pipeline.draft_report, A.pipeline.side_from_sorter, zones.merge_reads, A.pipeline._sort,
-         A.pipeline._read) = originals
+        (A.pipeline.draft_report, zones.merge_reads, A.pipeline._sort, A.pipeline._read) = originals
     assert "error" not in out, out.get("error")
     reads = out["reads"]
     assert reads == first["reads"], (reads, first["reads"])
     assert reads["overall"] == [[{"part": "Left Tail Lamp", "photo_reference": "P02", "ai_confidence": "High"}]], reads
-    assert reads["side_from_sorter"] == [[{"from": "Left Tail Lamp", "to": "Right Tail Lamp", "photo_reference": "P02"}]]
+    assert list(reads) == ["overall", "merge"], list(reads)
     merge = reads["merge"][0]
-    assert [i["part"] for i in merge["overall"]] == ["Right Tail Lamp"] and merge["zones"][0]["read"] == "zone:rear"
+    assert [i["part"] for i in merge["overall"]] == ["Left Tail Lamp"] and merge["zones"][0]["read"] == "zone:rear"
     assert merge["zones"][0]["items"][0]["photo_reference"] == "P03" and merge["disputed"] == []
-    assert [(i["part"], i["found_by"]) for i in merge["merged"]] == [("Right Tail Lamp", ["overall"]),
+    assert [(i["part"], i["found_by"]) for i in merge["merged"]] == [("Left Tail Lamp", ["overall"]),
                                                                      ("Boot Lid Lock", ["zone:rear"])], merge
-    ok("the overall reading's raw items, side_from_sorter's change, each zone read's items and the merged list, "
+    ok("the overall reading's raw items, each zone read's items and the merged list, "
        "photos by case label; each run starts empty")
     assert "reads" not in plain
-    assert A.pipeline.draft_report is originals[0] and zones.merge_reads is originals[2]
+    assert A.pipeline.draft_report is originals[0] and zones.merge_reads is originals[1]
     ok("without --keep-reads a run keeps none")
 
 

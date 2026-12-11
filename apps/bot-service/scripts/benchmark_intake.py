@@ -2145,11 +2145,10 @@ def _link_table():
 
 class KeptReads:
     """--keep-reads: what the overall reading answered (extraction.
-    draft_report's damage items), the sides side_from_sorter changed, and
-    the reads zones.merge_reads merged (the overall items and each zone
-    read's, and what came out) -- kept by wrapping those functions on the
-    pipeline's and zones' modules in this harness only: no app change, no
-    extra call. For Z's P0 re-run (plans/2026-11-17-linked-parts/
+    draft_report's damage items) and the reads zones.merge_reads merged
+    (the overall items and each zone read's, and what came out) -- kept by
+    wrapping those functions on the pipeline's and zones' modules in this
+    harness only: no app change, no extra call. For Z's P0 re-run (plans/2026-11-17-linked-parts/
     Z-report.md section 7)."""
 
     def __init__(self) -> None:
@@ -2191,21 +2190,6 @@ def _keeping_draft(fn):
     return wrapper
 
 
-def _keeping_sides(fn):
-    """pipeline.side_from_sorter: each part whose side it changed."""
-    def wrapper(items, *args, **kwargs):
-        before = [str(i.get("part")) if isinstance(i, dict) else None for i in items]
-        result = fn(items, *args, **kwargs)
-        try:
-            KEPT_READS.add("side_from_sorter", [{"from": b, "to": i.get("part"), "photo_reference": i.get("photo_reference")}
-                                                for b, i in zip(before, items) if isinstance(i, dict) and i.get("part") != b])
-        except Exception:
-            log.warning("benchmark: couldn't keep side_from_sorter's changes", exc_info=True)
-        return result
-    wrapper._bench_wrapped = True
-    return wrapper
-
-
 def _keeping_merge(fn):
     """zones.merge_reads: the overall items and each zone read's that went in,
     and the list and the disputed names that came out."""
@@ -2224,13 +2208,11 @@ def _keeping_merge(fn):
 
 
 def keep_reads_on(A) -> None:
-    """--keep-reads: the three wrappers in place (once)."""
+    """--keep-reads: the two wrappers in place (once)."""
     import app.intake.zones as zones
 
     if not getattr(A.pipeline.draft_report, "_bench_wrapped", False):
         A.pipeline.draft_report = _keeping_draft(A.pipeline.draft_report)
-    if not getattr(A.pipeline.side_from_sorter, "_bench_wrapped", False):
-        A.pipeline.side_from_sorter = _keeping_sides(A.pipeline.side_from_sorter)
     if not getattr(zones.merge_reads, "_bench_wrapped", False):
         zones.merge_reads = _keeping_merge(zones.merge_reads)
 
@@ -2239,9 +2221,8 @@ def kept_reads(label_of: dict[str, str]) -> dict:
     """This run's kept reads, photos by case label: one entry per call of
     each wrapped function (a reading calls each once)."""
     out = KEPT_READS.taken()
-    for name in ("overall", "side_from_sorter"):
-        if name in out:
-            out[name] = [[relabel_refs(i, label_of) for i in items] for items in out[name]]
+    if "overall" in out:
+        out["overall"] = [[relabel_refs(i, label_of) for i in items] for items in out["overall"]]
     for merge in out.get("merge") or []:
         merge["overall"] = [relabel_refs(i, label_of) for i in merge.get("overall") or []]
         merge["merged"] = [relabel_refs(i, label_of) for i in merge.get("merged") or []]
@@ -2855,8 +2836,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--read-crops", nargs="?", type=_positive, const=0, metavar="N",
                     help="a close-up of each box beside its photo, at most N per reading (default the setting's, 8; "
                          "settings.intake_read_crops / intake_read_crops_max); needs --sort-damage-box")
-    ap.add_argument("--no-side-from-sorter", action="store_true",
-                    help="ablation: the reader's sides stand (settings.intake_side_from_sorter off)")
     ap.add_argument("--no-sorter-hints", action="store_true",
                     help="ablation: no sorter's hint beside each photo (extraction.SORTER_HINTS off)")
     ap.add_argument("--max-read", type=int, metavar="N", help="photos one reading sends (settings.intake_max_read_photos)")
@@ -2977,7 +2956,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="the folded strip-down block's cap (default 12) (settings.intake_links_stripdown_max); "
                          "needs --stripdown-cap out")
     ap.add_argument("--keep-reads", action="store_true",
-                    help="keep the overall reading's raw damage items, side_from_sorter's changes and each zone "
+                    help="keep the overall reading's raw damage items and each zone "
                          "read's items as merged (wraps the app's functions in this harness only; no extra call)")
     # Wave 2 (plans/2026-11-22-enhance-staging 3c): one flag per arm, each off
     # by default. E12a is --max-read 40, E10 --thinking-level-sort low, B8
@@ -3730,8 +3709,6 @@ def main(argv=None) -> int:
         A.settings.second_look_enabled = False
     # Ablation: one contract-6 piece off for this run, to see what it adds.
     import app.ai.extraction as extraction
-    if args.no_side_from_sorter:
-        A.settings.intake_side_from_sorter = False
     if args.no_sorter_hints:
         extraction.SORTER_HINTS = False
     if args.max_read:
