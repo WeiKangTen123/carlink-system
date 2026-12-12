@@ -175,6 +175,7 @@ from app.reports.schema import SecurityIncidentDraft  # noqa: E402
 BASE = "https://carlink.test"
 ANN_TG, BEN_TG, CAL_TG, DOT_TG, URI_TG, EVE_TG, GUS_TG = 3001, 3002, 3003, 3004, 3005, 3006, 3007
 HAL_TG, IVY_TG, JON_TG, KIM_TG, LEE_TG, MAX_TG, NED_TG, OLA_TG, PAM_TG = range(3008, 3017)
+QUI_TG, RAY_TG, SAL_TG = range(3017, 3020)
 STRANGER = 7777
 P = SimpleNamespace()
 REAL_BUILD_DRAFT = tg.build_draft
@@ -237,7 +238,8 @@ def make_people() -> None:
                            (P.eve, EVE_TG), (P.gus, GUS_TG)):
         link_tg(user_id, tg_id)
     for name, tg_id in (("hal", HAL_TG), ("ivy", IVY_TG), ("jon", JON_TG), ("kim", KIM_TG), ("lee", LEE_TG),
-                        ("max", MAX_TG), ("ned", NED_TG), ("ola", OLA_TG), ("pam", PAM_TG)):
+                        ("max", MAX_TG), ("ned", NED_TG), ("ola", OLA_TG), ("pam", PAM_TG), ("qui", QUI_TG),
+                        ("ray", RAY_TG), ("sal", SAL_TG)):
         setattr(P, name, make_user(f"{name.title()} Test", name, ai_company_key_allowed=True))
         link_tg(getattr(P, name), tg_id)
 
@@ -421,6 +423,14 @@ def set_row(report_id: str, **values) -> None:
         for key, value in values.items():
             setattr(row, key, value)
         db.commit()
+    finally:
+        db.close()
+
+
+def photo_rows(report_id: str) -> list[IntakePhoto]:
+    db = SessionLocal()
+    try:
+        return db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).order_by(IntakePhoto.position).all()
     finally:
         db.close()
 
@@ -651,9 +661,11 @@ async def check_typed_correction(report_id: str) -> None:
     assert data["incident_datetime"] == "3 Nov 2026 17:30", data["incident_datetime"]
     assert [it["part"] for it in data["damage_summary"]] == [it["part"] for it in before["damage_summary"]]
     assert data["damage_summary"][0].get("photo_reference") == before["damage_summary"][0].get("photo_reference")
-    assert data["second_look"] == before["second_look"] and data["location"] == "Place the light read saw"
+    assert data["second_look"] == before["second_look"]
+    assert data.get("location") == before.get("location") != "Place the light read saw", data.get("location")
     assert "17:30" in out.texts[-1] and out.texts[-1].startswith("👤 Filing as"), out.texts[-1]
-    ok("one drafting call: the time corrected on the draft, the parts and suggestions as they were, shown again")
+    ok("one drafting call: the time corrected on the draft, the parts and suggestions as they were, shown again; "
+       "the place the full reading left empty stays empty (second review N5)")
     assert data["vehicle_info"]["make"] == before["vehicle_info"]["make"] == "Honda", data["vehicle_info"]
     assert data["description"] == before["description"] != "Light read words.", data["description"]
     ok("a time-only correction changes the time: the full reading's make and description stay (review M3)")
@@ -947,14 +959,38 @@ def check_corrected_rules() -> None:
     assert out["location"] == "Website place" and out["incident_datetime"] == "1 Dec 2026 17:30", out
     assert out["description"] == "Chain words" and out["vehicle_info"]["make"] == "Honda", out
     assert out["vehicle_info"]["colour"] == "Red" and out["insurance_details"]["workshop_assigned"] == "XYZ Auto"
-    assert out["insurance_details"]["insurer_name"] == "Light Insurer", "an empty fact is filled"
+    assert out["insurance_details"]["insurer_name"] is None, "an empty fact the words aren't about stays empty"
     assert out["second_look"] == current["second_look"] and out["checked"] == current["checked"]
     assert out["report_id"] == "OUR-1" and kept == []
     parts = [it["part"] for it in out["damage_summary"]]
     assert parts == [it["part"] for it in current["damage_summary"]], parts
     assert out["damage_summary"][0]["condition"] == "Dented" and out["damaged_parts"] == parts
-    ok("a time correction: the time taken; the make and words stay the full reading's (M3); an empty fact filled; "
-       "a website change kept; the parts as they were; the server's parts untouched")
+    ok("a time correction: the time taken; the make and words stay the full reading's (M3); an empty fact left "
+       "empty (second review N5); a website change kept; the parts as they were; the server's parts untouched")
+
+    out, _ = bridge.corrected(current, current, new, ids, words="The insurer is Light Insurer")
+    assert out["insurance_details"]["insurer_name"] == "Light Insurer" and out["incident_datetime"] == "1 Dec 2026 09:00"
+    ok("an empty fact the words are about: filled (the person's own words, so a person's at sign-off)")
+
+    people = {
+        "people_involved": [{"name": "Driver A", "role": "driver", "contact": "-"}],
+        "witnesses": [{"name": "Wit One", "contact": "-"}],
+        "timeline": [{"time": "09:00", "event": "Collision at the junction"}],
+    }
+    guesses = {
+        "people_involved": [{"name": "Guessed Person", "role": "passenger", "contact": "012"}],
+        "witnesses": [{"name": "Guessed Witness", "contact": "013"}],
+        "timeline": [{"time": "17:30", "event": "The accident"}],
+    }
+    with_people = {**current, **people}
+    for words in ("please fix the contact name", "the time was 17:30, the accident was at the junction"):
+        out, _ = bridge.corrected(with_people, with_people, {**new, **guesses}, ids, words=words)
+        assert all(out[key] == people[key] for key in people), (words, out)
+    assert out["incident_datetime"] == "1 Dec 2026 17:30"
+    out, _ = bridge.corrected(with_people, with_people, {**new, **guesses}, ids, words="the driver was someone else")
+    assert out["people_involved"] == guesses["people_involved"] and out["witnesses"] == people["witnesses"]
+    ok("the people, witnesses and timeline: replaced only for words about them, never for a field name a "
+       "word shares ('contact name', 'time'; second review N5)")
 
     out, kept = bridge.corrected(current, current, new, ids,
                                  words="it's a toyota. The rear bumper is torn, the tail lamp is on the left, "
@@ -1143,6 +1179,113 @@ async def check_restart_sweep() -> None:
     set_row(cut, chat_seen=bridge.CHAT_RUN)
     assert bridge.sweep_orphans(frozenset(), startup=True) == [(cut, "dropped", str(IVY_TG))]
     ok("a reading a restart cut off: dropped at start-up (nobody saw it); kept by a later sweep")
+
+
+async def check_restart_keeps_website_work() -> None:
+    print("a restart keeps a draft whose only change on the website was its photos or notes (second review N1)")
+    out = Outbox()
+    drafts = []
+    with mock.patch.object(bridge, "sweep_orphans", lambda *a, **kw: []):
+        for _ in range(4):
+            await hand_over(QUI_TG, out, photos=2)
+            drafts.append(state.get_session(str(QUI_TG)).full_draft_id)
+            state.drop_session(str(QUI_TG))  # the restart forgets the chat, not its draft
+    excluded, regrouped, noted, untouched = drafts
+    assert all(session_row(rid).chat_seen not in (None, bridge.CHAT_RUN) for rid in drafts)
+    before = {rid: stored(rid) for rid in drafts}
+    website = client_for(P.qui)
+    photo = photo_rows(excluded)[0]
+    r = website.patch(f"/intake/{excluded}/photos/{photo.id}", json={"excluded": True})
+    assert r.status_code == 200, r.text
+    photo = photo_rows(regrouped)[0]
+    r = website.patch(f"/intake/{regrouped}/photos/{photo.id}",
+                      json={"kind": "scene" if photo.kind != "scene" else "overview"})
+    assert r.status_code == 200, r.text
+    r = website.put(f"/intake/{noted}/data", json={"data": stored(noted),
+                                                  "reporter_notes": "Towed to the yard, keys with the guard"})
+    assert r.status_code == 200, r.text
+    assert all(stored(rid) == before[rid] for rid in drafts)  # the draft's data itself: as the chat left it
+
+    bot = SimpleNamespace(send_message=mock.AsyncMock())
+    await tg._sweep_chat_drafts(bot)
+    left = {r.id for r in drafts_of(P.qui)}
+    assert left == {excluded, regrouped, noted}, (left, drafts)
+    assert all(session_row(rid).chat_seen is None for rid in left)
+    assert photo_rows(excluded)[0].excluded and "keys with the guard" in session_row(noted).reporter_notes
+    sent = [c.kwargs["text"] for c in bot.send_message.await_args_list if c.kwargs["chat_id"] == str(QUI_TG)]
+    for rid in (excluded, regrouped, noted):
+        assert tg.CHAT_FULL_RESTARTED_KEPT.format(link=f"{BASE}/reports/{rid}") in sent, (rid, sent)
+    assert sent.count(tg.CHAT_FULL_RESTARTED_DROPPED) == 1, sent
+    ok("a photo excluded, a photo regrouped, notes typed on the website: each draft kept as theirs and the "
+       "person told; the untouched one deleted")
+
+
+async def check_cap_notes() -> None:
+    print("which draft cap the chat names (second review N2)")
+    LIGHT_CALLS.clear()
+    calls = dict(CALLS)
+    out = Outbox()
+    with mock.patch.object(api_intake, "MAX_OPEN_DRAFTS", 0):
+        await hand_over(RAY_TG, out, photos=1)
+    assert drafts_of(P.ray) == [] and len(LIGHT_CALLS) == 1 and CALLS["read"] == calls["read"], CALLS
+    assert tg.CHAT_FULL_SHARED_CAP_NOTE in out.texts, out.texts
+    assert not any("unfinished drafts in Carlink" in t for t in out.texts), out.texts
+    ok("the drafts everyone shares at their cap, this person with none: the light read, and the chat says "
+       "Carlink has too many, never that they have five")
+    state.drop_session(str(RAY_TG))
+
+    LIGHT_CALLS.clear()
+    out = Outbox()
+    with mock.patch.object(limits, "MAX_OPEN_DRAFTS_PER_PERSON", 0):
+        await hand_over(RAY_TG, out, photos=1)
+    assert drafts_of(P.ray) == [] and len(LIGHT_CALLS) == 1
+    assert tg.CHAT_FULL_CAP_NOTE.format(n=0) in out.texts and tg.CHAT_FULL_SHARED_CAP_NOTE not in out.texts
+    ok("the person's own cap: said as theirs, with how to get the full check back")
+    state.drop_session(str(RAY_TG))
+    LIGHT_CALLS.clear()
+
+
+async def check_photo_as_reading_ends() -> None:
+    print("a photo sent as the first reading ends (second review N4)")
+    LIGHT_CALLS.clear()
+    out = Outbox()
+    session = None
+
+    class Turnstile:
+        """The fake AI's gate: the first reading waits for first, the
+        second (its photos handed over: full_photos past the first's 2)
+        for second."""
+        first, second = threading.Event(), threading.Event()
+
+        def wait(self, timeout):
+            return (self.second if session is not None and session.full_photos > 2 else self.first).wait(timeout)
+
+    gates = Turnstile()
+    CALLS["gate"] = gates
+    try:
+        await hand_over(SAL_TG, out, photos=2, wait=False)
+        session = state.get_session(str(SAL_TG))
+
+        async def album_reply_after_the_hand_over():
+            # The album's reply comes after the first reading ended and
+            # the second one took the photo: sent in the first's last
+            # seconds.
+            await until(lambda: session.full_photos == 3 and tg._chat_full_reading(session))
+
+        with mock.patch.object(tg, "_album_wait", album_reply_after_the_hand_over):
+            await send_photo(SAL_TG, out, album="album-n4")
+            gates.first.set()
+            await until(lambda: any(t.startswith("📸 Photos added") for t in out.texts))
+        assert tg._chat_full_reading(session) and session.full_reruns == 1
+        assert "📸 Photos added (3 in all)." in out.texts, out.texts
+        assert not any(tg.CHAT_FULL_BUSY_PHOTOS in t for t in out.texts), out.texts
+    finally:
+        CALLS["gate"] = None
+        gates.first.set()
+        gates.second.set()
+    await settle()
+    assert out.texts[-1].startswith(tg.CHAT_FULL_UPDATED + "👤 Filing as @sal") and LIGHT_CALLS == [], out.texts[-1]
+    ok("a photo the next reading already has: 'Photos added', never 'I'll read these after that'")
 
 
 async def check_reading_in_background() -> None:
@@ -1399,6 +1542,9 @@ async def run_checks() -> None:
             # With no other chat holding a draft: the start-up sweep takes
             # every draft held (a restart forgets every chat).
             await check_restart_sweep()
+            await check_restart_keeps_website_work()
+            await check_cap_notes()
+            await check_photo_as_reading_ends()
             check_day_room()
             await check_taps_keep_parts()
             await check_reading_in_background()
