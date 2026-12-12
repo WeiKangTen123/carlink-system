@@ -9,8 +9,6 @@ Covers:
     MAX_SUGGESTIONS, a zone suggestion's twin joined to it, listed and
     dismissed ones left out, the damage list untouched; a re-read keeps a
     decided linked part; no table -> as off;
-  - the re-check (check.plan_asks): hidden linked parts neither asked nor
-    counted, the other suggestions asked first;
   - add / dismiss / undo (suggestions.decide): the link fields copied, a
     hidden part needs_strip_down, the report's condition left empty; the
     re-link on add (an added Rear End Panel hit hard unlocks its links, a
@@ -296,40 +294,6 @@ def store_modes() -> None:
           "a re-read keeps the decided linked parts (after the open ones), once each", keys)
 
 
-# ---------------------------------------------------------------- the re-check
-
-
-def recheck() -> None:
-    from PIL import Image
-
-    from app.ai import check as recheck_mod
-
-    folder = Path(_tmp, "recheck")
-    folder.mkdir()
-    photos = []
-    for i in range(3):
-        path = folder / f"IMG_{i}.jpg"
-        Image.new("RGB", (32, 24), (40 * i, 90, 120)).save(path, "JPEG")
-        photos.append(SimpleNamespace(id=f"r{i}", path=str(path), kind="damage", area="rear", part=None,
-                                      shows_damage=True, excluded=False, quality="good"))
-    link = {"key": "Parking Sensor", "part": "Parking Sensor", "source": "link", "evidence": [{"photo": "@r0", "by": "link"}]}
-    hidden = {"key": "Rear Bumper Beam", "part": "Rear Bumper Beam", "source": "link", "hidden": True,
-              "evidence": [{"photo": "@r0", "by": "link"}]}
-    zone_item = {"key": "Left Tail Lamp", "part": "Left Tail Lamp", "source": "zone", "photo_reference": "@r1"}
-    plan = recheck_mod.plan_asks([link, hidden, zone_item], photos)
-    check([a.key for a in plan.asks] == ["Left Tail Lamp", "Parking Sensor"],
-          "the zone suggestion asked first, the visible linked part next, the hidden one not at all",
-          [a.key for a in plan.asks])
-    check(plan.total == 2 and "Rear Bumper Beam" not in plan.unasked, "a hidden linked part isn't counted either",
-          (plan.total, plan.unasked))
-    check(recheck_mod.is_hidden_link(hidden) and not recheck_mod.is_hidden_link({**zone_item, "hidden": True}),
-          "only a linked part's hidden flag counts")
-    many = [{"key": f"z{i}", "part": "Left Tail Lamp", "source": "zone", "photo_reference": "@r1"} for i in range(16)]
-    full = recheck_mod.plan_asks([link] + many, photos)
-    check(len(full.asks) == recheck_mod.MAX_QUESTIONS and "Parking Sensor" in full.unasked,
-          "16 zone suggestions take the 16 questions before a linked part", full.unasked)
-
-
 # ---------------------------------------------------------------- add / dismiss / undo
 
 
@@ -504,7 +468,6 @@ def main() -> int:
     init_db()
     for name, fn in (
         ("second_look._store: off (golden), shadow, on", store_modes),
-        ("the re-check skips hidden linked parts", recheck),
         ("add / dismiss / undo, the re-link on add", decisions),
         ("filing: the AI draft's linked parts relabelled", filing_relabel),
         ("AI accuracy VERSION 3", accuracy_v3),

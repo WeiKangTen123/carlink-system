@@ -261,7 +261,7 @@ except Exception:  # pragma: no cover
 BASE = "https://carlink.test"
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 PUBLIC_CHANNEL = "telegram_public"
-CONSENT_VERSION = "2026-10-30"
+CONSENT_VERSION = "2026-12-12"
 PASSED = [0]
 FAILURES: list[tuple[str, str]] = []
 INFO: list[str] = []

@@ -38,6 +38,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -54,7 +55,7 @@ os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 DB_FILE = _tmp / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE.as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaSyFakeCompanyKeyForAccuracyTest0001"
+os.environ["GEMINI_API_KEY"] = fake_google_key("SyFakeCompanyKeyForAccuracyTest0001")
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TWILIO_ACCOUNT_SID"] = ""
@@ -94,7 +95,6 @@ import backfill_learned_cases  # noqa: E402
 from app.auth.core import SESSION_COOKIE, create_session  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.parts import learn  # noqa: E402
-from app.ai import second_look  # noqa: E402
 from app.parts.history import PastCase, PastLine, import_case, past_lines, restricted, suggest  # noqa: E402
 from app.parts.prefill import sync_annex_a  # noqa: E402
 from app.reports import accuracy  # noqa: E402
@@ -627,14 +627,14 @@ def learning() -> None:
     sign_off(W.admin, unknown)
     check(not learned_lines(unknown) and accuracy_row(unknown) is not None, "no model known: nothing learned (the accuracy row is still kept)")
 
-    # A make only a learned case has: the second look's same-make history
-    # sees it while learning is on.
+    # A make only a learned case has: the past lines (the kits' history)
+    # hold it while learning is on.
     gamma = signed_case(make="Gammamotors", ref="CL 90127")
     sign_off(W.admin, gamma)
     db = SessionLocal()
     try:
-        check(learned_lines(gamma) and second_look._same_make_history(db, "Gammamotors"),
-              "the second look counts a make whose only history is a learned case")
+        check(learned_lines(gamma) and any(ln.make == "Gammamotors" for ln in past_lines(db)),
+              "the past lines hold a make whose only history is a learned case")
     finally:
         db.close()
 
@@ -647,7 +647,7 @@ def learning() -> None:
         try:
             check(not any(ln.case_ref.startswith("carlink:") for ln in past_lines(db)),
                   "learning off: what was learned before is left out of every suggestion")
-            check(not second_look._same_make_history(db, "Gammamotors"), "learning off: nor does the second look count it")
+            check(not any(ln.make == "Gammamotors" for ln in past_lines(db)), "learning off: nor that make")
         finally:
             db.close()
         r = W.admin.get("/parts-history")

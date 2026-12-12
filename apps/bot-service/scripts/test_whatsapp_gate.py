@@ -21,6 +21,7 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -34,7 +35,7 @@ _tmp = Path(tempfile.mkdtemp(prefix="whatsapp-gate-test-"))
 os.environ["STORAGE_DIR"] = str((_tmp / "storage").resolve())
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaSyFakeCompanyKeyForWhatsAppGateTst1"
+os.environ["GEMINI_API_KEY"] = fake_google_key("SyFakeCompanyKeyForWhatsAppGateTst1")
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TWILIO_ACCOUNT_SID"] = "ACtest00000000000000000000000000"
 os.environ["TWILIO_AUTH_TOKEN"] = "test-twilio-token"

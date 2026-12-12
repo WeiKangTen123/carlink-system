@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FileQuestion, Inbox } from "lucide-react";
@@ -10,6 +11,10 @@ export const metadata: Metadata = {
   // See app/inbox/page.tsx: what the sender typed is never made a link.
   formatDetection: { telephone: false, email: false, address: false },
 };
+
+/** The server's clock for this request, as in app/inbox/page.tsx: one value
+ * per request, so the page's render stays pure (no Date.now() in it). */
+const requestTime = cache((): number => Date.now());
 
 /** What /inbox/{id} shows for a 404: no such report, not one from the
  * public, deleted (discarded, withdrawn, past its 30 days), or not one this
@@ -44,5 +49,5 @@ export default async function InboxItemPage({ params }: { params: Promise<{ id: 
   // Filed: it's a case now, with the sender's details on it.
   if (item.state === "filed") redirect(`/reports/${id}`);
 
-  return <InboxDetailClient item={item} renderedAt={Date.now()} />;
+  return <InboxDetailClient item={item} renderedAt={requestTime()} />;
 }

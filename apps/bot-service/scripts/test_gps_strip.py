@@ -30,14 +30,14 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      (the public bot's download) left alone; not an image, a missing
      file: left, no exception;
   3. every way in, switch off (the default): a website intake upload
-     (each format; the row's date kept), the case form's upload-photos /
-     analyze-photos save (_save_temp_photos) and POST /reports
+     (each format; the row's date kept), the case form's upload-photos
+     save (_save_temp_photos) and POST /reports
      (save_photo), save_photo itself, a public Telegram report (the bot's
      download and _store_photos), the staff Telegram bot's photo and image
      files, staff Telegram full detection (telegram_bridge.store_photos),
      WhatsApp's download;
   4. what goes to Gemini: draft_report's input (the staff bot's photos and
-     image files, analyze-photos' files) is the cleaned file -- no GPS,
+     image files) is the cleaned file -- no GPS,
      the date, the same pixels;
   5. with settings.photo_store_compress on: still no location anywhere;
   6. old photos already stored are not touched (the owner deferred that):
@@ -48,7 +48,12 @@ can hold them, plus a date taken and an EXIF turn (Orientation 6).
      spam, an APP of length 0 -- each under 3 s and a memory peak under 3x
      the file + 16 MB, refused or cleaned; the website's photo save, the
      staff bot (image file and photo) and WhatsApp refuse a file that isn't
-     a picture before cleaning it.
+     a picture before cleaning it;
+  8-10. the later reviews (D2-fixes, D2-third, D2-fourth), as named below;
+  11. review D2-fixes L6: a JPEG APP0 that is not JFIF or JFXX (made-up
+     text in it) is removed, JFIF and JFXX kept byte for byte, the pixels
+     the same; a HEIF "uri " item's data zeroed in place, the picture
+     item's data byte for byte.
 
     python scripts/test_gps_strip.py
 """
@@ -855,21 +860,19 @@ def _row(photo_id: str) -> IntakePhoto:
 
 
 def case_form_section() -> None:
-    """The case form's photos: /reports/analyze-photos and
-    /reports/{id}/upload-photos save through _save_temp_photos, and POST /reports
-    files them with save_photo."""
+    """The case form's photos: /reports/{id}/upload-photos saves through
+    _save_temp_photos, and POST /reports files them with save_photo."""
     samples = _samples()
     with TestClient(main.app) as client:
         user_id = sign_in(client)
         who = SimpleNamespace(id=user_id)
         uploads = [UploadFile(file=io.BytesIO(data), filename=name) for name, data in samples.values()]
         saved = main._save_temp_photos(uploads, [Path(n).suffix for n, _ in samples.values()], who)
-        need(len(saved) == len(samples), "analyze-photos / upload-photos: every format saved", saved)
+        need(len(saved) == len(samples), "upload-photos: every format saved", saved)
         for kind, path in zip(samples, saved):
             ok, why = is_clean(path)
-            check(ok and taken_kept(path), f"analyze-photos / upload-photos ({kind}): the temp file is clean, "
+            check(ok and taken_kept(path), f"upload-photos ({kind}): the temp file is clean, "
                                            "the date kept", why)
-        _check_gemini("analyze-photos", saved, [d for _, d in samples.values()])
 
         with mock.patch.object(main, "render_pdf", lambda *a, **k: None):
             r = client.post("/reports", json={"draft": {"description": "Rear bumper dented",
@@ -1155,7 +1158,7 @@ def hostile_section() -> None:
             status = exc.status_code
         left = [p for p in files.tmp_dir().iterdir() if p.name.startswith("uhostile-")]
         check(status == 400 and not left and time.perf_counter() - t0 < 5,
-              f"analyze-photos / upload-photos, a crafted {name}: 400 'isn't a readable photo', nothing kept, fast",
+              f"upload-photos, a crafted {name}: 400 'isn't a readable photo', nothing kept, fast",
               (status, left))
 
     staff_tg = 8803
@@ -1578,13 +1581,48 @@ def old_photos_section() -> None:
           "an old photo already stored: left byte for byte (starting the api, making its preview and thumbnail)")
 
 
+def app0_and_uri_section() -> None:
+    """Review D2-fixes L6: an APP0 that isn't JFIF or JFXX could carry text
+    (a place, a name) and was kept; so was a HEIF "uri " item's data. Both
+    made up here: no real place, person or photo."""
+    plain = plain_jpeg_bytes()
+    need(plain[2:4] == b"\xff\xe0" and plain[6:11] == b"JFIF\x00", "(Pillow's JPEG starts with a JFIF APP0)")
+    jfif = plain[2:4 + int.from_bytes(plain[4:6], "big")]
+    note = _segment(0xE0, b"NOTE\x00Made-up place: Leakville, 1 Jalan Contoh")
+    jfxx = _segment(0xE0, b"JFXX\x00\x13\x01\x01\x80\x80\x80")  # a 1x1 RGB thumbnail (made up)
+    short = _segment(0xE0, b"JF")  # too short to be a JFIF: not read past its own end
+    data = _after_app0(plain, note + jfxx + short)
+    cleaned = bytes(photo_metadata.clean_bytes(data))
+    check(b"Leakville" not in cleaned and b"NOTE\x00" not in cleaned,
+          "JPEG: an APP0 carrying text (not JFIF) is removed")
+    check(cleaned[2:2 + len(jfif)] == jfif, "...the JFIF APP0 is kept byte for byte, still first")
+    check(jfxx in cleaned, "...a JFXX APP0 (JFIF's thumbnail extension) is kept byte for byte")
+    check(short not in cleaned, "...an APP0 too short to say JFIF is removed")
+    with Image.open(io.BytesIO(plain)) as a, Image.open(io.BytesIO(cleaned)) as b:
+        same = a.size == b.size and a.tobytes() == b.tobytes()
+    check(same, "...the pixels are the same")
+    check(cleaned.replace(jfxx, b"", 1) == plain, "...and nothing else changed: the rest is Pillow's file as it was")
+
+    picture_data = b"MADE-UP-PICTURE-DATA-" * 50
+    uri_data = b"Made-up location: Leakville 1.2345 N 103.4567 E " * 4
+    data = _heif_items_file([], extra=[(b"hvc1", picture_data, 0), (b"uri ", uri_data, 0)])
+    cleaned = bytes(photo_metadata.clean_bytes(data))
+    at = data.index(uri_data)
+    check(b"Leakville" not in cleaned and cleaned[at:at + len(uri_data)] == bytes(len(uri_data)),
+          "HEIF: a 'uri ' item's data is zeroed")
+    pic = data.index(picture_data)
+    check(cleaned[pic:pic + len(picture_data)] == picture_data, "...the picture item's data is kept byte for byte")
+    rest_same = cleaned[:at] == data[:at] and cleaned[at + len(uri_data):] == data[at + len(uri_data):]
+    check(len(cleaned) == len(data) and rest_same, "...and nothing else changed (in place, the same size)")
+
+
 def main_() -> int:
     init_db()
     for name, fn in (
         ("1. each format: no location, the date and pixels kept", formats_section),
         ("2. awkward files", awkward_section),
         ("3. the website: intake upload (each format)", website_section),
-        ("3. the case form: analyze-photos / upload-photos, POST /reports, save_photo; Gemini's input",
+        ("3. the case form: upload-photos, POST /reports, save_photo",
          case_form_section),
         ("3. the staff Telegram bot: photo and image files, full detection; Gemini's input", staff_telegram_section),
         ("3. the public reporter bot: download and _store_photos", public_section),
@@ -1596,6 +1634,7 @@ def main_() -> int:
         ("9. Pillow's own reads at open: dpi, TIFF, PNG eXIf after IDAT (review D2-third)", opening_section),
         ("10. what Pillow walks at open: segments, fill, chunks; the open slots (review D2-fourth)",
          structure_section),
+        ("11. JPEG APP0 other than JFIF/JFXX, HEIF 'uri ' items (review D2-fixes L6)", app0_and_uri_section),
     ):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")

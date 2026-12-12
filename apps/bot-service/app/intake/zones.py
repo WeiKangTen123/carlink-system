@@ -122,10 +122,6 @@ def zone_chain() -> list[str]:
     return chain(settings.gemini_zone_chain)
 
 
-def grid_on() -> bool:
-    return bool(getattr(settings, "intake_grid_marks", False))
-
-
 def evidence_mode() -> str:
     """What the zone calls ask for besides the part (settings.
     intake_zone_evidence): "off", "reason" or "reason_box"."""
@@ -736,7 +732,6 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
         from app.ai.second_look import _ChainUntil
 
         models = _ChainUntil(models, cancel)
-    grid = grid_on()
     asked = evidence_mode()
     light = light_options()
     started = time.monotonic()
@@ -770,7 +765,7 @@ def _read_zones(report_id: str, actor: AiActor, jobs: list[ZoneJob],
                 # error code, then added to the stage's one run.
                 with runs.collecting(attempts):
                     answer = read_zone(job.zone, [(label, path, kind) for label, _, path, kind in job.photos],
-                                       actor=actor, models=models, grid=grid, evidence_mode=asked, **light,
+                                       actor=actor, models=models, evidence_mode=asked, **light,
                                        **_extra_kwargs(job, extras))
             except Exception as exc:
                 error = exc

@@ -29,6 +29,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_telegram_token
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -42,7 +43,7 @@ _tmp = Path(tempfile.mkdtemp(prefix="telegram-link-test-"))
 STORAGE = (_tmp / "storage").resolve()
 STORAGE.mkdir()
 DB_FILE = (_tmp / "test.db").resolve()
-BOT_TOKEN = "7000000001:AAFakeTokenForTheTelegramLinkTestsOnly"
+BOT_TOKEN = fake_telegram_token("7000000001", "AAFakeTokenForTheTelegramLinkTestsOnly")
 # Forced, not setdefault: never a real folder, database or token.
 os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str(_tmp / "secrets")

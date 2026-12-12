@@ -35,8 +35,8 @@ scripts/test_c10_integration.py, no server, made-up cases only.
      (no photo label in any text: M5; renumbered at filing after a
      deletion), at most 4 (L3); "shadow" on the AI draft only; the linked
      parts no longer demoted or dropped for them, and never lost when the
-     rule fails (L4); the re-check asks them last (L1); a zone read's find
-     cut by the limit is never the sorter's (L2); "old" as before;
+     rule fails (L4); a zone read's find cut by the limit is never the
+     sorter's (L2); "old" as before;
   6. scripts/bench/replay_sorter_hints.py on its made-up fixture: the
      command line, its output, the same functions as the pipeline,
      deterministic; links_diff -- the linked parts old and strict, rebuilt
@@ -96,8 +96,8 @@ LINKS = dict(ZONES, intake_links="on", intake_link_check="lite")
 CAPPED = dict(LINKS, intake_links_max=2, intake_links_stripdown_cap="out", intake_links_stripdown_max=1)
 PROBE_MODES = {
     "single": {},
-    "zones": dict(ZONES, intake_check_mode="lite"),
-    "links_on": dict(LINKS, intake_check_mode="lite"),
+    "zones": dict(ZONES),
+    "links_on": dict(LINKS),
     "links_capped": CAPPED,
 }
 BASE_REF = "27e4ebf"  # origin/master this branch is on (PR #57)
@@ -296,7 +296,6 @@ if __name__ == "__main__" and "--probe" in sys.argv:
 # ------------------------------------------------------------- this tree only
 
 from app import config  # noqa: E402
-from app.ai import check as check_step  # noqa: E402
 from app.ai import evidence, second_look  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.intake import links, sorter_hints  # noqa: E402
@@ -448,10 +447,13 @@ def golden_env(root: Path) -> dict:
 # gave at 75b9bb6, where section 1 still ran both trees and found them
 # equal. --golden prints them anew, and only when this tree and that commit
 # still agree (scripts/goldens.py).
+# "zones" and "links_on" re-taken the same way (--golden, both trees agreeing)
+# once their probe modes lost intake_check_mode="lite": the re-check was
+# retired in Dec 2026.
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
-    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
-    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "zones": "a6820bae00225424348f606641d8b1c9a9b1623d4572eca5e80c0a019d1cfa43",
+    "links_on": "a6bfb922fe5a6e3aa2a93906d54bbc6b768766a565133acad50b32e30cba4db0",
     "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
     "sorter_single": "9e74221331a272fd9d085054d13c9363e83ffcadce84c42eb308de1df89efbf0",
     "sorter_links_drop": "7e3f2e1e89b113e0ec69d488eda0d37a35cac40ebeef406d7b8578f4baf9b69b",
@@ -946,13 +948,6 @@ def a2_units() -> None:
     check([it["part"] for it in kept] == [it["part"] for it in plain] and kept,
           "L4: the strict rule failing falls back to the zone reads' lists -- the linked parts kept, as old's",
           ([it["part"] for it in kept], [it["part"] for it in plain]))
-    # L1: the re-check asks the reads' finds, then the linked parts, then the sorter's.
-    plan = check_step.plan_asks([{"key": "s", "part": "Rear Windscreen", "source": "sorter"},
-                                 {"key": "l", "part": "Rear Bumper Beam", "source": "link"},
-                                 {"key": "z", "part": "Left Tail Lamp", "source": "zone"},
-                                 {"key": "k", "part": "Boot Lid Hinge", "source": "kit"}], [])
-    check(plan.unasked == ["z", "k", "l", "s"], "L1: the sorter's after the linked parts in the re-check's order",
-          plan.unasked)
 
 
 def a2_end_to_end() -> None:
@@ -998,7 +993,7 @@ def a2_end_to_end() -> None:
     # With the linked parts on: the sensor is a linked part of the bumper.
     # keep_cut on: a linked part a cap or "intact" cut is kept apart, so it
     # can be found either way.
-    values = dict(LINKS, intake_check_mode="off", intake_keep_cut="on")
+    values = dict(LINKS, intake_keep_cut="on")
 
     def sensor_of(look: dict) -> tuple[dict | None, dict | None]:
         return t.by_part(t.links_of(look), "Parking Sensor"), t.by_part(look.get("cut") or [], "Parking Sensor")
@@ -1391,7 +1386,7 @@ def bench_section() -> None:
     result = work / "result.json"
     run = subprocess.run([PY, str(BENCH), "--cases", str(cases_dir), "--key", str(key), "--out", str(result),
                           "--scratch", str(work / "scratch"), "--set", "intake_sorter_hints=on",
-                          "--set", "intake_intact_rule=strict", "--no-second-look"],
+                          "--set", "intake_intact_rule=strict"],
                          capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), env=clean_env(), timeout=600)
     doc = json.loads(result.read_text(encoding="utf-8")) if result.exists() else {}
     check(run.returncode == 0 and (doc.get("ai_settings") or {}).get("overrides")

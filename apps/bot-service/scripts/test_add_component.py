@@ -51,6 +51,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from fake_secrets import fake_google_key
 
 # The scratch database, storage and AI key secret, before anything imports
 # the app (section 1 does): its settings are read once, and without these
@@ -96,7 +97,11 @@ PENDING_NAME = "Boot lid spoiler end cap"
 PENDING_OTHER = "Boot Lid Spoiler End Cap LH"
 # Taken on master 640d485 with this file (--golden, ADD_TEST_ROOT=<a git
 # archive of 640d485>/apps/bot-service): every request section 4 makes.
-GOLDEN = "c27aae027f5127ad101662a6bdc7dde84979d078928b4e85cf089271ecd457e2"
+# Re-taken the same way, this tree and 640d485 agreeing, once section 4 no
+# longer turned the re-check on (intake_check_mode, retired Dec 2026), and
+# again once it no longer turned the second look on (second_look_enabled,
+# retired Dec 2026).
+GOLDEN = "569e2ea7d79ef232887e335d26bc3c6feed498fe807ad910fbbac1c987919c29"
 
 
 def ai_child(variant: str) -> int:
@@ -107,7 +112,7 @@ def ai_child(variant: str) -> int:
     os.environ["STORAGE_DIR"] = tmp
     os.environ["SECRETS_DIR"] = str(Path(tmp, "secrets"))
     os.environ["DATABASE_URL"] = f"sqlite:///{Path(tmp, 'test.db').as_posix()}"
-    os.environ["GEMINI_API_KEY"] = "AIzaFAKEaddcomponentTESTKEY000000000001"
+    os.environ["GEMINI_API_KEY"] = fake_google_key("FAKEaddcomponentTESTKEY000000000001")
     os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
     os.environ["MIN_FREE_DISK_GB"] = "0"
     sys.path.insert(0, str(ROOT))
@@ -168,9 +173,6 @@ def ai_child(variant: str) -> int:
                     for ref in re.findall(r"^- (C\d+):", text, re.M)
                 ]
             }
-        if "findings" in props:
-            refs = props["findings"]["items"]["properties"]["ref"]["enum"]
-            return {"findings": [{"ref": ref, "damaged": "unsure", "reason": "Hard to tell."} for ref in refs]}
         if "parts" in props and "damage_summary" not in props:
             return {"parts": [{"part": "Rear Bumper", "lines": [{"name": "Rear bumper clips", "qty": 6}]}]}
         if "suggestions" in props or "items" in props:
@@ -229,10 +231,8 @@ def ai_child(variant: str) -> int:
     main_api.render_pdf = fake_render
     intake_api.render_pdf = fake_render
     for name, value in dict(
-        second_look_enabled=True,
         intake_links="on",
         intake_link_check="lite",
-        intake_check_mode="lite",
         gemini_model_chain="fake-strong,fake-lite",
         gemini_triage_model_chain="fake-sort",
     ).items():
@@ -363,8 +363,6 @@ def ai_child(variant: str) -> int:
             if "photos" in props
             else "link"
             if "answers" in props
-            else "check"
-            if "findings" in props
             else "read"
             if "damage_summary" in props
             else "ask_ai"
@@ -1356,7 +1354,8 @@ def section_routes() -> None:
         known = {
             ("app/api/main.py", "delete_report"): "delete_case_parts",
             ("app/reports/retention.py", "delete_case"): "delete_case_parts",
-            ("app/intake/cleanup.py", "sweep"): "forget_case_rows",
+            # One idle draft per call, so one that fails is skipped (R-L2).
+            ("app/intake/cleanup.py", "_sweep_draft"): "forget_case_rows",
             ("app/intake/public.py", "_delete"): "forget_case_rows",
             ("app/reports/case_delete.py", "delete_intake_files"): None,  # called by delete_case_parts
             ("app/api/intake.py", "_finalize_claimed"): None,  # the draft's session only: the case stays

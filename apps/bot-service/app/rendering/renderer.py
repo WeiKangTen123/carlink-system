@@ -8,12 +8,16 @@ step. See docs/proposal.md section E for the fuller tradeoff.
 import base64
 import logging
 import mimetypes
+import os
+import signal
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from playwright.sync_api import sync_playwright
+
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,14 @@ class RenderBusy(RuntimeError):
     """Every Chromium slot stayed busy for as long as the caller would wait.
     A RuntimeError like every other render failure, so callers that already
     carry on without the PDF still do."""
+
+
+class RenderTimeout(RenderBusy):
+    """A render ran past settings.pdf_render_timeout_seconds and its Chromium
+    was stopped (system check R-L8). A kind of RenderBusy on purpose: every
+    caller already handles that one as "no PDF now, try again" -- the api's
+    429 render_busy ("Try again in a minute"), a save leaving the PDF to
+    the next download, the Telegram bot sending the case's link instead."""
 
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -420,6 +432,9 @@ def html_to_pdf(html: str, output_path: str, slot_wait: float | None = None) -> 
     page can't fetch anything even if a field slipped markup through. At
     most MAX_CONCURRENT_RENDERS run at once; RenderBusy if no slot frees up
     within slot_wait seconds (None: RENDER_SLOT_WAIT_SECONDS; 0: no wait).
+    Once it has a slot, the render itself may take at most
+    settings.pdf_render_timeout_seconds (RenderTimeout): the wait for the
+    slot doesn't count against it.
     """
     wait = RENDER_SLOT_WAIT_SECONDS if slot_wait is None else slot_wait
     if not (_render_slots.acquire(timeout=wait) if wait > 0 else _render_slots.acquire(blocking=False)):
@@ -431,17 +446,108 @@ def html_to_pdf(html: str, output_path: str, slot_wait: float | None = None) -> 
         _render_slots.release()
 
 
+# Stops a process: SIGKILL where there is one; on Windows os.kill with
+# SIGTERM ends the process outright (TerminateProcess).
+_STOP_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _kill_process(pid: int) -> None:
+    """Stops one of a render's Chromium processes. Never pid 0 or 1, nor
+    this process (os.kill(0) would signal the api's own process group)."""
+    if pid <= 1 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, _STOP_SIGNAL)
+    except OSError:
+        pass  # already gone
+
+
+def _chromium_pids(browser) -> list[int]:
+    """This render's Chromium processes (the browser, and once the page is
+    up its renderer and helpers), as Chromium itself lists them (DevTools'
+    SystemInfo.getProcessInfo). Playwright's Python API doesn't give them;
+    stopping them is what ends a page.pdf that hangs, which no Playwright
+    timeout covers. [] when Chromium can't say: that render then has no
+    time limit, as before (logged)."""
+    try:
+        session = browser.new_browser_cdp_session()
+        try:
+            info = session.send("SystemInfo.getProcessInfo")
+        finally:
+            session.detach()
+        return [p["id"] for p in info["processInfo"] if isinstance(p.get("id"), int) and p["id"] > 1]
+    except Exception as exc:
+        logger.warning("Couldn't list the PDF render's Chromium processes (%s): no time limit on this render",
+                       type(exc).__name__)
+        return []
+
+
+class _Deadline:
+    """Stops one render's Chromium once the render has run `seconds`.
+
+    A timer, started with the render. When it fires, the Chromium processes
+    it was told about (watch) are stopped; the call the render is blocked
+    in -- page.pdf, say -- then fails at once, the render's own clean-up
+    runs, and its slot is freed. Told about them after it fired, it stops
+    them then. Once finish() is called (the render's Chromium work is over,
+    before the browser is closed) it stops nothing more, so it can never
+    reach a process id the system has since given to something else."""
+
+    def __init__(self, seconds: float):
+        self._lock = threading.Lock()
+        self._pids: list[int] = []
+        self._done = False
+        self.expired = False
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.name = "pdf-render-deadline"
+        self._timer.start()
+
+    def watch(self, pids: list[int]) -> None:
+        # Added to, never replaced: a second listing that comes back empty
+        # (a failed look-up) must not leave the render without a limit
+        # (fresh-eyes review L3).
+        with self._lock:
+            self._pids = list(dict.fromkeys([*self._pids, *pids]))
+            if self.expired and not self._done:
+                for pid in self._pids:
+                    _kill_process(pid)
+
+    def _expire(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            self.expired = True
+            for pid in self._pids:
+                _kill_process(pid)
+
+    def finish(self) -> None:
+        with self._lock:
+            self._done = True
+        self._timer.cancel()
+
+
 def _chromium_pdf(html: str, output_path: str) -> None:
+    limit = float(settings.pdf_render_timeout_seconds)
+    deadline = _Deadline(limit)
     try:
         with sync_playwright() as p:
             browser = None
             try:
-                browser = p.chromium.launch()
+                # The launch has its own timeout too: the processes aren't
+                # known until it returns.
+                browser = p.chromium.launch(timeout=limit * 1000)
+                pids = _chromium_pids(browser)
+                deadline.watch(pids)
                 context = browser.new_context(java_script_enabled=False)
                 context.route("**/*", _offline_only)
                 page = context.new_page()
                 page.emulate_media(media="print")
                 page.set_content(html, wait_until="load")
+                # Again, now the page's own renderer runs: stopping the
+                # browser alone left it printing on for seconds.
+                if pids:
+                    deadline.watch(_chromium_pids(browser))
                 page.pdf(
                     path=output_path,
                     format="A4",
@@ -450,11 +556,19 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                     margin={"top": "10mm", "bottom": "12mm", "left": "12mm", "right": "12mm"},
                 )
             finally:
+                deadline.finish()
                 if browser is not None:
                     try:
                         browser.close()
                     except Exception as close_err:
                         logger.warning("Error closing Playwright browser: %s", close_err)
     except Exception as exc:
+        if deadline.expired:
+            # Not a failure of this case's data: Chromium hung or the server
+            # was overloaded. The caller says "try again" (RenderBusy).
+            logger.error("PDF render for %s stopped: it took longer than %ss", output_path, f"{limit:g}")
+            raise RenderTimeout(f"The PDF took longer than {limit:g} seconds to make.") from None
         logger.error("Playwright PDF generation failed for %s: %s", output_path, exc, exc_info=True)
         raise RuntimeError(f"Playwright PDF generation failed: {exc}") from exc
+    finally:
+        deadline.finish()

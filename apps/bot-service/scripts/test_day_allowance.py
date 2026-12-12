@@ -666,27 +666,16 @@ def endpoint() -> None:
     ai_allowance.settings = SimpleNamespace(
         gemini_model_chain="main-m, backup-1,backup-2",
         gemini_triage_model_chain="sort-1,backup-1",
-        gemini_second_look_chain="look-1,main-m",
     )
     try:
-        roles = [("main-m", "main"), ("backup-1", "backup"), ("backup-2", "backup"), ("sort-1", "sorting"),
-                 ("look-1", "second_look")]
-        check(ai_allowance.model_roles() == roles, "roles: main, backups, sorting, second look -- the first role wins",
+        # (The second look's own models, its call retired in Dec 2026, have no role.)
+        roles = [("main-m", "main"), ("backup-1", "backup"), ("backup-2", "backup"), ("sort-1", "sorting")]
+        check(ai_allowance.model_roles() == roles, "roles: main, backups, sorting -- the first role wins",
               repr(ai_allowance.model_roles()))
         ai_allowance.settings = SimpleNamespace(gemini_model_chain="main-m,backup-1", gemini_triage_model_chain="sort-1")
-        check(ai_allowance.model_roles() == roles[:2] + [("sort-1", "sorting")], "no second-look setting: left out")
+        check(ai_allowance.model_roles() == roles[:2] + [("sort-1", "sorting")], "one sorting model")
         ai_allowance.settings = SimpleNamespace(gemini_model_chain="main-m, backup-1,backup-2",
-                                                gemini_triage_model_chain="sort-1,backup-1",
-                                                gemini_second_look_chain=["look-1"])
-        check(ai_allowance.model_roles() == roles, "...and a list for it works too")
-        ai_allowance.settings = SimpleNamespace(gemini_model_chain="main-m, backup-1,backup-2",
-                                                gemini_triage_model_chain="sort-1,backup-1",
-                                                gemini_second_look_chain="look-1", second_look_enabled=False)
-        check(ai_allowance.model_roles() == roles[:4], "second look switched off: its models left out",
-              repr(ai_allowance.model_roles()))
-        ai_allowance.settings = SimpleNamespace(gemini_model_chain="main-m, backup-1,backup-2",
-                                                gemini_triage_model_chain="sort-1,backup-1",
-                                                gemini_second_look_chain="look-1,main-m")
+                                                gemini_triage_model_chain="sort-1,backup-1")
 
         own_tail, company_tail = W.A_KEY[-4:], COMPANY_KEY[-4:]
         A_own = lambda model, outcome: {"model": model, "key_source": "own", "key_last4": own_tail, "outcome": outcome}  # noqa: E731
@@ -771,7 +760,7 @@ def no_keys_anywhere() -> None:
 
 
 def not_judged() -> None:
-    """judge_key=False (the second look): its chain used up stores nothing
+    """judge_key=False (the extra calls): its chain used up stores nothing
     on the person's key; the call still ends in ai_quota_used."""
     reset()
     a = AiActor.for_user(W.A, "dashboard")

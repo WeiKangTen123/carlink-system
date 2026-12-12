@@ -102,32 +102,53 @@ export function NeedsAttentionCard({
 }
 
 /** Laid out like the Overview's OldestCaseRow: plate, vehicle, owner, then
- * why it is listed and where it opens. */
+ * why it is listed and where it opens. The plate's link opens the tab of
+ * the worst reason, and covers the whole row (globals.css .attention-row),
+ * so a click anywhere else on it still does; each reason with a tab of its
+ * own is a link of its own, drawn above it. Side by side, not one inside
+ * the other: a link may not hold another link. */
 function AttentionRow({ item }: { item: Row }) {
   return (
-    <Link href={item.href} prefetch={false} className="analytics-case-link" style={{ flexWrap: "wrap" }}>
-      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{item.title}</span>
-      {item.vehicle && (
-        <span style={{ fontSize: 12, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {item.vehicle}
-        </span>
-      )}
-      {item.owner !== null && (
-        <span style={{ fontSize: 11, color: item.unassigned ? "var(--badge-amber-text)" : "var(--text-muted)", whiteSpace: "nowrap" }}>
-          {item.owner}
-        </span>
-      )}
-      <span style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 4 }}>
-        {item.reasons.map((reason) => (
-          <span key={reason.kind} className="status-pill" style={{ fontSize: 10, whiteSpace: "nowrap", ...REASON_TONE[reason.kind] }}>
-            {reason.text}
+    <div className="analytics-case-link attention-row">
+      <Link href={item.href} prefetch={false} className="attention-row-main">
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{item.title}</span>
+        {item.vehicle && (
+          <span style={{ fontSize: 12, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {item.vehicle}
           </span>
-        ))}
+        )}
+        {item.owner !== null && (
+          <span style={{ fontSize: 11, color: item.unassigned ? "var(--badge-amber-text)" : "var(--text-muted)", whiteSpace: "nowrap" }}>
+            {item.owner}
+          </span>
+        )}
+      </Link>
+      <span className="attention-reasons">
+        {item.reasons.map((reason) =>
+          reason.href ? (
+            <Link
+              key={reason.kind}
+              href={reason.href}
+              prefetch={false}
+              className="status-pill attention-reason"
+              style={REASON_TONE[reason.kind]}
+              title={reason.tab ? `Open the ${reason.tab} tab` : undefined}
+            >
+              {reason.text}
+            </Link>
+          ) : (
+            <span key={reason.kind} className="status-pill attention-reason" style={REASON_TONE[reason.kind]}>
+              {reason.text}
+            </span>
+          )
+        )}
       </span>
-      <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-cyan)", display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>
+      {/* A click here lands on the plate's link (it covers the row); hidden
+          from screen readers, which reach that link itself. */}
+      <span className="attention-row-action" aria-hidden="true">
         {item.action} <ArrowRight style={{ width: 11, height: 11 }} />
       </span>
-    </Link>
+    </div>
   );
 }
 

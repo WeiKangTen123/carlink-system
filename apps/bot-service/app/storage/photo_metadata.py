@@ -19,8 +19,9 @@ The pixels are never touched, so neither the AI's input nor detection
 accuracy changes:
 
   - JPEG: its segments are copied as they are except the metadata ones
-    (APP1 EXIF and XMP, APP2 other than the colour profile, APP3-APP13,
-    APP15, comments); one small APP1 with the kept EXIF goes in. Nothing is
+    (APP0 other than JFIF and JFXX, APP1 EXIF and XMP, APP2 other than
+    the colour profile, APP3-APP13, APP15, comments); one small APP1 with
+    the kept EXIF goes in. Nothing is
     re-compressed: the frame, tables and compressed scans are the same
     bytes. Anything after the main picture's end (an MPO's second picture,
     a motion photo's video, a phone's trailer) goes too.
@@ -33,9 +34,10 @@ accuracy changes:
     say so.
   - HEIC/HEIF: rewritten in place: each EXIF item's bytes become the kept
     EXIF padded with zeros, each XMP item an empty XMP packet padded with
-    spaces, other "mime" items zeros; any other top-level box (a motion
-    photo's video in "mpvd", "uuid", "free") and any part of "mdat" no item
-    uses is zeroed, or dropped when nothing the picture needs follows it.
+    spaces, other "mime" items and "uri " items zeros; any other
+    top-level box (a motion photo's video in "mpvd", "uuid", "free") and
+    any part of "mdat" no item uses is zeroed, or dropped when nothing
+    the picture needs follows it.
     The picture's coded data and its boxes are the same bytes.
 
 Hostile files (review D2 H1-H3): every parser works in one output buffer
@@ -216,7 +218,11 @@ def _clean_jpeg(data: bytes) -> bytearray:
                         exif_bytes += end - pos - 4
                 elif data.startswith(_XMP_ID, pos + 4):
                     xmp = data[pos + 4 + len(_XMP_ID):end]  # the last, as Pillow reads it
-            elif (marker == 0xE0  # JFIF
+            # APP0: only JFIF (pixel density) and JFXX (its thumbnail) are
+            # kept. Any other APP0 is a maker's or an app's own block that
+            # no viewer needs and that can carry text -- a place, a name --
+            # so it goes like the other metadata (review D2-fixes L6).
+            elif ((marker == 0xE0 and data.startswith((b"JFIF\x00", b"JFXX\x00"), pos + 4, end))
                   or (marker == 0xE2 and data.startswith(b"ICC_PROFILE\x00", pos + 4))  # the colour profile
                   or (marker == 0xEE and data.startswith(b"Adobe", pos + 4))):  # how the colours are coded
                 out += view[pos:end]
@@ -573,6 +579,12 @@ def _clean_heif(data: bytes) -> bytearray:
             if encoding:
                 raise _CantClean("heif-encoded-mime")  # a reader would try to inflate what is written here
             jobs[item_id] = ("xmp" if _is_xml(content_type) else "other", spans(item_id))
+        elif item_type == b"uri ":
+            # Metadata in a format named by a URI: never part of the picture,
+            # and free to carry location text, so its data is zeroed like
+            # other metadata (review D2-fixes L6). The infe's URI string says
+            # only what kind of data it is and stays, like every item's name.
+            jobs[item_id] = ("other", spans(item_id))
     if sum(b - a for _job, item_spans in jobs.values() for a, b in item_spans) > n:
         raise _CantClean("heif-iloc")
     if sum(job == "exif" for job, _spans in jobs.values()) > MAX_EXIF_ITEMS:

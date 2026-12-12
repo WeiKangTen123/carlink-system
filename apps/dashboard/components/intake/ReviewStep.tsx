@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Box as BoxIcon, ChevronDown, ChevronRight, ImagePlus, Plus, Search, Trash2 } from "lucide-react";
 import {
   DAMAGE_REMARKS,
@@ -259,6 +259,9 @@ export function ReviewStep({
   // Client-only row keys, so editing or removing an item never remounts a
   // different row (an index key shifts every row below a removed one). Kept
   // in a WeakMap off the items themselves -- nothing here is ever saved.
+  // Read (and first given) during render, which react-hooks/refs flags: a
+  // key only tells React which row is which, is never shown, and stays the
+  // same for an item however often the render runs, so it is left as is.
   const itemKeys = useRef(new WeakMap<DamageSummaryItem, string>());
   const keyCounter = useRef(0);
   const keyFor = (item: DamageSummaryItem) => {
@@ -538,8 +541,13 @@ export function ReviewStep({
   const lookedKeys = useRef(new Set<string>());
 
   // The list as it is now, for a decision's answer that comes in later.
+  // Kept up to date after each render is committed, not during it (a
+  // render may not change a ref, React's rules); a layout effect, so it is
+  // done before any click or network answer can read it.
   const damageNow = useRef(damage);
-  damageNow.current = damage;
+  useLayoutEffect(() => {
+    damageNow.current = damage;
+  });
   const { decide } = useSuggestionDecisions({
     surface: "intake",
     reportId: draftId,
@@ -605,10 +613,13 @@ export function ReviewStep({
   );
 
   // A list item picked on the map: its row comes into view and flashes.
+  // Kept up to date as damageNow is.
   const revealLatest = useRef<(index: number) => void>(() => {});
-  revealLatest.current = (index: number) => {
-    if (rowKeys[index]) revealRow({ key: rowKeys[index], block: "center" });
-  };
+  useLayoutEffect(() => {
+    revealLatest.current = (index: number) => {
+      if (rowKeys[index]) revealRow({ key: rowKeys[index], block: "center" });
+    };
+  });
   const selectFromMap = useCallback(
     (s: Selection) => {
       setSelection(s);
@@ -636,8 +647,11 @@ export function ReviewStep({
     setViewer(null);
     setAddPicker({ title: `Add a part seen on ${p.label}`, preset: presetFromPhoto(p), photoId: p.id, toRow: true });
   };
+  // Kept up to date as damageNow is.
   const setBodyTypeStable = useRef(setBodyType);
-  setBodyTypeStable.current = setBodyType;
+  useLayoutEffect(() => {
+    setBodyTypeStable.current = setBodyType;
+  });
   const onBodyTypeChange = useCallback((b: string) => setBodyTypeStable.current(b), []);
 
   const selectedKey = selection?.kind === "finding" ? selection.key : null;

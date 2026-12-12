@@ -129,7 +129,8 @@ export default async function PrivacyPage() {
             <li>Carlink staff, and the insurer, workshop or others involved in the claim.</li>
             <li>
               Our staff may use Google&apos;s Gemini AI to read your photos and what you write. Google may process this
-              data outside Singapore.
+              data outside Singapore. While we use Google&apos;s free AI service, Google may also use this data to
+              improve its products, and its staff may review it.
             </li>
             <li>Your messages to the bot also pass through Telegram.</li>
           </ul>

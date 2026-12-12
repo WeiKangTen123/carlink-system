@@ -697,18 +697,6 @@ def annex(p: Person, case_id: str):
     return r, snapshot(mark)
 
 
-def analyze(p: Person):
-    """POST /reports/analyze-photos with one photo: the response, the
-    calls, and the files it left in storage/tmp."""
-    tag = f"analyze-{uuid.uuid4().hex[:6]}"
-    colour = new_colour(tag)
-    before = set(os.listdir(tmp_dir()))
-    mark = len(snapshot())
-    r = p.c.post("/reports/analyze-photos", data={"description": "Rear-ended at the carpark."},
-                 files=[("photos", ("a.jpg", photo_bytes(colour, 0), "image/jpeg"))])
-    return r, snapshot(mark), set(os.listdir(tmp_dir())) - before
-
-
 def ai_key_row(user_id: str):
     db = SessionLocal()
     try:
@@ -1039,12 +1027,14 @@ def more_paths() -> None:
     check(s.get("stage") == "ready", "it finishes: ready", stage_line(s))
     check(all_on(calls, {W.una.key}), "every call used her own key", off_key(calls, {W.una.key}))
 
-    print("  POST /reports/analyze-photos (the report form's Analyze)")
+    # The report form's Analyze (POST /reports/analyze-photos) went in Dec
+    # 2026; its other AI, Annex A "Ask AI", resolves the key the same way.
+    print("  Annex A 'Ask AI' on their own filed case")
     for p, allowed, who in ((W.alice, {W.alice.key}, "Alice (no tick, own key): her own key"),
                             (W.tia, COMPANY, "Tia (ticked, no key): the company keys"),
                             (W.abe, {W.abe.key}, "Abe (admin, own key): his own key")):
-        r, calls, _ = analyze(p)
-        check(r.status_code == 200 and all_on(calls, allowed), who, f"{brief(r)} | {off_key(calls, allowed)}")
+        r, calls = annex(p, filed_case(p))
+        check(r.status_code == 200 and calls and all_on(calls, allowed), who, f"{brief(r)} | {off_key(calls, allowed)}")
 
 
 def free_key() -> None:
@@ -1059,9 +1049,6 @@ def free_key() -> None:
     check(any(c["purpose"] == "sort" for c in calls) and any(c["purpose"] == "draft" for c in calls),
           "the photos were sorted and the case read", describe(calls))
     check(all_on(calls, {W.fran.key}), f"every one of the {len(calls)} calls used her Free key", off_key(calls, {W.fran.key}))
-    r, calls, _ = analyze(W.fran)
-    check(r.status_code == 200 and all_on(calls, {W.fran.key}), "the report form's Analyze: her Free key too",
-          f"{brief(r)} | {off_key(calls, {W.fran.key})}")
     case = filed_case(W.fran)
     r, calls = annex(W.fran, case)
     check(r.status_code == 200 and calls and all_on(calls, {W.fran.key}), "Annex A 'Ask AI' on her own case: her Free key",
@@ -1086,10 +1073,6 @@ def no_ai() -> None:
         after = stage_of(p, rid)
         check(after == before, "the stage is unchanged", f"{before} -> {after}")
         check(activity() == act, "and nothing started in the background")
-        r, calls, saved = analyze(p)
-        check(r.status_code == 409 and jd(r).get("code") == code and not calls,
-              f"POST /reports/analyze-photos -> 409 {code}, no Gemini call", f"{brief(r)} | {describe(calls)}")
-        check(not saved, "...checked before any photo is saved", f"{len(saved)} new file(s) in storage/tmp")
         check(p.me().get("ai_allowed") is False, "GET /auth/me: ai_allowed false", str(p.me().get("ai_allowed")))
     print("  Annex A 'Ask AI' on Uma's own filed case")
     case = filed_case(W.uma)

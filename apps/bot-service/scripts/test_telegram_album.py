@@ -92,6 +92,7 @@ import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from fake_secrets import fake_telegram_token
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -100,7 +101,7 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "fake-company-key"
-TOKEN = "123456789:fake-token-for-album-tests-abcdefghijk"
+TOKEN = fake_telegram_token("123456789", "fake-token-for-album-tests-abcdefghijk")
 os.environ["TELEGRAM_BOT_TOKEN"] = TOKEN
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 os.environ["MIN_FREE_DISK_GB"] = "0"

@@ -15,7 +15,7 @@ From the Carlink Consultancy brief and claims-procedure notes:
 
 The near-term ask (the WhatsApp/Telegram + AI flow) is the front door to this entire pipeline. Security incident reporting is the simplest possible version of the same shape: photo in, structured questions, AI drafts a report. Build that shape once, generalize it to vehicle claims later.
 
-Two report templates were provided as reference (`Resource/1A6D70C1.pdf` and `Resource/Carlink Consultancydocx 1.pdf`'s companion image) — both follow the same skeleton: **reporter info → incident metadata → description → people/witnesses → actions taken → category checklist**. That skeleton is the basis for the schema in section F.
+Two report templates were provided as reference (`Resource/1A6D70C1.pdf` and the image that came with the owner's brief, `Resource/WhatsApp Image 2026-07-26 at 4.09.36 PM.jpeg`; the brief itself is no longer among this repository's files) — both follow the same skeleton: **reporter info → incident metadata → description → people/witnesses → actions taken → category checklist**. That skeleton is the basis for the schema in section F.
 
 ---
 
@@ -191,7 +191,7 @@ carlink-system/
 │   │   └── sje_comparison.html      # phase 3
 │   └── shared-types/                # TS types generated from the FastAPI OpenAPI schema
 ├── infra/
-│   ├── docker-compose.yml           # local: postgres, redis, minio (s3-compatible)
+│   ├── docker-compose.yml           # planned: postgres, redis, minio (s3-compatible); never used, removed Dec 2026
 │   └── migrations/
 ├── docs/
 │   └── proposal.md                  # this document

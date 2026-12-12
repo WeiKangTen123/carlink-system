@@ -1,7 +1,7 @@
 # ruff findings allowed to stay (tools/lint/ratchet.py): one line per file and rule,
 # `<count> <rule> <path>`. A change may lower a count, never raise one or add a line.
 # Re-made by: python tools/lint/ratchet.py ruff --update
-57 E402 apps/bot-service/app/api/main.py
+56 E402 apps/bot-service/app/api/main.py
 1 F401 apps/bot-service/app/api/main.py
 16 E701 apps/bot-service/app/channels/telegram.py
 1 F401 apps/bot-service/app/intake/public.py
@@ -10,14 +10,12 @@
 1 F402 apps/bot-service/app/reports/accuracy.py
 1 F401 apps/bot-service/app/reports/db.py
 2 F401 apps/bot-service/scripts/bench/probe_crops.py
-1 F401 apps/bot-service/scripts/bench/replay_check.py
 1 F401 apps/bot-service/scripts/bench/replay_link_check.py
 1 E741 apps/bot-service/scripts/check_link_table.py
 2 E702 apps/bot-service/scripts/eval_parts_kits.py
 1 E741 apps/bot-service/scripts/eval_parts_kits.py
 1 E741 apps/bot-service/scripts/scrub_invented_values.py
 1 F401 apps/bot-service/scripts/seed_staging.py
-1 F541 apps/bot-service/scripts/test_ai_key_use.py
 1 F401 apps/bot-service/scripts/test_ai_runs.py
 11 E741 apps/bot-service/scripts/test_annexes.py
 1 F401 apps/bot-service/scripts/test_c9_base.py
@@ -27,7 +25,6 @@
 1 F401 apps/bot-service/scripts/test_carmap_review.py
 1 F541 apps/bot-service/scripts/test_case_access.py
 1 F401 apps/bot-service/scripts/test_damage_items.py
-1 F841 apps/bot-service/scripts/test_detect_zones.py
 2 F401 apps/bot-service/scripts/test_enh_batching.py
 1 F841 apps/bot-service/scripts/test_enh_batching.py
 1 F841 apps/bot-service/scripts/test_enh_wave2.py

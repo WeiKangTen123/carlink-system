@@ -43,11 +43,6 @@
 # (0700) and the container's /tmp/bench (0700); none of it goes into git.
 # See scripts/bench/README.md.
 #
-# Contract 9: BENCH_SCRIPT=replay_check runs scripts/bench/replay_check.py
-# instead -- the re-check alone on a stored result's suggestions (runs R4,
-# R5) -- the first option being that result's path in the container:
-#   BENCH_SCRIPT=replay_check bash run_bench.sh c9-check-dec GIT_REF /tmp/bench/out/c9-zBev-35.json --check decision
-#
 # Contract 10: BENCH_SCRIPT=replay_links runs scripts/bench/replay_links.py
 # -- the linked parts replayed on stored results, OFFLINE (0 Gemini calls:
 # it refuses to import the client) -- the options being the results' paths
@@ -102,10 +97,9 @@ SCRIPT=${BENCH_SCRIPT:-benchmark_intake}
 case "$SCRIPT" in
     benchmark_intake) SCRIPT_PATH=scripts/benchmark_intake.py ;;
     fallback_trial) SCRIPT_PATH=scripts/bench/fallback_trial.py ;;
-    replay_check) SCRIPT_PATH=scripts/bench/replay_check.py ;;
     replay_links) SCRIPT_PATH=scripts/bench/replay_links.py ;;
     replay_link_check) SCRIPT_PATH=scripts/bench/replay_link_check.py ;;
-    *) die "BENCH_SCRIPT: benchmark_intake (the default), fallback_trial, replay_check, replay_links or replay_link_check" ;;
+    *) die "BENCH_SCRIPT: benchmark_intake (the default), fallback_trial, replay_links or replay_link_check" ;;
 esac
 # The app refuses uploads below 3 GB free (settings.min_free_disk_gb); a
 # run copies every case's photos into the container's /tmp.
@@ -281,8 +275,6 @@ if docker exec "$CONTAINER" test -f "$B/out/$LABEL.json"; then
     elif [ "$SCRIPT" = replay_link_check ]; then
         echo "compare:   python3 $CODE/apps/bot-service/scripts/bench/compare.py $HOME_DIR/out/BASE.json $HOME_DIR/out/$LABEL.json --all"
         echo "gate:      python3 $CODE/apps/bot-service/scripts/bench/gate.py --suggestions $HOME_DIR/out/$LABEL.json"
-    else
-        echo "sweep:     python3 $CODE/apps/bot-service/scripts/bench/replay_check.py --sweep $HOME_DIR/out/$LABEL.json"
     fi
 else
     echo "run_bench: no result file was written (benchmark exit $status)" >&2

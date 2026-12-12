@@ -137,7 +137,7 @@ def ai_fields(final_data: dict | None = None) -> tuple[str, ...]:
 
 # The runs whose model drafted the case: the reading and its re-reads. Not
 # the sorter, nor the second look, whose ticked parts are a person's.
-READ_KINDS = ("read", "redraft", "redetect")
+READ_KINDS = ("read", "redraft")
 
 # Name lists are kept short: enough for the most-missed lists, not a copy
 # of the case.

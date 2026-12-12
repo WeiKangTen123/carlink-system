@@ -86,15 +86,14 @@ os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 for _name in list(os.environ):
-    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "SECOND_LOOK_ENABLED",
-                                                             "TELEGRAM_FULL_DETECTION", "PHOTO_STORE_COMPRESS",
+    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "TELEGRAM_FULL_DETECTION",
+                                                             "PHOTO_STORE_COMPRESS",
                                                              "LEARN_FROM_SIGNED_OFF", "CARLINK_RELEASE",
                                                              "L1_RULE_SWITCHES", "RETENTION_CLEANUP"):
         os.environ.pop(_name, None)
 # A made-up key: the client below is a fake that never connects anywhere.
 FAKE_KEY = "AIzaFAKEl1RULEswitchTESTkey00000000001"
 os.environ["GEMINI_API_KEY"] = FAKE_KEY
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["MIN_FREE_DISK_GB"] = "0"
@@ -162,7 +161,6 @@ from sqlalchemy import event, inspect, text  # noqa: E402
 import app.api.main as main  # noqa: E402
 from app import config as config_module  # noqa: E402
 from app.ai import allowance, profile  # noqa: E402
-from app.ai import check as ck  # noqa: E402
 from app.ai import link_check as lc  # noqa: E402
 from app.ai import second_look as sl  # noqa: E402
 from app.ai.keys import AiActor  # noqa: E402
@@ -706,13 +704,6 @@ def on_with_rules_off() -> None:
     wipe_switches()
 
 
-def recheck(rid: str) -> tuple[int, list[str]]:
-    """(how many open suggestions the re-check would weigh, the keys it
-    would ask or leave unasked) -- check._plan, no call."""
-    plan = ck._plan(rid)
-    return (plan.total, sorted([x.key for x in plan.asks] + list(plan.unasked))) if plan else (0, [])
-
-
 def link_lines(rid: str) -> list[str]:
     """The candidate lines the linked check would send (its _plan, no call)."""
     plan = lc._plan(rid, "on", 9)
@@ -722,10 +713,10 @@ def link_lines(rid: str) -> list[str]:
 def two_rules_one_part() -> None:
     """Two rules link one part: one item keeping the first rule's link_rule
     (links._join; review-l1 L1). One rule switched off between the store and
-    the checks: the part is still asked about while the other rule is on --
-    by the linked check and the re-check alike, as a fresh build keeps it --
-    and a part only the switched rule links is asked about by neither. Off,
-    the re-check is the same with or without switches (nothing read)."""
+    the linked check: the part is still asked about while the other rule is
+    on, as a fresh build keeps it -- and a part only the switched rule links
+    is not. Off, the check is the same with or without switches (nothing
+    read)."""
     wipe_switches()
     rid = f"l1-two-{gen_id()[:6]}"
     make_case(rid)
@@ -741,36 +732,33 @@ def two_rules_one_part() -> None:
           and lone, "(the camera: one item, the Rear Bumper's rule, linked from the Boot Lid too; a rear part only one "
           "rule links)", (camera.get("link_rule"), camera.get("linked_from"), lone.get("link_rule")))
     with flags(**LINKS_ON):
-        off_before = recheck(rid), link_lines(rid)
+        off_before = link_lines(rid)
     with flags(**LINKS_ON, l1_rule_switches="on"):
-        on_before = recheck(rid), link_lines(rid)
+        on_before = link_lines(rid)
     put_switch(CAMERA, "off")
     put_switch(lone["link_rule"], "off")
     with flags(**LINKS_ON, l1_rule_switches="on"):
-        (total, keys), lines = recheck(rid), link_lines(rid)
+        lines = link_lines(rid)
     with flags(**LINKS_ON):
         with table_reads() as reads:
-            off_after = recheck(rid), link_lines(rid)
+            off_after = link_lines(rid)
     asked_camera = [ln for ln in lines if re.match(r"- C\d+: Reversing Camera\b", ln)]
     asked_lone = [ln for ln in lines if re.match(rf"- C\d+: {re.escape(lone['part'])}\b", ln)]
-    check(asked_camera and any(re.match(r"- C\d+: Reversing Camera\b", ln) for ln in on_before[1]),
+    check(asked_camera and any(re.match(r"- C\d+: Reversing Camera\b", ln) for ln in on_before),
           "the linked check still asks about a part another rule still on links (the camera from the Boot Lid)",
           lines)
-    check(not asked_lone and any(re.match(rf"- C\d+: {re.escape(lone['part'])}\b", ln) for ln in on_before[1]),
+    check(not asked_lone and any(re.match(rf"- C\d+: {re.escape(lone['part'])}\b", ln) for ln in on_before),
           "... and not about a part only the switched rule links", lone["part"])
-    check(total == on_before[0][0] - 1 and lone["key"] not in keys and ("Reversing Camera" in keys)
-          == ("Reversing Camera" in on_before[0][1]),
-          "the re-check the same: the camera still weighed, the lone part not", (on_before[0][0], total))
-    check(off_after == off_before and not reads, "off: the re-check and the linked check as with no switch, the table "
-          "never read", reads[:1])
+    check(off_after == off_before and not reads, "off: the linked check as with no switch, the table never read",
+          reads[:1])
     wipe_switches()
 
 
 def zone_find_joined_by_a_link() -> None:
     """A zone read's find that a link joined (second_look._join_twin: it
     keeps source "zone" and takes the link's link_rule; review-l1 L5): that
-    rule switched off between the store and the re-check, the re-check still
-    weighs it -- a fresh build keeps it as the read's own find. Off,
+    rule switched off after the store, drop_off (the linked check's filter)
+    still keeps it -- a fresh build keeps it as the read's own find. Off,
     drop_off is the list itself and reads nothing."""
     wipe_switches()
     rid = f"l1-zone-{gen_id()[:6]}"
@@ -783,14 +771,12 @@ def zone_find_joined_by_a_link() -> None:
     check(zone.get("part") == "Left Tail Lamp" and zone.get("link_rule") == f"{V}:rear-bumper>tail-lamp",
           "(the zone read's Left Tail Lamp, joined by the Rear Bumper's tail-lamp link)",
           (zone.get("part"), zone.get("source"), zone.get("link_rule")))
-    with flags(**LINKS_ON, l1_rule_switches="on"):
-        before = recheck(rid)
     put_switch(zone["link_rule"], "off")
     with flags(**LINKS_ON, l1_rule_switches="on"):
-        after = recheck(rid)
         kept_items = S.drop_off(items, state["data"])
-    check(after == before and zone["key"] in after[1] and any(it is zone for it in kept_items),
-          "a zone find a link joined: still weighed by the re-check with that link's rule off", (before, after))
+    check(any(it is zone for it in kept_items),
+          "a zone find a link joined: still kept by drop_off with that link's rule off",
+          [it.get("part") for it in kept_items])
     with flags(**LINKS_ON):
         with table_reads() as reads:
             same = S.drop_off(items, state["data"])
@@ -1139,9 +1125,9 @@ def readers() -> None:
     uses_module = re.compile(r"(?m)^\s*from\s+app\.intake\s+import\s+.*\bl1_switches\b|app\.intake\.l1_switches\b")
     module_users = sorted(str(p.relative_to(app_dir)).replace("\\", "/") for p in app_dir.rglob("*.py")
                           if uses_module.search(p.read_text(encoding="utf-8")))
-    check(module_users == ["ai/check.py", "ai/link_check.py", "ai/second_look.py", "api/l1_rules.py",
+    check(module_users == ["ai/link_check.py", "ai/second_look.py", "api/l1_rules.py",
                            "reports/knowledge.py", "reports/measure.py", "reports/suggestions.py"],
-          "the builds (the store, the re-link), the checks (linked check, re-check), the stamp, Measure and its API "
+          "the builds (the store, the re-link), the linked check, the stamp, Measure and its API "
           "use it", module_users)
     links_src = (app_dir / "intake" / "links.py").read_text(encoding="utf-8")
     imports = "\n".join(re.findall(r"(?m)^\s*(?:from|import)\s+.*$", links_src))

@@ -742,9 +742,9 @@ def _backfill_damage_summary(draft: SecurityIncidentDraft) -> SecurityIncidentDr
     return draft
 
 
-# draft_report() is called via asyncio.to_thread() from three separate entry
-# points (Telegram, WhatsApp, and the dashboard's /reports/analyze-photos),
-# so concurrent calls land in real, distinct OS threads. Serialising them is
+# draft_report() is called via asyncio.to_thread() from separate entry
+# points (Telegram and WhatsApp; the dashboard's /reports/analyze-photos
+# went in Dec 2026), so concurrent calls land in real, distinct OS threads. Serialising them is
 # now ai/rate_limit.py's job, which additionally coordinates across the two
 # processes that share one API key -- something module state never could.
 

@@ -74,6 +74,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
@@ -91,14 +92,14 @@ os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 DB_FILE = _tmp / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE.as_posix()}"
 for _name in list(os.environ):
-    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "SECOND_LOOK_ENABLED",
-                                                             "TELEGRAM_FULL_DETECTION", "PHOTO_STORE_COMPRESS",
+    if _name.startswith(("INTAKE_", "GEMINI_")) or _name in ("GOOGLE_API_KEY", "TELEGRAM_FULL_DETECTION",
+                                                             "PHOTO_STORE_COMPRESS",
                                                              "LEARN_FROM_SIGNED_OFF", "CARLINK_RELEASE",
                                                              "LEARNED_LINKS_EXCLUDE", "LEARNED_LINKS_AUTO_PAUSE",
                                                              "RETENTION_CLEANUP"):
         os.environ.pop(_name, None)
 # A made-up key: the client below is a fake that never connects anywhere.
-FAKE_KEY = "AIzaFAKEmeasure4CstampTESTkey0000000001"
+FAKE_KEY = fake_google_key("FAKEmeasure4CstampTESTkey0000000001")
 os.environ["GEMINI_API_KEY"] = FAKE_KEY
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
