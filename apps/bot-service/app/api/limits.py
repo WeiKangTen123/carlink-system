@@ -31,12 +31,12 @@ from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import exists, func
 
 from app.auth.core import CurrentUser
 from app.auth.deps import ApiError, not_allowed
 from app.auth.permissions import is_admin, is_staff
-from app.reports.models import CatalogueJob, Report
+from app.reports.models import CatalogueJob, IntakeSession, Report
 from app.storage.files import disk_space_low
 
 # ----------------------------------------------------------------- disk
@@ -238,10 +238,22 @@ def counts_toward_shared_drafts(user) -> bool:
     return not (is_admin(user) or getattr(user, "sees_all_cases", False) or getattr(user, "may_sign_off", False))
 
 
+def not_chat_held():
+    """A draft no Telegram chat holds (models.IntakeSession.chat_seen):
+    one a chat keeps (settings.telegram_chat_full_detection) is the chat's
+    report in progress, never counted toward the open-draft caps -- a bot
+    restart forgets the chat but not the draft, and those used to fill a
+    person's five and block their New Intake until the bot's sweep (review
+    M1). Always true with that switch off (chat_seen is never set)."""
+    return ~exists().where(IntakeSession.report_id == Report.id, IntakeSession.chat_seen.isnot(None))
+
+
 def check_open_drafts(db, user: CurrentUser) -> None:
     """Before starting a draft (POST /intake)."""
     open_drafts = (
-        db.query(func.count(Report.id)).filter(Report.owner_id == user.id, Report.status == "intake").scalar()
+        db.query(func.count(Report.id))
+        .filter(Report.owner_id == user.id, Report.status == "intake", not_chat_held())
+        .scalar()
     )
     if open_drafts >= MAX_OPEN_DRAFTS_PER_PERSON:
         raise ApiError(

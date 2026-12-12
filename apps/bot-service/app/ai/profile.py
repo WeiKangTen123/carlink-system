@@ -237,6 +237,10 @@ INCLUDED_WHEN_ON = {
     # The L1 rule switches (app/intake/l1_switches.py): a rule an admin
     # switched off is no longer suggested nor sent in the linked check.
     "l1_rule_switches": "off",
+    # Staff Telegram reports read by the website's pipeline with the chat
+    # flow kept (channels/telegram._chat_full_draft): the bot's path only,
+    # as telegram_full_detection, so over-splitting -- the safe direction.
+    "telegram_chat_full_detection": False,
 }
 
 # Pacing and quota caps never change what a request asks; they can change

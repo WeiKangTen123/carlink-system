@@ -159,6 +159,16 @@ class IntakeSession(Base):
     # no other process runs it -- always, with telegram_full_detection off.
     # (Added later: see db._ADDED_COLUMNS.)
     run_heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # settings.telegram_chat_full_detection: set while a Telegram chat holds
+    # the draft (intake/telegram_bridge.py, "a chat-owned draft"): the
+    # draft's fingerprint as the chat last left it, or "run" while a reading
+    # the chat started on an unchanged draft goes on. Chat state is kept in
+    # memory only, so after a restart this is how the bot finds the drafts
+    # no chat can reach any more (sweep_orphans); and such a draft doesn't
+    # count toward the open-draft caps (api/limits.py). NULL for every other
+    # draft -- always, with the switch off. (Added later: see
+    # db._ADDED_COLUMNS.)
+    chat_seen: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, onupdate=_utc_now)
 
 

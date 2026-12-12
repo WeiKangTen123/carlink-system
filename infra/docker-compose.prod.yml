@@ -80,6 +80,12 @@ x-bot-service: &bot-service
     # the bot's own process runs the pipeline (app/intake/telegram_bridge.py)
     # with the bot's settings.
     - TELEGRAM_FULL_DETECTION=${TELEGRAM_FULL_DETECTION:-false}
+    # The same full detection for a staff Telegram report with the chat flow
+    # kept (draft, corrections, Confirm in the chat; plans/2026-12-11-
+    # telegram-full-in-chat.md): false | true, only while the switch above
+    # is false. Default config.py's false = the chat as before; staging's
+    # trial first.
+    - TELEGRAM_CHAT_FULL_DETECTION=${TELEGRAM_CHAT_FULL_DETECTION:-false}
     # The bot's "Your report is ready" with [Get PDF here] and /myreports
     # (app/channels/tg_pdf.py): off | on. Default config.py's off = the chat
     # as before; the live value goes in infra/.env (staging's first).

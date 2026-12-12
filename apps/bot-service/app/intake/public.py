@@ -56,7 +56,7 @@ from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.api.limits import MAX_OPEN_DRAFTS_PER_PERSON
+from app.api.limits import MAX_OPEN_DRAFTS_PER_PERSON, not_chat_held
 from app.auth.chat_links import CHANNEL as TELEGRAM_LINKS, CODE_ALPHABET, clean_name
 from app.auth.core import as_utc, audit, utc_now
 from app.auth.deps import ApiError
@@ -847,7 +847,8 @@ def _claim_untaken(db: Session, report_id: str, owner_id: str) -> None:
 def _check_drafts(db: Session, user_id: str, name: str | None = None) -> None:
     """Counted after the UPDATE, under its lock, so this report counts and
     nothing else can slip in: at most MAX_OPEN_DRAFTS_PER_PERSON."""
-    drafts = db.query(func.count(Report.id)).filter(Report.owner_id == user_id, Report.status == "intake").scalar()
+    drafts = (db.query(func.count(Report.id))
+              .filter(Report.owner_id == user_id, Report.status == "intake", not_chat_held()).scalar())
     if drafts > MAX_OPEN_DRAFTS_PER_PERSON:
         db.rollback()
         raise InboxError(409, DRAFT_LIMIT_OTHER.format(name=name) if name else DRAFT_LIMIT, "draft_limit")

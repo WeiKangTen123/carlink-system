@@ -147,6 +147,34 @@ class Session:
     # the reporter's words, however; never re-added from new photos, only by
     # words (flow.build_draft).
     damage_gone: set = field(default_factory=set)
+    # Telegram (staff), settings.telegram_chat_full_detection on: the
+    # website draft behind this chat's report (its id is the case's), which
+    # the website's pipeline reads (intake/telegram_bridge.py "chat-owned
+    # drafts"); how many of photo_paths it holds (those after are new);
+    # the form as the chat last showed it (full_base) and its fingerprint
+    # (full_seen), so a website edit since is kept and a draft nobody
+    # touched there is deleted with the chat's; whether a re-run ended
+    # unseen; and full_fallback once the full reading failed for this case
+    # (today's light path for the rest of it). All unused while it is off.
+    full_draft_id: Optional[str] = None
+    full_photos: int = 0
+    full_base: Optional[dict] = None
+    full_seen: Optional[str] = None
+    full_unseen: bool = False
+    full_fallback: bool = False
+    # ... the background task waiting for its reading (none while nothing
+    # reads it: the chat lock isn't held meanwhile, review M5); how many
+    # more full readings new photos had (capped, review M2); the last light
+    # correction's draft (a fact it says again isn't a correction, M3); how
+    # many of pending_edits a correction has used (the next one's words are
+    # the ones after); and the reporter's notes the chat last saved (L8).
+    full_watch: Any = None
+    full_reruns: int = 0
+    full_light: Optional[dict] = None
+    full_edits: int = 0
+    full_notes: Optional[str] = None
+    # ... and the photos (ids) the last more photos added to the draft.
+    full_new: list = field(default_factory=list)
     # Telegram, someone with no account (P6): their public report form,
     # from consent until Submit, cancel or 24 hours idle. Its photos are
     # photo_paths above; it never has a staff draft beside it.
@@ -175,6 +203,13 @@ def drop_session(chat_id: str) -> Optional[Session]:
     """Forgets the chat's session, leaving none behind (Telegram, for a chat
     that isn't connected to an account). Returns it, for its temp files."""
     return _sessions.pop(chat_id, None)
+
+
+def full_drafts() -> set[str]:
+    """The intake drafts the chats here hold (Telegram, settings.
+    telegram_chat_full_detection): any other draft marked held by a chat
+    is one a restart left (intake/telegram_bridge.sweep_orphans)."""
+    return {s.full_draft_id for s in list(_sessions.values()) if getattr(s, "full_draft_id", None)}
 
 
 def public_sessions() -> list[tuple[str, Session]]:

@@ -21,6 +21,7 @@ then a staff report becomes one of these drafts and this pipeline reads it in
 the bot's process (intake/telegram_bridge.py), its run kept alive across the
 two processes by a heartbeat (pipeline.is_live).
 """
+import copy
 import hashlib
 import logging
 from datetime import datetime, timezone
@@ -293,26 +294,31 @@ def _shared_open_drafts(db) -> int:
     admins and ticked staff (limits.counts_toward_shared_drafts, in SQL),
     and never public reports nobody has taken: up to public.MAX_OPEN of
     those would otherwise stop every plain user's New Intake (review H2).
-    NULL-safe, so an older row with no channel still counts."""
+    NULL-safe, so an older row with no channel still counts. Nor a draft a
+    Telegram chat holds (limits.not_chat_held: IntakeSession.chat_seen)."""
     staff = or_(User.role == "admin", User.sees_all_cases.is_(True), User.may_sign_off.is_(True))
     return (
         db.query(func.count(IntakeSession.report_id))
         .outerjoin(Report, Report.id == IntakeSession.report_id)
         .outerjoin(User, User.id == Report.owner_id)
-        .filter(or_(User.id.is_(None), ~staff), public.not_untaken_clause())
+        .filter(or_(User.id.is_(None), ~staff), public.not_untaken_clause(), IntakeSession.chat_seen.is_(None))
         .scalar()
     )
 
 
-def check_can_start(db, user) -> None:
+def check_can_start(db, user, *, shared_code: str = "draft_limit") -> None:
     """The open-draft caps a new draft must pass: the person's own
     (limits.check_open_drafts) and, for all but admins and ticked staff,
     MAX_OPEN_DRAFTS shared. Raises the 409 to show. Here and for a Telegram
-    report handed over as a draft (contract 10, intake/telegram_bridge.py)."""
+    report handed over as a draft (contract 10, intake/telegram_bridge.py).
+    shared_code: the shared cap's code. The website's stays "draft_limit"
+    (the dashboard's words for it); the Telegram chat asks for its own, so
+    it never tells a person with no drafts that they have five (second
+    review N2)."""
     limits.check_open_drafts(db, user)
     if limits.counts_toward_shared_drafts(user) and _shared_open_drafts(db) >= MAX_OPEN_DRAFTS:
         raise ApiError(409, f"There are already {MAX_OPEN_DRAFTS} unfinished intakes. Finish or delete some first.",
-                       "draft_limit")
+                       shared_code)
 
 
 @router.post("")
@@ -595,6 +601,16 @@ class IntakeDataRequest(BaseModel):
 
 @router.put("/{report_id}/data")
 def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser = Depends(editable_case)) -> dict:
+    return save_draft(report_id, body, user)
+
+
+def save_draft(report_id: str, body: IntakeDataRequest, user: CurrentUser, *, rebase=None) -> dict:
+    """PUT /intake/{id}/data's save. rebase (the Telegram chat's, intake/
+    telegram_bridge.save_edit): rebase(stored data, stored notes) ->
+    (data, notes) is called with the draft as stored under this save's
+    write lock, and its answer saved instead of body's -- so a change laid
+    over the stored copy can't undo an edit made on the website while the
+    chat's AI call ran (review M4)."""
     db = SessionLocal()
     try:
         # Before the draft is read: a decision on a suggestion (POST
@@ -602,12 +618,15 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         # write would otherwise be overwritten with the copy read before it.
         hold_write_lock(db, report_id)
         report, session = _load_draft(db, report_id, mutating=True, block_while_running=True)
+        incoming, notes = body.data, body.reporter_notes
+        if rebase is not None:
+            incoming, notes = rebase(copy.deepcopy(report.data or {}), session.reporter_notes or "")
         # Validated so a draft always has the shape every other reader of
         # Report.data (list, analytics, PDF) expects. sign_off is never
         # taken from the browser (see main.blank_sign_off), nor the
         # suggestions: left out before validating, so an old tab's copy
         # can't fail the save either.
-        data = SecurityIncidentDraft.model_validate({k: v for k, v in body.data.items() if k != "second_look"}).model_dump()
+        data = SecurityIncidentDraft.model_validate({k: v for k, v in incoming.items() if k != "second_look"}).model_dump()
         data["sign_off"] = SignOffInfo().model_dump()
         # Step 3B: only a learned component this save may carry stays on a
         # damage item (parts/components.check_keys).
@@ -636,8 +655,8 @@ def save_intake_data(report_id: str, body: IntakeDataRequest, user: CurrentUser 
         # Only a ref to one of this draft's own catalogue rows stays on a
         # line (as the stored row has it); a draft save never fails over one.
         report.data = catalogue.without_bad_refs(db, report_id, data)
-        if body.reporter_notes is not None:
-            session.reporter_notes = body.reporter_notes
+        if notes is not None:
+            session.reporter_notes = notes
         ticked = fittings.saves_4a_data(data)
         db.commit()
         # deploy.sh's guard (review-4a M4): the first tick saved marks 4A as
@@ -861,7 +880,13 @@ class FinalizeRequest(BaseModel):
 
 @router.post("/{report_id}/finalize")
 def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = Depends(editable_case)) -> dict:
-    """Turns the draft into a case.
+    return file_intake(report_id, body, user)
+
+
+def file_intake(report_id: str, body: FinalizeRequest, user: CurrentUser, *, slot_wait: float | None = None) -> dict:
+    """Turns the draft into a case. slot_wait: how long the PDF waits for a
+    Chromium slot (renderer.render_pdf; None, the website's short wait --
+    the Telegram bot, which renders seldom, waits as its light path does).
 
     Ordered so a failure at any point leaves either the untouched draft (and
     Retry works) or the finished case -- never a case missing its photos:
@@ -911,11 +936,11 @@ def finalize_intake(report_id: str, body: FinalizeRequest, user: CurrentUser = D
     if ticked:
         fittings.mark_used()
     remove_intake_dir(report_id)
-    _render_case_pdf(report_id, user)
+    _render_case_pdf(report_id, user, slot_wait=slot_wait)
     return {"id": report_id}
 
 
-def _render_case_pdf(report_id: str, user: CurrentUser) -> None:
+def _render_case_pdf(report_id: str, user: CurrentUser, slot_wait: float | None = None) -> None:
     # When this person may not render now (limits.render_turn) or every
     # Chromium slot stays busy, the first download renders it instead.
     db = SessionLocal()
@@ -924,7 +949,9 @@ def _render_case_pdf(report_id: str, user: CurrentUser) -> None:
         try:
             with limits.render_turn(user):
                 pdf_path = report_pdf_path(report_id)
-                render_pdf(report.data, report.photo_paths, pdf_path, report_id=report_id)
+                # The website's call as it always was; the bot's names its wait.
+                waits = {} if slot_wait is None else {"slot_wait": slot_wait}
+                render_pdf(report.data, report.photo_paths, pdf_path, report_id=report_id, **waits)
         except (limits.RenderRefused, RenderBusy):
             return
         except Exception as exc:
