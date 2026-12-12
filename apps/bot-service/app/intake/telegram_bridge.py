@@ -502,15 +502,20 @@ class ChatView:
     seen: Optional[str] = None
 
 
-def fingerprint(data, photo_ids) -> str:
-    """The draft's data and photos, hashed: equal only when neither changed."""
-    blob = json.dumps([data or {}, list(photo_ids)], sort_keys=True, default=str)
+def fingerprint(data, photos, notes: Optional[str] = "") -> str:
+    """The draft as a person can change it, hashed: equal only when none of
+    it changed. Not the data alone: on the website a person also excludes
+    or regroups photos and types the reporter's notes, and a draft whose
+    only changes are those is still their work, never deleted as unchanged
+    (let_go; second review N1). photos: the draft's IntakePhoto rows."""
+    marks = [[p.id, bool(p.excluded), p.kind, p.kind_source] for p in photos]
+    blob = json.dumps([data or {}, marks, notes or ""], sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _fingerprint_of(db, report: Report) -> str:
+def _fingerprint_of(db, report: Report, session: IntakeSession) -> str:
     return fingerprint(report.data if isinstance(report.data, dict) else {},
-                       [p.id for p in ordered_photos(db, report.id)])
+                       ordered_photos(db, report.id), session.reporter_notes)
 
 
 def open_suggestions(data: dict) -> list[dict]:
@@ -572,7 +577,7 @@ def view(report_id: str) -> ChatView:
             error=(session.error or pipeline.RUN_INTERRUPTED_MESSAGE) if state == "failed" else None,
             error_code=session.error_code if state == "failed" else None,
             photos=len(photos),
-            seen=fingerprint(data, [p.id for p in photos]),
+            seen=fingerprint(data, photos, session.reporter_notes),
         )
     finally:
         db.close()
@@ -624,7 +629,7 @@ def chat_run_ended(report_id: str) -> None:
         report = db.get(Report, report_id)
         session = db.get(IntakeSession, report_id)
         if report is not None and session is not None and session.chat_seen == CHAT_RUN:
-            session.chat_seen = _fingerprint_of(db, report)
+            session.chat_seen = _fingerprint_of(db, report, session)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -686,7 +691,7 @@ def let_go(report_id: str, *, owner_id: Optional[str] = None, force: bool = Fals
         elif session.chat_seen == CHAT_RUN:
             outcome = "dropped" if startup else "kept"
         else:
-            outcome = "dropped" if _fingerprint_of(db, report) == session.chat_seen else "kept"
+            outcome = "dropped" if _fingerprint_of(db, report, session) == session.chat_seen else "kept"
         if outcome == "dropped":
             delete_case_parts(db, report_id)
             audit(db, db.get(User, report.owner_id) if report.owner_id else None, "deleted", report_id,
@@ -795,7 +800,8 @@ def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[list[str], O
         elif _filing_now(session):
             problem = "finalizing"
         else:
-            clean = session.chat_seen not in (None, CHAT_RUN) and _fingerprint_of(db, report) == session.chat_seen
+            clean = (session.chat_seen not in (None, CHAT_RUN)
+                     and _fingerprint_of(db, report, session) == session.chat_seen)
             rows = db.query(IntakePhoto.sha256, IntakePhoto.position).filter(IntakePhoto.report_id == report_id).all()
             have = {sha for sha, _ in rows}
             position = max((pos for _, pos in rows), default=-1) + 1
@@ -818,7 +824,7 @@ def add_photos(report_id: str, owner_id: str, photo_paths) -> tuple[list[str], O
                 position += 1
             db.flush()
             if clean and added:
-                session.chat_seen = _fingerprint_of(db, report)
+                session.chat_seen = _fingerprint_of(db, report, session)
             db.commit()
     except BaseException:
         db.rollback()
@@ -880,7 +886,10 @@ def rerun(report_id: str, owner_id: str, actor: AiActor, notes: str,
             )
             if free and report is not None and report.owner_id == owner_id and report.status == "intake":
                 saved_notes = chat_notes(session.reporter_notes, notes, written)
-                if session.chat_seen not in (None, CHAT_RUN) and _fingerprint_of(db, report) == session.chat_seen:
+                # Before the chat's own notes are written: those aren't a
+                # change of the person's on the website.
+                if (session.chat_seen not in (None, CHAT_RUN)
+                        and _fingerprint_of(db, report, session) == session.chat_seen):
                     session.chat_seen = CHAT_RUN
                 session.stage = "sorting"
                 session.progress_done = session.progress_total = 0
