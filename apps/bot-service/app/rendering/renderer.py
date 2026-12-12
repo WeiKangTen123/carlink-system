@@ -504,8 +504,11 @@ class _Deadline:
         self._timer.start()
 
     def watch(self, pids: list[int]) -> None:
+        # Added to, never replaced: a second listing that comes back empty
+        # (a failed look-up) must not leave the render without a limit
+        # (fresh-eyes review L3).
         with self._lock:
-            self._pids = list(pids)
+            self._pids = list(dict.fromkeys([*self._pids, *pids]))
             if self.expired and not self._done:
                 for pid in self._pids:
                     _kill_process(pid)

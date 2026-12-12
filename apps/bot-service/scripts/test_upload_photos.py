@@ -28,10 +28,10 @@ import tempfile
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
-from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from fake_secrets import fake_google_key  # noqa: E402  (scripts/, this file's own folder)
 sys.path.insert(0, str(ROOT / "scripts"))
 for _stream in (sys.stdout, sys.stderr):
     try:

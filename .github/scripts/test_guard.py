@@ -109,12 +109,15 @@ BLOCKED_BY_TYPE = [
     # Not Resource/ as a whole, nor the dashboard's public folder outside assets/.
     "Resource/another sample.pdf", "Resource/WhatsApp Image 2026-12-01 at 9.00.00 AM.jpeg",
     "apps/dashboard/public/photo.png",
+    # Fresh-eyes review M1: no folder-wide pass for fixtures or a deeper assets folder.
+    "apps/bot-service/scripts/fixtures/customer.jpg", "tools/parts_mcp/tests/fixtures/real.png",
+    "apps/dashboard/public/assets/samples/real_case.jpg", "apps/dashboard/public/assets/vehicles/sub/real.jpg",
+    # Review L1: other picture, video, document and archive types.
+    "phone.jfif", "cam.jpe", "pic.avif", "raw.DNG", "clip.mp4", "clip.MOV", "letter.docx", "case.zip", "sheet.ods",
 ]
 ALLOWED = [
     ".env.example", "apps/dashboard/.env.example", "apps/bot-service/app/x.py", "docs/notes.md",
     "apps/dashboard/public/assets/vehicles/sedan_texture.png",
-    "apps/bot-service/scripts/fixtures/made_up_chart.png",
-    "tools/parts_mcp/tests/fixtures/microfiches/diagram.gif",
     "Resource/1A6D70C1.pdf", "docs/Car Incident Report Template.pdf",
     "Resource/WhatsApp Image 2026-07-26 at 4.09.36\u202fPM.jpeg",
     "docs/Carlink Incident Reporting Dashboard \u2014 Product Spec.pdf",

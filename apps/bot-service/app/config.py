@@ -1,3 +1,4 @@
+import math
 import re
 from pathlib import Path
 
@@ -594,9 +595,11 @@ class Settings(BaseSettings):
     @field_validator("pdf_render_timeout_seconds")
     @classmethod
     def _render_timeout(cls, value):
-        # 0 or less would stop every render at once.
-        if value <= 0:
-            raise ValueError("pdf_render_timeout_seconds: seconds, more than 0")
+        # 0 or less (or NaN) would stop every render at once; inf or a huge
+        # number would be no limit at all (fresh-eyes review L5). nginx gives
+        # a request 300 s, so more than 900 s can never be what was meant.
+        if not math.isfinite(value) or not 0 < value <= 900:
+            raise ValueError("pdf_render_timeout_seconds: seconds, more than 0 and at most 900")
         return value
 
     @field_validator("intake_read_crops_max")

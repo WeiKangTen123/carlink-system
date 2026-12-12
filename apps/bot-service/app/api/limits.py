@@ -159,8 +159,8 @@ def charge_photo_uploads(user: CurrentUser, count: int) -> bool:
 
 # ------------------------------------------------------------------- AI
 
-# One AI request at a time per account, whoever's case it is for: Analyze
-# photos, Annex A "Ask AI", and an intake run for as long as it runs. Each
+# One AI request at a time per account, whoever's case it is for: Annex A
+# "Ask AI", and an intake run for as long as it runs. Each
 # is up to minutes of Gemini calls on the presser's key (or the company's),
 # holding one of the api's threads; a second one meanwhile is refused at
 # once rather than queued. In memory: the api is one process.

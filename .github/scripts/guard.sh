@@ -40,15 +40,14 @@ ALLOWED=(
 # need at run time (scripts/test_gps_strip.picture); a file that really has
 # to be committed gets its own line here, in the same PR, for a reviewer to
 # see.
-MEDIA='\.(jpe?g|png|heic|heif|webp|gif|tiff?|bmp|xlsx?|xlsm|csv|pdf)$'
+MEDIA='\.(jpe?g|jpe|jfif|png|heic|heif|avif|webp|gif|tiff?|bmp|dng|raw|mp4|mov|m4v|xlsx?|xlsm|csv|ods|pdf|docx?|odt|pptx?|zip|7z|rar)$'
 MEDIA_ALLOWED=(
-    # The dashboard's public assets: the 3D car models and their textures,
-    # served to every visitor (assets/vehicles/CREDIT.txt says whose).
-    '^apps/dashboard/public/assets/'
-    # Test fixtures: made-up data only (the bot-service's), and pages of a
-    # public parts catalogue (the parts worker's).
-    '^apps/bot-service/scripts/fixtures/'
-    '^tools/parts_mcp/tests/fixtures/'
+    # The 3D car models' textures, served to every visitor
+    # (assets/vehicles/CREDIT.txt says whose): pictures directly in that
+    # folder only, not a whole tree a real photo could be dropped into.
+    # Test fixtures get no folder-wide pass either (fresh-eyes review M1,
+    # 12 Dec 2026): tests draw what they need at run time.
+    '^apps/dashboard/public/assets/vehicles/[^/]+\.(png|jpe?g|webp)$'
     # The blank templates and specs tracked today, by their exact names:
     # Resource/ as a whole would let a real surveyor's report in as a "sample".
     # ([^/]+: the space before PM is a narrow no-break one, several bytes.)

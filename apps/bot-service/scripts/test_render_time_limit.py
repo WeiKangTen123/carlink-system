@@ -201,13 +201,31 @@ def setting_section() -> None:
     check(Settings().pdf_render_timeout_seconds == 120.0, "the default limit is 120 s")
     with mock.patch.dict(os.environ, {"PDF_RENDER_TIMEOUT_SECONDS": "45"}):
         check(Settings().pdf_render_timeout_seconds == 45.0, "PDF_RENDER_TIMEOUT_SECONDS=45 sets it")
-    for bad in ("0", "-5"):
+    # nan would stop every render at once; inf or a huge number would be no
+    # limit (fresh-eyes review L5).
+    for bad in ("0", "-5", "nan", "inf", "1e9", "901"):
         try:
             with mock.patch.dict(os.environ, {"PDF_RENDER_TIMEOUT_SECONDS": bad}):
                 Settings()
             check(False, f"PDF_RENDER_TIMEOUT_SECONDS={bad} is refused")
         except ValidationError:
             check(True, f"PDF_RENDER_TIMEOUT_SECONDS={bad} is refused")
+
+
+def deadline_section() -> None:
+    # Fresh-eyes review L3: a second listing that comes back empty must not
+    # drop the processes the first one found.
+    killed = []
+    with mock.patch.object(renderer, "_kill_process", killed.append):
+        d = renderer._Deadline(60)
+        try:
+            d.watch([101, 102])
+            d.watch([])
+            d.watch([102, 103])
+            d._expire()
+        finally:
+            d.finish()
+    check(sorted(killed) == [101, 102, 103], "the deadline keeps every process it was shown (an empty listing adds none, drops none)", str(killed))
 
 
 def hung_section() -> None:
@@ -331,6 +349,7 @@ def main() -> int:
         ("4. the slot wait isn't in the limit (the Telegram bot)", slot_wait_section),
         ("5. the website's answer", website_section),
         ("6. Chromium that can't list its processes", unlisted_section),
+        ("7. the deadline keeps every process it was shown", deadline_section),
     ):
         print(f"  {name}")
         try:
