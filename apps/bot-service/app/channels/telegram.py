@@ -2244,6 +2244,8 @@ CHAT_FULL_DAY_NOTE = ("ℹ️ Today's AI allowance is nearly used up, so I read 
                       "instead of the full one.")
 CHAT_FULL_CAP_NOTE = ("ℹ️ You have {n} unfinished drafts in Carlink, so I read this report with the quick check. "
                       "Finish or delete one there to get the full check again.")
+CHAT_FULL_SHARED_CAP_NOTE = ("ℹ️ Carlink has too many unfinished drafts right now, so I read this report with the "
+                             "quick check.")
 CHAT_FULL_KEPT_NOTE = "ℹ️ I kept {parts} on the list. To take a part off, open the draft in Carlink.\n\n"
 CHAT_FULL_SAME_PHOTOS = "📸 Those photos are in this report already."
 CHAT_FULL_NOT_FILED = ("Sorry, I couldn't save this report just now. Your draft is kept: tap ✅ Confirm & save to "
@@ -2382,10 +2384,13 @@ async def _chat_full_start(update: Update, session, *, user: Linked):
                 if msg_target:
                     await msg_target.reply_text(created.problem)
                 return None, 0, 0, None, None
-            # The disk, no readable photo: in the logs. The person's own
-            # draft cap: said, so they know how to get the full check back.
-            note = CHAT_FULL_CAP_NOTE.format(n=limits.MAX_OPEN_DRAFTS_PER_PERSON) \
-                if created.code == "draft_limit" else None
+            # The disk, no readable photo: in the logs. A draft cap: said,
+            # the person's own so they know how to get the full check back,
+            # the one everyone shares never as theirs (second review N2).
+            note = {
+                "draft_limit": CHAT_FULL_CAP_NOTE.format(n=limits.MAX_OPEN_DRAFTS_PER_PERSON),
+                bridge.SHARED_DRAFT_LIMIT: CHAT_FULL_SHARED_CAP_NOTE,
+            }.get(created.code)
             return None, 0, 0, f"refused: {created.code or 'no code'}", note
         session.full_draft_id = created.report_id
         session.full_photos = len(session.photo_paths)

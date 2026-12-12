@@ -92,7 +92,8 @@ class Created:
     problem: Optional[str] = None
     linked: bool = True
     # The website's code for a refusal it has one for (ApiError.code:
-    # "draft_limit", ...), so the chat can say why it reads lightly instead.
+    # "draft_limit", SHARED_DRAFT_LIMIT, ...), so the chat can say why it
+    # reads lightly instead.
     code: Optional[str] = None
 
 
@@ -228,13 +229,19 @@ def store_photos(report_id: str, photo_paths) -> tuple[list[dict], int]:
     return kept, skipped
 
 
+# Created.code when the drafts everyone shares are at their cap (the
+# website calls that one "draft_limit" too, as it does the person's own).
+SHARED_DRAFT_LIMIT = "shared_draft_limit"
+
+
 def _check_can_start(db, owner: User) -> None:
     """The website's checks for a new draft (api/intake.check_can_start):
-    the person's open drafts, and the drafts everyone but admins and ticked
-    staff share. ApiError / HTTPException with the words to show."""
+    the person's open drafts ("draft_limit"), and the drafts everyone but
+    admins and ticked staff share (SHARED_DRAFT_LIMIT). ApiError /
+    HTTPException with the words to show."""
     from app.api.intake import check_can_start
 
-    check_can_start(db, owner)
+    check_can_start(db, owner, shared_code=SHARED_DRAFT_LIMIT)
 
 
 def create_draft(*, external_id: str, photo_paths, facts: dict, notes: str,

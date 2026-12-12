@@ -306,15 +306,19 @@ def _shared_open_drafts(db) -> int:
     )
 
 
-def check_can_start(db, user) -> None:
+def check_can_start(db, user, *, shared_code: str = "draft_limit") -> None:
     """The open-draft caps a new draft must pass: the person's own
     (limits.check_open_drafts) and, for all but admins and ticked staff,
     MAX_OPEN_DRAFTS shared. Raises the 409 to show. Here and for a Telegram
-    report handed over as a draft (contract 10, intake/telegram_bridge.py)."""
+    report handed over as a draft (contract 10, intake/telegram_bridge.py).
+    shared_code: the shared cap's code. The website's stays "draft_limit"
+    (the dashboard's words for it); the Telegram chat asks for its own, so
+    it never tells a person with no drafts that they have five (second
+    review N2)."""
     limits.check_open_drafts(db, user)
     if limits.counts_toward_shared_drafts(user) and _shared_open_drafts(db) >= MAX_OPEN_DRAFTS:
         raise ApiError(409, f"There are already {MAX_OPEN_DRAFTS} unfinished intakes. Finish or delete some first.",
-                       "draft_limit")
+                       shared_code)
 
 
 @router.post("")
