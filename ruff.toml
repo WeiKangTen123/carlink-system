@@ -10,6 +10,12 @@
 # and the parts worker's (tools/parts_mcp/Dockerfile); each folder's
 # .python-version says the same.
 target-version = "py313"
+# Except two scripts CI runs on the runner's own python3 (ubuntu-latest:
+# 3.12), not setup-python's: the guard's self-test (.github/scripts, the
+# guard job) and the lint ratchet (tools/lint, the dashboard job's ESLint
+# step). 3.13-only syntax there would fail those jobs, so ruff reads them
+# as 3.12.
+per-file-target-version = { ".github/scripts/**" = "py312", "tools/lint/**" = "py312" }
 
 [lint]
 # Pyflakes (F: unused imports and variables, undefined names, ...) and
