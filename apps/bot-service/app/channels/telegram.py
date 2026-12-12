@@ -138,6 +138,7 @@ from app.conversation.flow import (
     detection_facts,
     detection_notes,
     parse_template_reply,
+    pin_caption_details,
     summarize,
     summarize_detection,
 )
@@ -1309,8 +1310,24 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
-            session.description = parsed.get("description") or caption
+            # What happened: from a "What happened:" line (parse_template_reply
+            # gives the whole caption when there is none); a caption without
+            # one ("Vehicle Plate: TST 5555" in review) leaves the story typed
+            # before as it is, and only a first one is the caption itself.
+            story = parsed.get("description") or caption
+            if story != caption or not session.description:
+                session.description = story
+            # Typed details just now: they win over the AI's reading until
+            # the reporter types something after them (flow.build_draft) --
+            # in review, only the fields this caption carries
+            # (flow.pin_caption_details).
+            pin_caption_details(session, parsed)
         else:
+            # Words, as typed ones are. After the details (the template sent
+            # as an earlier photo's caption) they are a correction, so from
+            # then on the AI's reading of the details wins over the typed
+            # values, on the first draft too (second review L6, decided:
+            # d43619c).
             session.pending_edits.append(caption)
 
     _stop_album_ack(session)
@@ -1763,11 +1780,21 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
         if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
         description = parsed.get("description") or text
+        # The typed details, now: a caption sent before them can't correct
+        # them, so they win over a plate or date the AI reads off a photo
+        # (flow.build_draft). One sent after them (after a template sent as
+        # a caption) is a correction the AI applies: only the template moves
+        # this, never words alone.
+        session.edits_before_details = len(session.pending_edits)
     else:
         description = text
 
     session.description = description
-    await draft_and_reply(update, session, description, user=user)
+    # With the photos' captions, as every redraft has them
+    # (combined_description): a caption sent after the template caption
+    # ("sorry plate is TST 9999") is applied on the first draft too. With
+    # no caption, the description alone, as before.
+    await draft_and_reply(update, session, combined_description(session), user=user)
 
 
 def _case_id_for(session) -> str:
