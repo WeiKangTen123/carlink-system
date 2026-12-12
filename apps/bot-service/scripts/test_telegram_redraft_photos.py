@@ -87,13 +87,22 @@ photos it is sent (no AI call):
      its labelled fields go into the words after the older corrections, so
      the AI reads the latest; the claim type's "Own damage" in them is not
      taken as words about the damage;
- 19. (M2, M3) a part that was on the list and went after the reporter's
-     words is never re-added from new photos, whatever the words were ("the
-     bonnet was like that when I bought it", a side swapped by words); a
-     part never on the list is, and the chat says "New from your photos";
+ 19. (M2, M3) a part the reporter's words named that went after them is
+     never re-added from new photos, whatever the words were ("the bonnet
+     was like that when I bought it"), nor one whose side the words swapped;
+     a part never on the list is, and the chat says "New from your photos";
      words still put a part back;
  20. (L2, L5) "Left/Right" or "kiri/kanan" names both sides: no side stated;
-     unlisted names a plural or a space apart are one part.
+     unlisted names a plural or a space apart are one part;
+ 21. (round 4 H1) a labelled caption in review with no words typed before
+     it keeps every typed detail (the caption's fields go into the words,
+     but only the reporter's own messages count as typed after the
+     details), and is what is filed; a second labelled caption doesn't end
+     the first one's pin;
+ 22. (round 4 L1) a part the AI dropped on its own on a words turn (not
+     named by them) is not blocked: a new photo of it adds it back, and a
+     dropped "(side undetermined)" door doesn't block a new photo's Left
+     Rear Door.
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -113,7 +122,11 @@ Known and decided, left as they are:
   * third review L7 (later list): Malay-only damage words ("bonet tak
     rosak", "pintu kemek") are not taken as words about the damage, so the
     list is kept as a time correction's is (as master); changing it changes
-    which AI output is used.
+    which AI output is used;
+  * round 4 (later list, behind the accuracy gate: it changes the AI's
+    input): the prompt doesn't say the reporter's messages are in the order
+    sent, so an older "the plate is actually ..." above a caption's
+    "Vehicle Plate:" line could still read as the correction.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -685,10 +698,7 @@ async def check_removals_stick() -> None:
     AI.update(drop=None, shows={1: ["Front Bumper"], 3: ["Bonnet"]})
     await text(out, TIME_FIX)
     await album(out, 1, "m2n")
-    check("Bonnet" not in parts(),
-          "...but it went after words: a new photo of it doesn't bring it back (third review M2)", parts())
-    await text(out, BONNET_BACK)
-    check("Bonnet" in parts(), "...words do", parts())
+    check("Bonnet" in parts(), "...so a new photo of it brings it back", parts())
 
 
 async def check_caption_order() -> None:
@@ -1005,6 +1015,58 @@ async def check_both_sides_and_plurals() -> None:
         check(others() == [old], f"{old!r} listed, a new photo shows {new!r}: one part", others())
 
 
+async def check_caption_alone_keeps_details() -> None:
+    print("21. a labelled caption in review with no words before it keeps every typed detail")
+    for caption, want in (
+        ("Workshop: Test Body Shop", ("TST 4321", "2026-12-01 08:00", "Own damage", "Test Body Shop", "Test Requester Co")),
+        ("Vehicle Plate: TST 5555", ("TST 5555", "2026-12-01 08:00", "Own damage", "Test Workshop", "Test Requester Co")),
+    ):
+        out = await first_draft(facts=True)
+        await photo(out, caption=caption)
+        check(typed() == want, f"{caption!r}, no words typed: the typed details stay, the caption's own applied", typed())
+        await text(out, "confirm")
+        data = last_filed() or {}
+        filed = ((data.get("vehicle_info") or {}).get("plate_number"), data.get("incident_datetime"),
+                 (data.get("insurance_details") or {}).get("claim_type"))
+        check(filed == want[:3], "...and they are what is filed", filed)
+
+    out = await first_draft(facts=True)
+    await text(out, TIME_FIX)
+    await photo(out, caption="Requested by (insurer / company): Test Second Requester")
+    await photo(out, caption="Workshop: Test Body Shop")
+    d = session().draft
+    check((d.cover_page.requested_by, d.insurance_details.workshop_assigned) == ("Test Second Requester", "Test Body Shop"),
+          "two labelled captions in a row: both pins hold (the second doesn't end the first)",
+          (d.cover_page.requested_by, d.insurance_details.workshop_assigned))
+    await text(out, "the plate is actually TST 7777")
+    check(session().draft.vehicle_info.plate_number == "TST 7777", "...a typed correction after them still wins",
+          session().draft.vehicle_info.plate_number)
+
+
+async def check_ai_drop_not_blocked() -> None:
+    print("22. a part the AI dropped on its own (not named by the words) isn't blocked from new photos")
+    out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+    AI["drop"] = "Bonnet"
+    await text(out, MIRROR)
+    AI["drop"] = None
+    await text(out, TIME_FIX)
+    AI.update(stubborn=True, shows={1: ["Front Bumper"], 3: ["Bonnet", "Left Front Door"]})
+    await album(out, 1, "d1")
+    check("Bonnet" in parts() and "Left Front Door" in parts(),
+          "the bonnet dropped by the AI on 'also the left wing mirror is broken': a new photo of it adds it back",
+          parts())
+
+    out = await first_draft(photos=2, shows={1: ["Door (side undetermined)"], 2: ["Front Bumper"]})
+    AI["drop"] = "Door (side undetermined)"
+    await text(out, "the bumper is cracked badly")
+    AI["drop"] = None
+    await text(out, TIME_FIX)
+    AI.update(stubborn=True, shows={2: ["Front Bumper"], 3: ["Left Rear Door"]})
+    await album(out, 1, "d2")
+    check(parts() == ["Front Bumper", "Left Rear Door"],
+          "a '(side undetermined)' door the AI dropped doesn't block a new photo's Left Rear Door", parts())
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -1041,6 +1103,8 @@ async def run_all() -> None:
         await check_caption_fix_survives()
         await check_gone_parts_not_readded()
         await check_both_sides_and_plurals()
+        await check_caption_alone_keeps_details()
+        await check_ai_drop_not_blocked()
 
 
 def main() -> int:

@@ -157,6 +157,8 @@ assert not named("Left Headlamp", "the right headlamp is cracked") and named("Le
 assert not named("Front Bumper", "bumper belakang kemek") and not named("Left Headlamp", "headlamp kanan pecah")
 assert not named("Left Front Door", "the door on the right is dented") and named("Left Front Door", "pintu depan kiri")
 assert named("Bonnet", "bonet calar") and named("Left Front Door", "the door on the left")
+assert named("Front Bumper", "the bumper rear-ended a lorry") and named("Left Front Door", "the door right after the crash")
+assert not named("Right Front Door", "the front-left door") and not named("Right Front Door", "pintu kiri-depan")
 ok("...not by its sibling: 'rear bumper' doesn't name the Front Bumper, 'right headlamp' the left one (L5); "
    "place words after it too ('on the right', Malay 'belakang', 'kanan'); Malay 'bonet', 'pintu'")
 out = flow._said_out
@@ -182,6 +184,9 @@ for key, words in (
     ("Bonnet", "bonnet sedia ada calar"), ("Bonnet", "bonet tak rosak"), ("Left Front Door", "pintu depan kiri tak rosak"),
     ("Left Headlamp", "the left headlamp is not broken"), ("Left Headlamp", "left headlamp no damage"),
     ("Front Bumper", "remove the bumper from the report"), ("Front Bumper", "take the bumper out of the list"),
+    ("Left Front Door", "pintu kiri ok"), ("Left Front Door", "the left door is fine"), ("Bonnet", "bonnet x rosak"),
+    ("Bonnet", "bonnet tak rosak pun"), ("Bonnet", "the bonnet was not damaged"), ("Bonnet", "remove the bonnet"),
+    ("Bonnet", "take the bonnet out of the report"), ("Bonnet", "bonnet takde apa"), ("Bonnet", "kerosakan lama pada bonnet"),
 ):
     assert out(key, words), (key, words)
 for key, words in (
@@ -194,6 +199,15 @@ for key, words in (
     ("Bonnet", "the bumper is ok and the bonnet is dented"),
     ("Bonnet", "the bonnet is cracked, nothing wrong with the bumper"),
     ("Front Bumper", "not only the bumper, the bonnet too"),
+    # Round 4 (L2): ordinary Malay and Manglish that say the part IS damaged,
+    # or are about something else.
+    ("Front Bumper", "bumper kemek bukan calar"), ("Front Bumper", "lebih elok tukar bumper"),
+    ("Front Bumper", "kena buang bumper lama, ganti baru"), ("Front Bumper", "bumper pecah tak ada spare part"),
+    ("Front Number Plate", "plate tak kena, patut TST 9999"), ("Front Bumper", "the bumper dent is new not from before"),
+    ("Front Bumper", "no the bumper is dented"), ("Front Bumper", "please ignore my typo the bumper is dented"),
+    ("Front Bumper", "wrong part number on the bumper quote"), ("Front Bumper", "bumper ni lama tak servis tapi sekarang pecah"),
+    ("Front Bumper", "bumper pecah, saya tunggu lama dekat situ"), ("Left Wing Mirror", "the mirror is cracked not broken"),
+    ("Front Bumper", "the bumper is quite old model but the crack is new"),
 ):
     assert not out(key, words), (key, words)
 ok("third review: 'is old', 'not the bonnet', 'ignore', 'no dent', 'already like that', 'xde rosak', 'tak kena', "

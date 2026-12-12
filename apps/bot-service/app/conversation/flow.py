@@ -109,7 +109,7 @@ _LEVEL_SET = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 # Words that take a part off the list, in the clause that names it (_said_out,
-# second review M2, third review M2/L1): "not damaged", "no dent", "the
+# second review M2, third review M2/L1, round 4 L2): "not hit", "no dent", "the
 # scratch is old", "already like that", "from before", "ignore the bonnet",
 # "wrong part", "remove it from the report"; Malay "tak rosak", "tak kena",
 # "xde/takde/tiada", "takpe", "lama", "sedia ada", "buang", "bukan". Not
@@ -118,27 +118,64 @@ _LEVEL_SET = re.compile(
 # ("paint damaged", "mount broken"). A message that only mentions a part
 # ("same as the bumper") never took it out, whatever the re-read did.
 _HURT = r"(?:damage[ds]?|dent(?:s|ed)?|scratch(?:es|ed)?|crack(?:s|ed)?|marks?|scuffs?|kemek|calar|rosak|retak|pecah|remuk)"
+_NOT = r"\b(?:not|never|(?:is|was|are|were|has|have|had|do|does|did)n['\u2019]?t)\s+(?:been\s+|really\s+|even\s+)?"
 _OUT_WORDS = re.compile(
-    r"\b(?:not|never|(?:is|was|are|were|has|have|had|do|does|did)n['\u2019]?t)\s+(?:been\s+|really\s+|even\s+)?"
-    r"(?:damaged|hit|affected|broken|involved|touched|part\s+of)\b"
+    _NOT + r"(?:hit|affected|involved|touched|part\s+of)\b"
     r"|\bundamaged\b|\bno\s+(?:\w+\s+){0,2}" + _HURT + r"\b|\bnothing\s+wrong\b"
-    r"|\b(?:is|was|are|were)\s+(?:\w+\s+)?old\b|\bold\s+" + _HURT + r"\b"
-    r"|\bfrom\s+before\b|\balready\s+(?:there|like\s+(?:that|this)|damaged|before)\b"
-    r"|\bpre-?existing\b|\bexisting\s+" + _HURT + r"\b|\bignore\b|\bwrong\s+part\b"
+    r"|\b(?:is|was|are|were)\s+(?:\w+\s+)?old\b(?!\s+(?:model|car|type|version|make)\b)|\bold\s+" + _HURT + r"\b"
+    r"|(?<!not )\bfrom\s+before\b|\balready\s+(?:there|like\s+(?:that|this)|damaged|before)\b"
+    r"|\bpre-?existing\b|\bexisting\s+" + _HURT + r"\b"
+    r"|\bignore\b(?!\s+(?:my|that|this|the\s+(?:last|previous))\b)|\bwrong\s+part\b(?!\s+(?:number|no|code)\b)"
     r"|\b(?:remove|delete)\b(?!\s+(?:\w+\s+){0,4}(?:to|for)\s+(?:repair|check|fix|paint|replace|access|inspect))"
     r"|\b(?:removed|deleted|taken\s+(?:out|off))\s+(?:from|off)\s+(?:the\s+)?(?:list|report|draft)\b"
     r"|\btake\s+(?:\w+\s+){0,3}(?:out|off)\s+(?:of\s+)?(?:the\s+)?(?:list|report|draft)\b"
-    r"|\b(?:tak|tidak|x|bukan)\s+(?:rosak|kena|apa|calar|kemek|pecah|retak|ada)\b"
-    r"|\b(?:tiada|takde|takda|xde|xda|tade|takpe|takpa|xpe|xpa)\b|\btak\s+(?:de|da)\b"
-    r"|\blama\b|\bsedia\s+ada\b|\b(?:buang|keluarkan|padam)\b"
+    r"|\b(?:tak|tidak|x)\s+(?:kena|apa)\b|\b(?:takpe|takpa|xpe|xpa)\b"
+    r"|\b(?:tiada|takde|takda|xde|xda|tade|tak\s+de|tak\s+da|(?:tak|tidak|x)\s+ada)\s+(?:\w+\s+)?"
+    r"(?:rosak|calar|kemek|kesan|kerosakan|masalah|apa)\b"
+    r"|\b(?:kerosakan|rosak|calar|kemek|retak|pecah|kesan)\s+lama\b"
+    r"|\b(?:dah\s+)?lama\s+(?:dah\s+)?(?:rosak|calar|kemek|retak|pecah)\b"
+    r"|\bsedia\s+ada\b|\b(?:buang|keluarkan|padam)\b",
+    re.IGNORECASE,
+)
+# "Not damaged", "not broken", Malay "tak rosak", "bukan calar", a bare
+# "bukan": out only when the clause has no other damage word -- "the mirror
+# is cracked not broken", "bumper kemek bukan calar" say what the damage IS
+# (round 4 L2). Not "bukan sahaja/saja/hanya" (not only).
+_NEGATED_HURT = re.compile(
+    _NOT + r"(?:damaged|broken)\b"
+    r"|\b(?:tak|tidak|x|bukan)\s+(?:rosak|calar|kemek|pecah|retak)\b"
     r"|\bbukan\b(?!\s+(?:sahaja|saja|hanya|setakat|sekadar)\b)",
     re.IGNORECASE,
 )
+# "Buang bumper lama, ganti baru" (take the old one off, fit a new one) is a
+# replacement; "plate tak kena, patut ..." (not right, should be) a
+# correction of something else: read with the whole message (round 4 L2).
+_REPLACING = re.compile(r"\b(?:ganti|tukar|replace[sd]?|baru)\b", re.IGNORECASE)
+_SHOULD_BE = re.compile(r"\b(?:patut|sepatutnya|should)\b", re.IGNORECASE)
 # "Fine", "ok", "intact", Malay "elok": out only in a clause with no damage
 # word ("bumper dented ok", "the bumper is ok and the bonnet is dented" are
-# not), and not "ok to repair".
-_FINE_WORDS = re.compile(r"\b(?:fine|ok|okay|alright|intact|elok)\b(?!\s+to\b)", re.IGNORECASE)
+# not), and not "ok to repair", "lebih elok tukar" (better to replace).
+_FINE_WORDS = re.compile(r"(?<!lebih )\b(?:fine|ok|okay|alright|intact|elok)\b"
+                         r"(?!\s+(?:to\b|tukar|ganti|repair|replace|baiki))", re.IGNORECASE)
 _HURT_WORD = re.compile(r"\b" + _HURT + r"\b|\b(?:broken|bent|torn|hit)\b", re.IGNORECASE)
+
+
+def _says_out(clause: str, words: str) -> bool:
+    """Whether a clause carries a removal cue (_OUT_WORDS, _NEGATED_HURT,
+    _FINE_WORDS, as their notes say); words: the whole message."""
+    for match in _OUT_WORDS.finditer(clause):
+        cue = match.group(0).lower()
+        if cue.split()[0] in ("buang", "keluarkan", "padam") and _REPLACING.search(words):
+            continue
+        if re.match(r"(?:tak|tidak|x)\s+kena", cue) and _SHOULD_BE.search(words):
+            continue
+        return True
+    for match in _NEGATED_HURT.finditer(clause):
+        if not _HURT_WORD.search(clause[:match.start()] + " " + clause[match.end():]):
+            return True
+    return bool(_FINE_WORDS.search(clause) and not _HURT_WORD.search(clause))
+
+
 _CLAUSES = re.compile(r"[.;,!?\n]|\b(?:but|however|tapi|tetapi|cuma|manakala)\b", re.IGNORECASE)
 # "ok, ..." / "ok the bumper is dented": an "ok" that starts a clause is the
 # reporter's, not the part's.
@@ -195,6 +232,13 @@ def _same_other(a: str, b: str) -> bool:
     return set(small) <= set(big) and small[-1] == big[-1]
 
 
+def _other_side(key: Optional[str]) -> Optional[str]:
+    """"Right Front Door" -> "Left Front Door"; None for a part with no side."""
+    base, side = split_side(key or "")
+    flip = {"Left": "Right", "Right": "Left"}.get(side or "")
+    return f"{flip} {base}" if flip else None
+
+
 def _same_part(a: Optional[str], b: Optional[str], *, one_side: bool = False) -> bool:
     """Whether two damage items' keys (prefill.item_key) are one part of
     the car, as a redraft for new photos sees it: the same name; a sided
@@ -228,11 +272,21 @@ _PLACE_JOINS = {"on", "the", "at", "sebelah", "side", "hand", "a"}
 _NOT_JOINS = {"the", "a", "an", "this", "that", "my", "any", "side"}
 
 
+# A place word followed by one of these is not where the part is: "the door
+# right after the crash".
+_NOT_A_PLACE_AFTER = {"after", "away", "now", "there", "here", "before", "behind", "into", "through"}
+
+
 def _tokens(words: Optional[str]) -> list[str]:
     """The words, lower case and Malay ones in English, with punctuation
-    kept as its own token: it ends a place word's reach."""
-    found = re.findall(r"[a-z0-9]+|[.,;:!?()]", (words or "").lower())
-    return [_MALAY_WORDS.get(word, word) for word in found]
+    kept as its own token: it ends a place word's reach. A hyphenated word
+    is split only into place words ("front-left", "kiri-depan"); otherwise
+    it's one word ("rear-ended" is no place)."""
+    out: list[str] = []
+    for found in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*|[.,;:!?()]", (words or "").lower()):
+        pieces = [_MALAY_WORDS.get(piece, piece) for piece in found.split("-")]
+        out.extend(pieces if len(pieces) == 1 or all(piece in _OPPOSITE for piece in pieces) else [found])
+    return out
 
 
 def _mentions(key: Optional[str], tokens: list[str]) -> list[int]:
@@ -258,6 +312,8 @@ def _mentions(key: Optional[str], tokens: list[str]) -> list[int]:
         k = i + 1
         while k < len(tokens) and k <= i + 4 and (tokens[k] in _OPPOSITE or tokens[k] in core
                                                    or tokens[k] in _PLACE_JOINS):
+            if k + 1 < len(tokens) and tokens[k + 1] in _NOT_A_PLACE_AFTER:
+                break
             said.add(tokens[k])
             k += 1
         if not any(_OPPOSITE.get(word) in own for word in said):
@@ -283,13 +339,15 @@ def _said_out(key: Optional[str], words: str) -> bool:
         at = _mentions(key, tokens)
         if not at:
             continue
-        if _OUT_WORDS.search(clause) or (_FINE_WORDS.search(clause) and not _HURT_WORD.search(clause)):
+        if _says_out(clause, words):
             return True
+        # "not the bonnet", "no bonnet" -- not "no the bumper is dented"
+        # (a "no," with no comma: the clause says it IS damaged).
         for i in at:
             j = i - 1
             while j >= 0 and tokens[j] in _NOT_JOINS | set(_OPPOSITE):
                 j -= 1
-            if j >= 0 and tokens[j] in ("not", "no", "bukan"):
+            if j >= 0 and tokens[j] in ("not", "no", "bukan") and not _HURT_WORD.search(clause):
                 return True
     return False
 
@@ -329,9 +387,10 @@ def _carry_over_damage(
       the read saw in one of the NEW photos (its photo_reference) is added:
       what the new photos show. Not one seen only in the old photos (a
       re-read's noise), not one that was on the list and went after the
-      reporter's words (gone: whatever the words were -- "the scratch is
-      old", a side swapped by words -- only words put it back; third
-      review M2/M3), and not one the list already has under another
+      reporter's words named it or swapped its side (gone: whatever the
+      words were -- "the scratch is old", "it's the left door, not the
+      right one" -- only words put it back; third review M2/M3, round 4
+      L1), and not one the list already has under another
       name (_same_part): a "(side undetermined)" part the new photo places
       on a side is placed in place, unless that contradicts the side the
       reporter stated (a second side the photo shows is then a part of its
@@ -502,16 +561,21 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
                 key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
                 and _said_out(key, new_words) and not any(_same_part(key, a) for a in after)
             }
-        # A part that was on the list and went after the reporter's words,
-        # by its name and side (one taken out, a side swapped, one the AI
-        # dropped on reading them): never re-added from new photos
+        # A part that went after the reporter's words, by its name and side:
+        # one those words named (_named: "the bonnet was like that when I
+        # bought it", whatever the cue words make of it), or one whose side
+        # they swapped (the other side now listed, not before: "it's the left
+        # door, not the right one"). Never re-added from new photos
         # (_carry_over_damage's gone), only by words -- back on the list, it
-        # leaves this set (third review M2/M3).
+        # leaves this set (third review M2/M3). Not one the AI dropped on its
+        # own, the words not about it: a new photo can bring that back
+        # (round 4 L1).
         gone = {key for key in gone if not any(_same_part(key, a) for a in after)}
         if new_words.strip():
+            before = {item_key(item.model_dump()) for item in previous.damage_summary or []}
             gone |= {
-                key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
-                and not any(_same_part(key, a) for a in after)
+                key for key in before if key and not any(_same_part(key, a) for a in after)
+                and (_named(key, new_words) or _other_side(key) in set(after) - before)
             }
     # The AI's own reading (its earlier findings carried over are its own
     # too), taken before the template's answers are merged below.
@@ -549,11 +613,16 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     # (typed_pins, pin_caption_details): a plate or time corrected by words
     # before it keeps its correction (second review H1).
     if session is not None:
-        details_first = len(edits) <= getattr(session, "edits_before_details", 0)
+        # Only the reporter's own messages count as typed after the details:
+        # a caption's fields put into the words (labelled_edits) are not, or
+        # a "Workshop:" caption with nothing typed before it would hand every
+        # other typed detail to the AI's photo reading (round 4 H1).
+        typed_after = _typed_count(edits, getattr(session, "labelled_edits", None))
+        details_first = typed_after <= getattr(session, "edits_before_details", 0)
         pins = getattr(session, "typed_pins", None) or {}
 
         def typed_wins(name: str) -> bool:
-            return details_first or len(edits) <= pins.get(name, -1)
+            return details_first or typed_after <= pins.get(name, -1)
 
         def keep(field: str, value) -> None:
             if not value:
@@ -705,6 +774,13 @@ _PINNED_FIELDS = {"location": "Location", "incident_datetime": "Date/time of acc
                   "requested_by": "Requested by"}
 
 
+def _typed_count(edits: list, labelled) -> int:
+    """How many of the messages are the reporter's own: not a caption's
+    template fields put into the words (labelled_edits)."""
+    labelled = labelled or ()
+    return sum(1 for at in range(len(edits)) if at not in labelled)
+
+
 def pin_caption_details(session, parsed: dict) -> None:
     """A photo caption with template labels (parse_template_reply), its
     fields just applied to the session: before the first draft, the typed
@@ -712,7 +788,10 @@ def pin_caption_details(session, parsed: dict) -> None:
     (edits_before_details); in review, only the fields this caption carries
     do (typed_pins) -- a correction typed earlier ("the plate is actually
     ...") keeps its value when a "Workshop:" caption comes with a photo
-    (second review H1).
+    (second review H1). Pins count the reporter's own messages only
+    (_typed_count): a second labelled caption doesn't end the first one's
+    pin, and a caption with nothing typed before it leaves every typed
+    detail winning (round 4 H1).
 
     In review the caption's fields also go into the words, after the
     corrections before them ("Vehicle Plate: TST 5555"), so once the pin
@@ -728,8 +807,8 @@ def pin_caption_details(session, parsed: dict) -> None:
         return
     session.pending_edits.append("\n".join(f"{_PINNED_FIELDS[name]}: {parsed[name]}" for name in fields))
     session.labelled_edits = {*(getattr(session, "labelled_edits", None) or ()), len(session.pending_edits) - 1}
-    session.typed_pins = {**(getattr(session, "typed_pins", None) or {}),
-                          **{name: len(session.pending_edits) for name in fields}}
+    typed = _typed_count(session.pending_edits, session.labelled_edits)
+    session.typed_pins = {**(getattr(session, "typed_pins", None) or {}), **{name: typed for name in fields}}
 
 
 # INTAKE_USER_FIELDS on (app/reports/user_fields.py): a correction sent while
