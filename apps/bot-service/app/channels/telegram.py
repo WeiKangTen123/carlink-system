@@ -1410,6 +1410,15 @@ def _album_later(chat_id: str, session, update: Update) -> None:
     session.album_ack = asyncio.create_task(_album_ack_later(chat_id, session, update))
 
 
+def _reading_photos_line(session) -> str:
+    """An album's reply while a full reading is under way: "Photos added",
+    and that they are read after it only when it doesn't have them -- a
+    photo sent as one reading ended went to the next one at once (second
+    review N4)."""
+    line = _photos_added_line(session)
+    return f"{line} {CHAT_FULL_BUSY_PHOTOS}" if len(session.photo_paths) > session.full_photos else line
+
+
 async def _album_ack_later(chat_id: str, session, update: Update) -> None:
     """An album's one reply: ALBUM_SECONDS after its last photo (each one
     cancels the wait before it and starts this again), under the chat lock,
@@ -1429,9 +1438,8 @@ async def _album_ack_later(chat_id: str, session, update: Update) -> None:
             return
         if _chat_full_reading(session):
             # A full reading is under way: these are read after it
-            # (_chat_full_after_read), not now.
-            if await _send_quietly(update.message, f"{_photos_added_line(session)} {CHAT_FULL_BUSY_PHOTOS}",
-                                   about="an album's photos"):
+            # (_chat_full_after_read), not now -- unless it has them.
+            if await _send_quietly(update.message, _reading_photos_line(session), about="an album's photos"):
                 session.album_resized = 0
         elif session.stage == Stage.AWAITING_PHOTOS:
             # Quietly: one reply stands for the whole album now, so a
@@ -1497,8 +1505,7 @@ async def _flush_album_ack(session, target, redraft: tuple | None = None) -> boo
     _stop_album_ack(session)
     reading = _chat_full_reading(session)
     if reading and session.photo_paths:
-        if await _send_quietly(target, f"{_photos_added_line(session)} {CHAT_FULL_BUSY_PHOTOS}",
-                               about="an album's photos"):
+        if await _send_quietly(target, _reading_photos_line(session), about="an album's photos"):
             session.album_resized = 0
     elif session.stage == Stage.AWAITING_PHOTOS and session.photo_paths:
         await _photos_received(target, session, quietly=True)
