@@ -102,7 +102,11 @@ photos it is sent (no AI call):
  22. (round 4 L1) a part the AI dropped on its own on a words turn (not
      named by them) is not blocked: a new photo of it adds it back, and a
      dropped "(side undetermined)" door doesn't block a new photo's Left
-     Rear Door.
+     Rear Door;
+ 23. (round 5 L2) a hyphenated part name ("wing-mirror", "tail-lamp")
+     names the part: "the wing-mirror is not damaged" takes it out and a
+     new photo doesn't re-add it; "rear-ended" is still no place, and
+     "front-left" / "front-right" are still sides.
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -1067,6 +1071,29 @@ async def check_ai_drop_not_blocked() -> None:
           "a '(side undetermined)' door the AI dropped doesn't block a new photo's Left Rear Door", parts())
 
 
+async def check_hyphenated_part_names() -> None:
+    print("23. a hyphenated part name names the part; a mixed one is no place")
+    for key, words in (("Left Wing Mirror", "the wing-mirror is not damaged"),
+                       ("Left Tail Lamp", "the left tail-lamp is fine")):
+        check(flow._named(key, words) and flow._said_out(key, words),
+              f"{words!r}: names {key} and takes it out", (flow._named(key, words), flow._said_out(key, words)))
+        out = await first_draft(photos=2, shows={1: ["Front Bumper"], 2: [key]})
+        AI["drop"] = key
+        await text(out, words)
+        check(session().damage_taken_out == {key}, f"...{key} taken out", session().damage_taken_out)
+        AI["drop"] = None
+        await text(out, TIME_FIX)
+        AI.update(stubborn=True, shows={1: ["Front Bumper"], 3: [key]})
+        await album(out, 1, "h1")
+        check(key not in parts(), "...and a new photo of it doesn't add it back", parts())
+    rear_ended = "the bumper rear-ended a lorry"
+    check("rear-ended" in flow._tokens(rear_ended) and not flow._said_out("Front Bumper", rear_ended),
+          "'rear-ended' stays one word: no place, no removal", flow._tokens(rear_ended))
+    check(flow._named("Left Front Door", "the front-left door") and not flow._named("Left Front Door", "the front-right door"),
+          "'front-left' / 'front-right' are still sides",
+          (flow._named("Left Front Door", "the front-left door"), flow._named("Left Front Door", "the front-right door")))
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -1105,6 +1132,7 @@ async def run_all() -> None:
         await check_both_sides_and_plurals()
         await check_caption_alone_keeps_details()
         await check_ai_drop_not_blocked()
+        await check_hyphenated_part_names()
 
 
 def main() -> int:

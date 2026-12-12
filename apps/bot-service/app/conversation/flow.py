@@ -280,12 +280,15 @@ _NOT_A_PLACE_AFTER = {"after", "away", "now", "there", "here", "before", "behind
 def _tokens(words: Optional[str]) -> list[str]:
     """The words, lower case and Malay ones in English, with punctuation
     kept as its own token: it ends a place word's reach. A hyphenated word
-    is split only into place words ("front-left", "kiri-depan"); otherwise
-    it's one word ("rear-ended" is no place)."""
+    is split when its pieces are all place words ("front-left",
+    "kiri-depan") or none are ("wing-mirror", "tail-lamp" name the part:
+    round 5 L2); one that mixes them stays one word ("rear-ended" is no
+    place)."""
     out: list[str] = []
     for found in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*|[.,;:!?()]", (words or "").lower()):
         pieces = [_MALAY_WORDS.get(piece, piece) for piece in found.split("-")]
-        out.extend(pieces if len(pieces) == 1 or all(piece in _OPPOSITE for piece in pieces) else [found])
+        places = [piece in _OPPOSITE for piece in pieces]
+        out.extend(pieces if all(places) or not any(places) else [found])
     return out
 
 
