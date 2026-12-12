@@ -74,6 +74,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
@@ -98,7 +99,7 @@ for _name in list(os.environ):
                                                              "RETENTION_CLEANUP"):
         os.environ.pop(_name, None)
 # A made-up key: the client below is a fake that never connects anywhere.
-FAKE_KEY = "AIzaFAKEmeasure4CstampTESTkey0000000001"
+FAKE_KEY = fake_google_key("FAKEmeasure4CstampTESTkey0000000001")
 os.environ["GEMINI_API_KEY"] = FAKE_KEY
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""

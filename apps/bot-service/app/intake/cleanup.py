@@ -6,8 +6,8 @@
   a VM shared with other apps. Public reports nobody has taken are not
   idle drafts: they go at their expires_at instead (30 days after they
   were sent, intake/public.sweep_untaken); once taken, the idle rule holds.
-- storage/tmp files older than TMP_MAX_AGE: /reports/analyze-photos leaves
-  its uploads there until the report is saved, which it may never be.
+- storage/tmp files older than TMP_MAX_AGE: /reports/{id}/upload-photos
+  leaves its uploads there until the report is saved, which it may never be.
 - Expired and idle sign-in sessions (app/auth/core.py).
 - Telegram link codes a day after they expired (app/auth/chat_links.py).
 - Public reports' leftovers: submission rows whose report is gone, spam
@@ -174,6 +174,47 @@ def _sweep_ai_derived(now: datetime) -> int:
     return removed
 
 
+def _sweep_draft(db, report_id: str, now: datetime) -> bool:
+    """One draft: deleted if it has been idle past its time. True when it was."""
+    # Fresh each time, not one list of rows: a public delete that is
+    # refused rolls back, which would expire them all.
+    session = db.get(IntakeSession, report_id)
+    if session is None:
+        return False
+    report = db.get(Report, report_id)
+    # Not for untaken public reports (public.sweep_untaken, below)
+    # nor while a run or filing is under way: draft_deletes_at.
+    due = draft_deletes_at(session, report, last_photo_at(db, [report_id]).get(report_id), now)
+    if due is None or now < due:
+        return False
+    if report is not None and is_public(report):
+        # A taken public draft: deleted with its submission row, and
+        # only while it is still that owner's (a release meanwhile
+        # puts it back on the 30-day clock).
+        if public.delete_submission(
+            db, report_id, seen_owner=report.owner_id, actor=None, action="expired",
+            detail=f"Not worked on for {DRAFT_MAX_IDLE.days} days", now=now,
+        ):
+            db.commit()
+            remove_intake_dir(report_id)
+            return True
+        return False
+    db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).delete()
+    if report is not None and report.status == "intake":
+        db.delete(report)
+        # The history keeps that it went, and why, as it does for a
+        # public draft (public.delete_submission): before this a
+        # staff draft vanished after a week with no trace.
+        audit(db, None, "expired", report_id, detail=f"Not worked on for {DRAFT_MAX_IDLE.days} days")
+        # Its parts-catalogue look-up (queued after the AI reading),
+        # pending new components and the rest, as every delete does.
+        forget_case_rows(db, report_id)
+    db.delete(session)
+    db.commit()
+    remove_intake_dir(report_id)
+    return True
+
+
 def sweep(now: datetime | None = None) -> dict:
     """One pass. Returns what it removed, for logging and tests."""
     now = now or datetime.now(timezone.utc)
@@ -181,43 +222,20 @@ def sweep(now: datetime | None = None) -> dict:
     db = SessionLocal()
     try:
         for (report_id,) in db.query(IntakeSession.report_id).all():
-            # Fresh each time, not one list of rows: a public delete that is
-            # refused rolls back, which would expire them all.
-            session = db.get(IntakeSession, report_id)
-            if session is None:
-                continue
-            report = db.get(Report, report_id)
-            # Not for untaken public reports (public.sweep_untaken, below)
-            # nor while a run or filing is under way: draft_deletes_at.
-            due = draft_deletes_at(session, report, last_photo_at(db, [report_id]).get(report_id), now)
-            if due is None or now < due:
-                continue
-            if report is not None and is_public(report):
-                # A taken public draft: deleted with its submission row, and
-                # only while it is still that owner's (a release meanwhile
-                # puts it back on the 30-day clock).
-                if public.delete_submission(
-                    db, report_id, seen_owner=report.owner_id, actor=None, action="expired",
-                    detail=f"Not worked on for {DRAFT_MAX_IDLE.days} days", now=now,
-                ):
-                    db.commit()
-                    remove_intake_dir(report_id)
+            # Each draft in its own try (system check R-L2): before, one draft
+            # that couldn't be swept -- a damaged row, a database error --
+            # stopped the whole pass, so every idle draft after it and every
+            # sweep below it waited, pass after pass. Now that one is rolled
+            # back, logged and tried again next pass; the rest go on.
+            try:
+                if _sweep_draft(db, report_id, now):
                     removed_drafts.append(report_id)
-                continue
-            db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).delete()
-            if report is not None and report.status == "intake":
-                db.delete(report)
-                # The history keeps that it went, and why, as it does for a
-                # public draft (public.delete_submission): before this a
-                # staff draft vanished after a week with no trace.
-                audit(db, None, "expired", report_id, detail=f"Not worked on for {DRAFT_MAX_IDLE.days} days")
-                # Its parts-catalogue look-up (queued after the AI reading),
-                # pending new components and the rest, as every delete does.
-                forget_case_rows(db, report_id)
-            db.delete(session)
-            db.commit()
-            remove_intake_dir(report_id)
-            removed_drafts.append(report_id)
+            except Exception as exc:
+                db.rollback()
+                # The kind of error and the draft's id only: a database error
+                # quotes the values it was given, which can be personal data.
+                logger.error("Cleanup: couldn't sweep intake draft %s (%s); left for the next pass",
+                             report_id, type(exc).__name__)
     finally:
         db.close()
     removed_derived = _sweep_ai_derived(now)

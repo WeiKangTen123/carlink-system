@@ -51,6 +51,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from fake_secrets import fake_google_key
 
 # The scratch database, storage and AI key secret, before anything imports
 # the app (section 1 does): its settings are read once, and without these
@@ -111,7 +112,7 @@ def ai_child(variant: str) -> int:
     os.environ["STORAGE_DIR"] = tmp
     os.environ["SECRETS_DIR"] = str(Path(tmp, "secrets"))
     os.environ["DATABASE_URL"] = f"sqlite:///{Path(tmp, 'test.db').as_posix()}"
-    os.environ["GEMINI_API_KEY"] = "AIzaFAKEaddcomponentTESTKEY000000000001"
+    os.environ["GEMINI_API_KEY"] = fake_google_key("FAKEaddcomponentTESTKEY000000000001")
     os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
     os.environ["MIN_FREE_DISK_GB"] = "0"
     sys.path.insert(0, str(ROOT))
@@ -1353,7 +1354,8 @@ def section_routes() -> None:
         known = {
             ("app/api/main.py", "delete_report"): "delete_case_parts",
             ("app/reports/retention.py", "delete_case"): "delete_case_parts",
-            ("app/intake/cleanup.py", "sweep"): "forget_case_rows",
+            # One idle draft per call, so one that fails is skipped (R-L2).
+            ("app/intake/cleanup.py", "_sweep_draft"): "forget_case_rows",
             ("app/intake/public.py", "_delete"): "forget_case_rows",
             ("app/reports/case_delete.py", "delete_intake_files"): None,  # called by delete_case_parts
             ("app/api/intake.py", "_finalize_claimed"): None,  # the draft's session only: the case stays

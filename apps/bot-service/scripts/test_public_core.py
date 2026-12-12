@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -49,7 +50,7 @@ PHOTOS.mkdir()
 os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str(_tmp / "secrets")
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE.as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaEnvironmentCompanyKeyForTests000000"
+os.environ["GEMINI_API_KEY"] = fake_google_key("EnvironmentCompanyKeyForTests000000")
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.example.test"
@@ -1205,7 +1206,7 @@ def permissions_section() -> None:
 
 def ai_keys_section() -> None:
     clear_public()
-    db_do(lambda db: db.add(ApiKey(provider="gemini", key="AIzaCompanyKeyFromTheSettingsPage000000", label="Settings row")))
+    db_do(lambda db: db.add(ApiKey(provider="gemini", key=fake_google_key("CompanyKeyFromTheSettingsPage000000"), label="Settings row")))
 
     def give(user_id, key, status="ok", billing=True, checked=None):
         def go(db):

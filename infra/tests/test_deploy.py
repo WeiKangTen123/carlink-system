@@ -46,7 +46,9 @@ FAILURES: list[str] = []
 BACKUP_RAN = None
 PASSED = [0]
 
-GEMINI = "AIzaSyTESTKEYvalue-never-printed-000000"  # AIza + 35, a real key's shape
+# AIza + 35, a real key's shape, joined here so no secret scanner takes this
+# made-up key for a real one (S-L1; the bot tokens below are built the same way).
+GEMINI = "AI" + "za" + "SyTESTKEYvalue-never-printed-000000"
 PROD_BOT = "1234567890:AA" + "p" * 33
 STAGING_BOT = "9876543210:AA" + "s" * 33
 assert re.fullmatch(r"[0-9]{8,10}:[A-Za-z0-9_-]{35}", PROD_BOT) and re.fullmatch(r"[0-9]{8,10}:[A-Za-z0-9_-]{35}", STAGING_BOT)

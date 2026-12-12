@@ -191,7 +191,7 @@ carlink-system/
 │   │   └── sje_comparison.html      # phase 3
 │   └── shared-types/                # TS types generated from the FastAPI OpenAPI schema
 ├── infra/
-│   ├── docker-compose.yml           # local: postgres, redis, minio (s3-compatible)
+│   ├── docker-compose.yml           # planned: postgres, redis, minio (s3-compatible); never used, removed Dec 2026
 │   └── migrations/
 ├── docs/
 │   └── proposal.md                  # this document

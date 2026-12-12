@@ -65,6 +65,7 @@ import threading
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT.parent.parent
@@ -80,7 +81,7 @@ STORAGE.mkdir()
 os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaSyFakeCompanyKeyForCatalogueTest0002"
+os.environ["GEMINI_API_KEY"] = fake_google_key("SyFakeCompanyKeyForCatalogueTest0002")
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TWILIO_ACCOUNT_SID"] = ""

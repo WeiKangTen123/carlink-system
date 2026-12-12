@@ -217,6 +217,7 @@ account's username (or email, as the message says), then
 - [ ] sign in on https://carlink.34-16-92-98.sslip.io, open the case list and one case, download one PDF
 - [ ] the Telegram bot answers `/start`
 - [ ] `tail -n 3 ~/carlink-deploy.log`: the rollback is recorded
+- [ ] rolled back to a release before v2026.11.30.1 (the retention clean-up)? Follow section 4 while rolled back and before rolling forward
 - [ ] tell the owner, in simple words: what went wrong, what runs now
 
 ### Rolling back from step 3C (the admin queue) to 3B
@@ -455,6 +456,7 @@ Settings shows which.
 - [ ] Settings > Company still shows the last backup
 - [ ] tell the owner: which copy, from when, what was lost
 - [ ] keep the safety copy until the owner is happy
+- [ ] the copy is from before a retention `on` run? See section 4 ("Restoring a copy made before an `on` run")
 
 People's own AI keys are sealed with `ai-keys.secret` in its own volume, which
 a restore on the same server doesn't touch: nothing to do. Moving to another
@@ -540,3 +542,108 @@ git push origin --delete rehearsal/add-column rehearsal/once-step  # from the PC
 ```
 
 The column and the mark the rehearsal left are gone with the restore.
+
+------
+
+## 4. The retention clean-up (`RETENTION_CLEANUP`)
+
+The retention clean-up (`apps/bot-service/app/reports/retention.py`; in
+releases since v2026.11.30.1, switched `on` in production with
+v2026.12.02.6) deletes signed-off cases, public reporters' details and old
+history after their periods, and turns an account disabled for a year into
+"Deleted user #<id>". **Neither can be undone** except by a restore, so a
+rollback, a restore or a change of the switch needs the steps below. The
+switch is `RETENTION_CLEANUP` (`off`, `dry_run` or `on`) in the stack's
+`infra/.env`, applied with `compose.sh prod up -d` (README, "Switch the
+flags"); Settings > Company > Data retention shows the last run.
+
+### Rolling back past it (to a release before v2026.11.30.1)
+
+Every release tag kept since the December history clean-up has the
+clean-up, so this only happens when an older commit is deployed by hand.
+The older code ignores the columns the clean-up uses (`users.disabled_at`,
+`users.anonymised_at`); they stay in the database.
+
+**While rolled back: leave every "Deleted user #<id>" account alone**
+(review retention L7). The older code has no guard: an admin could enable
+one, and give it a password with reset-password (it signs in as
+`deleted-<id>`). No personal data comes back, but the account works again,
+and after the roll forward it stays working: the current code refuses
+every change to an anonymised account, a disable included. If it happened,
+disable it on the Users page **before** rolling forward, or after it:
+
+```bash
+docker exec -i carlink_api python - <<'EOF'
+from sqlalchemy import text
+from app.reports.db import engine
+with engine.begin() as conn:
+    n = conn.execute(text("UPDATE users SET active = 0 WHERE anonymised_at IS NOT NULL AND active = 1")).rowcount
+print(f"anonymised accounts disabled again: {n}")
+EOF
+```
+
+(Signing in and every open session check `active`, so this ends them too.)
+
+**Right before rolling forward: clear every disable date** (review
+retention L2). The older code enables and disables accounts without
+touching `disabled_at`, so an account enabled and disabled again meanwhile
+keeps its *first* disable date, and the clean-up would count its year from
+there and anonymise it early -- which can't be undone. The current code
+catches the usual cases by itself (at start-up an active account loses its
+date; an enable or disable in the history after the date restarts the
+year), but not every one: the history is matched by the account's email
+now, so an address changed after the re-disable slips through. Clearing
+the column first is always safe: at start-up the release dates each
+disabled account from its last change (`updated_at`), never earlier than
+its real disable -- at worst its year starts a little later. On the older
+release, as the last step before the deploy:
+
+```bash
+docker exec -i carlink_api python - <<'EOF'
+from sqlalchemy import text
+from app.reports.db import engine
+with engine.begin() as conn:
+    n = conn.execute(text("UPDATE users SET disabled_at = NULL WHERE disabled_at IS NOT NULL")).rowcount
+print(f"disable dates cleared: {n}")
+EOF
+```
+
+After the roll forward, run the anonymised-accounts command above once
+more: it should print `0`.
+
+### Switching it from `on` to `dry_run` or `off` (review retention-fixes N-L5)
+
+A download or PDF render that overlaps a case's deletion can write a
+little of that case back (a file in its month folder, an "exported" history
+entry). The leftover sweep removes that: it looks at the cases the
+clean-up deleted in the last 7 days that have no case row now (only those:
+a restored case or one being made is never touched). **It runs only on an
+`on` run.** So after switching `on` to `dry_run` or `off`, such leftovers
+stay on disk until `on` comes back -- and if that is more than 7 days after
+the last `on` run, they stay for good. It is rare (it needs that overlap),
+but to leave nothing behind, run the sweep once by hand, any time from the
+day after the last `on` run (when anything overlapping it has finished)
+until 6 days after it:
+
+```bash
+docker exec -i carlink_api python - <<'EOF'
+from datetime import datetime, timezone
+from app.reports.retention import naive_utc, sweep_leftovers
+left = sweep_leftovers(naive_utc(datetime.now(timezone.utc)))
+print(f"leftover sweep done; folders it couldn't remove: {left}")
+EOF
+```
+
+`0` is the normal answer. Above it, that many folders couldn't be removed:
+each is logged on the screen by its kind of failure only (no case data);
+run it again later in the same window. Switching back to `on` later needs
+nothing: its next run sweeps the last 7 days again as usual.
+
+### Restoring a copy made before an `on` run
+
+The backups hold the database only. A copy from before an `on` run brings
+back the rows that run deleted or anonymised (not the photos and PDFs it
+removed: those cases open with their files missing). They are still past
+their periods, so with `on` a later run deletes or anonymises them again,
+a capped number per run. Tell the owner that the restore brought back,
+until then, personal data the clean-up had already removed.

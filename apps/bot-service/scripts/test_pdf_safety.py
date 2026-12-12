@@ -15,8 +15,10 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -30,6 +32,7 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posi
 from PIL import Image  # noqa: E402
 
 import app.rendering.renderer as renderer  # noqa: E402
+from app.config import settings  # noqa: E402
 from render_sample import SAMPLE_CAR_REPORT  # noqa: E402
 
 
@@ -133,6 +136,43 @@ renderer.render_pdf(copy.deepcopy(SAMPLE_CAR_REPORT), [str(photo)], str(with_pho
 assert has_image(with_photo), "case photo missing from the PDF"
 assert hits == []
 ok("case photos are still embedded in a normal report")
+
+# 6. The time limit stops a real Chromium (system check R-L8; the logic
+# itself, on a fake, is scripts/test_render_time_limit.py). 3,000 page
+# breaks load at once and take several seconds to print, so a 1.5 s limit
+# lands while Chromium is busy: the processes it lists are stopped, the
+# render ends in RenderTimeout, its slot is free, and the next one prints.
+stopped: list[int] = []
+real_kill = renderer._kill_process
+
+
+def recording_kill(pid: int) -> None:
+    stopped.append(pid)
+    real_kill(pid)
+
+
+slow_page = "<html><body>" + "".join(
+    f'<div style="page-break-after:always">Made-up page {i}</div>' for i in range(3000)) + "</body></html>"
+too_slow = out_dir / "too_slow.pdf"
+renderer._kill_process = recording_kill
+started = time.monotonic()
+try:
+    with mock.patch.object(settings, "pdf_render_timeout_seconds", 1.5):
+        renderer.html_to_pdf(slow_page, str(too_slow))
+    raise AssertionError("a render past the time limit still made its PDF")
+except renderer.RenderTimeout:
+    pass
+finally:
+    renderer._kill_process = real_kill
+took = time.monotonic() - started
+assert stopped, "no Chromium process was stopped"
+assert took < 60, f"the render took {took:.1f}s to end after its 1.5 s limit"
+assert renderer._render_slots._value == renderer.MAX_CONCURRENT_RENDERS, "its slot was not freed"
+after = out_dir / "after_timeout.pdf"
+renderer.html_to_pdf("<html><body>Made-up page after the stop</body></html>", str(after))
+assert after.read_bytes().startswith(b"%PDF-")
+ok(f"a render past the time limit: Chromium stopped ({len(stopped)} processes), RenderTimeout after "
+   f"{took:.1f}s, the slot free, the next render prints")
 
 server.shutdown()
 print("\n  all PDF safety assertions passed\n")

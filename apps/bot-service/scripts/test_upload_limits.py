@@ -721,21 +721,21 @@ def website_section() -> None:
               and not Path(saved).with_suffix(".png").exists() and files.preview_path_for(saved).exists(),
               "save_photo of a 61 MP PNG that came another way (WhatsApp): stored as a <= 60 MP photo_02.jpg")
 
-    # /reports/analyze-photos saves the same way before its AI call.
+    # The edit form's temp save (_save_temp_photos, behind upload-photos).
     who = SimpleNamespace(id="analyst")
     uploads = [UploadFile(file=io.BytesIO(photo_jpeg(size=(400, 300))), filename="a.jpg"),
                UploadFile(file=io.BytesIO(MID_JPEG), filename="b.jpg")]
     try:
         main._save_temp_photos(uploads, [".jpg", ".jpg"], who)
-        check(False, "analyze-photos' save refuses the bomb")
+        check(False, "the temp save refuses the bomb")
     except main.HTTPException as exc:
         left = [p for p in files.tmp_dir().iterdir() if p.name.startswith("uanalyst-")]
         check(exc.status_code == 413 and "'b.jpg'" in str(exc.detail) and left == [],
-              "analyze-photos' save: a bomb 413 with the words, all or none", (exc.status_code, exc.detail, left))
+              "the temp save: a bomb 413 with the words, all or none", (exc.status_code, exc.detail, left))
     uploads = [UploadFile(file=io.BytesIO(BIG_JPEG), filename="big.jpg")]
     saved = main._save_temp_photos(uploads, [".jpg"], who)
     check(len(saved) == 1 and stored_facts(saved[0])["pixels"] <= files.MAX_PHOTO_PIXELS,
-          "analyze-photos' save: a 63 MP JPEG saved resized (what Gemini then gets)")
+          "the temp save: a 63 MP JPEG saved resized")
 
 
 # ------------------------------------------------------------------ Telegram

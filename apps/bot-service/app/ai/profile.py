@@ -275,6 +275,7 @@ EXCLUDED = {
     "auth_cookie_secure": "sign-in",
     "strict_password_rules": "sign-in",
     "min_free_disk_gb": "the disk guard on uploads",
+    "pdf_render_timeout_seconds": "how long a PDF render may take: after the reading, never what the AI is asked",
     "enable_api_docs": "the API's own docs pages",
     "catalogue_enabled": "the parts-catalogue look-up after the reading (its cache in the linked parts: "
                          "intake_links_catalogue)",
