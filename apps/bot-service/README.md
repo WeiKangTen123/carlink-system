@@ -18,7 +18,7 @@ Deliberately **not** built yet (see `docs/proposal.md` section J for when): Post
 
 ## Setup
 
-Requires Python 3.11+.
+Requires Python 3.13 (the api image's and CI's; `.python-version`).
 
 ```bash
 cd apps/bot-service

@@ -11,13 +11,13 @@
 # uv (pip install uv), from apps/bot-service:
 #
 #   uv pip compile requirements.in -o requirements.txt --generate-hashes \
-#       --python-version 3.11 --python-platform x86_64-manylinux_2_39
+#       --python-version 3.13 --python-platform x86_64-manylinux_2_39
 #
 #   (add --upgrade-package <name> to move one package, --upgrade for all;
 #   without either, the versions already in requirements.txt are kept)
 #
-# Linux, CPython 3.11: the image's (python:3.11-slim, Debian trixie, glibc
-# 2.41) and CI's (ubuntu-latest). Commit both files in one pull request;
+# Linux, CPython 3.13: the image's (python:3.13-slim, Debian trixie, glibc
+# 2.41) and CI's (ubuntu-latest, setup-python 3.13). Commit both files in one pull request;
 # CI's test run is the check. Dependabot (.github/dependabot.yml) re-makes
 # the lock the same way (pip-compile --generate-hashes) in its own PRs.
 #
