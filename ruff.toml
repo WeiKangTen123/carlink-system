@@ -6,10 +6,16 @@
 # doesn't change what is checked: 0.17's own defaults add some 3,000 style
 # hits to this code. Widen the list deliberately, with a new baseline.
 
-# The api/bot image's Python (apps/bot-service/Dockerfile); the parts worker
-# runs 3.12 (tools/parts_mcp/.python-version).
-target-version = "py311"
-per-file-target-version = { "tools/parts_mcp/**" = "py312" }
+# The Python both images run: the api/bot image (apps/bot-service/Dockerfile)
+# and the parts worker's (tools/parts_mcp/Dockerfile); each folder's
+# .python-version says the same.
+target-version = "py313"
+# Except two scripts CI runs on the runner's own python3 (ubuntu-latest:
+# 3.12), not setup-python's: the guard's self-test (.github/scripts, the
+# guard job) and the lint ratchet (tools/lint, the dashboard job's ESLint
+# step). 3.13-only syntax there would fail those jobs, so ruff reads them
+# as 3.12.
+per-file-target-version = { ".github/scripts/**" = "py312", "tools/lint/**" = "py312" }
 
 [lint]
 # Pyflakes (F: unused imports and variables, undefined names, ...) and

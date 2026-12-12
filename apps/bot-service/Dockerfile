@@ -1,14 +1,16 @@
 # Base image pinned by digest as well as tag, so every build starts from the
-# same bytes (owner's rule: base images pinned). python:3.11-slim here is
-# Python 3.11.18 on Debian trixie, as pulled on 26 Nov 2026.
+# same bytes (owner's rule: base images pinned). python:3.13-slim here is
+# Python 3.13.18 on Debian trixie, the tag's digest on 12 Dec 2026 (image
+# made 24 Nov 2026). Python 3.11 until deps batch 3 (Dependabot #112): the
+# lock (requirements.txt), CI and .python-version moved with it.
 # Dependabot's docker updates (.github/dependabot.yml) move the digest (and
 # the tag) in their own PRs. To refresh by hand, read the tag's current
 # digest and paste it after the @:
-#   docker buildx imagetools inspect python:3.11-slim     (the "Digest:" line)
+#   docker buildx imagetools inspect python:3.13-slim     (the "Digest:" line)
 # or, without Docker, the Docker-Content-Digest header of
-#   https://registry-1.docker.io/v2/library/python/manifests/3.11-slim
+#   https://registry-1.docker.io/v2/library/python/manifests/3.13-slim
 # (anonymous token from auth.docker.io; see infra/README.md "Pinned images").
-FROM python:3.11-slim@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 WORKDIR /app
 

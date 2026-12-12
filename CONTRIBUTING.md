@@ -61,7 +61,7 @@ Runbooks (deploy, backups, restore): [infra/README.md](infra/README.md).
 
 ## Run the checks locally
 
-Backend (`apps/bot-service`, Python 3.11):
+Backend (`apps/bot-service`, Python 3.13):
 
 ```bash
 python -m pip install --require-hashes -r requirements.txt   # the lock: CI's and the image's versions (Linux)

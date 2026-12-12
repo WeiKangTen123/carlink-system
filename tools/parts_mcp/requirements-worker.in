@@ -12,10 +12,10 @@
 # after changing this file, from tools/parts_mcp:
 #
 #   uv pip compile requirements-worker.in -o requirements-worker.txt \
-#       --generate-hashes --python-version 3.12 \
+#       --generate-hashes --python-version 3.13 \
 #       --python-platform x86_64-manylinux_2_39
 #
-# Linux, CPython 3.12: the image's (python:3.12-slim, Debian trixie).
+# Linux, CPython 3.13: the image's (python:3.13-slim, Debian trixie).
 curl_cffi==0.17.0
 beautifulsoup4==4.15.0
 lxml==6.1.3
