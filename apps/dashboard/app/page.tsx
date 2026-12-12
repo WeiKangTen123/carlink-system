@@ -236,13 +236,15 @@ function Tile({
 }
 
 /** Plate, vehicle, owner, age and status, as recorded. An unfinished
- * intake opens in the wizard (it has no case page yet). */
+ * intake opens in the wizard (it has no case page yet). One line on a wide
+ * screen; on a phone it wraps, the age, status and Open kept together on
+ * the right (globals.css .oldest-case-row). */
 function OldestCaseRow({ r, showOwner }: { r: ReportSummary; showOwner: boolean }) {
   const draft = r.status === "intake";
   const days = daysOpen(r.created_at);
   const kind = statusKind(r.status);
   return (
-    <Link href={draft ? `/reports/new?draft=${r.id}` : `/reports/${r.id}`} prefetch={false} className="analytics-case-link">
+    <Link href={draft ? `/reports/new?draft=${r.id}` : `/reports/${r.id}`} prefetch={false} className="analytics-case-link oldest-case-row">
       <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>{caseTitle(r)}</span>
       {/* caseTitle already falls back to the vehicle when there is no
           plate, so the vehicle is only repeated beside a real plate. */}
@@ -256,25 +258,27 @@ function OldestCaseRow({ r, showOwner }: { r: ReportSummary; showOwner: boolean 
           {ownerLabel(r.owner)}
         </span>
       )}
-      <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>
-        filed {days === 0 ? "today" : `${days}d ago`}
-      </span>
-      <span
-        className="status-pill"
-        style={{
-          fontSize: 10,
-          whiteSpace: "nowrap",
-          ...(kind === "awaiting"
-            ? { background: "var(--badge-amber-bg)", color: "var(--badge-amber-text)", borderColor: "var(--badge-amber-border)" }
-            : kind === "intake"
-              ? { background: "var(--badge-blue-bg)", color: "var(--badge-blue-text)", borderColor: "var(--badge-blue-border)" }
-              : {}),
-        }}
-      >
-        {statusLabel(r.status)}
-      </span>
-      <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-cyan)", display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>
-        {draft ? "Resume" : "Open"} <ArrowRight style={{ width: 11, height: 11 }} />
+      <span className="oldest-case-end">
+        <span style={{ fontSize: 11, color: "var(--text-muted)", fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>
+          filed {days === 0 ? "today" : `${days}d ago`}
+        </span>
+        <span
+          className="status-pill"
+          style={{
+            fontSize: 10,
+            whiteSpace: "nowrap",
+            ...(kind === "awaiting"
+              ? { background: "var(--badge-amber-bg)", color: "var(--badge-amber-text)", borderColor: "var(--badge-amber-border)" }
+              : kind === "intake"
+                ? { background: "var(--badge-blue-bg)", color: "var(--badge-blue-text)", borderColor: "var(--badge-blue-border)" }
+                : {}),
+          }}
+        >
+          {statusLabel(r.status)}
+        </span>
+        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-cyan)", display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>
+          {draft ? "Resume" : "Open"} <ArrowRight style={{ width: 11, height: 11 }} />
+        </span>
       </span>
     </Link>
   );

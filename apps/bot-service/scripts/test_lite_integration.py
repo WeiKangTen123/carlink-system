@@ -7,8 +7,8 @@ from the files T could not edit.
 Checked:
   - a re-read keeps a checked Other and still adds a NEW named Other
     (intake/pipeline.merge_redraft compares prefill.item_key, not the part);
-  - the second look's zones hold the new parts, and its photo rule is the
-    reading's (a damage-showing "other" photo counts without a part);
+  - the car's zones (second_look.ZONES, the zone reads' parts) hold the new
+    parts;
   - the Annex A scaffold (synthesize_annexes, no database) names and keys a
     named Other as prefill does, and a dismissed Other hides nothing else;
   - the damage-items API takes, cleans and keeps other_part_name, and
@@ -27,7 +27,6 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -153,30 +152,6 @@ def second_look() -> None:
         mine = {p for p in sl.ZONES[side.lower()] if any(p.endswith(n) for n in NEW_PARTS)}
         check(mine == {f"{side} {end} {n}" for end in ("Front", "Rear") for n in NEW_PARTS},
               f"the {side.lower()} side holds its regulators, tyres and arch trims", str(sorted(mine)))
-    found, _ = sl.candidates(None, make=None, model=None, listed={"Left Front Door"}, dismissed=set(), sorter_parts=[])
-    names = [c.part for c in found]
-    check({"Left Front Window Regulator", "Left Front Tyre", "Left Front Wheel Arch Trim"} <= set(names)
-          and "Right Front Window Regulator" not in names,
-          "a damaged door makes its side's regulator, tyre and arch trim candidates", json.dumps(names))
-    check(sl._zones_of("Wheel Arch Trim (side undetermined)") == {"front", "rear"}
-          and sl._zones_of("Window Regulator (side undetermined)") == {"left", "right"},
-          "an undetermined new part takes its sided names' zones")
-
-    def photo(i, kind, part=None, damage=True, area=None):
-        return SimpleNamespace(id=f"x{i}", kind=kind, area=area, part=part, shows_damage=damage, quality="good",
-                               excluded=False)
-
-    grid = [photo(0, kind, part, damage) for kind in ("damage", "other", "interior", "tyre", "overview", "scene")
-            for part in (None, "Left Front Door") for damage in (True, False)]
-    differ = [(p.kind, p.part, p.shows_damage) for p in grid
-              if sl._is_evidence(p) != pipeline._is_damage_evidence(p)]
-    check(not differ, "the second look's evidence rule is the reading's (pipeline._is_damage_evidence)", str(differ))
-    photos = [photo(1, "other", damage=True, area="left"), photo(2, "other", damage=False, area="left"),
-              photo(3, "interior", damage=True, area="left"), photo(4, "damage", part="Left Front Door", area="left")]
-    picked = [p.id for p in sl.pick_photos(photos, zones={"left"}, read_ids=set(), candidate_parts=set(), item_photo_ids=set())]
-    check(picked == ["x1", "x4"],
-          "a damage-showing 'other' photo with no part is looked at again (a removed regulator); an undamaged one "
-          "and a part-less interior one are not", json.dumps(picked))
 
 
 def scaffold() -> None:
@@ -368,7 +343,7 @@ def main_() -> int:
     init_db()
     for name, fn in (
         ("a re-read and the named Others", redraft),
-        ("the second look's zones and photos", second_look),
+        ("the car's zones", second_look),
         ("the Annex A scaffold", scaffold),
         ("the damage-items API", api),
         ("the start-up refresh of past lines", startup_step),

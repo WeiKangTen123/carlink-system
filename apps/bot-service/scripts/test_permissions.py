@@ -251,7 +251,6 @@ DECISIONS = {
     ("GET", "/library/tree"): ("signed-in", "2A: as GET /library"),
     ("GET", "/settings"): ("signed-in", "company name; P6's public_contact_phone, dpo_contact, company_key_billed to admins only"),
     ("GET", "/parts-history"): ("special", "signed-in; file names admin only, no plates at all (Stage 1 K0); prices admin or sees_all_cases (B2)"),
-    ("POST", "/reports/analyze-photos"): ("special", "signed-in; AI allowed (409 ai_key_missing) before any file is saved (B2)"),
 
     ("GET", "/users"): ("admin", "with the three ticks and case counts"),
     # 3C admin queue of new components (app/api/component_queue.py; tested in scripts/test_admin_queue.py).
@@ -899,9 +898,7 @@ def auth_me() -> None:
 def b2_ai_allowed() -> None:
     A, B, S, V, admin = W.A, W.B, W.S, W.V, W.admin
     a_draft = new_draft(A, photos=1)
-    tmp = STORAGE / "tmp"
-    tmp.mkdir(exist_ok=True)
-    before_calls, before_tmp = len(GEMINI_CALLS), len(list(tmp.iterdir()))
+    before_calls = len(GEMINI_CALLS)
     r = A.c.post(f"/intake/{a_draft}/process", json={"mode": "all"})
     check(r.status_code == 409 and code_of(r) == "ai_key_missing" and jd(r).get("detail") == AI_OFF_DETAIL,
           "A (no AI tick) POST /intake/{id}/process -> 409 ai_key_missing, with the plain-English detail", brief(r))
@@ -909,9 +906,6 @@ def b2_ai_allowed() -> None:
           repr(jd(A.c.get(f"/intake/{a_draft}")).get("stage")))
     r = A.c.post(f"/reports/{W.A_F1}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
     check(r.status_code == 409 and code_of(r) == "ai_key_missing", "A POST /reports/{id}/annex-suggestions/ai -> 409 ai_key_missing", brief(r))
-    r = A.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
-    check(r.status_code == 409 and code_of(r) == "ai_key_missing", "A POST /reports/analyze-photos -> 409 ai_key_missing", brief(r))
-    check(len(list(tmp.iterdir())) == before_tmp, "...refused before any file is saved", f"{before_tmp} -> {len(list(tmp.iterdir()))} temp files")
     check(ai_idle(), "(nothing left running in the background: had anything started, its calls are in)",
           "still running: " + ", ".join(ai_threads()))
     check(len(GEMINI_CALLS) == before_calls, "no Gemini call was made for A", f"{len(GEMINI_CALLS) - before_calls} calls")
@@ -934,10 +928,6 @@ def b2_ai_allowed() -> None:
         time.sleep(0.05)
     r = V.c.post(f"/reports/{v_case}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
     check(r.status_code == 200, "V asks the AI for Annex A lines", brief(r))
-    r = V.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
-    check(r.status_code == 200, "V analyzes photos", brief(r))
-    for p in jd(r).get("temp_photo_paths") or []:
-        Path(p).unlink(missing_ok=True)
     r = admin.c.post(f"/reports/{W.A_F1}/annex-suggestions/ai", json={"parts": ["Rear Bumper"]})
     check(r.status_code == 200, "the admin asks the AI on A's case", brief(r))
 
@@ -1112,7 +1102,7 @@ def b2_render_limits() -> None:
 
 
 def b2_disk_guard() -> None:
-    A, V = W.A, W.V
+    A = W.A
     real = shutil.disk_usage
     usage = namedtuple("usage", "total used free")
 
@@ -1131,8 +1121,8 @@ def b2_disk_guard() -> None:
         made = jd(r).get("id") if r.status_code == 200 else None
         r = A.c.post(f"/intake/{W.A_D1}/photos", files={"file": ("IMG_9.jpg", jpeg(), "image/jpeg")}, data={"position": "9"})
         check(r.status_code == 507 and code_of(r) == "disk_full", "1 GB free: POST /intake/{id}/photos -> 507 disk_full", brief(r))
-        r = V.c.post("/reports/analyze-photos", data={"description": "x"}, files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
-        check(r.status_code == 507 and code_of(r) == "disk_full", "1 GB free: POST /reports/analyze-photos -> 507 disk_full", brief(r))
+        r = A.c.post(f"/reports/{W.A_F1}/upload-photos", files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
+        check(r.status_code == 507 and code_of(r) == "disk_full", "1 GB free: POST /reports/{id}/upload-photos -> 507 disk_full", brief(r))
         r = A.c.post("/reports", json={"draft": case_data(plate="SDF1111A")})
         check(r.status_code == 507 and code_of(r) == "disk_full", "1 GB free: POST /reports -> 507 disk_full", brief(r))
     finally:

@@ -97,8 +97,8 @@ def image_part(path: str, kind: str | None = None, resolutions: str | None = Non
     kind: the photo's kind as the sorter filed it (ai/triage.PHOTO_KINDS),
     "unsorted" for a photo not sorted, on the reading call. The image then
     carries the resolution settings.gemini_image_resolution names for that
-    kind (image_resolution). None -- sorting, the second look, the bot,
-    which know no kinds -- sends the image as before, at Gemini's default.
+    kind (image_resolution). None -- sorting, the bot, which know no
+    kinds -- sends the image as before, at Gemini's default.
     resolutions: another table written like that setting, used in its
     place (E12b: the main read's settings.gemini_image_resolution_main_read);
     None: the setting's.
@@ -130,23 +130,19 @@ def image_resolution(kind: str | None, resolutions: str | None = None) -> str | 
 
 
 # call_structured's purpose -> the settings that tune that kind of call
-# (config.gemini_thinking_level_read / _sort / _second_look and
-# gemini_read_tools). Keyed by the purpose each caller already passes --
-# extraction.draft_report, triage.triage_photos, second_look.look -- so
-# none of them changes; the benchmark keys its accounting by them too. The
-# Telegram bot drafts through draft_report, so "draft" is its call as well.
-# A purpose not here (annex suggestions) is sent as it always was.
-CALL_KINDS = {"draft": "read", "photo sort": "sort", "second look": "second_look"}
+# (config.gemini_thinking_level_read / _sort and gemini_read_tools). Keyed
+# by the purpose each caller already passes -- extraction.draft_report,
+# triage.triage_photos -- so none of them changes; the benchmark keys its
+# accounting by them too. The Telegram bot drafts through draft_report, so
+# "draft" is its call as well. A purpose not here (annex suggestions) is
+# sent as it always was.
+CALL_KINDS = {"draft": "read", "photo sort": "sort"}
 # Contract 8 D2: a zone call (ai/zone_read.py) is part of the reading.
 # Contract 9: on its own light chain (settings.gemini_zone_chain), it takes
 # the reading's thinking level for each model -- the lites read at "high"
 # -- but never the reading's tools: zoom measured no gain, and a zone call
 # isn't asked to use them.
 CALL_KINDS["draft_zone"] = "zone"
-# Contract 9: the lite re-check of the suggestions (ai/check.py), on its
-# own chain (settings.gemini_check_chain) with its own thinking level
-# (settings.gemini_thinking_level_check, unset: none sent).
-CALL_KINDS["check"] = "check"
 # Contract 10: the linked check of the linked parts (ai/link_check.py), on
 # its own light chain (settings.gemini_link_chain) with its own thinking
 # level (settings.gemini_thinking_level_link, unset: none sent).
@@ -265,10 +261,10 @@ def call_structured(
 
     judge_key=False: what this call's chain says about an own key is not
     stored on it (the call still ends in AiUnavailable when that key was all
-    there was). The second look passes it: its own short chain being used
-    up says nothing about the reading's models, and storing "quota" (or
-    "invalid" for "limit: 0") would switch the person's key off for every
-    AI call (review, 2026-11-09).
+    there was). The extra calls pass it (the retired second look first):
+    their own short chain being used up says nothing about the reading's
+    models, and storing "quota" (or "invalid" for "limit: 0") would switch
+    the person's key off for every AI call (review, 2026-11-09).
 
     tools_note: words added to the system prompt on a try whose request
     carries tools (tools_try), e.g. the reading's ZOOM_NOTE; never on any

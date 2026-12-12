@@ -135,8 +135,8 @@ rendering_now = _OneAtATime()
 
 # --------------------------------------------------------------- photos
 
-# Photos added on the report form (POST /reports/{id}/upload-photos, and
-# /reports/analyze-photos), for unvetted accounts. Each can be 25 MB of the shared
+# Photos added on the report form (POST /reports/{id}/upload-photos), for
+# unvetted accounts. Each can be 25 MB of the shared
 # disk in storage/tmp until the case is saved (or the day-old sweep), and a
 # case rarely gets more than a few dozen: 60 an hour leaves room for a big
 # one while stopping a script filling the disk.
@@ -159,8 +159,8 @@ def charge_photo_uploads(user: CurrentUser, count: int) -> bool:
 
 # ------------------------------------------------------------------- AI
 
-# One AI request at a time per account, whoever's case it is for: Analyze
-# photos, Annex A "Ask AI", and an intake run for as long as it runs. Each
+# One AI request at a time per account, whoever's case it is for: Annex A
+# "Ask AI", and an intake run for as long as it runs. Each
 # is up to minutes of Gemini calls on the presser's key (or the company's),
 # holding one of the api's threads; a second one meanwhile is refused at
 # once rather than queued. In memory: the api is one process.

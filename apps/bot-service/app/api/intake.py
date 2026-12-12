@@ -1,6 +1,6 @@
 """Dashboard case intake (the New Intake wizard).
 
-Replaces the single-request /reports/analyze-photos flow for the dashboard,
+Replaced the single-request /reports/analyze-photos flow (removed Dec 2026),
 which couldn't take a real case: the four sample cases are 41-78 photos and
 88-194MB each, against a 25MB request limit and one 45s Gemini call.
 
@@ -85,7 +85,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/intake", tags=["intake"])
 
 ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
-MAX_PHOTO_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB, same as /reports/analyze-photos
+MAX_PHOTO_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB, same as /reports/{id}/upload-photos
 MAX_PHOTOS_PER_CASE = 150
 # Real cases are 90-200MB; this leaves room for a big one while stopping a
 # single draft from taking 150 x 25MB = 3.75GB of a shared VM's disk.

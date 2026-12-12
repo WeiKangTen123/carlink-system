@@ -134,7 +134,8 @@ export default async function AnalyticsPage({
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 20 }}>
+      {/* Two columns on a wide screen, one on a phone (globals.css .analytics-grid). */}
+      <div className="analytics-grid analytics-grid-even">
         {/* Decision: what parts should I keep in stock? */}
         <div className="card-glass">
           <div className="card-header">
@@ -219,7 +220,7 @@ export default async function AnalyticsPage({
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 20 }}>
+      <div className="analytics-grid analytics-grid-wide">
         <div className="card-glass">
           <div className="card-header" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
             <div>

@@ -58,7 +58,6 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "fake-carmap-review-key"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["MIN_FREE_DISK_GB"] = "0"
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 for _name in ("INTAKE_LINKS", "INTAKE_LINK_CHECK", "INTAKE_LINKS_MAX", "INTAKE_LINKS_TYPES", "INTAKE_LINKS_SIDE",
               "INTAKE_LINKS_INTACT", "INTAKE_LINKS_UNKNOWN_HIT", "INTAKE_LINKS_CATALOGUE", "INTAKE_CAR_MAP",
               "INTAKE_LINKS_ORDER", "INTAKE_LINKS_ASSEMBLY_MAX", "INTAKE_LINKS_STRIPDOWN_CAP",

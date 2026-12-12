@@ -1030,11 +1030,11 @@ def temp_files() -> None:
     check(r.status_code == 200 and photos == 1, "A attaches A's own upload", f"{brief(r)} photos={photos}")
     W.extra_A_cases = getattr(W, "extra_A_cases", []) + ([a_new] if a_new else [])
 
-    r = admin.c.post("/reports/analyze-photos", data={"description": "rear damage"},
-                     files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
+    # The edit form's uploads (analyze-photos, the old way in, went in Dec 2026).
+    r = A.c.post(f"/reports/{a_new}/upload-photos", files=[("photos", ("IMG_1.jpg", jpeg(), "image/jpeg"))])
     paths = jd(r).get("temp_photo_paths") or []
-    check(r.status_code == 200 and paths and all(Path(p).name.startswith(f"u{admin.id}-") for p in paths),
-          "uploads through analyze-photos are named u{user_id}-...", f"{brief(r)}")
+    check(r.status_code == 200 and paths and all(Path(p).name.startswith(f"u{A.id}-") for p in paths),
+          "uploads through upload-photos are named u{user_id}-...", f"{brief(r)}")
     for p in paths:
         Path(p).unlink(missing_ok=True)
 

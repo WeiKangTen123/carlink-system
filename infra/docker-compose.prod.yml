@@ -72,7 +72,6 @@ x-bot-service: &bot-service
     - INTAKE_READ_MODE=${INTAKE_READ_MODE:-single}
     - INTAKE_ZONE_ONLY=${INTAKE_ZONE_ONLY:-suggest}
     - INTAKE_ZONE_EVIDENCE=${INTAKE_ZONE_EVIDENCE:-off}
-    - INTAKE_CHECK_MODE=${INTAKE_CHECK_MODE:-off}
     # Contract 10: linked parts in detection, the linked check, the parts
     # catalogue's diagram neighbours as candidates, and staff Telegram photos
     # on the same full detection. Defaults are config.py's (all off; the

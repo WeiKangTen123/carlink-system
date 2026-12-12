@@ -59,7 +59,11 @@ the profile. Never in it: keys, tokens, secrets, URLs, folders, and settings
 that only pace or cap the calls (the same requests, sent sooner or later) or
 belong to sign-in, storage or housekeeping. INCLUDED_WHEN_ON holds the
 switches added since that join the values only once they are on (the L1
-rule switches): off, the id is the one made before they existed.
+rule switches): off, the id is the one made before they existed. RETIRED
+holds the INCLUDED names whose settings were removed with their code
+(measured as no gain or worse, never on in production): each keeps
+the one value it ever had on a stack, so the id is the one made before they
+went.
 
 Where it goes (app/reports/knowledge.py): each AI run's stamp (AiRun.
 knowledge["profile"], with "lane" and "release"), the case's stamp at filing
@@ -97,7 +101,10 @@ _RELEASE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{0,39}")
 # its answer: the reading, the sort, the zone reads, the linked parts, the
 # suggestions and their re-check. Grouped as config.py has them.
 INCLUDED = (
-    # The models of each kind of call, and the switches of the calls themselves.
+    # The models of each kind of call, and the switches of the calls themselves
+    # (gemini_second_look_chain, gemini_check_chain, gemini_decision_model,
+    # gemini_thinking_level_second_look, gemini_thinking_level_check,
+    # second_look_enabled: RETIRED).
     "gemini_model_chain",
     "gemini_triage_model_chain",
     "gemini_second_look_chain",
@@ -142,19 +149,20 @@ INCLUDED = (
     "intake_parallel_reads",
     "intake_firm_words",
     "intake_user_fields",
-    # The zone reads.
+    # The zone reads (intake_grid_marks: RETIRED).
     "intake_grid_marks",
     "intake_zone_only",
     "intake_zone_evidence",
     "intake_zone_packs",
     "intake_zone_photo_half",
     "intake_zone_wrong_end",
-    # Sides, and what the photo sorter's own words add.
+    # Sides, and what the photo sorter's own words add
+    # (intake_side_from_sorter: RETIRED).
     "intake_side_from_sorter",
     "intake_keep_other_side",
     "intake_sorter_hints",
     "intake_intact_rule",
-    # The re-check of the suggestions.
+    # The re-check of the suggestions (all four RETIRED).
     "intake_check_mode",
     "intake_check_resolution",
     "intake_check_yes",
@@ -187,6 +195,35 @@ INCLUDED = (
     "intake_links_stripdown_max",
     "intake_keep_cut",
 )
+
+# Settings removed with their code (chore/retire-dead-switches, Dec 2026):
+# {INCLUDED name: its default, the value it was removed at}. Each was
+# measured as no gain or worse and never turned on in production (its
+# compose never passed it, or passed only the default), so production's ids
+# were all made with this value. It stays in the values at that value, in
+# its place in INCLUDED, and every id made at the defaults -- production's
+# included -- is unchanged. Never edit a value here: those ids would move.
+RETIRED = {
+    # Grid marks on the zone reads' photos (ai/grid.py): measured worse.
+    "intake_grid_marks": False,
+    # The sorter's side for a part read on the other side (pipeline.
+    # side_from_sorter): no parts added, sides worse (2026-11-10).
+    "intake_side_from_sorter": False,
+    # The re-check of the suggestions (ai/check.py, ai/decisions.py: the
+    # Decisions API and its lite fallback): dropped after its runs failed.
+    "intake_check_mode": "off",
+    "intake_check_resolution": "medium",
+    "intake_check_yes": 0.7,
+    "intake_check_no": 0.3,
+    "gemini_check_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_decision_model": "gemini-decision-1",
+    "gemini_thinking_level_check": None,
+    # The second look's own call (ai/second_look.py): off since 9 Nov 2026,
+    # its strong models' 20 a day don't fit the free tier.
+    "gemini_second_look_chain": "gemini-3.5-flash,gemini-3.6-flash",
+    "gemini_thinking_level_second_look": None,
+    "second_look_enabled": False,
+}
 
 # Switches that join the profile only once they are on: {name: its off
 # value}. Off, the setting is not in the values at all, so every id made
@@ -242,6 +279,7 @@ EXCLUDED = {
     "auth_cookie_secure": "sign-in",
     "strict_password_rules": "sign-in",
     "min_free_disk_gb": "the disk guard on uploads",
+    "pdf_render_timeout_seconds": "how long a PDF render may take: after the reading, never what the AI is asked",
     "enable_api_docs": "the API's own docs pages",
     "catalogue_enabled": "the parts-catalogue look-up after the reading (its cache in the linked parts: "
                          "intake_links_catalogue)",
@@ -295,10 +333,11 @@ def _value(name: str, value):
 
 def values(source=None) -> dict:
     """{name: value} of every INCLUDED setting, in INCLUDED's order, from
-    `source` (default: the app's settings); then each INCLUDED_WHEN_ON one
-    that is not off."""
+    `source` (default: the app's settings) -- a RETIRED one at its frozen
+    value; then each INCLUDED_WHEN_ON one that is not off."""
     source = settings if source is None else source
-    out = {name: _value(name, getattr(source, name, None)) for name in INCLUDED}
+    out = {name: _value(name, RETIRED[name] if name in RETIRED else getattr(source, name, None))
+           for name in INCLUDED}
     for name, off in INCLUDED_WHEN_ON.items():
         value = getattr(source, name, off)
         if value is not None and value != off:

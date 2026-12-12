@@ -29,6 +29,7 @@ import traceback
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 from PIL import Image
 
@@ -47,15 +48,13 @@ STORAGE.mkdir()
 os.environ["STORAGE_DIR"] = str(STORAGE)
 os.environ["SECRETS_DIR"] = str((_tmp / "secrets").resolve())
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
-os.environ["GEMINI_API_KEY"] = "AIzaSyFakeCompanyKeyForDeleteDraftTest01"
+os.environ["GEMINI_API_KEY"] = fake_google_key("SyFakeCompanyKeyForDeleteDraftTest01")
 os.environ["GEMINI_MIN_CALL_INTERVAL_SECONDS"] = "0"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
 os.environ["TWILIO_ACCOUNT_SID"] = ""
 os.environ["TWILIO_AUTH_TOKEN"] = ""
 os.environ["MIN_FREE_DISK_GB"] = "0"
-# One reading call per run; the second look has its own test.
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 
 _real_connect = socket.socket.connect
 

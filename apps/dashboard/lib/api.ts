@@ -933,7 +933,8 @@ export type DamageSummaryItem = {
   /** Contract 8 D2 (zone reading): the photos the part was seen in, as
    * photo_reference is written ("@<photo id>" in a draft, "P07" once
    * filed); the reads that found it ("overall", "zone:rear"...); the grid
-   * cells of photo_reference (grid marks, off). Empty on older cases. */
+   * cells of photo_reference (grid marks, retired Dec 2026: always empty
+   * now). Empty on older cases. */
   seen_in?: string[];
   found_by?: string[];
   grid_cells?: string[];
@@ -1868,7 +1869,6 @@ export type AiRunKind =
   | "read"
   | "redraft"
   | "annex_suggest"
-  | "redetect"
   | "lookup"
   | "second_look"
   | "read_zones"
@@ -2015,7 +2015,6 @@ const AI_RUN_KIND_LABELS: Record<string, string> = {
   read: "Read case",
   redraft: "Re-draft",
   annex_suggest: "Annex A suggestions",
-  redetect: "Re-run detection",
   lookup: "Price lookup",
   second_look: "Second look",
   read_zones: "Zone reads",

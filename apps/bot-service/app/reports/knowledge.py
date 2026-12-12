@@ -137,7 +137,7 @@ MAX_PROMPTS = 8
 MAX_STEPS = 12
 # The runs that read the photos and drafted the case (accuracy.READ_KINDS):
 # the only ones whose stamp names the reading prompt.
-READ_KINDS = ("read", "redraft", "redetect")
+READ_KINDS = ("read", "redraft")
 # The other steps that made the AI's draft and its suggestions: the sort,
 # the zone reads, the second look, the re-check and the linked check
 # (ai/runs.py KINDS).

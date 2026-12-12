@@ -127,8 +127,7 @@ updates:
 
   # Images named in the compose files (infra/): production's nginx, pinned
   # as tag@sha256:digest in docker-compose.prod.yml. The same rules as the
-  # base images above. docker-compose.yml there is the unused Phase-1 file
-  # (Postgres, Redis, MinIO; never deployed): its images are left alone.
+  # base images above.
   - package-ecosystem: docker-compose
     directory: /infra
     schedule:
@@ -147,7 +146,3 @@ updates:
       compose-images-patch:
         patterns: ["*"]
         update-types: [patch]
-    ignore:
-      - dependency-name: postgres
-      - dependency-name: redis
-      - dependency-name: minio/minio

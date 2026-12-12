@@ -82,8 +82,8 @@ CAPPED = dict(LINKS, intake_links_max=2, intake_links_stripdown_cap="out", intak
 # Section 1's full routes (test_c10_integration.off_scenario).
 PROBE_MODES = {
     "single": {},
-    "zones": dict(ZONES, intake_check_mode="lite"),
-    "links_on": dict(LINKS, intake_check_mode="lite"),
+    "zones": dict(ZONES),
+    "links_on": dict(LINKS),
     "links_capped": CAPPED,
 }
 
@@ -395,10 +395,13 @@ def golden_env(root: Path) -> dict:
 # gave at 75b9bb6, where section 1 still ran both trees and found them
 # equal. --golden prints them anew, and only when this tree and that commit
 # still agree (scripts/goldens.py).
+# "zones" and "links_on" re-taken the same way (--golden, both trees agreeing)
+# once their probe modes lost intake_check_mode="lite": the re-check was
+# retired in Dec 2026.
 GOLDEN = {
     "single": "f91f010f7b76d4ac79eec51bcc42da72359f570b35c3b4ca555a76ca8233adbe",
-    "zones": "62858d7df82a9b35b7ba600300a362473b1f7cff2564381560b7add4cdc95fd9",
-    "links_on": "44959d964c9ea91cafde3beeb4f866d602b7fbad6cae91cae8a7f8ab592f80fa",
+    "zones": "a6820bae00225424348f606641d8b1c9a9b1623d4572eca5e80c0a019d1cfa43",
+    "links_on": "a6bfb922fe5a6e3aa2a93906d54bbc6b768766a565133acad50b32e30cba4db0",
     "links_capped": "d35043cce1317f7341a752a50b80a60222b26a129078dc45d78a77b887143e85",
     "main_read_busy": "81a1114f047f5c5fc5d9720fd31edcdb0ffb92b4797268429d3a915d929e40a9",
     "main_read_busy_single": "81a1114f047f5c5fc5d9720fd31edcdb0ffb92b4797268429d3a915d929e40a9",

@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from fake_secrets import fake_google_key
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -28,14 +29,11 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 # Key-shaped, so "the key is never stored" means something (its last 4: 1234).
-COMPANY_KEY = "AIzaTestCompanyKeyForTheRunLog000001234"
+COMPANY_KEY = fake_google_key("TestCompanyKeyForTheRunLog000001234")
 os.environ["GEMINI_API_KEY"] = COMPANY_KEY
 os.environ["MIN_FREE_DISK_GB"] = "0"
 os.environ["RUN_BACKGROUND_CLEANUP"] = "false"
 os.environ["TELEGRAM_BOT_TOKEN"] = ""
-# This file checks the reading's runs and calls exactly; the second look
-# after it (one more call and run row) has its own test_second_look.py.
-os.environ["SECOND_LOOK_ENABLED"] = "false"
 
 import app.ai.structured as structured  # noqa: E402
 
@@ -290,10 +288,10 @@ def main() -> int:
             "annex_suggest", "ok", 1, None, None), annex
         ok("POST /annex-suggestions/ai: an annex_suggest row (no photos, 1 part with lines)")
 
-        print("Phase 2's start_run / finish_run, and a run that lost its process")
+        print("start_run / finish_run, and a run that lost its process")
         db = SessionLocal()
         try:
-            row = runs.start_run(db, report_id=rid, kind="redetect", channel="dashboard",
+            row = runs.start_run(db, report_id=rid, kind="read_zones", channel="dashboard",
                                  actor=AiActor.for_user(admin_id, "dashboard"))
             assert db.get(AiRun, row.id).status == "running"
             runs.finish_run(db, row, "failed", error=TimeoutError("no answer within 75s"), photos_sent=["P01"], attempts=[
@@ -303,7 +301,7 @@ def main() -> int:
                 "failed", "timeout", "own", "9z9z", None), row_text(done)
             assert done.error_text == "TimeoutError: no answer within 75s", done.error_text
             # Left "running" by a restart two hours ago; and one from 40 days ago.
-            db.add(AiRun(report_id=rid, kind="redetect", channel="dashboard", actor_user_id=admin_id, status="running",
+            db.add(AiRun(report_id=rid, kind="read_zones", channel="dashboard", actor_user_id=admin_id, status="running",
                          started_at=datetime.now(timezone.utc) - timedelta(hours=2)))
             db.add(AiRun(report_id=rid, kind="lookup", channel="system", status="ok",
                          started_at=datetime.now(timezone.utc) - timedelta(days=40),
@@ -312,7 +310,7 @@ def main() -> int:
         finally:
             db.close()
         listed = client.get(f"/reports/{rid}").json()["ai_runs"]
-        stale = next(r for r in listed if r["kind"] == "redetect" and r["finished_at"] is None)
+        stale = next(r for r in listed if r["kind"] == "read_zones" and r["finished_at"] is None)
         assert (stale["status"], stale["error_code"]) == ("aborted", "interrupted"), stale
         ok("start_run / finish_run (timeout code, own key last 4); a run 'running' for 2 hours shows aborted / interrupted")
 

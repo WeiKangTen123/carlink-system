@@ -18,8 +18,11 @@ What is checked, cheaply (one trivial query, one tiny file):
             held for longer than that fails.
   storage   a few bytes written to STORAGE_DIR, read back and removed.
 
-The answer names no path and no secret: "ok", or "fail: <the error's short
-text>". PRAGMA quick_check, a signed-in round trip and a PDF render are the
+Each check's result names no path and no secret: "ok", or "fail: <the
+error's short text>" (the CLI prints these). /health/deep answers only "ok"
+or "fail" per check; the api logs the short text as a WARNING ("Deep health
+check failed"), so an error's own words never leave the container (CodeQL
+#55). PRAGMA quick_check, a signed-in round trip and a PDF render are the
 deploy's deeper smoke (app/ops/smoke.py), not run on every probe.
 
 Only the standard library is used here, so the probe stays light.

@@ -35,6 +35,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from fake_secrets import fake_telegram_token
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -42,7 +43,7 @@ _tmp = tempfile.mkdtemp(prefix="telegram-profile-test-")
 os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
-TOKEN = "987654321:AAFakeTokenForRetryTestsOnly_0123456789xyz"
+TOKEN = fake_telegram_token("987654321", "AAFakeTokenForRetryTestsOnly_0123456789xyz")
 os.environ["TELEGRAM_BOT_TOKEN"] = TOKEN
 for _var in ("GEMINI_API_KEY", "GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "CARLINK_STACK",
              "PTB_TIMEDELTA"):

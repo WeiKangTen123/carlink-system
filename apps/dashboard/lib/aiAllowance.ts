@@ -12,8 +12,9 @@ import { API_BASE_URL, apiFetch } from "./api";
  * throwing. */
 
 /** What a model does in a run: the photo reader, the one tried when it is
- * busy or used up, the sorting of photos, a second reading. */
-export type AllowanceRole = "main" | "backup" | "sorting" | "second_look";
+ * busy or used up, the sorting of photos. (The second look's own models had
+ * "second_look", retired in Dec 2026 with its call.) */
+export type AllowanceRole = "main" | "backup" | "sorting";
 
 export type AllowanceModel = {
   model: string;
@@ -103,7 +104,6 @@ export const ROLE_LABELS: Record<AllowanceRole, string> = {
   main: "Main reader",
   backup: "Backup",
   sorting: "Sorting",
-  second_look: "Second look",
 };
 
 export function roleLabel(role: string): string {

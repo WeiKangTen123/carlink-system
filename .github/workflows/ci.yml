@@ -39,6 +39,12 @@ jobs:
         # HEAD^1 = the base branch for a PR's merge commit, the previous
         # master for a push (merges arrive as one commit on master).
         run: bash .github/scripts/guard.sh HEAD^1 HEAD
+      - name: The guard's own test (throwaway git repos; standard library only)
+        # What it blocks and lets through, the picture/spreadsheet/PDF
+        # allow-list included (S-L8). Runs even when the guard above failed:
+        # one result must not hide the other.
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/test_guard.py
 
   backend:
     name: backend

@@ -1289,6 +1289,33 @@ def case_leaves() -> None:
           and not any(doomed in line or PLATE in line for line in cap.lines),
           "and its log line names the error's kind only: no case id, no message", cap.lines)
 
+    # CodeQL #70: a forget step failing never fails the delete either, and
+    # its log line is the step and the error's kind only -- no case id, no
+    # message, no traceback.
+    doomed = add_case(base, signer="acct-1")
+    real_forget = case_delete.accuracy.forget
+
+    def failing_forget(*_a, **_kw):
+        raise RuntimeError(f"broken with {PLATE}")
+
+    cap = _Capture()
+    records: list[logging.LogRecord] = []
+    cap.emit = lambda rec: (records.append(rec), cap.lines.append(rec.getMessage()))
+    logging.getLogger("app.reports.case_delete").addHandler(cap)
+    case_delete.accuracy.forget = failing_forget
+    try:
+        r = W.admin.delete(f"/reports/{doomed}")
+    finally:
+        case_delete.accuracy.forget = real_forget
+        logging.getLogger("app.reports.case_delete").removeHandler(cap)
+    L.wait_idle()
+    check(r.status_code == 200 and not _report_exists(doomed), "a forget step failing: the delete still answers 200",
+          brief(r))
+    check(any("AI accuracy" in line and "RuntimeError" in line for line in cap.lines)
+          and not any(doomed in line or PLATE in line for line in cap.lines)
+          and not any(rec.exc_info for rec in records),
+          "and its log line names the step and the error's kind only: no case id, no message, no traceback", cap.lines)
+
     # Review-4b M1: N deletes while a rebuild is held make one more rebuild.
     wipe()
     for i in range(5):

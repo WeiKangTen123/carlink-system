@@ -45,6 +45,13 @@ export type AttentionOptions = {
   viewer?: { id: string; admin: boolean };
 };
 
+/** A reason as the card prints it, with the case's own tab for it: each
+ * reason is a link of its own, so a case with unpriced Annex A rows and an
+ * empty Annex B opens on either. href and tab are null for a draft (it
+ * opens in the wizard) and for a reason with no tab of its own (open long):
+ * the row's own link covers those. tab: the tab's name, as on the case page. */
+export type RowReason = Reason & { href: string | null; tab: string | null };
+
 /** One listed report as the card prints it, and nothing more: the page
  * hands these to the browser, not whole case summaries for rows the card
  * may fold away. */
@@ -56,7 +63,8 @@ export type AttentionRow = {
   /** ownerLabel(owner); null when the viewer isn't shown owners. */
   owner: string | null;
   unassigned: boolean;
-  reasons: Reason[];
+  reasons: RowReason[];
+  /** The tab of the worst reason, as AttentionItem.href. */
   href: string;
   action: "Resume" | "Open";
 };
@@ -77,6 +85,15 @@ const REASON_TAB: Partial<Record<ReasonKind, CaseTabId>> = {
   // GET /reports says how many, not where: most are cover-page fields
   // (Our Ref, dates, requester), so the case opens there.
   needs_you: "cover",
+};
+
+/** The case page's tab names (components/StudioApp.tsx TABS). */
+const TAB_LABEL: Record<CaseTabId, string> = {
+  detection: "Damage detection",
+  cover: "Cover page",
+  annexA: "Annex A",
+  annexB: "Annex B",
+  annexC: "Annex C",
 };
 
 const DAY_MS = 86_400_000;
@@ -158,12 +175,19 @@ export function reasonsFor(r: ReportSummary, now: number = Date.now()): Reason[]
   return reasons.sort((a, b) => rank(a.kind) - rank(b.kind));
 }
 
+/** The case on one reason's own tab; null for a draft (the wizard has no
+ * tabs) or a reason with no tab of its own. */
+export function reasonHref(r: ReportSummary, kind: ReasonKind): string | null {
+  if (r.status === "intake") return null;
+  const tab = REASON_TAB[kind];
+  return tab ? `/reports/${r.id}?tab=${tab}` : null;
+}
+
 /** Where a listed report opens: a draft in the wizard, a case on the tab of
  * its worst reason (or its default tab). */
 export function attentionHref(r: ReportSummary, worst: ReasonKind): string {
   if (r.status === "intake") return `/reports/new?draft=${r.id}`;
-  const tab = REASON_TAB[worst];
-  return `/reports/${r.id}${tab ? `?tab=${tab}` : ""}`;
+  return reasonHref(r, worst) ?? `/reports/${r.id}`;
 }
 
 /** Every report that needs someone, worst reason first, then oldest first. */
@@ -198,7 +222,11 @@ export function attentionRow(item: AttentionItem, showOwner: boolean): Attention
     vehicle: r.plate_number ? inferVehicleName(r) : null,
     owner: showOwner ? ownerLabel(r.owner) : null,
     unassigned: !r.owner,
-    reasons: item.reasons,
+    reasons: item.reasons.map((reason) => {
+      const href = reasonHref(r, reason.kind);
+      const tab = REASON_TAB[reason.kind];
+      return { ...reason, href, tab: href && tab ? TAB_LABEL[tab] : null };
+    }),
     href: item.href,
     action: item.action,
   };

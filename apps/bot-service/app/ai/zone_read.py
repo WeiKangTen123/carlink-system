@@ -52,7 +52,6 @@ from dataclasses import dataclass, field
 
 from app.ai import evidence, prompt_packs, runs
 from app.ai.extraction import _firm_condition, _sanitize_damage_summary
-from app.ai.grid import CELLS, grid_path
 from app.ai.keys import AiActor
 from app.ai.second_look import ZONES
 from app.ai.structured import call_structured, image_part
@@ -88,7 +87,6 @@ _SEEN = {
     CLOSE: ["front", "rear", "left", "right", UNCLEAR],
 }
 _LABEL_RE = re.compile(r"^P0*(\d+)$")
-_CELL_RE = re.compile(r"^[ABC][123]$")
 
 
 def _kind(zone: str) -> str:
@@ -164,12 +162,6 @@ _ZONE_NOTES = {
     "right": "'Wheel' is the rim and 'Tyre' the tyre.\n",
     CLOSE: "'Wheel' is the rim and 'Tyre' the tyre.\n",
 }
-# The one sentence grid marks add (settings.intake_grid_marks): where the
-# damage is before what it is.
-GRID_SENTENCE = (
-    "Each photo has a light 3x3 grid on it, cells A1 to C3 (rows A to C from the top, columns 1 to 3 from the left): "
-    "for each damaged part first set grid_cells to the cells the damage covers, then name the panel in those cells.\n"
-)
 # The one sentence the evidence tail fields add (settings.
 # intake_zone_evidence): words the Review step shows as "AI says", and a box
 # on the photo it cites. No numbers: a reason that quotes the plate is
@@ -238,8 +230,8 @@ def _walk_spec(zone: str, walk) -> "assembly_walk.ZoneSpec | None":
         return None
 
 
-def system_prompt(zone: str, grid: bool = False, evidence_mode: str = EVIDENCE_OFF, packs=(),
-                  photo_half: bool = False, walk=None) -> str:
+def system_prompt(zone: str, evidence_mode: str = EVIDENCE_OFF, packs=(), photo_half: bool = False,
+                  walk=None) -> str:
     """Short on purpose: the light models this is for follow a short prompt
     better than the overall reading's long one. evidence_mode
     (settings.intake_zone_evidence): "reason" / "reason_box" add the one
@@ -266,7 +258,6 @@ def system_prompt(zone: str, grid: bool = False, evidence_mode: str = EVIDENCE_O
         "the damage best; part, from the allowed names ('Other / Not Listed' only when none fits, with the part's "
         "name in other_part_name); condition_tokens, 1 to 3 of the allowed words; severity and remarks (Replace or "
         "Repair) when you can tell; ai_confidence, Low when the damage is slight or you are unsure.\n"
-        + (GRID_SENTENCE if grid else "")
         + EVIDENCE_SENTENCE.get(_evidence_mode(evidence_mode), "")
         + (PHOTO_HALF_SENTENCE if _photo_half_on(zone, photo_half) else "")
         + intact
@@ -295,12 +286,12 @@ def side_from_half(end: str, half) -> str | None:
     return "Left" if half == "left" else "Right"
 
 
-def response_schema(zone: str, labels: list[str], grid: bool = False, evidence_mode: str = EVIDENCE_OFF,
-                    packs=(), photo_half: bool = False, walk=None) -> dict:
+def response_schema(zone: str, labels: list[str], evidence_mode: str = EVIDENCE_OFF, packs=(),
+                    photo_half: bool = False, walk=None) -> dict:
     """The small schema: zone_side_seen first (fields are filled in schema
     order, so the model settles what it is looking at before it lists
-    parts), photo_reference before part (where, then what), grid_cells
-    between them when grid marks are on. Field names are DamageSummaryItem's
+    parts), photo_reference before part (where, then what). Field names
+    are DamageSummaryItem's
     -- but for the evidence tail fields (evidence_mode): reason, and in
     "reason_box" box_2d, last (once the part is settled and its confidence
     said), not required. They go into an Evidence entry (parse_answer).
@@ -316,8 +307,6 @@ def response_schema(zone: str, labels: list[str], grid: bool = False, evidence_m
     half = _photo_half_on(zone, photo_half)
     if half:
         item["photo_half"] = {"type": "string", "enum": list(PHOTO_HALVES)}
-    if grid:
-        item["grid_cells"] = {"type": "array", "items": {"type": "string", "enum": list(CELLS)}}
     item.update({
         "part": {"type": "string", "enum": names},
         "other_part_name": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -331,8 +320,7 @@ def response_schema(zone: str, labels: list[str], grid: bool = False, evidence_m
         item["reason"] = {"type": "string"}
     if mode == "reason_box":
         item["box_2d"] = {"type": "array", "items": {"type": "integer"}}
-    required = (["photo_reference"] + (["photo_half"] if half else []) + (["grid_cells"] if grid else [])
-                + ["part", "ai_confidence"])
+    required = ["photo_reference"] + (["photo_half"] if half else []) + ["part", "ai_confidence"]
     intact: dict = {"type": "array", "items": {"type": "string", "enum": names[:-1]}}
     if "intact" in set(packs or ()):
         intact = {"type": "array", "description": intact_description(), "items": intact["items"]}
@@ -355,21 +343,13 @@ def response_schema(zone: str, labels: list[str], grid: bool = False, evidence_m
     return schema
 
 
-def build_input(photos: list[tuple[str, str, str | None]], grid: bool = False) -> list[dict]:
+def build_input(photos: list[tuple[str, str, str | None]]) -> list[dict]:
     """photos: (label, AI input path, the sorter's kind) in camera order.
     "Photo P07:" stays exactly that, as everything that reads labels back
-    expects; a grid copy gets a text part of its own after it and goes in
-    the plain photo's place (the same image tokens). A photo the grid can't
-    be drawn on goes as it is."""
+    expects."""
     parts: list[dict] = [{"type": "text", "text": f"{len(photos)} photos follow."}]
     for label, path, kind in photos:
         parts.append({"type": "text", "text": f"Photo {label}:"})
-        if grid:
-            try:
-                path = grid_path(path)
-                parts.append({"type": "text", "text": f"Photo {label} with grid marks:"})
-            except Exception:
-                logger.warning("Grid marks: couldn't draw on photo %s; sent without", label, exc_info=True)
         # The resolution the reading gives a photo of this kind
         # (settings.gemini_image_resolution), as the overall reading sends it.
         parts.append(image_part(path, kind=kind))
@@ -384,7 +364,7 @@ class ZoneAnswer:
     zone: str
     side_seen: str
     # DamageSummaryItem dumps: canonical parts, photo_reference a label of
-    # this call's photos (or None), grid_cells set when grid marks were on.
+    # this call's photos (or None).
     # Each with its evidence entry on photo_reference (by "zone:<zone>", the
     # photo given as its label), and with intake_zone_evidence its reason
     # and box (evidence.clean_reason, clean_box).
@@ -424,21 +404,12 @@ def _label(value, labels: set[str]) -> str | None:
     return label if label in labels else None
 
 
-def _cells(value) -> list[str]:
-    out: list[str] = []
-    for cell in value if isinstance(value, list) else []:
-        cell = str(cell or "").strip().upper()
-        if _CELL_RE.match(cell) and cell not in out:
-            out.append(cell)
-    return out
-
-
 _ITEM_FIELDS = ("other_part_name", "condition_tokens", "severity", "remarks", "ai_confidence")
 
 
-def parse_answer(zone: str, raw: str, labels: list[str], grid: bool = False,
-                 evidence_mode: str = EVIDENCE_OFF, packs=(), photo_half: bool = False, walk=None,
-                 geometry: tuple | None = None, wrong_end: str = "drop") -> ZoneAnswer:
+def parse_answer(zone: str, raw: str, labels: list[str], evidence_mode: str = EVIDENCE_OFF, packs=(),
+                 photo_half: bool = False, walk=None, geometry: tuple | None = None,
+                 wrong_end: str = "drop") -> ZoneAnswer:
     """The zone call's JSON as canonical damage items. Raises ValueError on
     an answer that isn't the object asked for, so call_structured tries the
     next model. Items whose part the zone doesn't offer, and an "Other / Not
@@ -502,14 +473,14 @@ def parse_answer(zone: str, raw: str, labels: list[str], grid: bool = False,
             # E11: apart from the zone's answer, which stays as dropped (no
             # finds, no intact, no walk) -- even when they can't be read.
             try:
-                answer.wrong_end_items = _items(zone, data, sent, seen, grid, mode, False, None, answer)
+                answer.wrong_end_items = _items(zone, data, sent, seen, mode, False, None, answer)
             except Exception:
                 logger.warning("Zone %s: the finds of the photos it says show the %s couldn't be read; none kept",
                                zone, seen, exc_info=True)
                 answer.wrong_end_items = []
         return answer
     half = _photo_half_on(zone, photo_half) and seen == zone
-    answer.items = _items(zone, data, sent, seen, grid, mode, half, side_of, answer)
+    answer.items = _items(zone, data, sent, seen, mode, half, side_of, answer)
     damaged = {item.get("part") for item in answer.items} if "intact" in set(packs or ()) else set()
     for name in data.get("checked_intact") or []:
         part = canonical(zone, name, seen)
@@ -527,11 +498,11 @@ def parse_answer(zone: str, raw: str, labels: list[str], grid: bool = False,
     return answer
 
 
-def _items(zone: str, data: dict, sent: set[str], seen: str, grid: bool, mode: str, half: bool, side_of,
+def _items(zone: str, data: dict, sent: set[str], seen: str, mode: str, half: bool, side_of,
            answer: ZoneAnswer) -> list[dict]:
     """parse_answer's damage items (its docstring): each named with the
     side seen, or side_of(raw item)'s when that gives one (E7 per find)."""
-    kept: list[tuple[DamageSummaryItem, list[str], dict]] = []
+    kept: list[tuple[DamageSummaryItem, dict]] = []
     for raw_item in data.get("damage") or []:
         if not isinstance(raw_item, dict):
             continue
@@ -551,15 +522,13 @@ def _items(zone: str, data: dict, sent: set[str], seen: str, grid: bool, mode: s
         )
         if part == OTHER_PART and not item.other_part_name:
             continue
-        kept.append((item, _cells(raw_item.get("grid_cells")) if grid else [], raw_item))
+        kept.append((item, raw_item))
     # The overall reading's clean-up, on a draft holding only these items.
-    draft = SecurityIncidentDraft(description="", damage_summary=[item for item, _, _ in kept])
+    draft = SecurityIncidentDraft(description="", damage_summary=[item for item, _ in kept])
     draft = _firm_condition(_sanitize_damage_summary(draft))
     out: list[dict] = []
-    for item, (_, cells, raw_item) in zip(draft.damage_summary, kept):
+    for item, (_, raw_item) in zip(draft.damage_summary, kept):
         dumped = item.model_dump()
-        # Cells of a photo: none without one.
-        dumped["grid_cells"] = cells if item.photo_reference else []
         reason = evidence.clean_reason(raw_item.get("reason")) if mode != EVIDENCE_OFF else None
         box = raw_item.get("box_2d") if mode == "reason_box" else None
         dumped["reason"] = reason
@@ -575,7 +544,6 @@ def read_zone(
     *,
     actor: AiActor,
     models: list[str],
-    grid: bool = False,
     evidence_mode: str = EVIDENCE_OFF,
     timeout: float = ZONE_TIMEOUT,
     packs=(),
@@ -598,7 +566,7 @@ def read_zone(
     is the same."""
     labels = [label for label, _, _ in photos]
     packs = list(packs or ())
-    system = system_prompt(zone, grid, evidence_mode, packs, photo_half, walk)
+    system = system_prompt(zone, evidence_mode, packs, photo_half, walk)
     named = packs + (["photo_half"] if _photo_half_on(zone, photo_half) else [])
     if _walk_spec(zone, walk) is not None:
         named.append(f"walk-{walk.version}")
@@ -607,9 +575,9 @@ def read_zone(
         return call_structured(
             purpose=PURPOSE,
             system_instruction=system,
-            input_parts=build_input(photos, grid),
-            schema=response_schema(zone, labels, grid, evidence_mode, packs, photo_half, walk),
-            parse=lambda raw: parse_answer(zone, raw, labels, grid, evidence_mode, packs, photo_half, walk,
+            input_parts=build_input(photos),
+            schema=response_schema(zone, labels, evidence_mode, packs, photo_half, walk),
+            parse=lambda raw: parse_answer(zone, raw, labels, evidence_mode, packs, photo_half, walk,
                                            geometry=geometry, wrong_end=wrong_end),
             models=models,
             actor=actor,

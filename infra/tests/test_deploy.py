@@ -46,7 +46,9 @@ FAILURES: list[str] = []
 BACKUP_RAN = None
 PASSED = [0]
 
-GEMINI = "AIzaSyTESTKEYvalue-never-printed-000000"  # AIza + 35, a real key's shape
+# AIza + 35, a real key's shape, joined here so no secret scanner takes this
+# made-up key for a real one (S-L1; the bot tokens below are built the same way).
+GEMINI = "AI" + "za" + "SyTESTKEYvalue-never-printed-000000"
 PROD_BOT = "1234567890:AA" + "p" * 33
 STAGING_BOT = "9876543210:AA" + "s" * 33
 assert re.fullmatch(r"[0-9]{8,10}:[A-Za-z0-9_-]{35}", PROD_BOT) and re.fullmatch(r"[0-9]{8,10}:[A-Za-z0-9_-]{35}", STAGING_BOT)
@@ -1575,7 +1577,7 @@ def fresh_prod(w: World) -> None:
 
 def going_back(w: World) -> None:
     print("\n13c. a deploy of another release: does it know the data, the stop before its checkout"
-          " (fourth review R2, R3, R5, R7, R8)")
+          " (fourth review R2, R3, R5, R7, R8; sixth review L-a, L-b)")
     lane = ["--fast-lane", "test", "--no-backup"]
     fresh_prod(w)
 
@@ -1630,6 +1632,77 @@ def going_back(w: World) -> None:
     check(code == 1 and w.head("prod") == g4 and "doesn't know: test_step_v1" in out,
           "back to M by hand, its fingerprint pruned: the step in the data that M's code doesn't name -- REFUSED"
           " (fifth review F1, no kept file needed)", out)
+    fresh_prod(w)
+
+    # Sixth review L-a: the same, but a later release (g2) drops the step's name from the code -- neither M's
+    # code nor the running release's names it, yet it came (and went) between them: unknown to M.
+    s1 = commit_on(w, "ops/la-s1", w.M, {db_py: '_once("test_step_v1", step)\n', "README": "la-s1\n"})
+    g1 = commit_on(w, "ops/la-g1", s1, {"README": "la-g1\n"})
+    g2 = commit_on(w, "ops/la-g2", g1, {db_py: "# a retired one-time step (its name gone)\n", "README": "la-g2\n"})
+    g3 = commit_on(w, "ops/la-g3", g2, {"README": "la-g3\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", s1, *lane, MOCK_DATA_STEP_RELEASE=s1[:12])
+    for g in (g1, g2, g3):
+        code2, out2 = w.run("deploy.sh", "--env", "prod", "--ref", g, *lane)
+        code, out = max(code, code2), out + out2
+    check(code == 0 and w.head("prod") == g3 and not (w.prod / f".data-before-{w.M[:12]}.json").exists(),
+          "(a release with the step, one more, one that drops its name, one more: M's fingerprint pruned)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+    check(code == 1 and w.head("prod") == g3 and "doesn't know: test_step_v1" in out and "none unknown" not in out,
+          "back to M by hand past a step whose name the code has dropped since: REFUSED (sixth review L-a)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, "--data-changed-ok")
+    check(code == 0 and w.head("prod") == w.M and "ON DATA IT DOESN'T KNOW (--data-changed-ok): test_step_v1" in out,
+          "... with --data-changed-ok (the runbook's 1b go back): back on M, said loudly", out)
+    fresh_prod(w)
+
+    # Sixth review L-a, the edge: a step that came AND went before the release going back to (its code was
+    # written after the step) is not flagged -- only names that changed between it and the running release.
+    old = commit_on(w, "ops/la-old", w.M, {db_py: '_once("old_step_v1", step)\n', "README": "la-old\n"})
+    target = commit_on(w, "ops/la-target", old, {db_py: "# a retired one-time step (its name gone)\n",
+                                                  "README": "la-target\n"})
+    later = commit_on(w, "ops/la-later", target, {"README": "la-later\n"})
+    prod_db(w, marks=("upgrade:case_owners_v1", "upgrade:old_step_v1"))  # the step ran when `old` did
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    code2, out2 = w.run("deploy.sh", "--env", "prod", "--ref", later, *lane)
+    code, out = max(code, code2), out + out2
+    (w.prod / f".data-before-{target[:12]}.json").unlink(missing_ok=True)
+    check(code == 0 and w.head("prod") == later, "(a release from after the step was retired, then one more)", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    check(code == 0 and w.head("prod") == target and "old_step_v1" not in out
+          and "Checked: the one-time steps" in out and "none unknown to it" in out,
+          "back by hand to it, its fingerprint not kept: a step retired before it is not flagged, and the banner"
+          " says what was checked (sixth review L-a, the edge)", out)
+    fresh_prod(w)
+
+    # Batch review (12 Dec): the history search matches whole names -- a longer name that contains the retired
+    # one (old_step_v10 holds old_step_v1), added between them, doesn't make the retired one unknown.
+    old = commit_on(w, "ops/lw-old", w.M, {db_py: '_once("old_step_v1", step)\n', "README": "lw-old\n"})
+    target = commit_on(w, "ops/lw-target", old, {db_py: "# a retired one-time step (its name gone)\n",
+                                                  "README": "lw-target\n"})
+    later = commit_on(w, "ops/lw-later", target, {db_py: '_once("old_step_v10", step)\n', "README": "lw-later\n"})
+    prod_db(w, marks=("upgrade:case_owners_v1", "upgrade:old_step_v1"))
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    code2, out2 = w.run("deploy.sh", "--env", "prod", "--ref", later, *lane)
+    code, out = max(code, code2), out + out2
+    (w.prod / f".data-before-{target[:12]}.json").unlink(missing_ok=True)
+    check(code == 0 and w.head("prod") == later, "(a release after the retired step, then one adding a longer name)",
+          out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", target, *lane)
+    check(code == 0 and w.head("prod") == target and "doesn't know" not in out and "none unknown to it" in out,
+          "back by hand to it: old_step_v1 is not mistaken for old_step_v10 (whole names only)", out)
+    fresh_prod(w)
+
+    # Sixth review L-b: the same going back, but the data can't be read -- the banner must not say "Checked".
+    good = commit_on(w, "ops/lb-good", w.M, {"README": "lb-good\n"})
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane)
+    check(code == 0 and w.head("prod") == good, "(a later release deployed)", out)
+    (w.prod / f".data-before-{w.M[:12]}.json").unlink(missing_ok=True)
+    no_db = w.tmp / "lb-volume-without-db"
+    no_db.mkdir(exist_ok=True)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane, MOCK_PROD_VOL_DIR=str(no_db))
+    check(code == 0 and w.head("prod") == w.M and "NOT checked: the data couldn't be read" in out
+          and "Checked: the one-time steps" not in out and "none unknown to it" not in out,
+          "back by hand, its fingerprint not kept, the data unreadable: a warning that says NOT checked, and it goes"
+          " on as before (sixth review L-b)", out)
     fresh_prod(w)
 
     # Fifth review F1, fix 3: going back automatically with the last good one's fingerprint not kept: exit 5.
