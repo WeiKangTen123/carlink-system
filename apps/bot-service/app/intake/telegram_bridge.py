@@ -1149,13 +1149,22 @@ def _tokens(text) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", str(text or "").lower()))
 
 
+def _value_tokens(value) -> set[str]:
+    """The words of a value: its text, a list's items, a dict's values --
+    never a dict's keys, which are the draft's own field names ("name",
+    "contact", "time"), not anything the AI read (second review N5)."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return set().union(*(_value_tokens(v) for v in value))
+    return _tokens(value)
+
+
 def _value_named(value, words: str) -> bool:
     """Whether the words carry the value itself: a distinctive word of it
     ("Toyota" in "it's a toyota, not a honda")."""
-    if isinstance(value, (dict, list)):
-        value = json.dumps(value, default=str)
     said = _tokens(words)
-    return any(len(t) >= 3 and t not in _STOP and t in said for t in _tokens(value))
+    return any(len(t) >= 3 and t not in _STOP and t in said for t in _value_tokens(value))
 
 
 def _part_words(part: str) -> set[str]:
@@ -1183,7 +1192,11 @@ def _touches(key: str, words: str, value) -> bool:
     topic = _TOPICS.get(key)
     if topic and re.search(topic, words):
         return True
-    return key != "description" and _value_named(value, words)
+    # A list (the people, the witnesses, the timeline) is the light read's
+    # guess as a whole: replaced only for words about its own topic, never
+    # for a word one of its entries happens to share ("the accident was at
+    # 17:30" and a timeline entry about the accident; second review N5).
+    return key != "description" and not isinstance(value, list) and _value_named(value, words)
 
 
 def _about_description(words: str) -> bool:
@@ -1299,11 +1312,14 @@ def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, word
     flow.build_draft's draft, given the draft as it stood) laid over it,
     field by field (review M3). A fact takes the light read's value only
     when nobody changed it on the website since the chat last showed the
-    draft (base), the value is new, and either the draft had none or the
-    person's words are about it (_TOPICS, or the value itself in the
-    words) -- and, when the chat made a light read before (previous), only
-    if this one says something else than that one did: the light read's
-    standing view isn't a correction. The damage list by merged_items. The
+    draft (base), the value is new, and the person's words are about it
+    (_TOPICS, or the value itself in the words) -- and, over a value the
+    draft has, when the chat made a light read before (previous), only if
+    this one says something else than that one did: the light read's
+    standing view isn't a correction. A fact the full reading left empty
+    stays empty unless the words are about it: the light read's own guess
+    there would be counted at sign-off as one a person filled in (reports/
+    accuracy._fields; second review N5). The damage list by merged_items. The
     server's and the person's own parts (Our Ref, the suggestions, the
     marks, the annexes, sign-off) are never touched. workshop
     (INTAKE_USER_FIELDS on): the chat's workshop, set or cleared, unless
@@ -1314,11 +1330,9 @@ def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, word
     prev = previous or {}
 
     def take(cur, old, value, key, touched) -> bool:
-        if cur != old or not _filled(value) or value == cur:
+        if cur != old or not _filled(value) or value == cur or not touched:
             return False
-        if not _filled(cur):
-            return True
-        return touched and (previous is None or value != prev.get(key))
+        return not _filled(cur) or previous is None or value != prev.get(key)
 
     for key in _LIGHT_FIELDS:
         value = new.get(key)
@@ -1334,8 +1348,8 @@ def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, word
         prev_section = _section(prev, key)
         for sub, value in fresh.items():
             touched = _value_named(value, words) or (topic and _value_named(sub.replace("_", " "), words))
-            if cur.get(sub) == old.get(sub) and _filled(value) and value != cur.get(sub) and (
-                    not _filled(cur.get(sub)) or (touched and (previous is None or value != prev_section.get(sub)))):
+            if cur.get(sub) == old.get(sub) and _filled(value) and value != cur.get(sub) and touched and (
+                    not _filled(cur.get(sub)) or previous is None or value != prev_section.get(sub)):
                 merged[sub] = copy.deepcopy(value)
         out[key] = merged
     asked = _section(new, "cover_page").get("requested_by")
