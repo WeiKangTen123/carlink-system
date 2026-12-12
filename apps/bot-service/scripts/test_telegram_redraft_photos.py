@@ -147,6 +147,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from fake_secrets import fake_telegram_token
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 _tmp = tempfile.mkdtemp(prefix="telegram-redraft-photos-")
@@ -154,7 +156,7 @@ os.environ["STORAGE_DIR"] = _tmp
 os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
 os.environ["GEMINI_API_KEY"] = "fake-company-key"
-os.environ["TELEGRAM_BOT_TOKEN"] = "123456789:fake-token-for-redraft-tests-abcdefgh"
+os.environ["TELEGRAM_BOT_TOKEN"] = fake_telegram_token("123456789", "fake-token-for-redraft-tests-abcdefgh")
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEGRAM_FULL_DETECTION", "CARLINK_STACK"):
