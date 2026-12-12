@@ -6,10 +6,10 @@
 # doesn't change what is checked: 0.17's own defaults add some 3,000 style
 # hits to this code. Widen the list deliberately, with a new baseline.
 
-# The api/bot image's Python (apps/bot-service/Dockerfile, 3.13); the parts
-# worker runs 3.12 (tools/parts_mcp/.python-version).
+# The Python both images run: the api/bot image (apps/bot-service/Dockerfile)
+# and the parts worker's (tools/parts_mcp/Dockerfile); each folder's
+# .python-version says the same.
 target-version = "py313"
-per-file-target-version = { "tools/parts_mcp/**" = "py312" }
 
 [lint]
 # Pyflakes (F: unused imports and variables, undefined names, ...) and
