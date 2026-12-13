@@ -721,7 +721,7 @@ async def check_confirm_files(report_id: str) -> None:
         await tap(ANN_TG, out, "confirm")
     assert RENDER_WAITS == [tg.BOT_RENDER_SLOT_WAIT_SECONDS], RENDER_WAITS
     assert out.texts[0] == tg.SAVING and len(out.texts) == 2, out.texts
-    ok("Confirm says 'Saving your report… about 1–2 min' once, before the filing (small batch 9)")
+    ok("Confirm says 'Saving your report… this can take a few minutes' once, before the filing (small batch 9)")
     ok(f"its PDF waits for a render slot as the light path's does ({tg.BOT_RENDER_SLOT_WAIT_SECONDS} s, review L6)")
     db = SessionLocal()
     try:

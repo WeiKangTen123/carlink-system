@@ -724,8 +724,9 @@ async def check_double_confirm() -> None:
 
 
 async def check_saving_note(log: LogCapture) -> None:
-    """Small batch 9 (staging, 13 Dec 2026): a save takes 1-2 minutes and the
-    chat showed nothing meanwhile, so people tapped again. A Confirm that
+    """Small batch 9 (staging, 13 Dec 2026): a save takes 1-2 minutes (more
+    when busy) and the chat showed nothing meanwhile, so people tapped
+    again. A Confirm that
     saves now says so first -- once, before the slow part -- and a second
     tap or a typed confirm during the save saves nothing more and says
     nothing more; a refused Confirm doesn't say it."""
@@ -751,8 +752,9 @@ async def check_saving_note(log: LogCapture) -> None:
         RENDER_SECONDS = 0.0
     said = out.texts[start:]
     assert shown_while_rendering == [[tg.SAVING]], shown_while_rendering
-    assert tg.SAVING == "💾 Saving your report… about 1–2 min. I'll send it here when it's ready."
-    ok("a Confirm that saves says 'Saving your report… about 1–2 min' before the slow part (shown while the PDF renders)")
+    assert tg.SAVING == "💾 Saving your report… this can take a few minutes. I'll send it here when it's ready."
+    ok("a Confirm that saves says 'Saving your report… this can take a few minutes' before the slow part (shown "
+       "while the PDF renders)")
     assert late.callback_query.answers == ["Already saving this report -- one moment."], late.callback_query.answers
     assert len(cases_for(chat)) == before + 1, len(cases_for(chat)) - before
     assert said.count(tg.SAVING) == 1 and len(said) == 3 and said[0] == tg.SAVING, said
@@ -805,6 +807,7 @@ async def check_failed_save_can_retry() -> None:
     state.reset_session(str(chat))
     await ready_to_confirm(chat, out)
     before, folders = len(cases_for(chat)), incident_dirs()
+    start = len(out.texts)
     with mock.patch.object(tg, "audit", side_effect=RuntimeError("disk full")):
         try:
             await tg.handle_callback(tap(chat, out), None)
@@ -815,9 +818,34 @@ async def check_failed_save_can_retry() -> None:
     assert not session.finalizing and session.draft is not None
     assert all(Path(p).exists() for p in session.photo_paths)
     assert len(cases_for(chat)) == before and incident_dirs() == folders
+    # Review M1: the "saving" note promised an answer -- the person is told
+    # the report wasn't saved and the draft is kept (the error still raised
+    # above, for _on_error's log).
+    assert out.texts[start:] == [tg.SAVING, tg.NOT_SAVED], out.texts[start:]
+    assert tg.NOT_SAVED == "⚠️ Sorry, the report wasn't saved. Your draft is kept: tap ✅ Confirm & save again."
+    start = len(out.texts)
     await tg.handle_callback(tap(chat, out), None)
     assert len(cases_for(chat)) == before + 1
-    ok("a save that fails leaves no case or files behind, clears the flag and keeps the draft, so a retry works")
+    assert out.texts[start] == tg.SAVING and "saved to your cases" in out.texts[-1] and len(out.texts) == start + 2, \
+        out.texts[start:]
+    ok("a save that fails leaves no case or files behind, clears the flag and keeps the draft, and says so after the "
+       "'saving' note ('wasn't saved… tap Confirm again'); the next Confirm saves")
+
+    # The same when the failure comes earlier in the save (the photos not
+    # stored): told, nothing filed, the draft kept.
+    await ready_to_confirm(chat, out)
+    before, start = len(cases_for(chat)), len(out.texts)
+    with mock.patch.object(tg, "_save_photos", side_effect=OSError("made-up disk error")):
+        try:
+            await tg.handle_callback(tap(chat, out), None)
+            raise AssertionError("save error was swallowed")
+        except OSError:
+            pass
+    assert out.texts[start:] == [tg.SAVING, tg.NOT_SAVED], out.texts[start:]
+    assert len(cases_for(chat)) == before and state.get_session(str(chat)).draft is not None
+    await tg.handle_callback(tap(chat, out), None)
+    assert len(cases_for(chat)) == before + 1
+    ok("the photos can't be stored: 'saving', then 'wasn't saved', nothing filed, and the next Confirm saves")
 
 
 async def check_confirm_rechecks() -> None:
