@@ -292,6 +292,11 @@ PHOTO_FIRST = "Send a photo of the damage first, then tell me what happened."
 DRAFT_FAILED = "Sorry, I couldn't make the draft. Your photos are kept: send your message again to retry."
 NOTHING_TO_CONFIRM = "Nothing to confirm yet. Send photos to start."
 CONFIRM_BUTTON = "✅ Confirm & save"
+# Said once a Confirm has passed its checks, before the slow part (the
+# photos, the PDF, the case row: 1-2 minutes on staging, 13 Dec 2026), where
+# the chat used to show nothing and people tapped again. Once per save: a
+# second tap meanwhile is only answered (_claim_tap).
+SAVING = "💾 Saving your report… about 1–2 min. I'll send it here when it's ready."
 SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
 BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
                 ("Hatchback", "body_Hatchback"))
@@ -3035,6 +3040,8 @@ async def _finalize_chat_full(update: Update, session, chat_id: str, user: Linke
             await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
             await _show_chat_full(msg_target, session, view, user, note=note)
             return
+    # Filed now (the PDF with it): the slow part, as a light draft's save.
+    await _say_saving(msg_target)
     try:
         filed = await asyncio.to_thread(bridge.file_draft, report_id, user.id)
     except Exception as exc:
@@ -3470,6 +3477,19 @@ def _save_photos(report_id: str, photo_paths: list[str]) -> list[str]:
     return [save_photo(report_id, p, i) for i, p in enumerate(photo_paths, start=1)]
 
 
+async def _say_saving(msg_target) -> None:
+    """SAVING, said once a Confirm will save, before the slow part. One
+    try, never raised: the save goes on whether or not it reached the chat
+    (only the error's type is logged: a request's text can name the bot's
+    token)."""
+    if msg_target is None:
+        return
+    try:
+        await msg_target.reply_text(SAVING)
+    except Exception as exc:
+        logger.warning("The 'saving your report' note wasn't sent (%s); saving anyway", type(exc).__name__)
+
+
 async def finalize_report(update: Update, session, chat_id: str, user: Linked) -> None:
     # While this runs a second Confirm tap is answered, not saved (see
     # handle_callback). Cleared on failure too, so the user can retry.
@@ -3514,6 +3534,8 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
                 "The photos for this draft are no longer on the server. Please send them again, then confirm."
             )
         return
+    # Every check passed: the save starts, and takes a while.
+    await _say_saving(msg_target)
 
     # Photos and PDF before the database row, so no SQLite write lock is held
     # while Chromium renders: flushing the row first held it for the whole

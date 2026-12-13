@@ -720,6 +720,8 @@ async def check_confirm_files(report_id: str) -> None:
     with mock.patch.object(api_intake, "render_pdf", fake_render_pdf):
         await tap(ANN_TG, out, "confirm")
     assert RENDER_WAITS == [tg.BOT_RENDER_SLOT_WAIT_SECONDS], RENDER_WAITS
+    assert out.texts[0] == tg.SAVING and len(out.texts) == 2, out.texts
+    ok("Confirm says 'Saving your report… about 1–2 min' once, before the filing (small batch 9)")
     ok(f"its PDF waits for a render slot as the light path's does ({tg.BOT_RENDER_SLOT_WAIT_SECONDS} s, review L6)")
     db = SessionLocal()
     try:
@@ -1376,7 +1378,8 @@ async def check_confirm_guards() -> None:
     assert not cases_of(P.lee), "Confirm with photos still owed filed the draft"
     assert any(t.startswith("🔎 Reading the new photo with the full check (3 photos in all)") for t in out.texts)
     assert out.texts[-1].startswith(tg.CHAT_FULL_UPDATED + "👤 Filing as @lee"), out.texts[-1]
-    ok("Confirm with an album's photos not read yet: their reading first, shown, nothing filed (L1)")
+    assert tg.SAVING not in out.texts, out.texts
+    ok("Confirm with an album's photos not read yet: their reading first, shown, nothing filed (L1), no 'saving' note")
 
     client = client_for(P.lee)
     r = client.put(f"/intake/{report_id}/data", json={"data": stored(report_id),
@@ -1389,25 +1392,33 @@ async def check_confirm_guards() -> None:
 
     set_row(report_id, stage="reading", stage_started_at=utc_now(), run_heartbeat_at=None)
     try:
+        start = len(out.texts)
         await tap(LEE_TG, out, "confirm")
-        assert out.texts[-1] == tg.CHAT_FULL_STILL_READING and not cases_of(P.lee), out.texts[-1]
+        assert out.texts[start:] == [tg.CHAT_FULL_STILL_READING] and not cases_of(P.lee), out.texts[start:]
     finally:
         set_row(report_id, stage="ready")
-    ok("Confirm while the website re-reads it: 'still reading', nothing filed (L3)")
+    ok("Confirm while the website re-reads it: 'still reading' (no 'saving' note), nothing filed (L3)")
 
+    start = len(out.texts)
     with mock.patch.object(bridge, "file_draft", mock.Mock(side_effect=OSError("disk"))):
         await tap(LEE_TG, out, "confirm")
-    assert out.texts[-1] == tg.CHAT_FULL_NOT_FILED and not cases_of(P.lee) and drafts_of(P.lee), out.texts[-1]
-    ok("an unexpected error while filing: the person is told, the draft kept for another try (L10)")
+    assert out.texts[start:] == [tg.SAVING, tg.CHAT_FULL_NOT_FILED], out.texts[start:]
+    assert not cases_of(P.lee) and drafts_of(P.lee)
+    ok("an unexpected error while filing: 'saving', then the person is told, the draft kept for another try (L10)")
 
     set_data(report_id, location="Changed on the website")
     with mock.patch.object(api_intake, "render_pdf", fake_render_pdf):
+        start = len(out.texts)
         await tap(LEE_TG, out, "confirm")
         assert out.texts[-1].startswith(tg.CHAT_FULL_CHANGED + "👤 Filing as"), out.texts[-1]
         assert "Changed on the website" in out.texts[-1] and not cases_of(P.lee)
+        assert tg.SAVING not in out.texts[start:], out.texts[start:]
+        start = len(out.texts)
         await tap(LEE_TG, out, "confirm")
     assert [c.id for c in cases_of(P.lee)] == [report_id] and out.texts[-1].startswith("✅ Report saved")
-    ok("changed on the website since the chat showed it: shown first, the next Confirm files it (L2)")
+    assert out.texts[start:-1] == [tg.SAVING], out.texts[start:]
+    ok("changed on the website since the chat showed it: shown first (no 'saving' note), the next Confirm says "
+       "'saving' and files it (L2)")
 
 
 async def check_photo_costs() -> None:

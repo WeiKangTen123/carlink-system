@@ -723,6 +723,82 @@ async def check_double_confirm() -> None:
     ok("a typed confirm racing a tapped one also saves only one case")
 
 
+async def check_saving_note(log: LogCapture) -> None:
+    """Small batch 9 (staging, 13 Dec 2026): a save takes 1-2 minutes and the
+    chat showed nothing meanwhile, so people tapped again. A Confirm that
+    saves now says so first -- once, before the slow part -- and a second
+    tap or a typed confirm during the save saves nothing more and says
+    nothing more; a refused Confirm doesn't say it."""
+    global RENDER_SECONDS
+    out = Outbox()
+    chat = BEN_TG
+    state.reset_session(str(chat))
+    await ready_to_confirm(chat, out)
+    before, start = len(cases_for(chat)), len(out.texts)
+    shown_while_rendering: list = []
+    DURING_RENDER.append(lambda: shown_while_rendering.append(list(out.texts[start:])))
+    RENDER_STARTED.clear()
+    RENDER_SECONDS = 0.5
+    try:
+        first = asyncio.create_task(tg.handle_callback(tap(chat, out), None))
+        assert await asyncio.to_thread(RENDER_STARTED.wait, 5)
+        late = tap(chat, out)
+        await tg.handle_callback(late, None)
+        typed = asyncio.create_task(send_text(chat, out, "confirm"))
+        await first
+        await typed
+    finally:
+        RENDER_SECONDS = 0.0
+    said = out.texts[start:]
+    assert shown_while_rendering == [[tg.SAVING]], shown_while_rendering
+    assert tg.SAVING == "💾 Saving your report… about 1–2 min. I'll send it here when it's ready."
+    ok("a Confirm that saves says 'Saving your report… about 1–2 min' before the slow part (shown while the PDF renders)")
+    assert late.callback_query.answers == ["Already saving this report -- one moment."], late.callback_query.answers
+    assert len(cases_for(chat)) == before + 1, len(cases_for(chat)) - before
+    assert said.count(tg.SAVING) == 1 and len(said) == 3 and said[0] == tg.SAVING, said
+    assert "saved to your cases" in said[1] and said[2] == tg.PHOTO_FIRST, said
+    assert not state.get_session(str(chat)).finalizing
+    ok("a tap during the save is only answered, a typed confirm waits and finds the report saved: one case, "
+       "one 'saving' note, then the saved answer")
+
+    # Refused before the save: no note. A redraft the album still owed
+    # that can't be made (_ready_to_confirm false), then nothing to confirm.
+    session = await ready_to_confirm(chat, out)
+    session.album_redraft_owed = True
+    before, start = len(cases_for(chat)), len(out.texts)
+    with mock.patch.object(tg, "draft_and_reply", mock.AsyncMock(return_value=False)):
+        await tg.handle_callback(tap(chat, out), None)
+    assert out.texts[start:] == [tg.ALBUM_NOT_IN_DRAFT] and len(cases_for(chat)) == before, out.texts[start:]
+    await tg.handle_callback(tap(chat, out), None)
+    assert out.texts[start + 1] == tg.SAVING and "saved to your cases" in out.texts[-1], out.texts[start:]
+    assert len(out.texts) == start + 3 and len(cases_for(chat)) == before + 1, out.texts[start:]
+    ok("a Confirm refused (the album's redraft couldn't be made) says no 'saving' note; the next one does, and saves")
+    start = len(out.texts)
+    await tg.handle_callback(tap(chat, out), None)
+    assert out.texts[start:] == [tg.NOTHING_TO_CONFIRM], out.texts[start:]
+    ok("nothing to confirm: no 'saving' note")
+
+    # The note can't be sent: the save goes on, and the log names only the
+    # error's type.
+    await ready_to_confirm(chat, out)
+    before, start = len(cases_for(chat)), len(out.texts)
+    real_reply = FakeMessage.reply_text
+
+    async def no_saving_note(self, text, **kw):
+        if text == tg.SAVING:
+            raise tg.NetworkError("made-up network error")
+        return await real_reply(self, text, **kw)
+
+    with mock.patch.object(FakeMessage, "reply_text", no_saving_note):
+        await tg.handle_callback(tap(chat, out), None)
+    assert len(cases_for(chat)) == before + 1 and tg.SAVING not in out.texts[start:], out.texts[start:]
+    assert "saved to your cases" in out.texts[-1], out.texts[-1]
+    warned = [m for m in log.messages(logging.WARNING) if "'saving your report' note" in m]
+    assert warned and warned[-1].endswith("wasn't sent (NetworkError); saving anyway") \
+        and "made-up" not in warned[-1], warned
+    ok("a 'saving' note that can't be sent doesn't stop the save (logged by the error's type only)")
+
+
 async def check_failed_save_can_retry() -> None:
     out = Outbox()
     chat = ANN_TG
@@ -757,8 +833,9 @@ async def check_confirm_rechecks() -> None:
     await tg.handle_callback(tap(chat, out), None)
     assert len(cases_for(chat)) == before and incident_dirs() == folders
     assert f"{limits.MAX_NEW_CASES_PER_DAY} cases in the last 24 hours" in out.texts[-1], out.texts[-1]
+    assert tg.SAVING not in out.texts, out.texts[-3:]
     assert state.get_session(str(chat)).draft is not None
-    ok("an account without staff ticks past its daily case cap: told so, nothing saved, the draft kept")
+    ok("an account without staff ticks past its daily case cap: told so (no 'saving' note), nothing saved, the draft kept")
 
     out = Outbox()
     session = await ready_to_confirm(ANN_TG, out)
@@ -1303,6 +1380,7 @@ async def run_async_checks() -> None:
         print("confirm")
         await check_one_confirm()
         await check_double_confirm()
+        await check_saving_note(log)
         await check_failed_save_can_retry()
         await check_confirm_rechecks()
         await check_handlers_share_the_lock()
