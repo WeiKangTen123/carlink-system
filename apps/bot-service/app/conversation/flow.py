@@ -402,7 +402,7 @@ def _carry_over_damage(
     draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, new_words: str,
     new_photos_from: Optional[int] = None, taken_out: frozenset | set = frozenset(), *,
     reporter_side: Optional[str] = None, level_said: bool = False, gone: frozenset | set = frozenset(),
-    added_out: Optional[list] = None, tapped: frozenset | set = frozenset(),
+    added_out: Optional[list] = None, tapped: dict | frozenset | set = frozenset(),
 ) -> SecurityIncidentDraft:
     """Keeps the photo-derived findings, and the reporter's own edits to
     them, stable across a redraft.
@@ -427,9 +427,12 @@ def _carry_over_damage(
       list?") never comes back on words: words that seem to put it back
       make the chat ask (build_draft's return asks), and only a Yes or an
       Undo puts it back (put_back: PR #122 round 4, H1). A part held off
-      leaves damaged_parts too, and the overall severity comes down to the
-      most severe part left (never up) unless the reporter set a level --
-      on every path below (round 5 M1);
+      (one the re-read names only in damaged_parts too: round 6 L3) leaves
+      damaged_parts too, and unless the reporter set a level the overall
+      severity no longer counts it -- with no part left it stays the draft
+      under review's (round 6 L1); otherwise it comes down to the most
+      severe part left, never up, only when a held part was at or above it
+      (round 6 L2) -- on every path below (round 5 M1);
     * words about the damage: the model's revised list stands, and only
       metadata it left blank is filled from the matching previous item;
     * otherwise the previous findings are carried over whole -- they hold
@@ -476,17 +479,39 @@ def _carry_over_damage(
     held = [item for item in draft.damage_summary or [] if held_off(item_key(item.model_dump()))]
     draft.damage_summary = [item for item in draft.damage_summary or [] if not any(item is out for out in held)]
     held_parts = {item.part for item in held}
+    # A held part the re-read names only in damaged_parts is held too (round
+    # 6 L3); its severity is the one it had when a tap took it off, if one
+    # did (unknown otherwise).
+    listed_names = {item.part for item in draft.damage_summary}
+    named_only = [part for part in draft.damaged_parts or []
+                  if part not in listed_names and part not in held_parts and held_off(part)]
+    records = tapped if isinstance(tapped, dict) else {}
+    held_ranks = [_severity_rank(item.severity) for item in held] + [
+        max((_severity_rank((record.get("item") or {}).get("severity")) for key, record in records.items()
+             if _same_part(part, key)), default=-1)
+        for part in named_only
+    ]
 
     def clear_held(result: SecurityIncidentDraft) -> SecurityIncidentDraft:
-        # A part held off is out of the names too, and the overall severity
-        # no longer counts it: down to the most severe part left, never up,
-        # unless the reporter set a level (as take_off; PR #122 round 5 M1).
-        if held:
-            left = {item.part for item in result.damage_summary or []}
-            result.damaged_parts = [part for part in result.damaged_parts or []
-                                    if part in left or not (part in held_parts or held_off(part))]
-            if not level_said:
-                _lower_severity(result)
+        # A part held off is out of the names too (PR #122 round 5 M1), and
+        # unless the reporter set a level, the overall severity no longer
+        # counts it: with no part left, it stays the draft under review's,
+        # never the re-read's (round 6 L1); otherwise down to the most severe
+        # part left, never up, as take_off -- only when a held part could
+        # have set it (its severity at or above the overall: round 6 L2), so
+        # a re-read listing a removed, lesser part again leaves the AI's own
+        # overall alone.
+        if not (held or named_only):
+            return result
+        left = {item.part for item in result.damage_summary or []}
+        result.damaged_parts = [part for part in result.damaged_parts or []
+                                if part in left or not (part in held_parts or held_off(part))]
+        if level_said:
+            return result
+        if not result.damage_summary:
+            result.severity_level = previous.severity_level
+        elif max(held_ranks) >= _severity_rank(result.severity_level):
+            _lower_severity(result)
         return result
 
     if not previous.damage_summary:
@@ -1376,7 +1401,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         draft = _carry_over_damage(
             draft, previous, new_words, drafted if photos_added else None, taken_out,
             reporter_side=getattr(session, "damaged_side", None),
-            level_said=level_said, gone=gone, added_out=added, tapped=set(tapped),
+            level_said=level_said, gone=gone, added_out=added, tapped=dict(tapped),
         )
         # A part the model kept that the reporter's words firmly say is out
         # stays on the list: the chat asks whether to take it off

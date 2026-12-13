@@ -193,7 +193,11 @@ Found in a real-case test on the staging bot (2026-12-13):
      leave it off") stays out of damaged_parts and the overall severity of
      every later redraft that lists it again -- the summary and what is
      filed don't show it, even when it was the only part -- unless the
-     reporter set a level (M1);
+     reporter set a level (M1). Round 6: with no part left, the overall
+     stays the draft under review's, never the re-read's (L1); it comes
+     down only for a held part at or above it, so a re-read listing a
+     lesser part taken out again leaves the AI's overall alone (L2); a
+     held part a re-read names only in damaged_parts is held too (L3);
  26. (F3) photos added in review with no words typed: the draft under
      review is carried over (a part the fresh read missed is kept, the new
      photo's part added and named as new, and filed), and the AI's input is
@@ -319,7 +323,7 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
 AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "shows": None, "sev": {}, "level": None,
-      "plate": None, "when": None, "where": None}
+      "plate": None, "when": None, "where": None, "names": None}
 FRESH_AI = dict(AI)
 # What the AI "reads off the photos" when AI["facts"] (made up): each loses to
 # the typed template's value.
@@ -349,7 +353,9 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     "it was third party" / "make it ..." / "change to ..." or a line that is
     only the kind. AI["plate"], AI["when"], AI["where"]: the plate, date/time
     and location
-    this read gives whatever the words say (a read that forgets them)."""
+    this read gives whatever the words say (a read that forgets them).
+    AI["names"]: more part names in damaged_parts than its damage list has
+    (a read whose two lists disagree)."""
     READS.append((len(photo_paths), dict(known_facts or {}), description, known_facts))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -395,7 +401,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
                           else "2026-12-01 16:45" if "16:45" in description
                           else PHOTO_FACTS["when"] if AI["facts"] else None)
     return SecurityIncidentDraft(
-        description="(fake read)", damage_summary=items, damaged_parts=[i.part for i in items],
+        description="(fake read)", damage_summary=items,
+        damaged_parts=[i.part for i in items] + [p for p in AI["names"] or [] if p not in {i.part for i in items}],
         severity_level=CANONICAL_SEVERITIES[worst] if worst is not None else None,
         incident_datetime=when, location=AI["where"], **facts,
     )
@@ -2089,6 +2096,60 @@ async def check_words_take_parts_out() -> None:
     check(session().draft.severity_level == "Severe" and "Rear Bumper" not in session().draft.damaged_parts,
           "the reporter set Severe: after a Yes and a damage message it stays Severe; the bumper not in the names",
           (session().draft.severity_level, session().draft.damaged_parts))
+
+    print("    (round 6) the overall after a held part: never up with no part left, cut only for a part that set it; "
+          "a held part in the names alone")
+    out = await first_draft(shows={1: ["Rear Bumper"]}, stubborn=True, sev={"Rear Bumper": "Minor"})
+    sent = len(out.markups)
+    await text(out, "the rear bumper is not damaged")
+    asked = questions(out, sent)
+    await tap(out, asked[0][2][0] if asked else "")
+    check(parts() == [] and session().draft.severity_level == "Minor", "the only part, Minor, taken off: Minor",
+          (parts(), session().draft.severity_level))
+    AI.update(sev={"Rear Bumper": "Severe", "Boot Lid": "Minor"}, level="Severe")
+    await text(out, TIME_FIX)
+    check(parts() == [] and not session().draft.damaged_parts and session().draft.severity_level == "Minor"
+          and "SEVERE" not in last_summary(out), "...a time fix, the re-read listing it again as Severe, overall "
+          "Severe: still Minor, no part shown (round 6 L1)", (parts(), session().draft.severity_level))
+    AI["shows"] = {1: ["Rear Bumper"], 2: ["Boot Lid"]}
+    await text(out, "the boot lid is dented")
+    check(parts() == ["Boot Lid"] and session().draft.damaged_parts == ["Boot Lid"]
+          and session().draft.severity_level == "Minor",
+          "...'the boot lid is dented', the re-read listing the Severe bumper and a Minor boot lid: Minor",
+          (parts(), session().draft.damaged_parts, session().draft.severity_level))
+    await text(out, "confirm")
+    check(filed_parts() == (["Boot Lid"], ["Boot Lid"], "Minor"), "...and so it is filed", filed_parts())
+
+    out = await first_draft(shows={1: ["Bonnet", "Front Bumper"], 2: ["Left Headlamp"], 3: ["Rear Bumper"]},
+                            sev={"Bonnet": "Moderate", "Front Bumper": "Moderate", "Left Headlamp": "Moderate",
+                                 "Rear Bumper": "Minor"}, level="Severe")
+    AI["drop"] = "Rear Bumper"
+    await text(out, "the rear bumper is not damaged")
+    check("Rear Bumper" not in parts() and session().damage_taken_out == {"Rear Bumper"}
+          and session().draft.severity_level == "Severe",
+          "the AI's overall Severe above its Moderate parts; words take out the Minor rear bumper (the AI dropping it, "
+          "as on WhatsApp): still Severe", (parts(), session().damage_taken_out, session().draft.severity_level))
+    AI.update(drop=None, stubborn=True)
+    await text(out, TIME_FIX)
+    check("Rear Bumper" not in parts() and "Rear Bumper" not in session().draft.damaged_parts
+          and session().draft.severity_level == "Severe",
+          "...a time fix, the re-read listing the Minor bumper again: still Severe (a lesser part held off doesn't cut "
+          "the AI's overall: round 6 L2)", (parts(), session().draft.severity_level))
+
+    out = await first_draft(shows=REAR, stubborn=True, sev=sev)
+    sent = len(out.markups)
+    await text(out, "the rear bumper is not damaged")
+    asked = questions(out, sent)
+    await tap(out, asked[0][2][0] if asked else "")
+    AI.update(drop="Rear Bumper", names=["Rear Bumper"], level="Severe")
+    await text(out, "the boot lid is dented")
+    check(parts() == ["Boot Lid", "Parking Sensor"] and session().draft.damaged_parts == parts()
+          and session().draft.severity_level == "Minor" and "Rear Bumper" not in last_summary(out),
+          "after a Yes on the Severe bumper, a re-read naming it in damaged_parts only, overall Severe: not in the "
+          "names, Minor (round 6 L3)", (parts(), session().draft.damaged_parts, session().draft.severity_level))
+    await text(out, "confirm")
+    check(filed_parts() == (["Boot Lid", "Parking Sensor"], ["Boot Lid", "Parking Sensor"], "Minor"),
+          "...and so it is filed", filed_parts())
 
 
 def asked_about(listed: list[str], words: str) -> list[str]:
