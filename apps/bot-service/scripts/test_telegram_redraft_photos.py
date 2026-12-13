@@ -189,7 +189,11 @@ Found in a real-case test on the staging bot (2026-12-13):
      still stored and shown (L1, round 3 nit); "x ok", "not really fine",
      "tak berapa ok", "bukan ok", "never fine" are damage, and "take out
      the rear bumper for painting / to paint / for repair / for respray"
-     asks nothing (L2, L3);
+     asks nothing (L2, L3). Round 5: a part held off (a Yes, or "No,
+     leave it off") stays out of damaged_parts and the overall severity of
+     every later redraft that lists it again -- the summary and what is
+     filed don't show it, even when it was the only part -- unless the
+     reporter set a level (M1);
  26. (F3) photos added in review with no words typed: the draft under
      review is carried over (a part the fresh read missed is kept, the new
      photo's part added and named as new, and filed), and the AI's input is
@@ -2026,6 +2030,65 @@ async def check_words_take_parts_out() -> None:
     check(sorted(parts()) == ["Parking Sensor", "Rear Bumper"] and session().draft.severity_level == "Moderate",
           "...Undo on the bumper: Moderate, not the Severe recorded at its Yes (no Severe part is listed)",
           (parts(), session().draft.severity_level))
+
+    print("    (round 5 M1) a part held off leaves the names and the overall severity of every later redraft")
+    sev = {"Rear Bumper": "Severe", "Boot Lid": "Minor", "Parking Sensor": "Minor"}
+
+    def filed_parts() -> tuple:
+        data = last_filed() or {}
+        return ([item.get("part") for item in data.get("damage_summary") or []], data.get("damaged_parts"),
+                data.get("severity_level"))
+
+    for answer in ("Yes", "No, leave it off"):
+        out = await first_draft(shows=REAR, stubborn=True, sev=sev)
+        sent = len(out.markups)
+        await text(out, "the rear bumper is not damaged")
+        asked = questions(out, sent)
+        await tap(out, asked[0][2][0] if asked else "")
+        check(session().draft.severity_level == "Minor", "Yes on the Severe bumper: Minor",
+              session().draft.severity_level)
+        if answer != "Yes":
+            sent = len(out.markups)
+            await text(out, "the rear bumper is damaged")
+            back = returns(out, sent)
+            check(session().draft.severity_level == "Minor" and "Rear Bumper" not in session().draft.damaged_parts
+                  and bool(back), "...'the rear bumper is damaged' (the re-read listing it): asked; Minor, not in "
+                  "the names", (session().draft.severity_level, session().draft.damaged_parts, back))
+            await tap(out, back[0][2][1] if back else "")
+        await text(out, "the boot lid is dented")
+        check(parts() == ["Boot Lid", "Parking Sensor"] and session().draft.damaged_parts == parts()
+              and session().draft.severity_level == "Minor" and "Rear Bumper" not in last_summary(out),
+              f"after {answer!r}: 'the boot lid is dented', the re-read listing the Severe bumper again: Minor, the "
+              "bumper in neither list nor the summary",
+              (parts(), session().draft.damaged_parts, session().draft.severity_level))
+        await text(out, "confirm")
+        check(filed_parts() == (["Boot Lid", "Parking Sensor"], ["Boot Lid", "Parking Sensor"], "Minor"),
+              "...and so it is filed", filed_parts())
+
+    out = await first_draft(shows={1: ["Rear Bumper"]}, stubborn=True, sev=sev)
+    sent = len(out.markups)
+    await text(out, "the rear bumper is not damaged")
+    asked = questions(out, sent)
+    await tap(out, asked[0][2][0] if asked else "")
+    for words in ("the boot lid is dented", TIME_FIX):
+        await text(out, words)
+        check(parts() == [] and not session().draft.damaged_parts and "Rear Bumper" not in last_summary(out),
+              f"the only part taken off, then {words!r} (the re-read listing it again): not shown again",
+              (parts(), session().draft.damaged_parts, last_summary(out)))
+    await text(out, "confirm")
+    filed = filed_parts()
+    check(not filed[0] and not filed[1], "...and not filed", filed)
+
+    out = await first_draft(shows=REAR, stubborn=True, sev=sev)
+    await text(out, "Severity: severe")
+    sent = len(out.markups)
+    await text(out, "the rear bumper is not damaged")
+    asked = questions(out, sent)
+    await tap(out, asked[0][2][0] if asked else "")
+    await text(out, "the boot lid is dented")
+    check(session().draft.severity_level == "Severe" and "Rear Bumper" not in session().draft.damaged_parts,
+          "the reporter set Severe: after a Yes and a damage message it stays Severe; the bumper not in the names",
+          (session().draft.severity_level, session().draft.damaged_parts))
 
 
 def asked_about(listed: list[str], words: str) -> list[str]:

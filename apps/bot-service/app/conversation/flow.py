@@ -426,7 +426,10 @@ def _carry_over_damage(
       the reporter took off with a tap (tapped: a Yes to "Take ... off the
       list?") never comes back on words: words that seem to put it back
       make the chat ask (build_draft's return asks), and only a Yes or an
-      Undo puts it back (put_back: PR #122 round 4, H1);
+      Undo puts it back (put_back: PR #122 round 4, H1). A part held off
+      leaves damaged_parts too, and the overall severity comes down to the
+      most severe part left (never up) unless the reporter set a level --
+      on every path below (round 5 M1);
     * words about the damage: the model's revised list stands, and only
       metadata it left blank is filled from the matching previous item;
     * otherwise the previous findings are carried over whole -- they hold
@@ -470,9 +473,24 @@ def _carry_over_damage(
             return True
         return not (_named(key, new_words) and not _last_said_out(key, new_words.split("\n")))
 
-    draft.damage_summary = [item for item in draft.damage_summary or [] if not held_off(item_key(item.model_dump()))]
+    held = [item for item in draft.damage_summary or [] if held_off(item_key(item.model_dump()))]
+    draft.damage_summary = [item for item in draft.damage_summary or [] if not any(item is out for out in held)]
+    held_parts = {item.part for item in held}
+
+    def clear_held(result: SecurityIncidentDraft) -> SecurityIncidentDraft:
+        # A part held off is out of the names too, and the overall severity
+        # no longer counts it: down to the most severe part left, never up,
+        # unless the reporter set a level (as take_off; PR #122 round 5 M1).
+        if held:
+            left = {item.part for item in result.damage_summary or []}
+            result.damaged_parts = [part for part in result.damaged_parts or []
+                                    if part in left or not (part in held_parts or held_off(part))]
+            if not level_said:
+                _lower_severity(result)
+        return result
+
     if not previous.damage_summary:
-        return draft
+        return clear_held(draft)
     if not edit_mentions_damage(new_words):
         kept = [item.model_copy(deep=True) for item in previous.damage_summary]
         parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
@@ -515,7 +533,7 @@ def _carry_over_damage(
                 draft.severity_level = CANONICAL_SEVERITIES[top]
         if added_out is not None:
             added_out.extend(added)
-        return draft
+        return clear_held(draft)
     # By item_key: two "Other / Not Listed" items are two parts by their
     # names, and must not take each other's findings.
     by_part = {item_key(item.model_dump()): item for item in previous.damage_summary}
@@ -533,7 +551,7 @@ def _carry_over_damage(
         # The same part under the same name: if its side was inferred last
         # time, it still is.
         item.side_inferred = item.side_inferred or prev.side_inferred
-    return draft
+    return clear_held(draft)
 
 
 def _last_said_out(key: Optional[str], messages: list[str]) -> bool:
