@@ -241,6 +241,10 @@ INCLUDED_WHEN_ON = {
     # flow kept (channels/telegram._chat_full_draft): the bot's path only,
     # as telegram_full_detection, so over-splitting -- the safe direction.
     "telegram_chat_full_detection": False,
+    # A fixed Gemini seed (GEMINI_SEED: a number, or "photos"; structured.
+    # call_seed): the same requests plus generation_config.seed. Off (None:
+    # blank, "off" or a bad value) sends none.
+    "gemini_seed": None,
 }
 
 # Pacing and quota caps never change what a request asks; they can change

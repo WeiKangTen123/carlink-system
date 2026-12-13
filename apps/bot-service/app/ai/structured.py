@@ -9,6 +9,7 @@ Every call is for an AiActor (ai/keys.py), a required keyword: forgetting it
 is a crash in the tests, never a call quietly made on the company's key.
 """
 import base64
+import hashlib
 import logging
 import mimetypes
 import re
@@ -40,7 +41,16 @@ from app.ai.rate_limit import (
     retry_after_seconds,
     slot_deadline,
 )
-from app.config import ANY, image_resolutions, read_tools_by_model, settings, thinking_levels
+from app.config import (
+    ANY,
+    SEED_MAX,
+    SEED_PHOTOS,
+    image_resolutions,
+    read_tools_by_model,
+    seed_setting,
+    settings,
+    thinking_levels,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,27 +167,92 @@ CALL_KINDS["photo rescue"] = "rescue"
 FIXED_THINKING = {"rescue": "low"}
 
 
-def request_settings(purpose: str, model_id: str) -> dict:
+def request_settings(purpose: str, model_id: str, seed: int | None = None) -> dict:
     """The generation settings to add to one try's request: generation_config
     with a thinking_level, and tools on the reading call -- each for this
     model of the chain, or for every model. {} when none is set -- the
     request is then byte for byte what it was before they existed. Field
     names as google-genai 2.22.0's interactions.create takes them
-    (GenerationConfigParam.thinking_level, the code_execution ToolParam)."""
+    (GenerationConfigParam.thinking_level and .seed, the code_execution
+    ToolParam).
+
+    seed: call_seed's number for this call (settings.gemini_seed), put in
+    generation_config beside the level -- the dict made for it when no
+    level is set. None (the switch off): nothing added."""
     kind = CALL_KINDS.get(purpose)
     if kind is None:
         return {}
     extra: dict = {}
     levels = thinking_levels(getattr(settings, f"gemini_thinking_level_{THINKING_OF.get(kind, kind)}", None))
     level = levels.get(model_id) or levels.get(ANY) or FIXED_THINKING.get(kind)
+    generation: dict = {}
     if level:
-        extra["generation_config"] = {"thinking_level": level}
+        generation["thinking_level"] = level
+    if seed is not None:
+        generation["seed"] = seed
+    if generation:
+        extra["generation_config"] = generation
     if kind == "read":
         table = read_tools_by_model(settings.gemini_read_tools)
         tools = table.get(model_id) or table.get(ANY)
         if tools:
             extra["tools"] = [{"type": name} for name in tools]
     return extra
+
+
+# The gemini_seed values already warned about (seed_mode): one warning each,
+# not one a call.
+_SEED_WARNED: set[str] = set()
+
+
+def seed_mode() -> int | str | None:
+    """settings.gemini_seed as config.seed_setting reads it: None (off), a
+    number, or "photos". Settings() already turned a bad value into off with
+    a warning (config.normal_seed); one assigned past that check (the
+    benchmark and the tests set `settings` directly) is off here too,
+    warned once -- never an error on a call."""
+    value = getattr(settings, "gemini_seed", None)
+    try:
+        return seed_setting(value)
+    except ValueError as exc:
+        if str(value) not in _SEED_WARNED:
+            _SEED_WARNED.add(str(value))
+            logger.warning("%s -- no seed sent", exc)
+        return None
+
+
+def photos_seed(input_parts: list[dict]) -> int:
+    """GEMINI_SEED=photos: one number for the call's images -- each image's
+    bytes (its base64 decoded) hashed with sha256, those hashes in the order
+    sent hashed again, the first 4 bytes as a number 0 to SEED_MAX (Gemini's
+    seed is an int32). The same photos in the same order give the same seed;
+    another photo, one more or fewer, or the same in another order, another
+    (bar a 1 in 2**31 clash). Text parts are not in it. A call with no image
+    gets the seed of no photos, one fixed number."""
+    whole = hashlib.sha256()
+    for part in input_parts:
+        if not isinstance(part, dict) or part.get("type") != "image":
+            continue
+        data = part.get("data") or ""
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except Exception:  # not base64: its text, which is just as stable
+            raw = str(data).encode("utf-8")
+        whole.update(hashlib.sha256(raw).digest())
+    return int.from_bytes(whole.digest()[:4], "big") & SEED_MAX
+
+
+def call_seed(purpose: str, input_parts: list[dict]) -> int | None:
+    """The seed every try of this call sends (request_settings' seed), worked
+    out once per call: None for a purpose not in CALL_KINDS (annex
+    suggestions, sent as always) or with settings.gemini_seed off; else the
+    setting's number, or photos_seed of these inputs."""
+    if purpose not in CALL_KINDS:
+        return None
+    mode = seed_mode()
+    if mode == SEED_PHOTOS:
+        return photos_seed(input_parts)
+    return mode if isinstance(mode, int) else None
 
 
 def store_setting() -> dict:
@@ -324,6 +399,9 @@ def call_structured(
     # C1: the schema's hash, once (the same on every try); each try sent
     # adds its own system instruction's (a tools try's carries its note).
     schema_sha = runs.json_sha(schema)
+    # GEMINI_SEED: the same seed on every try of this call (None: off, none
+    # sent -- the request as before).
+    seed = call_seed(purpose, input_parts)
 
     for key in keys:
         client = get_client(key)
@@ -380,9 +458,11 @@ def call_structured(
             verdict = None
             # Per model: a thinking level or a tool may be set for one model
             # of the chain only.
-            extra = request_settings(purpose, model_id)
+            extra = request_settings(purpose, model_id, seed=seed)
             try_timeout, system = tools_try(extra, timeout, system_instruction, tools_note)
             sent = (runs.text_sha(system), schema_sha)
+            # The seed this try sends, as sent (None: none), for the run log.
+            sent_seed = (extra.get("generation_config") or {}).get("seed")
             # One retry per model on a per-minute 429, using the delay the
             # server itself supplies. Falling straight through to the next
             # model is pointless: it draws on the same per-key quota and
@@ -442,7 +522,7 @@ def call_structured(
                     # in production is indistinguishable from a bug.
                     logger.info("Gemini %s produced by %r on %s", purpose, model_id, key.label)
                     record_result(actor, key, "ok")
-                    _note_attempt(key, model_id, "ok", waited, started, interaction, sent=sent)
+                    _note_attempt(key, model_id, "ok", waited, started, interaction, sent=sent, seed=sent_seed)
                     return result
                 except Exception as exc:
                     last_error = key_error = exc
@@ -458,7 +538,7 @@ def call_structured(
                         spent_until = allowance.mark_spent(key.fingerprint, model_id, allowance.limit_from(exc))
                     _note_attempt(
                         key, model_id, _outcome(exc, interaction), waited, started, interaction, spent_until=spent_until,
-                        busy=interaction is None and is_overloaded(exc), sent=sent,
+                        busy=interaction is None and is_overloaded(exc), sent=sent, seed=sent_seed,
                     )
                     # What it says about the key itself is kept for an own
                     # key only; a company key's row is left as before P4.
@@ -716,7 +796,7 @@ def _lane_refused(key, model_id: str, exc: LaneRefused) -> None:
 
 def _note_attempt(key, model_id: str, outcome: str, waited, started: float, interaction, *, spent_until=None,
                   busy: bool = False, lane_stop: str | None = None,
-                  sent: tuple[str | None, str | None] | None = None) -> None:
+                  sent: tuple[str | None, str | None] | None = None, seed: int | None = None) -> None:
     """One try for the run log (ai/runs.py). Never raises: a log that can't
     be kept must not turn an answer into a failure. waited: seconds spent
     before the try was sent (a rate-limit slot, or the delay a 429 asked
@@ -728,7 +808,9 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
     from the other errors. sent (C1): (prompt_sha, schema_sha) of a try that
     was sent -- runs.text_sha of its system instruction, runs.json_sha of its
     schema; None for a try never sent (its model's day used up, the staging
-    lane's share), which sent nothing to hash."""
+    lane's share), which sent nothing to hash. seed: the generation_config
+    seed the try sent (GEMINI_SEED), kept as "seed"; None (none sent, the
+    switch off): no key, the entry as before."""
     try:
         attempt = {
             "model": model_id,
@@ -756,6 +838,8 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
                 attempt["prompt_sha"] = sent[0]
             if sent[1]:
                 attempt["schema_sha"] = sent[1]
+        if seed is not None:
+            attempt["seed"] = seed
         prompt_tokens, output_tokens = _tokens(interaction) if interaction is not None else (None, None)
         if prompt_tokens is not None:
             attempt["prompt_tokens"] = prompt_tokens

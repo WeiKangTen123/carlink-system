@@ -146,6 +146,10 @@ EXPECTED_PROD_NEW_ENV = {
     # before (scripts/test_telegram_full_chat.py checks the default against
     # config.py).
     "TELEGRAM_CHAT_FULL_DETECTION": "false",
+    # A fixed Gemini seed (app/config.py gemini_seed; structured.call_seed),
+    # blank = off = every request as before (scripts/test_gemini_seed.py
+    # checks the default against config.py).
+    "GEMINI_SEED": "",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
