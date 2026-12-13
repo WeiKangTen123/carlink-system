@@ -487,6 +487,8 @@ def _chromium_pids(browser) -> list[int]:
 # temp folder (its --user-data-dir). Playwright deletes it once the browser
 # has gone -- but not after a render the time limit stopped: one folder
 # (about 124 KB) was left in /tmp per stopped render (staging, 13 Dec 2026).
+# So each render removes its own if it is still there at the end, whatever
+# the outcome (a stop, a failure, a close that failed after a good PDF).
 _PROFILE_PREFIX = "playwright_chromiumdev_profile-"
 _USER_DATA_ARG = b"--user-data-dir="
 # Where a running process's command line is read (Linux; a test points it
@@ -516,19 +518,30 @@ def _profile_dirs(pids: list[int]) -> list[str]:
 
 
 def _remove_profiles(paths: list[str]) -> None:
-    """A failed or stopped render's profile folders, if Playwright left
-    them: only a real folder (not a link) by Playwright's name. Never
-    raises: one that can't be removed is logged, and the render's own
-    answer stands."""
+    """A render's profile folders, if Playwright left them: only a real
+    folder (not a link) by Playwright's name. Never raises -- it runs while
+    the render's own answer (a PDF, RenderTimeout, a failure) is on its way
+    out, and must not replace it: a folder that can't be checked or removed
+    is logged (the error's type only), and left."""
     for path in paths:
         folder = Path(path)
-        if not folder.name.startswith(_PROFILE_PREFIX) or folder.is_symlink() or not folder.is_dir():
+        if not folder.name.startswith(_PROFILE_PREFIX):
             continue
-        shutil.rmtree(folder, ignore_errors=True)
-        if folder.exists():
-            logger.warning("Couldn't remove the Chromium profile folder %s a failed PDF render left", folder.name)
+        try:
+            # Python 3.13's is_symlink/is_dir/exists answer False for a
+            # missing path, but raise other errors (EACCES, EIO).
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            left = folder.exists()
+        except OSError as exc:
+            logger.warning("Couldn't check or remove the Chromium profile folder %s a PDF render left (%s)",
+                           folder.name, type(exc).__name__)
+            continue
+        if left:
+            logger.warning("Couldn't remove the Chromium profile folder %s a PDF render left", folder.name)
         else:
-            logger.info("Removed the Chromium profile folder %s a failed PDF render left", folder.name)
+            logger.info("Removed the Chromium profile folder %s a PDF render left", folder.name)
 
 
 class _Deadline:
@@ -589,7 +602,7 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                 browser = p.chromium.launch(timeout=limit * 1000)
                 pids = _chromium_pids(browser)
                 # Its profile folder, read while Chromium runs (before any
-                # stop): removed below if the render fails and leaves it.
+                # stop): removed at the end if Playwright left it.
                 profiles = _profile_dirs(pids)
                 deadline.watch(pids)
                 context = browser.new_context(java_script_enabled=False)
@@ -616,10 +629,6 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                     except Exception as close_err:
                         logger.warning("Error closing Playwright browser: %s", close_err)
     except Exception as exc:
-        # Playwright's driver has ended here (the with block is left): the
-        # profile folder it didn't get to remove goes now, this render's
-        # only.
-        _remove_profiles(profiles)
         if deadline.expired:
             # Not a failure of this case's data: Chromium hung or the server
             # was overloaded. The caller says "try again" (RenderBusy).
@@ -629,3 +638,9 @@ def _chromium_pdf(html: str, output_path: str) -> None:
         raise RuntimeError(f"Playwright PDF generation failed: {exc}") from exc
     finally:
         deadline.finish()
+        # Playwright's driver has ended here (the with block is left): a
+        # profile folder of this render's that it didn't get to remove goes
+        # now -- after a stop or a failure, and after a good PDF whose
+        # browser.close() failed or whose limit fired just as page.pdf
+        # returned. After a clean render it is gone already: one stat.
+        _remove_profiles(profiles)

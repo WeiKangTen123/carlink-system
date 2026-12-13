@@ -31,7 +31,9 @@ Checked:
      render removes its own -- found on its Chromium's command line
      (/proc/<pid>/cmdline, a fake one here) -- and never another render's,
      nor a folder by any other name or a relative path; a render inside the
-     limit leaves Playwright's own clean-up alone.
+     limit leaves Playwright's own clean-up alone; a good render whose
+     browser close fails has its folder removed too; and a folder that
+     can't be checked never replaces RenderTimeout.
 
 Offline and self-contained: a temporary STORAGE_DIR, SECRETS_DIR and
 database, no AI, no real Chromium (test_pdf_safety stops a real one), and
@@ -91,7 +93,7 @@ def check(cond, label: str, why="") -> None:
 _pids = count(50_000, 10)
 BROWSERS: dict[int, "FakeBrowser"] = {}
 STOPPED: list[int] = []
-MODE = {"pdf_seconds": 0.1, "lists_processes": True}
+MODE = {"pdf_seconds": 0.1, "lists_processes": True, "close_fails": False}
 # Where the fake Chromium keeps its profile folder (Playwright's temp folder)
 # and its command line (the renderer reads /proc/<pid>/cmdline: a fake /proc).
 CHROME_TMP = _tmp / "chromium-tmp"
@@ -178,7 +180,10 @@ class FakeBrowser:
     def close(self):
         # Playwright removes the profile once a browser closes as it should;
         # after its processes were stopped the folder is left (staging, 13
-        # Dec 2026) -- what the renderer has to clear up.
+        # Dec 2026) -- what the renderer has to clear up. A close that fails
+        # (close_fails) leaves it too.
+        if MODE["close_fails"]:
+            raise RuntimeError("Browser.close: made-up connection closed")
         if not self.stopped.is_set():
             shutil.rmtree(self.profile, ignore_errors=True)
 
@@ -435,6 +440,47 @@ def profile_section() -> None:
         link.unlink()
     with mock.patch.object(renderer, "_PROC", _tmp / "no-proc-here"):
         check(renderer._profile_dirs([browser.pid]) == [], "no /proc (Windows): nothing read, nothing removed")
+
+    # A good render whose browser.close() fails (review L2-2): the PDF is
+    # made, and its folder, which Playwright then leaves, is removed too.
+    MODE["pdf_seconds"], MODE["close_fails"] = 0.1, True
+    try:
+        renderer.html_to_pdf(page(), str(_tmp / "close-failed.pdf"))
+    finally:
+        MODE["close_fails"] = False
+    browser = BROWSERS[max(BROWSERS)]
+    check((_tmp / "close-failed.pdf").exists() and not browser.profile.exists() and neighbour.is_dir(),
+          "a good render whose browser close fails: its PDF, and its folder removed (the other render's kept)")
+
+    # A folder that can't even be checked (review L2-1: Python 3.13's
+    # is_dir raises EACCES/EIO) must not replace the render's own answer:
+    # still RenderTimeout (the api's 429 "try again", not a 500), and logged.
+    real_is_dir = Path.is_dir
+
+    def denied(self, *args, **kwargs):
+        if self.name.startswith("playwright_chromiumdev_profile-") and self.name != neighbour.name:
+            raise PermissionError(13, "made-up permission denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    MODE["pdf_seconds"] = None
+    grab = Grab()
+    logging.getLogger("app.rendering.renderer").addHandler(grab)
+    try:
+        with mock.patch.object(Path, "is_dir", denied):
+            renderer.html_to_pdf(page(), str(_tmp / "denied.pdf"))
+        raised = None
+    except Exception as exc:  # noqa: BLE001 -- what it raised is the check
+        raised = exc
+    finally:
+        logging.getLogger("app.rendering.renderer").removeHandler(grab)
+        MODE["pdf_seconds"] = 0.1
+    browser = BROWSERS[max(BROWSERS)]
+    check(isinstance(raised, renderer.RenderTimeout),
+          "a profile folder that can't be checked: the render still ends in RenderTimeout", repr(raised))
+    check(any("Couldn't check or remove the Chromium profile folder" in line and "(PermissionError)" in line
+              and "made-up" not in line for line in grab.lines),
+          "...and the log says so, by the error's type only", grab.lines)
+    shutil.rmtree(browser.profile, ignore_errors=True)
     shutil.rmtree(neighbour)
     shutil.rmtree(other)
 
