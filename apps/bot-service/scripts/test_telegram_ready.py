@@ -691,7 +691,13 @@ async def check_tap_sends_the_pdf(log) -> None:
     blob = repr([e[:1] + e[2:] for e in entries])
     check(str(ANN_TG) not in blob and "TST" not in blob and "1234" not in blob and "+65" not in blob,
           "the entry has no chat id, phone or plate")
-    check(not any("TST 1234" in m or str(ANN_TG) in m for m in log.messages()), "nothing of it logged")
+    # The chat id as a number of its own (not part of a longer token): the
+    # log names random hex ids (case and account ids), which can hold
+    # "4401" by chance too (a CI flake again, 13 Dec 2026). A chat id logged
+    # in any form ("chat 4401", "id=4401", "(4401)") is still found.
+    chat_id = re.compile(rf"(?<![0-9A-Za-z-]){ANN_TG}(?![0-9A-Za-z-])")
+    logged = [m for m in log.messages() if "TST 1234" in m or chat_id.search(m)]
+    check(not logged, "nothing of it logged", logged)
 
     # The website's rule: "see all cases" and admins may; the owner's state
     # of the draft, a deleted case, an outsider may not.
