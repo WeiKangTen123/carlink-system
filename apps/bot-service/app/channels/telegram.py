@@ -292,6 +292,17 @@ PHOTO_FIRST = "Send a photo of the damage first, then tell me what happened."
 DRAFT_FAILED = "Sorry, I couldn't make the draft. Your photos are kept: send your message again to retry."
 NOTHING_TO_CONFIRM = "Nothing to confirm yet. Send photos to start."
 CONFIRM_BUTTON = "✅ Confirm & save"
+# Said once a Confirm has passed its checks, before the slow part (the
+# photos, the PDF, the case row: 1-2 minutes on staging, 13 Dec 2026; up to
+# a few more when the PDF waits for a render slot, BOT_RENDER_SLOT_WAIT_
+# SECONDS, and then renders to its limit), where the chat used to show
+# nothing and people tapped again. Once per save: a second tap meanwhile is
+# only answered (_claim_tap).
+SAVING = "💾 Saving your report… this can take a few minutes. I'll send it here when it's ready."
+# A light draft's save that failed after SAVING (a locked database, a disk
+# error): nothing was filed, and the draft is kept for another Confirm --
+# said, rather than leave the promise above unanswered (review M1).
+NOT_SAVED = "⚠️ Sorry, the report wasn't saved. Your draft is kept: tap ✅ Confirm & save again."
 SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
 BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
                 ("Hatchback", "body_Hatchback"))
@@ -3038,6 +3049,8 @@ async def _finalize_chat_full(update: Update, session, chat_id: str, user: Linke
             await asyncio.to_thread(bridge.mark_left, report_id, view.seen)
             await _show_chat_full(msg_target, session, view, user, note=note)
             return
+    # Filed now (the PDF with it): the slow part, as a light draft's save.
+    await _say_saving(msg_target)
     try:
         filed = await asyncio.to_thread(bridge.file_draft, report_id, user.id)
     except Exception as exc:
@@ -3473,6 +3486,19 @@ def _save_photos(report_id: str, photo_paths: list[str]) -> list[str]:
     return [save_photo(report_id, p, i) for i, p in enumerate(photo_paths, start=1)]
 
 
+async def _say_saving(msg_target) -> None:
+    """SAVING, said once a Confirm will save, before the slow part. One
+    try, never raised: the save goes on whether or not it reached the chat
+    (only the error's type is logged: a request's text can name the bot's
+    token)."""
+    if msg_target is None:
+        return
+    try:
+        await msg_target.reply_text(SAVING)
+    except Exception as exc:
+        logger.warning("The 'saving your report' note wasn't sent (%s); saving anyway", type(exc).__name__)
+
+
 async def finalize_report(update: Update, session, chat_id: str, user: Linked) -> None:
     # While this runs a second Confirm tap is answered, not saved (see
     # handle_callback). Cleared on failure too, so the user can retry.
@@ -3517,51 +3543,60 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
                 "The photos for this draft are no longer on the server. Please send them again, then confirm."
             )
         return
-
-    # Photos and PDF before the database row, so no SQLite write lock is held
-    # while Chromium renders: flushing the row first held it for the whole
-    # render, and every other writer (dashboard uploads, autosaves) failed
-    # with "database is locked" meanwhile.
-    data = session.draft.model_dump()
-    # As POST /reports does (api/main.blank_sign_off, limits.checked_our_ref):
-    # filing signs nothing off, and Our Ref is staff's to set (review L4).
-    data["sign_off"] = SignOffInfo().model_dump()
-    if not user.staff:
-        data["report_id"] = None
-    # The id the draft's AI runs were logged under (_case_id_for).
-    report_id = _case_id_for(session)
-    # Filed like a wizard case (app/reports/filing.py) before any file is
-    # written -- a failure here leaves nothing behind -- and before the
-    # render, so the PDF carries the Annex A rows. ai_draft is the AI's own
-    # reading (flow.DraftResult), not the draft with the template merged.
-    ai_draft = session.ai_draft
-    data = await asyncio.to_thread(_file_draft, user.id, data, len(session.photo_paths), ai_draft, report_id)
-    # Off the event loop (review M2, 24 Nov 2026): each photo's thumbnail,
-    # preview and -- settings.photo_store_compress -- full-size re-save
-    # take up to seconds for a camera original sent as a file, and the bot
-    # answers nobody meanwhile. The same photos, in the same order, as the
-    # list stands now.
-    stored_photos = await asyncio.to_thread(_save_photos, report_id, list(session.photo_paths))
-    pdf_path: str | None = report_pdf_path(report_id)
+    # Every check passed: the save starts, and takes a while.
+    await _say_saving(msg_target)
     try:
-        # The long wait for a Chromium slot (renderer.py): the bot renders
-        # seldom, on its own threads. Not saved yet, so the renderer can't
-        # look the owner up: told whether their PDF needs the unverified
-        # banner (as POST /reports does).
-        await asyncio.to_thread(
-            render_pdf, data, stored_photos, pdf_path,
-            report_id=report_id, unverified=not user.staff, slot_wait=BOT_RENDER_SLOT_WAIT_SECONDS,
-        )
-    except Exception as exc:
-        logger.error("Failed to render PDF for report %s in Telegram: %s", report_id, exc)
-        pdf_path = None
+        # Photos and PDF before the database row, so no SQLite write lock is held
+        # while Chromium renders: flushing the row first held it for the whole
+        # render, and every other writer (dashboard uploads, autosaves) failed
+        # with "database is locked" meanwhile.
+        data = session.draft.model_dump()
+        # As POST /reports does (api/main.blank_sign_off, limits.checked_our_ref):
+        # filing signs nothing off, and Our Ref is staff's to set (review L4).
+        data["sign_off"] = SignOffInfo().model_dump()
+        if not user.staff:
+            data["report_id"] = None
+        # The id the draft's AI runs were logged under (_case_id_for).
+        report_id = _case_id_for(session)
+        # Filed like a wizard case (app/reports/filing.py) before any file is
+        # written -- a failure here leaves nothing behind -- and before the
+        # render, so the PDF carries the Annex A rows. ai_draft is the AI's own
+        # reading (flow.DraftResult), not the draft with the template merged.
+        ai_draft = session.ai_draft
+        data = await asyncio.to_thread(_file_draft, user.id, data, len(session.photo_paths), ai_draft, report_id)
+        # Off the event loop (review M2, 24 Nov 2026): each photo's thumbnail,
+        # preview and -- settings.photo_store_compress -- full-size re-save
+        # take up to seconds for a camera original sent as a file, and the bot
+        # answers nobody meanwhile. The same photos, in the same order, as the
+        # list stands now.
+        stored_photos = await asyncio.to_thread(_save_photos, report_id, list(session.photo_paths))
+        pdf_path: str | None = report_pdf_path(report_id)
+        try:
+            # The long wait for a Chromium slot (renderer.py): the bot renders
+            # seldom, on its own threads. Not saved yet, so the renderer can't
+            # look the owner up: told whether their PDF needs the unverified
+            # banner (as POST /reports does).
+            await asyncio.to_thread(
+                render_pdf, data, stored_photos, pdf_path,
+                report_id=report_id, unverified=not user.staff, slot_wait=BOT_RENDER_SLOT_WAIT_SECONDS,
+            )
+        except Exception as exc:
+            logger.error("Failed to render PDF for report %s in Telegram: %s", report_id, exc)
+            pdf_path = None
 
-    try:
-        still_linked, problem = await asyncio.to_thread(
-            _save_case, report_id, external_id, user.id, data, stored_photos, pdf_path, ai_draft
-        )
+        try:
+            still_linked, problem = await asyncio.to_thread(
+                _save_case, report_id, external_id, user.id, data, stored_photos, pdf_path, ai_draft
+            )
+        except Exception:
+            remove_incident_dirs(report_id)  # no case row, so no files for one
+            raise
     except Exception:
-        remove_incident_dirs(report_id)  # no case row, so no files for one
+        # Nothing filed (a failure in _save_case removes what was
+        # written), the draft kept (finalize_report clears the flag): said,
+        # since SAVING promised an answer, then raised for _on_error's log
+        # as before (review M1).
+        await _send_quietly(msg_target, NOT_SAVED, about="a Confirm's failed save")
         raise
     if problem:
         remove_incident_dirs(report_id)

@@ -9,7 +9,9 @@ Off: the chat is byte for byte as the GOLDEN transcript below -- the same
 texts, buttons and parse modes, no file sent, /myreports reaching the
 catch-all handler and a "pdf:" tap doing nothing, as before the switch --
 except P2's re-wording of the staff chat (P2_TEXTS, P2_BUTTONS, P2_HINTS),
-which is the same with the switch on or off and checked on its own too.
+which is the same with the switch on or off and checked on its own too, the
+to-fill reminder (TO_FILL_TEXTS) and the "saving" note before a save
+(SAVING_BEFORE).
 
 Offline: fake Telegram updates and downloads, no AI call (a fake draft), a
 fake PDF, a temporary database and storage folder. Made-up people, plates
@@ -425,13 +427,21 @@ TO_FILL_TEXTS = {
          "Send /new or a photo to file another report."),
 }
 
+# Small batch 9 (staging, 13 Dec 2026): a Confirm that saves says so first
+# (tg.SAVING), switch or no switch -- one message more, just before the
+# saved answer (index 14 there); nothing else moves.
+SAVING_BEFORE = 14
+
 
 def p2_worded(today: list) -> list:
-    """221f33e's transcript with exactly P2's changes and the to-fill
-    reminder (TO_FILL_TEXTS); every other byte (the draft summaries, the
-    template) as it was."""
+    """221f33e's transcript with exactly P2's changes, the to-fill reminder
+    (TO_FILL_TEXTS) and the "saving" note (SAVING_BEFORE); every other byte
+    (the draft summaries, the template) as it was."""
     worded = []
     for i, (text, rows, mode) in enumerate(today):
+        if i == SAVING_BEFORE:
+            assert text.startswith("✅ Report saved to your cases in Carlink."), (i, text)
+            worded.append([tg.SAVING, [], None])
         if i in TO_FILL_TEXTS:
             old, new = TO_FILL_TEXTS[i]
             assert text == old, (i, text)
@@ -466,8 +476,8 @@ async def check_off_is_today() -> None:
         first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
         detail = (first, got[first] if first < len(got) else None, want[first] if first < len(want) else None)
     check(same, f"off: Ann's whole report ({len(want)} messages: texts, buttons, parse modes) is the stored "
-                "transcript of master 221f33e with only P2's listed re-wording and the to-fill reminder; the 'pdf:' "
-                "tap does nothing", detail)
+                "transcript of master 221f33e with only P2's listed re-wording, the to-fill reminder and the "
+                "'saving' note; the 'pdf:' tap does nothing", detail)
 
     # The full path's answer with the switch off: today's text, no buttons.
     from app.intake import telegram_bridge as bridge
@@ -691,7 +701,13 @@ async def check_tap_sends_the_pdf(log) -> None:
     blob = repr([e[:1] + e[2:] for e in entries])
     check(str(ANN_TG) not in blob and "TST" not in blob and "1234" not in blob and "+65" not in blob,
           "the entry has no chat id, phone or plate")
-    check(not any("TST 1234" in m or str(ANN_TG) in m for m in log.messages()), "nothing of it logged")
+    # The chat id as a number of its own (not part of a longer token): the
+    # log names random hex ids (case and account ids), which can hold
+    # "4401" by chance too (a CI flake again, 13 Dec 2026). A chat id logged
+    # in any form ("chat 4401", "id=4401", "(4401)") is still found.
+    chat_id = re.compile(rf"(?<![0-9A-Za-z-]){ANN_TG}(?![0-9A-Za-z-])")
+    logged = [m for m in log.messages() if "TST 1234" in m or chat_id.search(m)]
+    check(not logged, "nothing of it logged", logged)
 
     # The website's rule: "see all cases" and admins may; the owner's state
     # of the draft, a deleted case, an outsider may not.
