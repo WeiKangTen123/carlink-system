@@ -2948,7 +2948,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="B8: the linked check's model chain (settings.gemini_link_chain; default the two lites); "
                          "needs --link-check lite")
     ap.add_argument("--set", action="append", dest="set_values", metavar="NAME=VALUE",
-                    help="any intake_* / photo_* setting of app/config.py for this run, through that field's own "
+                    help="any intake_* / photo_* setting of app/config.py, or gemini_seed, for this run, through "
+                         "that field's own "
                          "validation (a typo stops the run), after every other flag -- e.g. --set "
                          "intake_sorter_hints=on; repeatable; recorded in the result's ai_settings (overrides)")
     ap.add_argument("--rescore", type=Path, metavar="FILE",
@@ -2994,6 +2995,9 @@ CAP_ARGS = {"max_calls": None}
 # (the reading's, the sort's, the photo store's) -- never a key, a path or a
 # model chain, which have their own flags.
 SET_PREFIXES = ("intake_", "photo_")
+# Settings --set may change by exact name outside those prefixes: the
+# detection seed (GEMINI_SEED), for the consistency repeat test.
+SET_NAMES = ("gemini_seed",)
 
 
 def setting_overrides(pairs, current) -> dict:
@@ -3016,15 +3020,20 @@ def setting_overrides(pairs, current) -> dict:
         name = name.strip()
         if not sep or not name:
             sys.exit(f"--set {text!r}: write it as NAME=VALUE, e.g. --set intake_sorter_hints=on")
-        if not name.startswith(SET_PREFIXES) or name not in config.Settings.model_fields:
+        if not (name.startswith(SET_PREFIXES) or name in SET_NAMES) or name not in config.Settings.model_fields:
             sys.exit(f"--set {name}: not a setting --set may change (a field of app/config.py's Settings whose name "
-                     f"starts with {' or '.join(SET_PREFIXES)})")
+                     f"starts with {' or '.join(SET_PREFIXES)}, or {', '.join(SET_NAMES)})")
         try:
             checked = type(current).model_validate({**values, **out, name: value})
         except ValidationError as exc:
             why = "; ".join(str(e.get("msg")) for e in exc.errors()) or str(exc)
             sys.exit(f"--set {name}={value!r}: {why}")
         out[name] = getattr(checked, name)
+        # The app turns a bad seed off with a warning (config.normal_seed);
+        # here that would run a "seeded" arm unseeded, so it stops instead.
+        if name == "gemini_seed" and out[name] is None and value.strip().lower() not in config.SEED_OFF:
+            sys.exit(f"--set gemini_seed={value!r}: use off, {config.SEED_PHOTOS}, or a whole number 0 to "
+                     f"{config.SEED_MAX}")
     return out
 
 
