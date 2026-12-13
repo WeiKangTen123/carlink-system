@@ -117,15 +117,31 @@ Found in a real-case test on the staging bot (2026-12-13):
      plate is actually TST 9999", "it was third party, not own damage" and
      "the time was 16:45" each change their own field, and are filed;
      a part named "number plate" with no plate typed is not about the
-     plate; the rule's cue words and the AI's value carried in the words,
-     one by one;
+     plate. PR #122 review: a plate or date given in words is the
+     reporter's from then on, kept when a later read forgets it, and told
+     to the AI as a known fact; one taken on cue words alone is not kept
+     (M1); story sentences ("the third party car reversed into my rear
+     bumper", Malay "tp" for "tapi", "dah claim ke belum") keep the typed
+     type of claim (M2); another car's plate in the words isn't the
+     vehicle's (L2); the cue words one by one, date and time corrections
+     caught and damage sentences ("at the same time", "the boot lid jam",
+     "1.50m") not (M3);
  25. (F2) "the rear bumper is not damaged" takes it off the list even when
      the re-read keeps it; saying so again keeps it off (this settles third
      review L4, left as master until now); a new photo of it doesn't bring
      it back; words that only mention a part leave it; "actually the rear
-     bumper is damaged" puts it back; "the rear ... not damaged, the front bumper is"
-     takes only the rear one; the latest of two messages since the last
-     draft decides;
+     bumper is damaged" puts it back; "the rear ... not damaged, the front
+     bumper is" takes only the rear one; the latest of two messages since
+     the last draft decides. PR #122 review: only words FIRMLY out take off
+     a part the re-read kept -- every phrase the review found ("not
+     damaged, just scratched", "bukan kemek, calar je", "tak rosak teruk",
+     old beside new, "except", "and" joining another part, a question, a
+     removal verb whose object is something else) leaves it, the plain
+     ones in English and Malay take it off (H1); a part is named for a
+     removal by every word of its name, so the Rear Bumper Beam, Boot Lid
+     Lock or Left Front Door Glass stay, and "the door" with several doors
+     listed takes none off (H2); the overall severity comes down to the
+     parts left unless the reporter set a level (L1);
  26. (F3) photos added in review with no words typed: the draft under
      review is carried over (a part the fresh read missed is kept, the new
      photo's part added and named as new, and filed), and the AI's input is
@@ -154,8 +170,11 @@ Known and decided, left as they are:
     "Vehicle Plate:" line could still read as the correction;
   * F1: only a plate the reporter typed replaces a typed plate -- "the
     plate is wrong, see the photo" keeps the typed one until they type it;
-  * F2: a part taken off by words leaves the overall severity as the
-    re-read gave it (not lowered to the parts left), as before.
+  * F2: a part the re-read KEPT and words take off only on firm words
+    (flow._firmly_out); a part the re-read dropped is taken out on
+    _said_out's looser reading, as before -- so "the bonnet is not damaged
+    and the left door is dented" (round 5 L1) still doesn't take a kept
+    bonnet off.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -234,7 +253,8 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
          6: "Left Front Door"}
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
-AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "shows": None, "sev": {}, "level": None}
+AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "shows": None, "sev": {}, "level": None,
+      "plate": None, "when": None}
 FRESH_AI = dict(AI)
 # What the AI "reads off the photos" when AI["facts"] (made up): each loses to
 # the typed template's value.
@@ -256,11 +276,13 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     AI["shows"]: photo number -> the parts it shows, for this read (in place of
     SHOWS; "Other: <name>" an unlisted part); AI["sev"]: a part's severity;
     AI["level"]: the read's overall label, whatever its parts say.
-    The time: 16:45 once a message says so. AI["facts"]: the plate, date,
-    type of claim, workshop and requester it reads off the photos
-    (PHOTO_FACTS) -- the plate from the words' last "the plate is actually
-    ..." or "Vehicle Plate: ..." when they say so, the type of claim from
-    their last "it was own damage" / "it was third party"."""
+    The time: 16:45 once a message says so (2026-12-02 08:00 once one says
+    that). AI["facts"]: the plate, date, type of claim, workshop and
+    requester it reads off the photos (PHOTO_FACTS) -- the plate from the
+    words' last "the plate is actually ..." or "Vehicle Plate: ..." when
+    they say so, the type of claim from their last "it was own damage" /
+    "it was third party". AI["plate"], AI["when"]: the plate and date/time
+    this read gives whatever the words say (a read that forgets them)."""
     READS.append((len(photo_paths), dict(known_facts or {}), description, known_facts))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -296,12 +318,14 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
         said = re.findall(r"(?:plate is (?:actually )?|Vehicle Plate:\s*)([A-Z]{3} ?\d{4})", description)
         claim = re.findall(r"it was (own damage|third party)", description, re.IGNORECASE)
         facts = dict(
-            vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
+            vehicle_info={"plate_number": AI["plate"] or (said[-1] if said else PHOTO_FACTS["plate"])},
             insurance_details={"claim_type": claim[-1].capitalize() if claim else PHOTO_FACTS["claim"],
                                "workshop_assigned": PHOTO_FACTS["workshop"]},
             cover_page={"requested_by": PHOTO_FACTS["requested_by"]},
         )
-    when = "2026-12-01 16:45" if "16:45" in description else PHOTO_FACTS["when"] if AI["facts"] else None
+    when = AI["when"] or ("2026-12-02 08:00" if "2026-12-02 08:00" in description
+                          else "2026-12-01 16:45" if "16:45" in description
+                          else PHOTO_FACTS["when"] if AI["facts"] else None)
     return SecurityIncidentDraft(
         description="(fake read)", damage_summary=items, damaged_parts=[i.part for i in items],
         severity_level=CANONICAL_SEVERITIES[worst] if worst is not None else None,
@@ -1127,7 +1151,7 @@ async def check_hyphenated_part_names() -> None:
           (flow._named("Left Front Door", "the front-left door"), flow._named("Left Front Door", "the front-right door")))
 
 
-REAR = {1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Rear Parking Sensor"]}
+REAR = {1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Parking Sensor"]}
 
 
 def filed_typed() -> tuple:
@@ -1169,17 +1193,86 @@ async def check_typed_details_field_by_field() -> None:
     check(typed()[2] == "Own damage", "'sorry it was own damage, not third party': the AI's 'Own damage' wins",
           typed())
 
+    print("    (M1) a plate or date given in words is kept, even when a later read forgets it")
+    out = await first_draft(facts=True, shows=REAR)
+    await text(out, "the plate is actually TST 9999")
+    check(typed()[0] == "TST 9999" and session().vehicle_plate == "TST 9999",
+          "'the plate is actually TST 9999': the draft's plate, and the reporter's plate now", typed())
+    for forgot in ("TST 4321", "AIR 0001"):
+        AI["plate"] = forgot
+        await text(out, "the rear bumper is not damaged" if forgot == "TST 4321" else "the boot lid is dented badly")
+        check(typed()[0] == "TST 9999", f"...a later damage message, the read giving {forgot}: still TST 9999",
+              typed())
+        check(READS[-1][1].get("vehicle plate") == "TST 9999", "...and the read was told TST 9999 as a known fact",
+              READS[-1][1])
+    await text(out, "it was 2026-12-02 08:00, not the 1st")
+    check(typed()[1] == "2026-12-02 08:00" and session().incident_datetime == "2026-12-02 08:00",
+          "'it was 2026-12-02 08:00': the date given in words is the reporter's now", typed())
+    AI["when"] = "2026-11-30 10:00"
+    await text(out, "the parking sensor is cracked")
+    check(typed()[:2] == ("TST 9999", "2026-12-02 08:00"), "...a read forgetting both: both kept", typed())
+    await text(out, "confirm")
+    check(filed_typed()[:2] == ("TST 9999", "2026-12-02 08:00"), "...and they are what is filed", filed_typed())
+
+    out = await first_draft(facts=True)
+    await text(out, TIME_FIX)
+    check(typed()[1] == "2026-12-01 16:45" and session().incident_datetime == "2026-12-01 08:00",
+          "'the time was 16:45' (cue words, the value not in them): the draft's time, not pinned", (
+              typed(), session().incident_datetime))
+
+    print("    (M2, L2) story sentences don't change the type of claim; another car's plate isn't the plate")
+    out = await first_draft(facts=True)
+    for words in ("the third party car reversed into my rear bumper", "bumper kemek tp boot ok",
+                  "dah claim insurans ke belum, bumper calar"):
+        await text(out, words)
+        check(typed()[2] == "Own damage", f"{words!r}: still Own damage (the AI read 'Third party')", typed())
+    AI["plate"] = "WXY 1234"
+    await text(out, "the other car WXY 1234 hit the boot lid")
+    check(typed()[0] == "TST 4321", "'the other car WXY 1234 hit the boot lid', the read taking it as the plate: "
+          "still the typed plate", typed())
+
     about = flow._about_field
     for name, words, ai_value, want in (
         ("vehicle_plate", "the plate is wrong, see photo 2", "AIR 0001", False),
         ("vehicle_plate", "plate tst9999 not tst 4321", "TST 9999", True),
+        ("vehicle_plate", "Vehicle Plate: TST 5555", "TST 5555", True),
+        ("vehicle_plate", "TST 9999 is the right plate", "TST 9999", True),
         ("vehicle_plate", "the rear bumper is not damaged", "AIR 0001", False),
+        ("vehicle_plate", "the other car WXY 1234 hit the boot lid", "WXY 1234", False),
         ("claim_type", "it's OD not TP", "Own damage", True),
+        ("claim_type", "it was third party, not own damage", "Third party", True),
+        ("claim_type", "claim should be own damage", "Own damage", True),
+        ("claim_type", "Type of claim: Third party", "Third party", True),
+        ("claim_type", "bukan own damage", "Third party", True),
+        ("claim_type", "claim pihak ketiga", "Third party", True),
+        ("claim_type", "TP claim", "Third party", True),
         ("claim_type", "the rear bumper is not damaged", "Third party", False),
-        ("claim_type", "pihak ketiga punya kereta langgar", "Third party", True),
+        ("claim_type", "pihak ketiga punya kereta langgar", "Third party", False),
+        ("claim_type", "the third party car reversed into my rear bumper", "Third party", False),
+        ("claim_type", "TP car hit my rear bumper", "Third party", False),
+        ("claim_type", "bumper kemek tp boot ok", "Third party", False),
+        ("claim_type", "dah claim insurans ke belum", "Third party", False),
         ("incident_datetime", "it happened at 4.45pm", "2026-12-01 16:45", True),
         ("incident_datetime", "kejadian semalam pukul 5 petang", "2026-11-30 17:00", True),
+        ("incident_datetime", "it was the 2nd, not the 1st", "2026-12-02 08:00", True),
+        ("incident_datetime", "sorry wrong day, it was the 2nd", "2026-12-02 08:00", True),
+        ("incident_datetime", "it happened 2 days ago", "2026-11-29 08:00", True),
+        ("incident_datetime", "accident was last week", "2026-11-24 08:00", True),
+        ("incident_datetime", "semalam", "2026-11-30 08:00", True),
+        ("incident_datetime", "minggu lepas", "2026-11-24 08:00", True),
+        ("incident_datetime", "kejadian 2 hari lepas", "2026-11-29 08:00", True),
+        ("incident_datetime", "the time was 5pm", "2026-12-01 17:00", True),
+        ("incident_datetime", "masa kejadian 3 petang", "2026-12-01 15:00", True),
+        ("incident_datetime", "jam 3 petang", "2026-12-01 15:00", True),
         ("incident_datetime", "the door in P04 is dented", "2026-11-30 10:00", False),
+        ("incident_datetime", "at the same time the boot lid got hit", "2026-11-30 10:00", False),
+        ("incident_datetime", "I took the photos today", "2026-11-30 10:00", False),
+        ("incident_datetime", "this morning I noticed the boot lid is dented", "2026-11-30 10:00", False),
+        ("incident_datetime", "the boot lid jam, cannot open", "2026-11-30 10:00", False),
+        ("incident_datetime", "masa parking bumper kena tiang", "2026-11-30 10:00", False),
+        ("incident_datetime", "the date stamp on the photo is wrong", "2026-11-30 10:00", False),
+        ("incident_datetime", "the scratch is 1.50m long", "2026-11-30 10:00", False),
+        ("incident_datetime", "the dent is 2cm deep", "2026-11-30 10:00", False),
         ("location", "actually it was Jurong West", "Jurong West", True),
         ("location", "the bonnet is scratched", "Read off a sign", False),
         ("workshop_name", "send it to another bengkel", "Sign Shop Garage", True),
@@ -1193,34 +1286,34 @@ async def check_typed_details_field_by_field() -> None:
 async def check_words_take_parts_out() -> None:
     print("25. words that say a listed part is out take it off, even when the re-read keeps it")
     out = await first_draft(shows=REAR, stubborn=True)
-    check(parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor"], "first draft: the 3 parts", parts())
+    check(parts() == ["Boot Lid", "Rear Bumper", "Parking Sensor"], "first draft: the 3 parts", parts())
     await text(out, "the rear bumper is not damaged")
-    check(parts() == ["Boot Lid", "Rear Parking Sensor"] and session().draft.damaged_parts == parts(),
+    check(parts() == ["Boot Lid", "Parking Sensor"] and session().draft.damaged_parts == parts(),
           "'the rear bumper is not damaged', the re-read keeping it: off the list (damaged_parts too)",
           (parts(), session().draft.damaged_parts))
     check(session().damage_taken_out == {"Rear Bumper"} and "Rear Bumper" in session().damage_gone,
           "...recorded as taken out", (session().damage_taken_out, session().damage_gone))
     check("Rear Bumper" not in last_summary(out), "...and the chat's draft doesn't list it", last_summary(out))
     await text(out, "the rear bumper is fine")
-    check(parts() == ["Boot Lid", "Rear Parking Sensor"] and session().damage_taken_out == {"Rear Bumper"},
+    check(parts() == ["Boot Lid", "Parking Sensor"] and session().damage_taken_out == {"Rear Bumper"},
           "said again ('the rear bumper is fine'), the re-read listing it again: still off (third review L4)",
           (parts(), session().damage_taken_out))
     # The bumper seen only in the new photo now (P04).
-    AI["shows"] = {1: ["Boot Lid"], 3: ["Rear Parking Sensor"], 4: ["Rear Bumper", "Left Tail Lamp"]}
+    AI["shows"] = {1: ["Boot Lid"], 3: ["Parking Sensor"], 4: ["Rear Bumper", "Left Tail Lamp"]}
     await album(out, 1, "f2a")
-    check(parts() == ["Boot Lid", "Rear Parking Sensor", "Left Tail Lamp"],
+    check(parts() == ["Boot Lid", "Parking Sensor", "Left Tail Lamp"],
           "a new photo showing the rear bumper and a tail lamp: the lamp added, the bumper stays off", parts())
     await text(out, "the parking sensor is cracked, same as the boot lid")
-    check(parts() == ["Boot Lid", "Rear Parking Sensor", "Left Tail Lamp"],
+    check(parts() == ["Boot Lid", "Parking Sensor", "Left Tail Lamp"],
           "'..., same as the boot lid' only mentions it: kept (and the bumper still off)", parts())
     await text(out, "actually the rear bumper is damaged")
-    check(sorted(parts()) == sorted(["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"])
+    check(sorted(parts()) == sorted(["Boot Lid", "Rear Bumper", "Parking Sensor", "Left Tail Lamp"])
           and not session().damage_taken_out, "'actually the rear bumper is damaged': back on the list",
           (parts(), session().damage_taken_out))
 
     out = await first_draft(shows={**REAR, 1: ["Front Bumper"]}, stubborn=True)
     await text(out, "the rear bumper is not damaged, the front bumper is")
-    check(parts() == ["Front Bumper", "Rear Parking Sensor"], "'the rear bumper is not damaged, the front bumper is': "
+    check(parts() == ["Front Bumper", "Parking Sensor"], "'the rear bumper is not damaged, the front bumper is': "
           "only the rear one goes", parts())
 
     out = await first_draft(shows=REAR, stubborn=True)
@@ -1231,14 +1324,106 @@ async def check_words_take_parts_out() -> None:
           "'not damaged' (its redraft failed), then 'the rear bumper is damaged after all': the latest words win",
           (parts(), session().damage_taken_out))
 
+    print("    (H1) only words FIRMLY out take off a part the re-read kept")
+    listed = ["Rear Bumper", "Boot Lid", "Bonnet"]
+    for words, stays in (
+        ("the rear bumper is not damaged, just scratched", "Rear Bumper"),
+        ("the rear bumper is not broken, only scratched", "Rear Bumper"),
+        ("the rear bumper is ok, just a small scratch", "Rear Bumper"),
+        ("bumper bukan kemek, calar je", "Rear Bumper"),
+        ("bumper belakang takde calar, cuma kemek", "Rear Bumper"),
+        ("no dent on the rear bumper, only scratches", "Rear Bumper"),
+        ("rear bumper ok la, sikit calar je", "Rear Bumper"),
+        ("the rear bumper structure is fine but the paint is scratched", "Rear Bumper"),
+        ("bumper tak rosak teruk, calar sikit", "Rear Bumper"),
+        ("bumper tak rosak teruk", "Rear Bumper"),
+        ("bumper isn't damaged much", "Rear Bumper"),
+        ("the bumper wasn't hit hard but it cracked", "Rear Bumper"),
+        ("the bumper is not damaged as badly as the boot lid", "Rear Bumper"),
+        ("the bumper had an old scratch, now cracked", "Rear Bumper"),
+        ("bumper ada calar lama dan kemek baru", "Rear Bumper"),
+        ("calar lama dan kemek baru pada bumper", "Rear Bumper"),
+        ("the bumper scratch is pre-existing but the dent is new", "Rear Bumper"),
+        ("nothing wrong except the rear bumper", "Rear Bumper"),
+        ("the rear bumper has no other damage besides the crack", "Rear Bumper"),
+        ("the bumper was not hit and the bonnet is dented", "Bonnet"),
+        ("remove the bumper and add the bonnet", "Bonnet"),
+        ("ignore the bumper and look at the bonnet", "Bonnet"),
+        ("is the rear bumper ok?", "Rear Bumper"),
+        ("please remove the sticker on the rear bumper photo", "Rear Bumper"),
+        ("same as the rear bumper, the boot lid is dented", "Rear Bumper"),
+    ):
+        check(stays in kept_after(listed, words), f"{words!r}: {stays} stays", kept_after(listed, words))
+    for words, gone in (
+        ("the rear bumper is not damaged", "Rear Bumper"),
+        ("the bumper is fine", "Rear Bumper"),
+        ("bumper tak rosak", "Rear Bumper"),
+        ("bumper belakang tak rosak", "Rear Bumper"),
+        ("rear bumper tiada kerosakan", "Rear Bumper"),
+        ("please remove the rear bumper", "Rear Bumper"),
+        ("the rear bumper is not damaged, the boot lid is dented", "Rear Bumper"),
+        ("the bumper was not hit and the bonnet is dented", "Rear Bumper"),
+        ("the bonnet is not damaged", "Bonnet"),
+    ):
+        left = kept_after(listed, words)
+        check(left == [p for p in listed if p != gone], f"{words!r}: only {gone} taken off", left)
+    check(kept_after(["Left Front Door", "Front Bumper"], "pintu depan kiri tak rosak") == ["Front Bumper"],
+          "'pintu depan kiri tak rosak' (Malay): the Left Front Door taken off",
+          kept_after(["Left Front Door", "Front Bumper"], "pintu depan kiri tak rosak"))
+
+    print("    (H2) a part is named for a removal by every word of its name")
+    for listed, words, gone in (
+        (["Rear Bumper", "Rear Bumper Beam", "Left Rear Bumper Reflector"], "the rear bumper is not damaged",
+         ["Rear Bumper"]),
+        (["Boot Lid", "Boot Lid Lock", "Boot Lid Hinge", "Left Boot Lid Lamp"], "the boot lid is fine", ["Boot Lid"]),
+        (["Left Front Door", "Left Front Door Glass"], "the left front door is ok", ["Left Front Door"]),
+        (["Left Front Door", "Right Front Door", "Door (side undetermined)"], "the door is not damaged", []),
+        (["Front Bumper", "Rear Bumper"], "the bumper is fine", []),
+        (["Rear Bumper", "Rear Bumper Beam"], "the rear bumper beam is fine", ["Rear Bumper Beam"]),
+        (["Rear Bumper", "Boot Lid"], "the rear bumper beam is fine", []),
+        (["Left Front Door", "Front Bumper"], "the door is not damaged", ["Left Front Door"]),
+    ):
+        left = kept_after(listed, words)
+        check(left == [p for p in listed if p not in gone], f"{listed} and {words!r}: {gone or 'nothing'} taken off",
+              left)
+    out = await first_draft(shows={1: ["Rear Bumper", "Rear Bumper Beam"], 2: ["Left Rear Bumper Reflector"],
+                                   3: ["Boot Lid"]}, stubborn=True)
+    await text(out, "the rear bumper is not damaged")
+    check(parts() == ["Rear Bumper Beam", "Left Rear Bumper Reflector", "Boot Lid"]
+          and session().damage_taken_out == {"Rear Bumper"},
+          "in the chat: 'the rear bumper is not damaged' takes off the bumper, not its beam or reflector",
+          (parts(), session().damage_taken_out))
+
+    print("    (L1) the overall severity comes down to the parts left")
+    for said, want in ((None, "Minor"), ("Severity: severe", "Severe")):
+        out = await first_draft(shows={1: ["Rear Bumper"], 2: ["Boot Lid"]}, stubborn=True,
+                                sev={"Rear Bumper": "Severe", "Boot Lid": "Minor"})
+        check(session().draft.severity_level == "Severe", "first draft: Severe (the Severe bumper)",
+              session().draft.severity_level)
+        if said:
+            await text(out, said)
+        await text(out, "the rear bumper is not damaged")
+        check(parts() == ["Boot Lid"] and session().draft.severity_level == want,
+              f"the Severe bumper taken off{' (the reporter set ' + repr(said) + ')' if said else ''}: {want}",
+              (parts(), session().draft.severity_level))
+
+
+def kept_after(listed: list[str], words: str) -> list[str]:
+    """The parts left when the model kept every listed one and the words
+    were the reporter's only message since the draft (flow._drop_said_out)."""
+    draft = SecurityIncidentDraft(description="", damage_summary=[DamageSummaryItem(part=p, severity="Moderate")
+                                                                  for p in listed], damaged_parts=list(listed))
+    flow._drop_said_out(draft, [words], list(listed))
+    return [item.part for item in draft.damage_summary]
+
 
 async def check_photos_alone_carry_over() -> None:
     print("26. photos added in review with no words: the draft under review is carried over")
     out = await first_draft(template=NO_SIDE_TEMPLATE, shows=REAR)
-    check(parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor"], "first draft: the 3 parts", parts())
-    AI.update(drop="Rear Parking Sensor", shows={**REAR, 4: ["Left Tail Lamp"], 5: ["Rear Bumper"]})
+    check(parts() == ["Boot Lid", "Rear Bumper", "Parking Sensor"], "first draft: the 3 parts", parts())
+    AI.update(drop="Parking Sensor", shows={**REAR, 4: ["Left Tail Lamp"], 5: ["Rear Bumper"]})
     await album(out, 2, "f3a")
-    check(READS[-1][0] == 5 and parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"],
+    check(READS[-1][0] == 5 and parts() == ["Boot Lid", "Rear Bumper", "Parking Sensor", "Left Tail Lamp"],
           "an album, a fresh read of all 5 photos missing the parking sensor: kept, the new photo's tail lamp added",
           (READS[-1][0], parts()))
     check("New from your photos: Left Tail Lamp" in last_summary(out), "...and the chat names the tail lamp as new",
@@ -1247,7 +1432,7 @@ async def check_photos_alone_carry_over() -> None:
           "...the AI's input as before: no known facts, the same words as the first draft", READS)
     await text(out, "confirm")
     filed = [i.get("part") for i in (last_filed() or {}).get("damage_summary") or []]
-    check(filed == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"], "...and that is what is filed",
+    check(filed == ["Boot Lid", "Rear Bumper", "Parking Sensor", "Left Tail Lamp"], "...and that is what is filed",
           filed)
 
     out = await first_draft(shows={1: ["Front Bumper"], 2: ["Bonnet"], 3: ["Left Wing Mirror"]})
