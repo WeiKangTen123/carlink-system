@@ -9,6 +9,7 @@ import base64
 import logging
 import mimetypes
 import os
+import shutil
 import signal
 import threading
 from datetime import datetime, timezone
@@ -482,6 +483,54 @@ def _chromium_pids(browser) -> list[int]:
         return []
 
 
+# The folder Playwright makes for each launch's Chromium profile, in the
+# temp folder (its --user-data-dir). Playwright deletes it once the browser
+# has gone -- but not after a render the time limit stopped: one folder
+# (about 124 KB) was left in /tmp per stopped render (staging, 13 Dec 2026).
+_PROFILE_PREFIX = "playwright_chromiumdev_profile-"
+_USER_DATA_ARG = b"--user-data-dir="
+# Where a running process's command line is read (Linux; a test points it
+# elsewhere). Without one (Windows) nothing is read, and nothing removed.
+_PROC = Path("/proc")
+
+
+def _profile_dirs(pids: list[int]) -> list[str]:
+    """The profile folders of THIS render's Chromium: the --user-data-dir on
+    its processes' command lines, read while they run, so another render's
+    folder is never among them. Only Playwright's own temporary profiles
+    (an absolute path named _PROFILE_PREFIX...) count. [] where no command
+    line can be read (no /proc, a process already gone)."""
+    found: list[str] = []
+    for pid in pids:
+        try:
+            args = (_PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        for arg in args:
+            if not arg.startswith(_USER_DATA_ARG):
+                continue
+            path = os.fsdecode(arg[len(_USER_DATA_ARG):])
+            if os.path.isabs(path) and Path(path).name.startswith(_PROFILE_PREFIX) and path not in found:
+                found.append(path)
+    return found
+
+
+def _remove_profiles(paths: list[str]) -> None:
+    """A failed or stopped render's profile folders, if Playwright left
+    them: only a real folder (not a link) by Playwright's name. Never
+    raises: one that can't be removed is logged, and the render's own
+    answer stands."""
+    for path in paths:
+        folder = Path(path)
+        if not folder.name.startswith(_PROFILE_PREFIX) or folder.is_symlink() or not folder.is_dir():
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            logger.warning("Couldn't remove the Chromium profile folder %s a failed PDF render left", folder.name)
+        else:
+            logger.info("Removed the Chromium profile folder %s a failed PDF render left", folder.name)
+
+
 class _Deadline:
     """Stops one render's Chromium once the render has run `seconds`.
 
@@ -530,6 +579,7 @@ class _Deadline:
 def _chromium_pdf(html: str, output_path: str) -> None:
     limit = float(settings.pdf_render_timeout_seconds)
     deadline = _Deadline(limit)
+    profiles: list[str] = []
     try:
         with sync_playwright() as p:
             browser = None
@@ -538,6 +588,9 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                 # known until it returns.
                 browser = p.chromium.launch(timeout=limit * 1000)
                 pids = _chromium_pids(browser)
+                # Its profile folder, read while Chromium runs (before any
+                # stop): removed below if the render fails and leaves it.
+                profiles = _profile_dirs(pids)
                 deadline.watch(pids)
                 context = browser.new_context(java_script_enabled=False)
                 context.route("**/*", _offline_only)
@@ -563,6 +616,10 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                     except Exception as close_err:
                         logger.warning("Error closing Playwright browser: %s", close_err)
     except Exception as exc:
+        # Playwright's driver has ended here (the with block is left): the
+        # profile folder it didn't get to remove goes now, this render's
+        # only.
+        _remove_profiles(profiles)
         if deadline.expired:
             # Not a failure of this case's data: Chromium hung or the server
             # was overloaded. The caller says "try again" (RenderBusy).
