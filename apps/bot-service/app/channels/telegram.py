@@ -141,9 +141,11 @@ from app.conversation.flow import (
     pin_caption_details,
     summarize,
     summarize_detection,
+    take_off,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
 from app.intake.photos import is_readable_image, photo_label
+from app.parts.prefill import item_key, item_source
 from app.reports.db import SessionLocal, init_db
 from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
@@ -308,6 +310,18 @@ BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"
                 ("Hatchback", "body_Hatchback"))
 SIDE_HINT = "👇 Damage on: tap a side below."
 BODY_HINT = "👇 Car type: tap one below."
+# A part the AI kept though the reporter's words firmly said it's out
+# (flow._removal_asks, PR #122 round 2): asked, never taken off on words
+# alone. A button's data is REMOVE_TAP, the draft's round, the question's
+# place and y/n ("rm:1a2b3c4d:0:y", far under Telegram's 64 bytes): never
+# the part's name.
+REMOVE_TAP = "rm:"
+REMOVE_ASK = "Take {part} off the list?"
+REMOVE_YES = "✅ Yes, remove"
+REMOVE_NO = "No, keep it"
+REMOVE_DONE = "✅ {part} is off the list."
+REMOVE_KEPT = "OK, {part} stays on the list."
+REMOVE_STALE = "That list has changed – send it again if needed."
 # What one quick draft takes, for the progress line: a base and a little
 # per photo (one AI call with every photo), rounded up to whole minutes.
 DRAFT_BASE_SECONDS = 20
@@ -1926,24 +1940,89 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     session.ai_draft = result.ai_draft
     session.stage = Stage.AWAITING_CONFIRMATION
     session.album_redraft_owed = False
+    if msg_target:
+        await _send_draft(msg_target, session, user, result.summary_text)
+        await _ask_removals(msg_target, session)
+    return True
+
+
+async def _send_draft(msg_target, session, user: Linked, summary_text: str) -> None:
+    """The draft's summary with its buttons (Confirm, a side, a car type)."""
     keyboard = _build_inline_keyboard(session)
     hints = _button_hints(session)
+    # The account is named, and an unchecked one said to be so (M2):
+    # filing into a look-alike signup is what a phished link is for.
+    warning = f"\n{UNVETTED_WARNING}" if user.unvetted else ""
+    filing_as = user.filing_label or user.label
+    try:
+        await msg_target.reply_text(
+            f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{summary_text}{hints}",
+            parse_mode="Markdown", reply_markup=keyboard,
+        )
+    except BadRequest:
+        logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
+        await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{summary_text}{hints}",
+                                    reply_markup=keyboard)
 
+
+def _asked_part(session, key: str) -> str:
+    """The part a question is about, as the summary names it."""
+    for item in getattr(session.draft, "damage_summary", None) or []:
+        data = item.model_dump()
+        if item_key(data) == key:
+            return item_source(data)
+    return key
+
+
+async def _ask_removals(msg_target, session) -> None:
+    """One "Take <part> off the list?" per part the AI kept though the
+    reporter's words firmly said it's out (flow._removal_asks, at most
+    flow.MAX_REMOVAL_ASKS), each with Yes / No (_removal_tap). Plain text:
+    a part's name is the AI's, and may hold Markdown."""
+    for index, key in enumerate(getattr(session, "removal_asks", None) or []):
+        if key is None:
+            continue
+        tap = f"{REMOVE_TAP}{session.removal_round}:{index}:"
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_YES, callback_data=tap + "y"),
+                                        InlineKeyboardButton(REMOVE_NO, callback_data=tap + "n")]])
+        await msg_target.reply_text(REMOVE_ASK.format(part=_asked_part(session, key)), reply_markup=markup)
+
+
+async def _removal_tap(update: Update, session, data: str, user: Linked) -> None:
+    """A Yes or No to "Take <part> off the list?" (_ask_removals). Yes: the
+    part off the draft under review (flow.take_off: no AI call, kept off
+    after new photos too) and the summary again; No: it stays, and isn't
+    asked about again unless new words say it's out. A tap on an earlier
+    draft's question, or on a chat-owned draft (its words never take a part
+    off: telegram_bridge.corrected), changes nothing and says so; a second
+    tap on an answered one says nothing."""
+    msg_target = _reply_target(update)
+    _, _, rest = data.partition(REMOVE_TAP)
+    round_, _, rest = rest.partition(":")
+    index, _, answer = rest.partition(":")
+    asks = getattr(session, "removal_asks", None) or []
+    if (session.draft is None or getattr(session, "full_draft_id", None) or not round_
+            or round_ != getattr(session, "removal_round", "") or not index.isdigit()
+            or int(index) >= len(asks) or answer not in ("y", "n")):
+        if msg_target:
+            await msg_target.reply_text(REMOVE_STALE)
+        return
+    key = asks[int(index)]
+    if key is None:
+        return  # answered already
+    asks[int(index)] = None
+    part = _asked_part(session, key)
+    if answer == "n":
+        if msg_target:
+            await msg_target.reply_text(REMOVE_KEPT.format(part=part))
+        return
+    if not take_off(session, key):
+        if msg_target:
+            await msg_target.reply_text(REMOVE_STALE)
+        return
     if msg_target:
-        # The account is named, and an unchecked one said to be so (M2):
-        # filing into a look-alike signup is what a phished link is for.
-        warning = f"\n{UNVETTED_WARNING}" if user.unvetted else ""
-        filing_as = user.filing_label or user.label
-        try:
-            await msg_target.reply_text(
-                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}{hints}",
-                parse_mode="Markdown", reply_markup=keyboard,
-            )
-        except BadRequest:
-            logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
-            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}{hints}",
-                                        reply_markup=keyboard)
-    return True
+        await msg_target.reply_text(REMOVE_DONE.format(part=part))
+        await _send_draft(msg_target, session, user, summarize(session.draft))
 
 
 # ------------------------------------------ full detection (contract 10, T)
@@ -2764,6 +2843,9 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
             reading.draft = None
         result = await asyncio.to_thread(_draft_logged, combined_description(session), reading, actor, report_id,
                                          photos, kind=runs.CHAT_CORRECTION_KIND)
+        # Words never take a part off a chat-owned draft (corrected, below):
+        # nothing to ask (flow._removal_asks).
+        session.removal_asks = []
     except AiUnavailable as exc:
         if msg_target:
             await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
@@ -3438,6 +3520,12 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # a tap on the draft just thrown away
+    if data.startswith(REMOVE_TAP):
+        # No AI call, and the draft's round decides whether it still
+        # applies. An album's reply still waiting goes on as it would: its
+        # redraft keeps a part taken off here off.
+        await _removal_tap(update, session, data, user)
+        return
     # As a message is (_handle_text): an album's reply still waiting goes
     # first -- under review with its redraft, unless the tap redraws the
     # draft anyway (a side, an insurer, a car type) or is a Confirm, which

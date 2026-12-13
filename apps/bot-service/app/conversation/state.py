@@ -147,6 +147,13 @@ class Session:
     # the reporter's words, however; never re-added from new photos, only by
     # words (flow.build_draft).
     damage_gone: set = field(default_factory=set)
+    # The parts (item_key) the draft under review kept though the reporter's
+    # words firmly said they're out (flow._removal_asks): Telegram asks
+    # "Take ... off the list?" about each; an answered one becomes None.
+    # removal_round: this draft's token, in each question's buttons, so a
+    # tap on an earlier draft's question changes nothing.
+    removal_asks: list = field(default_factory=list)
+    removal_round: str = ""
     # Telegram (staff), settings.telegram_chat_full_detection on: the
     # website draft behind this chat's report (its id is the case's), which
     # the website's pipeline reads (intake/telegram_bridge.py "chat-owned
