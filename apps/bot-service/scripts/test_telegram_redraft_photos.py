@@ -171,10 +171,11 @@ Known and decided, left as they are:
   * F1: only a plate the reporter typed replaces a typed plate -- "the
     plate is wrong, see the photo" keeps the typed one until they type it;
   * F2: a part the re-read KEPT and words take off only on firm words
-    (flow._firmly_out); a part the re-read dropped is taken out on
-    _said_out's looser reading, as before -- so "the bonnet is not damaged
-    and the left door is dented" (round 5 L1) still doesn't take a kept
-    bonnet off.
+    (flow._firmly_out, which splits on "and"/"dan", so "the bonnet is not
+    damaged and the left door is dented" takes a kept bonnet off); a part
+    the re-read DROPPED is recorded as taken out on _said_out's looser
+    reading, as before -- so with that same sentence a dropped bonnet is
+    only "gone", not "taken out" (round 5 L1, same as master).
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
