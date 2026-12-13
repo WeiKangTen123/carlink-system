@@ -39,6 +39,24 @@
 # refused unless the FIRST option says so, with the reason:
 #   bash run_bench.sh --allow-prod-bench "<why>" LABEL REF ...
 #
+# The call cap (BENCH_SCRIPT=benchmark_intake, the default): every run gets
+# benchmark_intake.py --max-calls BENCH_MAX_CALLS (100) -- the C3 trial's
+# round cap reused: once the run has sent that many requests, every further
+# try is refused before it is sent and no new case starts. In the staging
+# lane, before any code is fetched, today's quota is read in the container
+# with the C3 runner's own check (run_fallback_trial.sh quota_check, the
+# same Python): the run starts only while the staging lane may send today,
+# staging's requests so far plus the cap stay within BENCH_DAY_BUDGET (200
+# of staging's 300), production has sent under BENCH_PROD_QUIET (250), and
+# every light model of the main and zone chains has room for the cap above
+# production's reserve. A longer run asks for more with BENCH_MAX_CALLS=N
+# (the day check then needs room for N); never --max-calls in the options.
+# In the prod lane (--allow-prod-bench) the day check can't run (it is the
+# staging lane's): the cap alone applies. fallback_trial has its own cap
+# (--round-cost: run_fallback_trial.sh passes it and checks the day before
+# each round); replay_links sends nothing; replay_link_check's calls are its
+# --link-check-max-calls a case.
+#
 # PII (photos, key.json, reports, results, logs) stays in ~/carlink-bench
 # (0700) and the container's /tmp/bench (0700); none of it goes into git.
 # See scripts/bench/README.md.
@@ -104,6 +122,10 @@ esac
 # The app refuses uploads below 3 GB free (settings.min_free_disk_gb); a
 # run copies every case's photos into the container's /tmp.
 MIN_FREE_GB=${BENCH_MIN_FREE_GB:-5}
+# The call cap and the day check (above).
+MAX_CALLS=${BENCH_MAX_CALLS:-100}
+DAY_BUDGET=${BENCH_DAY_BUDGET:-200}
+PROD_QUIET=${BENCH_PROD_QUIET:-250}
 B=/tmp/bench # inside the container
 # The sort cache freezes sorting so reading changes are measured alone;
 # BENCH_NO_SORT_CACHE=1 sorts afresh every run (to measure sorting itself).
@@ -122,6 +144,14 @@ for ref in "$GIT_REF" ${HARNESS_REF:+"$HARNESS_REF"}; do
     [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$ref" != *..* ]] || die "'$ref' is not a branch, tag or commit name"
 done
 [[ "$MIN_FREE_GB" =~ ^[0-9]+$ ]] || die "BENCH_MIN_FREE_GB must be a whole number"
+[[ "$MAX_CALLS" =~ ^[1-9][0-9]{0,4}$ ]] || die "BENCH_MAX_CALLS: the most requests the run may send, a whole number from 1"
+[[ "$DAY_BUDGET" =~ ^[0-9]+$ ]] || die "BENCH_DAY_BUDGET must be a whole number"
+[[ "$PROD_QUIET" =~ ^[0-9]+$ ]] || die "BENCH_PROD_QUIET must be a whole number"
+for opt in "$@"; do
+    case "$opt" in
+        --max-c*) die "the call cap is BENCH_MAX_CALLS=N, not '$opt' in the options (the day check is for BENCH_MAX_CALLS)" ;;
+    esac
+done
 case "$LANE" in
     staging | prod) ;;
     *) die "BENCH_LANE: staging (the default) or prod" ;;
@@ -187,6 +217,67 @@ if [ "${#missing[@]}" -gt 0 ]; then
     exit 1
 fi
 
+# Today's quota, read in the container's own app (/app): the C3 trial
+# runner's check -- run_fallback_trial.sh's quota_check, its Python byte for
+# byte (scripts/test_bench_consistency.py holds them equal). One JSON line
+# {"verdict": "go" or "stop", "why", "totals": {"prod", "staging"}}, with
+# room for a run of $1 requests; its words say "round" and "trial budget":
+# here, this run and BENCH_DAY_BUDGET. Counts only; the key stays in the
+# container (its tag is worked out there and never printed).
+quota_check() {
+    docker exec -i -e "GEMINI_QUOTA_LANE=$LANE" -w /app "$CONTAINER" python - "$DAY_BUDGET" "$1" "$PROD_QUIET" <<'PY' 2>/dev/null | tail -n 1
+import json
+import sys
+
+from app.ai import quota_guard as q
+from app.config import settings
+
+budget, cost, prod_quiet = (int(x) for x in sys.argv[1:4])
+
+
+def say(verdict, why="", totals=None):
+    print(json.dumps({"verdict": verdict, "why": why, "totals": totals or {}}))
+    sys.exit(0)
+
+
+if q.mode() != "shared" or q.lane() != "staging":
+    say("stop", f"this container is not in the staging lane with the shared quota folder (mode {q.mode()}, "
+                f"lane {q.lane()})")
+counts = q.day_counts(settings.gemini_api_key or None)
+totals = {lane: sum(n.get(lane, 0) for n in counts.values()) for lane in q.LANES}
+why = q.staging_stop(counts, None, None)
+if why:
+    say("stop", f"the staging lane is stopped for today: {why}", totals)
+if totals["staging"] + cost > budget:
+    say("stop", f"staging has sent {totals['staging']} today; a round may take {cost} (trial budget {budget})", totals)
+if totals["prod"] >= prod_quiet:
+    say("stop", f"production has sent {totals['prod']} today (the trial pauses at {prod_quiet})", totals)
+chains =f"{settings.gemini_model_chain},{settings.gemini_zone_chain}"
+for model in dict.fromkeys(m.strip() for m in chains.split(",") if m.strip()):
+    limit = q.model_limit(model)
+    if limit is None:
+        continue  # no known daily limit: the staging lane never sends to it
+    room = limit - sum(counts.get(model, {}).values()) - settings.gemini_staging_model_reserve
+    if room < cost:
+        say("stop", f"{model} has room for {max(0, room)} more staging requests today above production's "
+                    f"reserve; a round may take {cost}", totals)
+say("go", "", totals)
+PY
+}
+
+if [ "$SCRIPT" = benchmark_intake ]; then
+    if [ "$LANE" = staging ]; then
+        room=$(quota_check "$MAX_CALLS") || room=
+        [ -n "$room" ] || die "couldn't read today's quota in $CONTAINER (is it staging's api, with the shared quota folder?)"
+        case "$room" in
+            *'"verdict": "go"'*) echo "run_bench: today's quota has room for this run's cap of $MAX_CALLS request(s): $room" ;;
+            *) die "today's quota has no room for a run of up to $MAX_CALLS request(s) (BENCH_MAX_CALLS; day budget $DAY_BUDGET, production quiet under $PROD_QUIET): $room" ;;
+        esac
+    else
+        echo "run_bench: AI lane $LANE: the day check is the staging lane's; only the call cap ($MAX_CALLS) applies" >&2
+    fi
+fi
+
 # --- the code: the ref's apps/bot-service, never a checkout of the live repo
 fetch_commit() {
     # A full commit hash the checkout already has (run_fallback_trial.sh
@@ -214,6 +305,15 @@ fi
 [ -f "$CODE/apps/bot-service/$SCRIPT_PATH" ] || die "$GIT_REF has no $SCRIPT_PATH"
 grep -q -- '--sort-cache' "$CODE/apps/bot-service/scripts/benchmark_intake.py" ||
     die "$GIT_REF's benchmark_intake.py predates this harness; set BENCH_HARNESS_REF=feat/bench-harness (or the branch that has it)"
+CAP_ARGS=()
+CAP_NOTE=
+if [ "$SCRIPT" = benchmark_intake ]; then
+    # The run's call cap: never a run without it.
+    grep -q -- '"--max-calls"' "$CODE/apps/bot-service/scripts/benchmark_intake.py" ||
+        die "$GIT_REF's benchmark_intake.py has no call cap (--max-calls); set BENCH_HARNESS_REF=master (or a ref that has it)"
+    CAP_ARGS=(--max-calls "$MAX_CALLS")
+    CAP_NOTE=", call cap $MAX_CALLS"
+fi
 
 # Fresh scratch for this label; the shared inputs and the sort cache stay.
 docker exec "$CONTAINER" sh -c 'umask 077 && mkdir -p "$1/code" "$1/out" "$1/sortcache" && chmod 700 "$1" && rm -rf "$1/code/$2" "$1/$2"' sh "$B" "$LABEL"
@@ -233,7 +333,7 @@ stop_bench() {
 trap 'stop_bench; exit 130' INT TERM
 
 LOG="$HOME_DIR/$LABEL.log"
-echo "run_bench: $LABEL = $REF_NOTE ($SCRIPT) in $CONTAINER, AI lane $LANE; log $LOG"
+echo "run_bench: $LABEL = $REF_NOTE ($SCRIPT) in $CONTAINER, AI lane $LANE$CAP_NOTE; log $LOG"
 # The replay reads no reports and sorts nothing: only the photos and the key.
 # The linked parts' replay not even the photos.
 if [ "$SCRIPT" = benchmark_intake ] || [ "$SCRIPT" = fallback_trial ]; then
@@ -255,7 +355,7 @@ docker exec \
     "$CONTAINER" sh -c 'echo "$$" > "$0/bench.pid" && exec "$@"' "$B/$LABEL" \
     python "$B/code/$LABEL/apps/bot-service/$SCRIPT_PATH" \
     "${INPUT_ARGS[@]}" \
-    --out "$B/out/$LABEL.json" --label "$LABEL" --ref "$REF_NOTE" "$@" 2>&1 | tee "$LOG"
+    --out "$B/out/$LABEL.json" --label "$LABEL" --ref "$REF_NOTE" "$@" ${CAP_ARGS[@]+"${CAP_ARGS[@]}"} 2>&1 | tee "$LOG"
 status=${PIPESTATUS[0]}
 set -e
 trap - INT TERM

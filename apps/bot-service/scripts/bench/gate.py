@@ -1,7 +1,7 @@
 """Whether a reading change may be turned on: the owner's gate (contract 8)
 on benchmark result files (scripts/benchmark_intake.py --out).
 
-    python scripts/bench/gate.py BASE.json CAND.json [CAND2.json ...] [--key KEY]
+    python scripts/bench/gate.py BASE.json CAND.json [CAND2.json ...] [--key KEY] [--steadiness]
 
 A candidate passes when, against the baseline, over its complete runs
 (the summary's TOTAL: each run the sum over the cases, then the mean over
@@ -30,6 +30,15 @@ scores every run's strict parts again from its drafted parts first, as
 Prints one table, then the verdict and its three checks per candidate.
 Exit status 0 when every candidate passes, 1 when any fails. Offline:
 reads JSON files, imports no app code; prints no case names (plates).
+
+--steadiness (default off: without it the gate is the three checks above)
+adds two checks, from scripts/bench/consistency.py: the steadiness of the
+damage list over repeat runs -- for each pair of complete runs, the mean
+over the cases of the Jaccard of the two lists, without sides and with
+sides. A candidate FAILS a check when its range over its pairs of runs lies
+wholly below the baseline's (it dropped by more than the noise, compare.py's
+rule), or when either side has fewer than 3 complete runs (no range: the
+noise unknown -- a gate is never passed on a number that isn't there).
 
 Contract 10, the linked parts' gate (plans/2026-11-17-linked-parts/plan.md
 8.1, G1-G6), on a replay (scripts/bench/replay_links.py --out, or Wave 2's
@@ -103,6 +112,8 @@ def load(path: Path, key: dict | None = None) -> dict:
         "git_ref": data.get("git_ref"),
         "ai_settings": {k: v for k, v in (data.get("ai_settings") or {}).items() if v},
         "summary": bench.summarize(runs),
+        # --steadiness reads each run's damage list.
+        "runs": runs,
     }
 
 
@@ -142,14 +153,20 @@ def per_case(summary: dict, metric: str) -> float | None:
     return st["mean"] / summary["cases_n"]
 
 
-def judge(base: dict, cand: dict) -> dict:
+def judge(base: dict, cand: dict, steadiness: bool = False) -> dict:
     """{pass, checks, problems}: the rule's checks, and what makes the two
-    files incomparable (keys of a different size)."""
+    files incomparable (keys of a different size). steadiness (--steadiness):
+    consistency.py's two steadiness checks after them."""
     problems = []
     eb, ec = base["summary"]["total"].get("expected"), cand["summary"]["total"].get("expected")
     if eb and ec and eb["mean"] != ec["mean"]:
         problems.append(f"scored on another key ({ec['mean']:g} key parts, the baseline {eb['mean']:g}): give --key")
     found = checks(base["summary"]["total"], cand["summary"]["total"])
+    if steadiness:
+        import consistency
+
+        found += consistency.steadiness_checks(consistency.steadiness_of(base.get("runs") or []),
+                                               consistency.steadiness_of(cand.get("runs") or []))
     return {"pass": all(c["ok"] for c in found) and not problems, "checks": found, "problems": problems}
 
 
@@ -173,15 +190,18 @@ def table(base: dict, cands: list[dict], verdicts: list[dict]) -> list[str]:
     return ["  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip() for row in cells]
 
 
-def report(base: dict, cands: list[dict]) -> tuple[list[str], list[dict]]:
-    verdicts = [judge(base, cand) for cand in cands]
+def report(base: dict, cands: list[dict], steadiness: bool = False) -> tuple[list[str], list[dict]]:
+    verdicts = [judge(base, cand, steadiness) for cand in cands]
     out = [
         "gate (contract 8): the strict parts score (score_parts: found, wrong_side, extra), TOTAL over the complete "
         "runs, mean [min-max]",
         f"rule: found > baseline; wrong sides <= max(baseline, {WRONG_SIDE_FLOOR:g}); extras <= baseline + "
         f"{EXTRA_ALLOWANCE}; runs = complete/all; costs per case",
-        "",
     ]
+    if steadiness:
+        out.append("--steadiness: the damage list's steadiness over pairs of complete runs (list, with sides) not "
+                   "below the baseline's range (scripts/bench/consistency.py); 3 complete runs a side")
+    out.append("")
     out += table(base, cands, verdicts)
     for i, (cand, verdict) in enumerate(zip(cands, verdicts), 1):
         ref = f" ({cand['git_ref']})" if cand["git_ref"] else ""
@@ -438,13 +458,16 @@ def main(argv=None) -> int:
     ap.add_argument("base", type=Path, help="the baseline's result file (benchmark_intake.py --out)")
     ap.add_argument("candidates", type=Path, nargs="+", help="one or more candidates' result files")
     ap.add_argument("--key", type=Path, help="answer key: score every run's strict parts again on it first")
+    ap.add_argument("--steadiness", action="store_true",
+                    help="also FAIL a candidate whose damage list is less steady over repeat runs than the "
+                         "baseline's by more than the noise (scripts/bench/consistency.py; default off)")
     args = ap.parse_args(argv)
     key = None
     if args.key is not None:
         key = {c["name"]: c for c in json.loads(args.key.read_text(encoding="utf-8"))["cases"]}
     base = load(args.base, key)
     cands = [load(path, key) for path in args.candidates]
-    lines, verdicts = report(base, cands)
+    lines, verdicts = report(base, cands, args.steadiness)
     for line in lines:
         print(line)
     return 0 if all(v["pass"] for v in verdicts) else 1

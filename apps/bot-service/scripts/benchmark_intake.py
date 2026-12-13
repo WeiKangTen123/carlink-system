@@ -156,8 +156,9 @@ surveyor's (score_prices). --rescore scores the detail again, and with
 prices included. scripts/bench/gate.py passes or fails a candidate result
 file against a baseline by the owner's rule.
 
-On the server, scripts/bench/run_bench.sh runs this inside the live api
-container and scripts/bench/compare.py compares two result files; see
+On the server, scripts/bench/run_bench.sh runs this inside staging's api
+container, in the staging lane, with a call cap (--max-calls), and
+scripts/bench/compare.py compares two result files; see
 scripts/bench/README.md, which also has the commands for a run on a PC
 (--scratch DIR puts the database and storage in a throwaway folder, and
 BENCH_CASES / BENCH_KEY / BENCH_REPORTS / BENCH_SORT_CACHE give the paths).
@@ -2956,6 +2957,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--scratch", type=Path, metavar="DIR",
                     help="a throwaway folder for the run's database and storage (sets DATABASE_URL and "
                          "STORAGE_DIR; stands for BENCHMARK_SCRATCH=1) -- for a run on a PC")
+    ap.add_argument("--max-calls", type=_positive, metavar="N",
+                    help="the most requests to Gemini this whole run may send, every kind of call (the C3 trial's "
+                         "round cap, scripts/bench/fallback_trial.py --round-cost, reused): once N are sent each "
+                         "further try is refused at its rate-limit slot, nothing sent, and no new case starts; a "
+                         "case-run the cap cut short or never started is an error ('stopped: ...'), left out of "
+                         "the scores. scripts/bench/run_bench.sh always gives it (BENCH_MAX_CALLS)")
     ap.add_argument("--label", help="name of this run in the result file (default: the --out file name)")
     ap.add_argument("--ref", help="git ref (and commit) the code came from, for the result file")
     ap.add_argument("--keep-photos", action="store_true",
@@ -2980,6 +2987,9 @@ WAVE2_ARGS = {"image_resolution_main_read": None, "side_geometry": None, "zone_w
               "link_check_max_calls": None, "link_models": None}
 # --set at its default (none): left out of "args" too.
 SET_ARGS = {"set_values": None}
+# --max-calls unset: left out of "args" the same way (its own "call_cap"
+# record when set).
+CAP_ARGS = {"max_calls": None}
 # The settings --set may change: app/config.py's intake_* and photo_* ones
 # (the reading's, the sort's, the photo store's) -- never a key, a path or a
 # model chain, which have their own flags.
@@ -3647,6 +3657,11 @@ def main(argv=None) -> int:
             sys.exit("--assembly-walk: no car map with signs loaded (app/intake/car_map.json); see the log")
     if args.keep_reads:
         keep_reads_on(A)
+    cap = None
+    if args.max_calls:
+        if getattr(run_case, "_c3_wrapped", False):
+            sys.exit("--max-calls: fallback_trial.py caps its round itself (--round-cost)")
+        cap = call_cap(A, args.max_calls)
     A.init_db()
     key = json.loads(args.key.read_text(encoding="utf-8"))
     unknown = sorted(set(args.only or []) - {c["name"] for c in key["cases"]})
@@ -3669,7 +3684,8 @@ def main(argv=None) -> int:
         "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
                  if not (k in C10_ARGS and v == C10_ARGS[k]) and not (k in LIGHT_ARGS and v == LIGHT_ARGS[k])
                  and not (k in WALK_ARGS and v == WALK_ARGS[k]) and not (k in CARMAP_ARGS and v == CARMAP_ARGS[k])
-                 and not (k in WAVE2_ARGS and v == WAVE2_ARGS[k]) and not (k in SET_ARGS and v == SET_ARGS[k])},
+                 and not (k in WAVE2_ARGS and v == WAVE2_ARGS[k]) and not (k in SET_ARGS and v == SET_ARGS[k])
+                 and not (k in CAP_ARGS and v == CAP_ARGS[k])},
         "models": {"model_chain": A.settings.gemini_model_chain, "triage_model_chain": A.settings.gemini_triage_model_chain},
         "ai_settings": {**ai_settings(A.settings), **({"overrides": overrides} if overrides else {})},
         "sort_cache": cache_meta,
@@ -3681,8 +3697,21 @@ def main(argv=None) -> int:
     for rep in range(1, args.repeat + 1):
         for case in cases:
             print(f"== {case['name']}" + (f"  (run {rep}/{args.repeat})" if args.repeat > 1 else ""), flush=True)
-            r = run_case(case, args.cases, sort_cache=cache, reports=reports, keep_photos=args.keep_photos,
-                         keep_reads=args.keep_reads)
+            if cap is not None and cap.full():
+                # --max-calls: the run has sent its cap; this case is not
+                # started (an error, left out of the scores).
+                r = {"case": case["name"], "report_id": None,
+                     "error": f"stopped: {CALL_CAP_TEXT} ({cap.sent} sent) before this case started"}
+            else:
+                refused = cap.refused if cap is not None else 0
+                r = run_case(case, args.cases, sort_cache=cache, reports=reports, keep_photos=args.keep_photos,
+                             keep_reads=args.keep_reads)
+                if cap is not None and cap.refused > refused:
+                    # Cut short: its reading is missing what the cap refused,
+                    # so it says nothing about detection -- an error, as a
+                    # quota failure is.
+                    why = f"stopped: {CALL_CAP_TEXT} refused {cap.refused - refused} request(s) in this case-run"
+                    r["error"] = why + (f"; {r['error']}" if r.get("error") else "")
             r["rep"] = rep
             doc["runs"].append(r)
             print(summary_line(r), flush=True)
@@ -3690,6 +3719,8 @@ def main(argv=None) -> int:
                 print(line, flush=True)
             # After every run: a long run cut short keeps what it measured.
             doc["summary"] = summarize(doc["runs"])
+            if cap is not None:
+                doc["call_cap"] = cap_record(cap, doc["runs"])
             _write_json(args.out, doc)
 
     for line in total_lines(doc["runs"]):
@@ -3697,10 +3728,48 @@ def main(argv=None) -> int:
     print()
     for line in summary_table(doc["summary"]):
         print(line)
+    if cap is not None:
+        c = doc["call_cap"] = cap_record(cap, doc["runs"])
+        print(f"call cap (--max-calls): {c['sent']} request(s) sent of {c['max_calls']}; {c['refused']} refused; "
+              f"{c['stopped']} case-run(s) stopped")
     doc["finished"] = _now()
     _write_json(args.out, doc)
     print("written", args.out)
     return 0
+
+
+# --max-calls: the words of a stopped case-run's error.
+CALL_CAP_TEXT = "the run's call cap (--max-calls)"
+
+
+def call_cap(A, limit: int):
+    """--max-calls: the C3 trial's round cap on this whole run, reused as it
+    is (scripts/bench/fallback_trial.py: Round, install_round_cap) -- every
+    try noted as sent (runs.note_attempt) counts, and once `limit` are sent
+    every further try is refused at its rate-limit slot (call_structured's
+    first and retry slots) as the staging lane refuses one: a LaneRefused,
+    nothing sent. Its refusal reads "the C3 trial's round cap (--round-cost)
+    is reached" in the run log: the same cap. Returns the cap (.cap, .sent,
+    .refused, .full())."""
+    # Run as a script this module is "__main__": fallback_trial's own
+    # `import benchmark_intake` must find it, not load a second copy.
+    sys.modules.setdefault("benchmark_intake", sys.modules[__name__])
+    bench_dir = str(SCRIPTS_DIR / "bench")
+    if bench_dir not in sys.path:
+        sys.path.insert(0, bench_dir)
+    import fallback_trial
+
+    cap = fallback_trial.ROUND
+    cap.cap, cap.sent, cap.refused = limit, 0, 0
+    fallback_trial.install_round_cap(A)
+    return cap
+
+
+def cap_record(cap, runs: list[dict]) -> dict:
+    """The result file's "call_cap": the cap, the requests sent, the tries it
+    refused and the case-runs it stopped."""
+    return {"max_calls": cap.cap, "sent": cap.sent, "refused": cap.refused,
+            "stopped": sum(1 for r in runs if str(r.get("error") or "").startswith(f"stopped: {CALL_CAP_TEXT}"))}
 
 
 def total_lines(runs: list[dict]) -> list[str]:
