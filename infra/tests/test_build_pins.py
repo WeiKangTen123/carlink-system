@@ -18,14 +18,18 @@ base images pinned. Checked, offline, from the repo's files only:
    with at least one sha256; every direct dependency of the .in in it at a
    version its range allows; made for the Python the image runs (the lock's
    --python-version = the Dockerfile's FROM python:X.Y = the folder's
-   .python-version; CI's for the infra tests' and the lint ratchet's). The
-   Dockerfiles install them with --require-hashes, and every pip install in
-   CI is a hashed lock.
+   .python-version; CI's for the infra tests' and the lint ratchet's). CI's
+   setup-python is the api image's Python too, so the tests run on the
+   Python production runs. The Dockerfiles install them with
+   --require-hashes, and every pip install in CI is a hashed lock.
 3. RUN-TIME HARDENING. The dashboard runs as the image's "node" user, owning
    only .next; the api/bot image writes no .pyc, and production mounts its
    code read-only.
 4. DEPENDABOT watches each Dockerfile folder (docker), the compose folder
    (docker-compose) and the api's lock (pip).
+5. THE CHECKS' OWN CASES, on made-up file texts: the CI-vs-image Python
+   check fails when they differ (deps batch 3 review L1: CI moved to 3.12
+   with the CI-only locks re-labelled 3.12 passed every check above).
 """
 import re
 import sys
@@ -36,6 +40,8 @@ FAILURES: list[str] = []
 PASSED = [0]
 
 DOCKERFILES = ("apps/bot-service/Dockerfile", "apps/dashboard/Dockerfile", "tools/parts_mcp/Dockerfile")
+# The image CI's backend job stands in for: its tests run the api's code.
+API_DOCKERFILE = "apps/bot-service/Dockerfile"
 # (lock, its .in, the Dockerfile that installs it -- None: CI only)
 LOCKS = (
     ("apps/bot-service/requirements.txt", "apps/bot-service/requirements.in", "apps/bot-service/Dockerfile"),
@@ -79,7 +85,39 @@ def text(rel: str) -> str:
 
 
 def from_images(dockerfile: str) -> list[str]:
-    return [line.split()[1] for line in text(dockerfile).splitlines() if line.strip().upper().startswith("FROM ")]
+    return images_in(text(dockerfile))
+
+
+def images_in(dockerfile_text: str) -> list[str]:
+    """The images of a Dockerfile's FROM lines."""
+    return [line.split()[1] for line in dockerfile_text.splitlines() if line.strip().upper().startswith("FROM ")]
+
+
+def ci_pythons(ci_text: str) -> list[str]:
+    """X.Y of every python-version: in a workflow (setup-python's)."""
+    return re.findall(r'python-version:\s*"?(\d+\.\d+)', ci_text)
+
+
+def python_of(images: list[str]) -> str | None:
+    """X.Y of the first python:X.Y-... image."""
+    for image in images:
+        m = re.match(r"^python:(\d+\.\d+)", image)
+        if m:
+            return m.group(1)
+    return None
+
+
+def ci_python_mismatch(ci_text: str, dockerfile_text: str) -> str | None:
+    """None when every setup-python version in the workflow is the
+    Dockerfile's FROM python:X.Y; else what differs."""
+    ci, runs = ci_pythons(ci_text), python_of(images_in(dockerfile_text))
+    if not ci:
+        return "the workflow sets no python-version"
+    if runs is None:
+        return "the Dockerfile has no FROM python:X.Y"
+    if any(v != runs for v in ci):
+        return f"CI's {ci} vs the image's python:{runs}"
+    return None
 
 
 def norm(name: str) -> str:
@@ -128,11 +166,7 @@ def lock_python(rel: str) -> str | None:
 
 def image_python(dockerfile: str) -> str | None:
     """X.Y of the Dockerfile's FROM python:X.Y-..."""
-    for image in from_images(dockerfile):
-        m = re.match(r"^python:(\d+\.\d+)", image)
-        if m:
-            return m.group(1)
-    return None
+    return python_of(from_images(dockerfile))
 
 
 def base_images() -> None:
@@ -205,13 +239,19 @@ def python_locks() -> None:
             check(any("--require-hashes" in i and Path(lock).name in i for i in installs),
                   f"{dockerfile} installs {Path(lock).name} with --require-hashes", repr(installs))
         else:
-            ci_python = re.findall(r'python-version:\s*"?(\d+\.\d+)', text(CI_FILE))
+            ci_python = ci_pythons(text(CI_FILE))
             check(made_for and ci_python and all(v == made_for for v in ci_python),
                   f"{lock}: made for Python {made_for}, CI's ({ci_python})")
         pinned_python = REPO / Path(lock).parent / ".python-version"
         if pinned_python.exists():
             wanted = pinned_python.read_text(encoding="utf-8").strip()
             check(wanted == made_for, f"{lock}: its folder's .python-version ({wanted}) is the lock's Python")
+
+    # Each pair above can agree with itself while CI and the image drift
+    # apart (review L1): CI's tests must run the image's Python.
+    off = ci_python_mismatch(text(CI_FILE), text(API_DOCKERFILE))
+    check(off is None, f"CI's setup-python is the api image's Python ({API_DOCKERFILE}: "
+          f"python:{image_python(API_DOCKERFILE)})", off or "")
 
     ci_installs = re.findall(r"pip install[^\n]*", text(CI_FILE))
     locks = {Path(lock).as_posix() for lock, _, _ in LOCKS}
@@ -259,11 +299,38 @@ def dependabot() -> None:
     check("/apps/bot-service" in by.get("pip", set()), "pip: apps/bot-service (requirements.in -> the lock)")
 
 
+def own_cases() -> None:
+    print("\n5. the checks' own cases (copies of ci.yml and the api Dockerfile, changed in memory)")
+    api = text(API_DOCKERFILE)
+    runs = python_of(images_in(api)) or "3.13"
+    other = "3.12" if runs != "3.12" else "3.11"
+
+    def ci_on(version: str) -> str:
+        """ci.yml with every setup-python step on version."""
+        return re.sub(r'(python-version:\s*"?)\d+\.\d+', rf"\g<1>{version}", text(CI_FILE))
+
+    # Proved on copies set up to agree first, so these cases test the
+    # check itself, whatever today's files say (section 2 checks those).
+    check(ci_python_mismatch(ci_on(runs), api) is None, f"CI and the image both on {runs}: no mismatch")
+    # The review's case (L1): CI and its CI-only locks moved to another
+    # Python, the image and the api's lock left as they are.
+    check(ci_python_mismatch(ci_on(other), api) is not None,
+          f"ci.yml's setup-python on {other}, the image on {runs}: a mismatch")
+    api_other = re.sub(r"(?m)^(FROM\s+python:)\d+\.\d+", rf"\g<1>{other}", api)
+    check(api_other != api and ci_python_mismatch(ci_on(runs), api_other) is not None,
+          f"the image moved to {other}, CI left on {runs}: a mismatch")
+    second = ci_on(runs) + f'      - uses: actions/setup-python@{"a" * 40}\n        with:\n          python-version: "{other}"\n'
+    check(ci_python_mismatch(second, api) is not None, f"a second setup-python step on {other}: a mismatch")
+    check(ci_python_mismatch(re.sub(r"python-version:[^\n]*", "", ci_on(runs)), api) is not None,
+          "a workflow with no python-version: refused")
+    check(ci_python_mismatch(ci_on(runs), "FROM node:22-alpine\n") is not None, "an image that isn't python:X.Y: refused")
+
+
 def main() -> int:
     if yaml is None:
         print("FAIL: PyYAML is not installed (pip install pyyaml)")
         return 1
-    for section in (base_images, python_locks, runtime, dependabot):
+    for section in (base_images, python_locks, runtime, dependabot, own_cases):
         try:
             section()
         except Exception as exc:  # a crash is a failure, not a pass

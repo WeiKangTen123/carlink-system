@@ -63,8 +63,9 @@ Nothing here may break production's AI: an unreadable file is a fresh one
 (logged), a lock that can't be taken is skipped (logged), as rate_limit.py
 does.
 """
-# Python 3.11 (the api image): threading.Lock is a factory function there, so
-# `threading.Lock | None` in a signature fails at import without this.
+# Before Python 3.13 (the api image ran 3.11 until Dec 2026) threading.Lock is
+# a factory function, so `threading.Lock | None` in a signature fails at
+# import without this. Kept: the module still imports on an older Python.
 from __future__ import annotations
 
 import hashlib

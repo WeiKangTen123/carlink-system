@@ -6,7 +6,7 @@
 # Re-make it after changing this file, from tools/lint:
 #
 #   uv pip compile requirements.in -o requirements.txt --generate-hashes \
-#       --python-version 3.11 --python-platform x86_64-manylinux_2_39
+#       --python-version 3.13 --python-platform x86_64-manylinux_2_39
 #
 # A new ruff can find more (or fewer) things: re-make the baseline in the
 # same change (python tools/lint/ratchet.py ruff --update) and say why in

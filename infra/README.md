@@ -359,9 +359,9 @@ weekly. By hand, take the tag's current digest and paste it after the `@`
 (the dashboard has the same image on two `FROM` lines):
 
 ```bash
-docker buildx imagetools inspect python:3.11-slim        # the "Digest:" line
+docker buildx imagetools inspect python:3.13-slim        # the "Digest:" line
 # without Docker (any shell with curl and python3):
-img=library/python tag=3.11-slim
+img=library/python tag=3.13-slim
 tok=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$img:pull" \
       | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
 curl -sI -H "Authorization: Bearer $tok" \

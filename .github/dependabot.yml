@@ -98,7 +98,7 @@ updates:
         update-types: ["version-update:semver-major"]
 
   # Base images in the Dockerfiles, each pinned as tag@sha256:digest. In a
-  # tag like python:3.11-slim or node:22-alpine the "minor"/"major" number is
+  # tag like python:3.13-slim or node:22-alpine the "minor"/"major" number is
   # the language runtime, so each such change is its own PR and needs
   # staging + the owner's trial (Node: take even-numbered LTS lines only).
   # A new digest for the same tag (the image's own security fixes) and patch
