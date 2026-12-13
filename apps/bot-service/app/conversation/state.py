@@ -149,11 +149,20 @@ class Session:
     damage_gone: set = field(default_factory=set)
     # The parts (item_key) the draft under review kept though the reporter's
     # words firmly said they're out (flow._removal_asks): Telegram asks
-    # "Take ... off the list?" about each; an answered one becomes None.
+    # "Take ... off the list?" about each. removal_answers: question index ->
+    # "y" (taken off), "n" (kept) or "u" (taken off, then Undo); none yet:
+    # open. removal_summary_owed: a tap changed the draft since its summary
+    # was last sent (one summary once no question is open).
     # removal_round: this draft's token, in each question's buttons, so a
     # tap on an earlier draft's question changes nothing.
     removal_asks: list = field(default_factory=list)
+    removal_answers: dict = field(default_factory=dict)
+    removal_summary_owed: bool = False
     removal_round: str = ""
+    # The parts (item_key) a Yes took off, each with the item as it was, its
+    # place in the list and the overall severity before (flow.take_off):
+    # words put one back only firmly, and Undo (flow.put_back) restores it.
+    removed_by_tap: dict = field(default_factory=dict)
     # Telegram (staff), settings.telegram_chat_full_detection on: the
     # website draft behind this chat's report (its id is the case's), which
     # the website's pipeline reads (intake/telegram_bridge.py "chat-owned

@@ -139,6 +139,7 @@ from app.conversation.flow import (
     detection_notes,
     parse_template_reply,
     pin_caption_details,
+    put_back,
     summarize,
     summarize_detection,
     take_off,
@@ -319,8 +320,12 @@ REMOVE_TAP = "rm:"
 REMOVE_ASK = "Take {part} off the list?"
 REMOVE_YES = "✅ Yes, remove"
 REMOVE_NO = "No, keep it"
-REMOVE_DONE = "✅ {part} is off the list."
-REMOVE_KEPT = "OK, {part} stays on the list."
+# An answered question, edited in place (round 3 L1); Undo after a Yes.
+REMOVE_DONE = "Removed: {part}"
+REMOVE_KEPT = "Kept: {part}"
+REMOVE_UNDO = "↩ Undo"
+REMOVE_UNDONE = "Put back: {part}"
+REMOVE_ANSWERED = "Already answered."
 REMOVE_STALE = "That list has changed – send it again if needed."
 # What one quick draft takes, for the progress line: a base and a little
 # per photo (one AI call with every photo), rounded up to whole minutes.
@@ -1978,50 +1983,113 @@ async def _ask_removals(msg_target, session) -> None:
     """One "Take <part> off the list?" per part the AI kept though the
     reporter's words firmly said it's out (flow._removal_asks, at most
     flow.MAX_REMOVAL_ASKS), each with Yes / No (_removal_tap). Plain text:
-    a part's name is the AI's, and may hold Markdown."""
+    a part's name is the AI's, and may hold Markdown. A question that can't
+    be sent is logged (its error's type only): the draft is stored either
+    way, and the part stays."""
     for index, key in enumerate(getattr(session, "removal_asks", None) or []):
-        if key is None:
-            continue
         tap = f"{REMOVE_TAP}{session.removal_round}:{index}:"
         markup = InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_YES, callback_data=tap + "y"),
                                         InlineKeyboardButton(REMOVE_NO, callback_data=tap + "n")]])
-        await msg_target.reply_text(REMOVE_ASK.format(part=_asked_part(session, key)), reply_markup=markup)
+        try:
+            await msg_target.reply_text(REMOVE_ASK.format(part=_asked_part(session, key)), reply_markup=markup)
+        except Exception as exc:
+            logger.warning("A 'take it off the list?' question wasn't sent (%s)", type(exc).__name__)
+
+
+# A tap's data: REMOVE_TAP, the round (8 hex), the question's place (one or
+# two ASCII digits) and y (Yes), n (No) or u (Undo) -- anything else is no
+# question of this draft's (round 3 L2: "²" is a digit to str.isdigit).
+_REMOVE_DATA = re.compile(re.escape(REMOVE_TAP) + r"([0-9a-f]{8}):([0-9]{1,2}):([ynu])")
+# The answers a tap can give, by the question's state: open (None) -> y or
+# n; taken off (y) -> u (Undo). Anything else: answered already.
+_REMOVE_MOVES = {(None, "y"), (None, "n"), ("y", "u")}
+
+
+def _removal_question(session, data: str):
+    """(index, key, answer) of a tap on one of this draft's questions, or
+    None (an earlier draft's, a chat-owned draft's, or not one at all)."""
+    found = _REMOVE_DATA.fullmatch(data or "")
+    if session is None or found is None or session.draft is None or getattr(session, "full_draft_id", None):
+        return None
+    asks = getattr(session, "removal_asks", None) or []
+    index = int(found.group(2))
+    if found.group(1) != getattr(session, "removal_round", "") or index >= len(asks):
+        return None
+    return index, asks[index], found.group(3)
+
+
+def _removal_toast(chat_id: str, data: str) -> str | None:
+    """The tap's quick answer, before the chat lock: "Already answered." for
+    a second tap on a question of this draft (round 3 L1); None otherwise
+    (_removal_tap says the rest under the lock)."""
+    session = find_session(chat_id)
+    question = _removal_question(session, data)
+    if question is None:
+        return None
+    index, _, answer = question
+    state = (getattr(session, "removal_answers", None) or {}).get(index)
+    return None if (state, answer) in _REMOVE_MOVES else REMOVE_ANSWERED
+
+
+async def _edit_question(query, text: str, markup=None) -> None:
+    """The question's message, in place: its answer, and Undo after a Yes
+    (round 3 L1). Said as a reply when it can't be edited (too old)."""
+    try:
+        await query.edit_message_text(text, reply_markup=markup)
+    except Exception:
+        if query.message is not None:
+            await query.message.reply_text(text, reply_markup=markup)
 
 
 async def _removal_tap(update: Update, session, data: str, user: Linked) -> None:
-    """A Yes or No to "Take <part> off the list?" (_ask_removals). Yes: the
-    part off the draft under review (flow.take_off: no AI call, kept off
-    after new photos too) and the summary again; No: it stays, and isn't
-    asked about again unless new words say it's out. A tap on an earlier
-    draft's question, or on a chat-owned draft (its words never take a part
-    off: telegram_bridge.corrected), changes nothing and says so; a second
-    tap on an answered one says nothing."""
+    """A Yes, No or Undo on "Take <part> off the list?" (_ask_removals).
+
+    * Yes: the part off the draft under review (flow.take_off: no AI call,
+      kept off after new photos and passing mentions too), and the question
+      becomes "Removed: <part>" with one button, ↩ Undo;
+    * No: it stays, and the question becomes "Kept: <part>" (not asked again
+      unless new words say it's out);
+    * Undo: the part back as it was (flow.put_back), "Put back: <part>".
+
+    Once no question of the draft is open, ONE summary, if a tap changed
+    the draft (round 3 L1). A tap on an earlier draft's question, or a
+    chat-owned draft's (its words never take a part off), changes nothing
+    and says so; a second tap on an answered one was told "Already
+    answered." before the lock (_removal_toast) and changes nothing."""
+    query = update.callback_query
     msg_target = _reply_target(update)
-    _, _, rest = data.partition(REMOVE_TAP)
-    round_, _, rest = rest.partition(":")
-    index, _, answer = rest.partition(":")
-    asks = getattr(session, "removal_asks", None) or []
-    if (session.draft is None or getattr(session, "full_draft_id", None) or not round_
-            or round_ != getattr(session, "removal_round", "") or not index.isdigit()
-            or int(index) >= len(asks) or answer not in ("y", "n")):
+    question = _removal_question(session, data)
+    if question is None:
         if msg_target:
             await msg_target.reply_text(REMOVE_STALE)
         return
-    key = asks[int(index)]
-    if key is None:
-        return  # answered already
-    asks[int(index)] = None
+    index, key, answer = question
+    answers = session.removal_answers = dict(getattr(session, "removal_answers", None) or {})
+    if (answers.get(index), answer) not in _REMOVE_MOVES:
+        return  # answered already: the toast said so
     part = _asked_part(session, key)
-    if answer == "n":
-        if msg_target:
-            await msg_target.reply_text(REMOVE_KEPT.format(part=part))
-        return
-    if not take_off(session, key):
-        if msg_target:
-            await msg_target.reply_text(REMOVE_STALE)
-        return
-    if msg_target:
-        await msg_target.reply_text(REMOVE_DONE.format(part=part))
+    if answer == "y":
+        if not take_off(session, key):
+            await _edit_question(query, REMOVE_STALE)
+            return
+        answers[index] = "y"
+        session.removal_summary_owed = True
+        undo = f"{REMOVE_TAP}{session.removal_round}:{index}:u"
+        await _edit_question(query, REMOVE_DONE.format(part=part),
+                             InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_UNDO, callback_data=undo)]]))
+    elif answer == "n":
+        answers[index] = "n"
+        await _edit_question(query, REMOVE_KEPT.format(part=part))
+    else:
+        if not put_back(session, key):
+            await _edit_question(query, REMOVE_STALE)
+            return
+        answers[index] = "u"
+        session.removal_summary_owed = True
+        await _edit_question(query, REMOVE_UNDONE.format(part=part))
+    still_open = any(i not in answers for i in range(len(session.removal_asks or [])))
+    if session.removal_summary_owed and not still_open and msg_target:
+        session.removal_summary_owed = False
         await _send_draft(msg_target, session, user, summarize(session.draft))
 
 
@@ -3495,6 +3563,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     if public:
         await tg_public.answer_tap(query)
+    elif data.startswith(REMOVE_TAP):
+        await _answer_quietly(query, _removal_toast(chat_id, data))
     else:
         await query.answer()
     async with _lock_for(chat_id):
