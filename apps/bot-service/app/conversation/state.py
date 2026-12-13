@@ -149,16 +149,21 @@ class Session:
     damage_gone: set = field(default_factory=set)
     # The parts (item_key) the draft under review kept though the reporter's
     # words firmly said they're out (flow._removal_asks): Telegram asks
-    # "Take ... off the list?" about each. removal_answers: question index ->
-    # "y" (taken off), "n" (kept) or "u" (taken off, then Undo); none yet:
-    # open. removal_summary_owed: a tap changed the draft since its summary
-    # was last sent (one summary once no question is open).
-    # removal_round: this draft's token, in each question's buttons, so a
-    # tap on an earlier draft's question changes nothing.
+    # "Take ... off the list?" about each. return_asks: the parts a tap took
+    # off that new words seem to put back: asked "Put ... back on the
+    # list?", after those (PR #122 round 4 H1). removal_answers: question
+    # index -> "y" (taken off), "n" (kept), "u" (taken off, then Undo), "b"
+    # (put back) or "k" (left off); none yet: open. removal_round: this
+    # draft's token, in each question's buttons, so a tap on an earlier
+    # draft's question changes nothing.
     removal_asks: list = field(default_factory=list)
+    return_asks: list = field(default_factory=list)
     removal_answers: dict = field(default_factory=dict)
-    removal_summary_owed: bool = False
     removal_round: str = ""
+    # Telegram: the message with the draft's summary and Confirm keyboard
+    # (chat_id, message_id) and its "New from your photos" parts (new), so
+    # a tap that changes the list edits it in place (round 4 L1).
+    summary_message: dict = field(default_factory=dict)
     # The parts (item_key) a Yes took off, each with the item as it was, its
     # place in the list and the overall severity before (flow.take_off):
     # words put one back only firmly, and Undo (flow.put_back) restores it.
