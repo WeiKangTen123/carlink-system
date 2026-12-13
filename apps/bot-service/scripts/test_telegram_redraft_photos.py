@@ -20,7 +20,7 @@ photos it is sent (no AI call):
   2. the same with one photo on its own, and with the correction sent while
      the album's wait is not over (its own redraft has every photo);
   3. an album with no words in between (no message after the template):
-     the new part is listed, as before;
+     the new part is listed, the earlier ones kept (section 26);
   4. the reporter's own damage edits stick when a later re-read of the
      photos ignores the words (the fake "stubborn" re-read): "the bonnet is
      not damaged", then new photos (with or without a correction between):
@@ -108,19 +108,40 @@ photos it is sent (no AI call):
      new photo doesn't re-add it; "rear-ended" is still no place, and
      "front-left" / "front-right" are still sides.
 
+Found in a real-case test on the staging bot (2026-12-13):
+
+ 24. (F1) words typed after the template change only the typed details
+     they are about (flow._about_field): "the rear bumper is not damaged"
+     keeps the typed plate, date/time, type of claim, workshop and
+     requester (it used to hand them all to the AI's photo reading); "the
+     plate is actually TST 9999", "it was third party, not own damage" and
+     "the time was 16:45" each change their own field, and are filed;
+     a part named "number plate" with no plate typed is not about the
+     plate; the rule's cue words and the AI's value carried in the words,
+     one by one;
+ 25. (F2) "the rear bumper is not damaged" takes it off the list even when
+     the re-read keeps it; saying so again keeps it off (this settles third
+     review L4, left as master until now); a new photo of it doesn't bring
+     it back; words that only mention a part leave it; "actually the rear
+     bumper is damaged" puts it back; "the rear ... not damaged, the front bumper is"
+     takes only the rear one; the latest of two messages since the last
+     draft decides;
+ 26. (F3) photos added in review with no words typed: the draft under
+     review is carried over (a part the fresh read missed is kept, the new
+     photo's part added and named as new, and filed), and the AI's input is
+     as before: no known facts but the side, the same words.
+
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
     for is not added (_carry_over_damage);
   * second review L6: the template sent as one photo's caption and an
     ordinary caption on a later photo make the ordinary one a correction,
-    so the AI's reading of the typed details wins from the first draft
-    (telegram._handle_photo);
+    so the AI's reading of the typed details it is about (field by field
+    since F1, section 24) wins from the first draft (telegram._handle_photo);
   * third review L3: before the first draft, a second labelled message (a
     typed "What happened:", another labelled caption) re-pins every typed
     field, so a caption's correction between them is lost (master is
     worse: the photo's reading wins);
-  * third review L4: restating a removal ("the bonnet is ok") in damage
-    words lets a stubborn re-read bring the part back (as master);
   * third review L6: when parts are added from new photos the overall
     severity rises to the most severe part on the list, an old one's too;
   * third review L7 (later list): Malay-only damage words ("bonet tak
@@ -130,7 +151,11 @@ Known and decided, left as they are:
   * round 4 (later list, behind the accuracy gate: it changes the AI's
     input): the prompt doesn't say the reporter's messages are in the order
     sent, so an older "the plate is actually ..." above a caption's
-    "Vehicle Plate:" line could still read as the correction.
+    "Vehicle Plate:" line could still read as the correction;
+  * F1: only a plate the reporter typed replaces a typed plate -- "the
+    plate is wrong, see the photo" keeps the typed one until they type it;
+  * F2: a part taken off by words leaves the overall severity as the
+    re-read gave it (not lowered to the parts left), as before.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -215,7 +240,9 @@ FRESH_AI = dict(AI)
 # the typed template's value.
 PHOTO_FACTS = {"plate": "AIR 0001", "when": "2026-11-30 10:00", "claim": "Third party", "workshop": "Sign Shop Garage",
                "requested_by": "Logo On The Van"}
-READS: list = []  # per AI call: (photos it was sent, the known facts it was given, the words)
+# Per AI call: (photos it was sent, the known facts it was given, the words,
+# the known facts exactly as given: None when none).
+READS: list = []
 OTHER = "Other: "  # in AI["shows"], "Other: rear air vent" is an unlisted part with that name
 
 
@@ -232,8 +259,9 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     The time: 16:45 once a message says so. AI["facts"]: the plate, date,
     type of claim, workshop and requester it reads off the photos
     (PHOTO_FACTS) -- the plate from the words' last "the plate is actually
-    ..." or "Vehicle Plate: ..." when they say so."""
-    READS.append((len(photo_paths), dict(known_facts or {}), description))
+    ..." or "Vehicle Plate: ..." when they say so, the type of claim from
+    their last "it was own damage" / "it was third party"."""
+    READS.append((len(photo_paths), dict(known_facts or {}), description, known_facts))
     if AI["fail"]:
         AI["fail"] -= 1
         raise RuntimeError("fake AI unavailable")
@@ -266,9 +294,11 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     facts = {}
     if AI["facts"]:
         said = re.findall(r"(?:plate is (?:actually )?|Vehicle Plate:\s*)([A-Z]{3} ?\d{4})", description)
+        claim = re.findall(r"it was (own damage|third party)", description, re.IGNORECASE)
         facts = dict(
             vehicle_info={"plate_number": said[-1] if said else PHOTO_FACTS["plate"]},
-            insurance_details={"claim_type": PHOTO_FACTS["claim"], "workshop_assigned": PHOTO_FACTS["workshop"]},
+            insurance_details={"claim_type": claim[-1].capitalize() if claim else PHOTO_FACTS["claim"],
+                               "workshop_assigned": PHOTO_FACTS["workshop"]},
             cover_page={"requested_by": PHOTO_FACTS["requested_by"]},
         )
     when = "2026-12-01 16:45" if "16:45" in description else PHOTO_FACTS["when"] if AI["facts"] else None
@@ -480,7 +510,7 @@ async def check_plain_album() -> None:
     out = await first_draft()
     await album(out, 2, "a3")
     check(READS[-1][0] == 5 and parts() == ["Front Bumper", "Bonnet", "Left Front Door"],
-          "the redraft lists the door (a fresh read, as before)", (READS[-1][0], parts()))
+          "the redraft keeps the earlier parts and lists the door (section 26)", (READS[-1][0], parts()))
     check("Left Front Door" in last_summary(out), "the chat's draft names it", last_summary(out))
 
 
@@ -578,9 +608,10 @@ async def check_typed_details_win() -> None:
         check(typed() == TYPED and len(parts()) == 3, f"{how}: an album later (no words): still the typed details",
               (typed(), parts()))
         await text(out, "the plate is actually TST 9999")
-        # Only the plate here: after words typed later, a value the AI gives
-        # wins over the typed one (build_draft's rule for corrections).
-        check(typed()[0] == "TST 9999", f"{how}: a plate correction typed after the template wins", typed())
+        # Only the plate changes: the words are about it, not the others
+        # (build_draft's rule for corrections, field by field: section 24).
+        check(typed() == ("TST 9999", *TYPED[1:]), f"{how}: a plate correction typed after the template wins",
+              typed())
         await photo(out, caption="Vehicle Plate: TST 5555")
         check(typed()[0] == "TST 5555", f"{how}: the template's plate sent again as a caption in review wins",
               typed())
@@ -1096,6 +1127,142 @@ async def check_hyphenated_part_names() -> None:
           (flow._named("Left Front Door", "the front-left door"), flow._named("Left Front Door", "the front-right door")))
 
 
+REAR = {1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Rear Parking Sensor"]}
+
+
+def filed_typed() -> tuple:
+    """The filed report's plate, date/time and type of claim."""
+    data = last_filed() or {}
+    return ((data.get("vehicle_info") or {}).get("plate_number"), data.get("incident_datetime"),
+            (data.get("insurance_details") or {}).get("claim_type"))
+
+
+async def check_typed_details_field_by_field() -> None:
+    print("24. words about the damage keep the typed details; words about a detail change only that one")
+    out = await first_draft(facts=True, shows=REAR)
+    check(typed() == TYPED, "first draft: the typed details, not the AI's photo reading", typed())
+    await text(out, "the rear bumper is not damaged")
+    check(typed() == TYPED, "'the rear bumper is not damaged': the typed plate, date/time, type of claim, workshop "
+          "and requester stay (not the plate and 'Third party' the AI reads)", typed())
+    await text(out, "the number plate is cracked too")
+    check(typed() == TYPED, "'the number plate is cracked too' (a part, no plate typed): still the typed details",
+          typed())
+    await text(out, "the plate is actually TST 9999")
+    check(typed() == ("TST 9999", *TYPED[1:]), "'the plate is actually TST 9999': the plate changes, nothing else",
+          typed())
+    await text(out, "it was third party, not own damage")
+    check(typed() == ("TST 9999", TYPED[1], "Third party", *TYPED[3:]),
+          "'it was third party, not own damage': the type of claim changes, the corrected plate stays", typed())
+    await text(out, TIME_FIX)
+    check(typed() == ("TST 9999", "2026-12-01 16:45", "Third party", *TYPED[3:]),
+          "'the time was 16:45': the time changes, the earlier corrections stay", typed())
+    await text(out, "confirm")
+    check(filed_typed() == ("TST 9999", "2026-12-01 16:45", "Third party"), "...and they are what is filed",
+          filed_typed())
+
+    out = await first_draft(facts=True, template=TEMPLATE_REPLY.replace("Third party): Own damage",
+                                                                         "Third party): Third party"))
+    await text(out, "bumper belakang tak rosak")
+    check(typed()[:3] == ("TST 4321", "2026-12-01 08:00", "Third party"),
+          "typed 'Third party', then Malay words about the damage: the typed details stay", typed())
+    await text(out, "sorry it was own damage, not third party")
+    check(typed()[2] == "Own damage", "'sorry it was own damage, not third party': the AI's 'Own damage' wins",
+          typed())
+
+    about = flow._about_field
+    for name, words, ai_value, want in (
+        ("vehicle_plate", "the plate is wrong, see photo 2", "AIR 0001", False),
+        ("vehicle_plate", "plate tst9999 not tst 4321", "TST 9999", True),
+        ("vehicle_plate", "the rear bumper is not damaged", "AIR 0001", False),
+        ("claim_type", "it's OD not TP", "Own damage", True),
+        ("claim_type", "the rear bumper is not damaged", "Third party", False),
+        ("claim_type", "pihak ketiga punya kereta langgar", "Third party", True),
+        ("incident_datetime", "it happened at 4.45pm", "2026-12-01 16:45", True),
+        ("incident_datetime", "kejadian semalam pukul 5 petang", "2026-11-30 17:00", True),
+        ("incident_datetime", "the door in P04 is dented", "2026-11-30 10:00", False),
+        ("location", "actually it was Jurong West", "Jurong West", True),
+        ("location", "the bonnet is scratched", "Read off a sign", False),
+        ("workshop_name", "send it to another bengkel", "Sign Shop Garage", True),
+        ("workshop_name", "the boot lid is dented", "Sign Shop Garage", False),
+        ("requested_by", "requested by a different company", "Logo On The Van", True),
+    ):
+        check(about(name, words, ai_value) == want, f"{words!r} is{'' if want else ' not'} about {name}",
+              about(name, words, ai_value))
+
+
+async def check_words_take_parts_out() -> None:
+    print("25. words that say a listed part is out take it off, even when the re-read keeps it")
+    out = await first_draft(shows=REAR, stubborn=True)
+    check(parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor"], "first draft: the 3 parts", parts())
+    await text(out, "the rear bumper is not damaged")
+    check(parts() == ["Boot Lid", "Rear Parking Sensor"] and session().draft.damaged_parts == parts(),
+          "'the rear bumper is not damaged', the re-read keeping it: off the list (damaged_parts too)",
+          (parts(), session().draft.damaged_parts))
+    check(session().damage_taken_out == {"Rear Bumper"} and "Rear Bumper" in session().damage_gone,
+          "...recorded as taken out", (session().damage_taken_out, session().damage_gone))
+    check("Rear Bumper" not in last_summary(out), "...and the chat's draft doesn't list it", last_summary(out))
+    await text(out, "the rear bumper is fine")
+    check(parts() == ["Boot Lid", "Rear Parking Sensor"] and session().damage_taken_out == {"Rear Bumper"},
+          "said again ('the rear bumper is fine'), the re-read listing it again: still off (third review L4)",
+          (parts(), session().damage_taken_out))
+    # The bumper seen only in the new photo now (P04).
+    AI["shows"] = {1: ["Boot Lid"], 3: ["Rear Parking Sensor"], 4: ["Rear Bumper", "Left Tail Lamp"]}
+    await album(out, 1, "f2a")
+    check(parts() == ["Boot Lid", "Rear Parking Sensor", "Left Tail Lamp"],
+          "a new photo showing the rear bumper and a tail lamp: the lamp added, the bumper stays off", parts())
+    await text(out, "the parking sensor is cracked, same as the boot lid")
+    check(parts() == ["Boot Lid", "Rear Parking Sensor", "Left Tail Lamp"],
+          "'..., same as the boot lid' only mentions it: kept (and the bumper still off)", parts())
+    await text(out, "actually the rear bumper is damaged")
+    check(sorted(parts()) == sorted(["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"])
+          and not session().damage_taken_out, "'actually the rear bumper is damaged': back on the list",
+          (parts(), session().damage_taken_out))
+
+    out = await first_draft(shows={**REAR, 1: ["Front Bumper"]}, stubborn=True)
+    await text(out, "the rear bumper is not damaged, the front bumper is")
+    check(parts() == ["Front Bumper", "Rear Parking Sensor"], "'the rear bumper is not damaged, the front bumper is': "
+          "only the rear one goes", parts())
+
+    out = await first_draft(shows=REAR, stubborn=True)
+    AI["fail"] = 1
+    await text(out, "the rear bumper is not damaged")
+    await text(out, "sorry, the rear bumper is damaged after all")
+    check("Rear Bumper" in parts() and not session().damage_taken_out,
+          "'not damaged' (its redraft failed), then 'the rear bumper is damaged after all': the latest words win",
+          (parts(), session().damage_taken_out))
+
+
+async def check_photos_alone_carry_over() -> None:
+    print("26. photos added in review with no words: the draft under review is carried over")
+    out = await first_draft(template=NO_SIDE_TEMPLATE, shows=REAR)
+    check(parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor"], "first draft: the 3 parts", parts())
+    AI.update(drop="Rear Parking Sensor", shows={**REAR, 4: ["Left Tail Lamp"], 5: ["Rear Bumper"]})
+    await album(out, 2, "f3a")
+    check(READS[-1][0] == 5 and parts() == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"],
+          "an album, a fresh read of all 5 photos missing the parking sensor: kept, the new photo's tail lamp added",
+          (READS[-1][0], parts()))
+    check("New from your photos: Left Tail Lamp" in last_summary(out), "...and the chat names the tail lamp as new",
+          last_summary(out))
+    check(READS[-1][3] is None and READS[0][3] is None and READS[-1][2] == READS[0][2] == "Hit a pole while parking",
+          "...the AI's input as before: no known facts, the same words as the first draft", READS)
+    await text(out, "confirm")
+    filed = [i.get("part") for i in (last_filed() or {}).get("damage_summary") or []]
+    check(filed == ["Boot Lid", "Rear Bumper", "Rear Parking Sensor", "Left Tail Lamp"], "...and that is what is filed",
+          filed)
+
+    out = await first_draft(shows={1: ["Front Bumper"], 2: ["Bonnet"], 3: ["Left Wing Mirror"]})
+    AI.update(drop="Left Wing Mirror", shows={1: ["Front Bumper"], 2: ["Bonnet"], 3: ["Left Wing Mirror"],
+                                              4: ["Left Front Door"]})
+    await photo(out)
+    check(parts() == ["Front Bumper", "Bonnet", "Left Wing Mirror", "Left Front Door"],
+          "one photo on its own: the mirror the re-read missed kept, the door added", parts())
+    side = "side of the vehicle the damage is on (stated by the reporter at the car)"
+    check(READS[-1][3] == READS[0][3] == {side: "Front"}, "...the AI given only the side, as on the first draft",
+          READS[-1][3])
+    check(session().draft.severity_level == "Severe", "...the overall severity rises to the Severe door",
+          session().draft.severity_level)
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -1135,6 +1302,9 @@ async def run_all() -> None:
         await check_caption_alone_keeps_details()
         await check_ai_drop_not_blocked()
         await check_hyphenated_part_names()
+        await check_typed_details_field_by_field()
+        await check_words_take_parts_out()
+        await check_photos_alone_carry_over()
 
 
 def main() -> int:

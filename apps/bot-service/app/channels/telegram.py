@@ -2745,9 +2745,12 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         if new_photos and not words:
             # New photos, no words: read as a first draft is (no earlier
             # findings carried over whole), so what the new photos show
-            # can come back; only their parts are added (corrected).
+            # can come back; only their parts are added (corrected). No
+            # draft on it either: flow.build_draft carries the draft under
+            # review over when photos were added, with no words too.
             reading = copy.copy(session)
             reading.pending_edits = []
+            reading.draft = None
         result = await asyncio.to_thread(_draft_logged, combined_description(session), reading, actor, report_id,
                                          photos, kind=runs.CHAT_CORRECTION_KIND)
     except AiUnavailable as exc:

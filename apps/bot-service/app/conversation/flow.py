@@ -488,6 +488,123 @@ def _carry_over_damage(
     return draft
 
 
+def _last_said_out(key: Optional[str], messages: list[str]) -> bool:
+    """Whether the reporter's latest word on the part takes it off the list:
+    of the messages (oldest first), the last one that says it's out
+    (_said_out) or names it (_named) decides. "The rear bumper is not
+    damaged" takes it out; "actually the rear bumper is damaged" after it
+    puts it back."""
+    for words in reversed(messages):
+        if _said_out(key, words):
+            return True
+        if _named(key, words):
+            return False
+    return False
+
+
+def _drop_said_out(draft: SecurityIncidentDraft, messages: list[str]) -> set:
+    """Takes off the list every part the reporter's words say is out
+    (_last_said_out), whether the model dropped it or not, and returns
+    their keys (prefill.item_key).
+
+    Until 2026-12-13 a part only went when the re-read dropped it itself:
+    told "the rear bumper is not damaged", the model kept Rear Bumper on the
+    list -- its story even said the reporter had stated it wasn't damaged
+    (a real-case test on staging). By name and side as _said_out reads them:
+    "the rear bumper ..." doesn't take a Front Bumper out, and words that
+    only mention a part ("same as the bumper") take nothing out."""
+    kept, out = [], []
+    for item in draft.damage_summary or []:
+        (out if _last_said_out(item_key(item.model_dump()), messages) else kept).append(item)
+    if out:
+        draft.damage_summary = kept
+        left = {item.part for item in kept}
+        dropped = {item.part for item in out}
+        draft.damaged_parts = [p for p in draft.damaged_parts or [] if p not in dropped or p in left]
+    return {key for item in out if (key := item_key(item.model_dump()))}
+
+
+# The typed details build_draft merges, and when the AI's value for one
+# replaces the reporter's typed value (_about_field). The reporter's own
+# words typed AFTER the value (the template, or a caption that pins it) are
+# "about" the field when they:
+#
+#  * carry the AI's value itself, any spacing or case (_carries): "the plate
+#    is actually TST 9999" -> TST 9999, "it was Tampines" -> Tampines; or
+#  * for every field but the plate, have one of the field's own words or
+#    patterns below (English and Malay): a time ("16:45", "4.45pm", "4 pm")
+#    or date ("2026-12-01", "1/12", "Dec", "Disember", "semalam") for the
+#    date/time; "own damage", "third party", "OD", "TP", "claim", "pihak
+#    ketiga" for the type of claim; "insurer", "insurance", "takaful" for the
+#    insurer; "workshop", "garage", "bengkel" for the workshop; "requested",
+#    "on behalf", "diminta" for who asked for the report; "location",
+#    "address", "carpark", "jalan", "lokasi" for the location.
+#
+# The plate has no cue words: it is the one fact the AI reads off the photos
+# (a real plate on a test case, a workshop's courtesy car), so only a plate
+# the reporter typed after it replaces the typed one -- "the plate is
+# wrong, see the photo" leaves it as typed; the reporter types the plate.
+# The damaged side is never the AI's: it stays the session's (given to the
+# AI as a known fact, _carry_over_damage's reporter_side).
+_FIELD_CUES: dict[str, re.Pattern] = {
+    "incident_datetime": re.compile(
+        r"\b(?:date|time|timing|o['’]?clock|yesterday|today|tonight|morning|afternoon|evening|night|midnight"
+        r"|noon|tarikh|masa|waktu|pukul|jam|semalam|kelmarin|pagi|tengah\s+hari|petang|malam"
+        r"|jan(?:uary|uari)?|feb(?:ruary|ruari)?|march|mac|april|apr|mei|june|jun|july|julai|jul|august|ogos|aug"
+        r"|sept?(?:ember)?|oct(?:ober)?|oktober|nov(?:ember)?|dec(?:ember)?|disember"
+        r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad)\b"
+        r"|\b\d{1,2}[:.]\d{2}(?!\d)|\b\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.)(?!\w)|\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b",
+        re.IGNORECASE,
+    ),
+    "location": re.compile(
+        r"\b(?:location|located|place|address|happened\s+at|was\s+at|carpark|car\s+park|parking\s+lot|road|street"
+        r"|highway|expressway|junction|roundabout|lokasi|tempat|alamat|kawasan|jalan|jln|lebuhraya|simpang"
+        r"|bulatan|persimpangan)\b",
+        re.IGNORECASE,
+    ),
+    "claim_type": re.compile(
+        r"\b(?:claims?|own[\s-]+damage|third[\s-]+party|3rd[\s-]+party|od|tp|comprehensive|special\s+case"
+        r"|tuntutan|pihak\s+ketiga|kerosakan\s+sendiri)\b",
+        re.IGNORECASE,
+    ),
+    "insurer_name": re.compile(
+        r"\b(?:insurers?|insurance|insured|insurans|takaful|polic(?:y|ies)|polisi|underwriters?)\b", re.IGNORECASE,
+    ),
+    "workshop_name": re.compile(
+        r"\b(?:workshops?|garages?|bengkel|repairers?|body\s*shop|panel\s*shop|service\s+cent(?:re|er))\b",
+        re.IGNORECASE,
+    ),
+    "requested_by": re.compile(
+        r"\b(?:request(?:ed|er|ing|s)?|on\s+behalf|instruct(?:ed|ion|ions)?|appointed|diminta|permintaan"
+        r"|bagi\s+pihak|arahan)\b",
+        re.IGNORECASE,
+    ),
+}
+
+
+def _carries(value, words: str) -> bool:
+    """Whether the words have the value in them: its letters and digits in
+    order, any spacing, hyphens or case between them, not inside a longer
+    word or number ("TST 9999" in "plate is tst9999"; "W 1" not in "now 1")."""
+    chars = re.findall(r"[a-z0-9]", str(value or "").lower())
+    if not chars:
+        return False
+    pattern = r"(?<![a-z0-9])" + r"[\W_]*".join(chars) + r"(?![a-z0-9])"
+    return re.search(pattern, (words or "").lower()) is not None
+
+
+def _about_field(name: str, words: str, ai_value) -> bool:
+    """Whether the reporter's words are about the typed field `name` (the
+    session's attribute: "vehicle_plate", "claim_type"...), so the AI's
+    value for it (ai_value) replaces the typed one: see _FIELD_CUES."""
+    if not (words or "").strip():
+        return False
+    if ai_value and _carries(ai_value, words):
+        return True
+    cue = _FIELD_CUES.get(name)
+    return bool(cue and cue.search(words))
+
+
 def build_draft(description: str, photo_paths: list[str], session=None, *, actor: AiActor) -> DraftResult:
     """The draft and its chat summary. actor: who pays for the drafting call
     (the Telegram bot: the linked person, AiActor.for_user(id, "telegram"))."""
@@ -533,7 +650,15 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     taken_out = set(getattr(session, "damage_taken_out", None) or ())
     gone = set(getattr(session, "damage_gone", None) or ())
     added: list = []
-    if session is not None and edits and getattr(session, "draft", None) is not None:
+    drafted = getattr(session, "drafted_photos", 0)
+    # Photos added since the draft under review was made carry it over too,
+    # with no message typed (until 2026-12-13 only with one: 10 photos sent
+    # in review made a fresh read of all 40, and a part only the first draft
+    # had -- the parking sensor -- silently went). The AI's input is not
+    # touched by this (known_facts above: only with messages); only what is
+    # kept of its answer.
+    photos_added = len(photo_paths) > drafted
+    if session is not None and (edits or photos_added) and getattr(session, "draft", None) is not None:
         # What is new since the draft under review was made (the counts
         # below, kept on the session): every message since then, not only
         # the last, so a damage edit whose redraft failed still counts; and
@@ -543,15 +668,18 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # is not words about the damage.
         labelled = getattr(session, "labelled_edits", None) or set()
         said = [words for at, words in enumerate(edits) if at not in labelled]
-        new_words = "\n".join(words for at, words in enumerate(edits)
-                              if at >= getattr(session, "drafted_edits", 0) and at not in labelled)
-        drafted = getattr(session, "drafted_photos", 0)
+        messages = [words for at, words in enumerate(edits)
+                    if at >= getattr(session, "drafted_edits", 0) and at not in labelled]
+        new_words = "\n".join(messages)
         previous = session.draft
         draft = _carry_over_damage(
-            draft, previous, new_words, drafted if len(photo_paths) > drafted else None, taken_out,
+            draft, previous, new_words, drafted if photos_added else None, taken_out,
             reporter_side=getattr(session, "damaged_side", None),
             level_said=any(_LEVEL_SET.search(words) for words in said), gone=gone, added_out=added,
         )
+        # A part the reporter's damage words say is out goes, even when the
+        # model kept it (_drop_said_out).
+        said_out = _drop_said_out(draft, messages) if edit_mentions_damage(new_words) else set()
         # The parts the reporter's damage words took off the list stay off
         # (_carry_over_damage) until words put them back. Only a part those
         # words SAY is out (_said_out: "the bumper is fine", "not damaged"):
@@ -560,9 +688,9 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         after = [item_key(item.model_dump()) for item in draft.damage_summary or []]
         taken_out = {key for key in taken_out if not any(_same_part(key, a) for a in after)}
         if edit_mentions_damage(new_words):
-            taken_out |= {
+            taken_out |= said_out | {
                 key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
-                and _said_out(key, new_words) and not any(_same_part(key, a) for a in after)
+                and _last_said_out(key, messages) and not any(_same_part(key, a) for a in after)
             }
         # A part that went after the reporter's words, by its name and side:
         # one those words named (_named: "the bonnet was like that when I
@@ -600,10 +728,19 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     #     stored empty, and the typed plate was replaced by one the model
     #     read off the photo.
     #
-    # One rule covers both: the template wins outright until the reporter
-    # has typed something after it, where it is freshly-stated ground truth;
-    # after that it only fills what the AI left empty, so a real correction
-    # still wins while nothing the AI cannot know gets silently lost.
+    # One rule covers both, field by field: a typed value wins until the
+    # reporter's own words typed after it are about THAT field
+    # (_about_field: they carry the AI's new value, or the field's cue words
+    # -- "the time was 16:45", "it was third party" -- _FIELD_CUES); after
+    # that the AI's value wins and the typed one only fills what the AI left
+    # empty, so a real correction still wins while nothing the AI cannot
+    # know gets silently lost.
+    #
+    # Field by field, not "anything typed after the details" (until
+    # 2026-12-13): "the rear bumper is not damaged" handed every typed
+    # detail to the AI, and its redraft showed the real plate read off a
+    # photo and "Third party" in place of the typed plate and Own damage (a
+    # real-case test on staging).
     #
     # "After it", not "any message at all" (until 2026-12-11: "not
     # session.pending_edits"): a photo caption sent before the template
@@ -613,24 +750,25 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     # typed details took effect (channels/telegram.py sets it with the
     # template and the first draft's words); none of those can correct them.
     # In review, a caption with template labels pins only its own fields
-    # (typed_pins, pin_caption_details): a plate or time corrected by words
-    # before it keeps its correction (second review H1).
+    # (typed_pins, pin_caption_details): its fields' words start after it,
+    # and a plate or time corrected by words before it keeps its correction
+    # (second review H1).
     if session is not None:
         # Only the reporter's own messages count as typed after the details:
         # a caption's fields put into the words (labelled_edits) are not, or
         # a "Workshop:" caption with nothing typed before it would hand every
         # other typed detail to the AI's photo reading (round 4 H1).
-        typed_after = _typed_count(edits, getattr(session, "labelled_edits", None))
-        details_first = typed_after <= getattr(session, "edits_before_details", 0)
+        labelled = getattr(session, "labelled_edits", None) or ()
+        own = [words for at, words in enumerate(edits) if at not in labelled]
+        details_at = getattr(session, "edits_before_details", 0)
         pins = getattr(session, "typed_pins", None) or {}
 
-        def typed_wins(name: str) -> bool:
-            return details_first or typed_after <= pins.get(name, -1)
+        def typed_wins(name: str, ai_value) -> bool:
+            later = "\n".join(own[max(details_at, pins.get(name, 0)):])
+            return not ai_value or not _about_field(name, later, ai_value)
 
         def keep(field: str, value) -> None:
-            if not value:
-                return
-            if typed_wins(field) or not getattr(draft, field, None):
+            if value and typed_wins(field, getattr(draft, field, None)):
                 setattr(draft, field, value)
 
         keep("location", session.location)
@@ -643,7 +781,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if session.vehicle_plate:
             if draft.vehicle_info is None:
                 draft.vehicle_info = VehicleInfo()
-            if typed_wins("vehicle_plate") or not draft.vehicle_info.plate_number:
+            if typed_wins("vehicle_plate", draft.vehicle_info.plate_number):
                 draft.vehicle_info.plate_number = session.vehicle_plate
 
         insurer = getattr(session, "insurer_name", None)
@@ -652,19 +790,20 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if insurer or workshop or claim_type:
             if draft.insurance_details is None:
                 draft.insurance_details = InsuranceDetails()
-            if insurer and (typed_wins("insurer_name") or not draft.insurance_details.insurer_name):
-                draft.insurance_details.insurer_name = insurer
-            if workshop and (typed_wins("workshop_name") or not draft.insurance_details.workshop_assigned):
-                draft.insurance_details.workshop_assigned = workshop
-            if claim_type and (typed_wins("claim_type") or not draft.insurance_details.claim_type):
-                draft.insurance_details.claim_type = claim_type
+            ins = draft.insurance_details
+            if insurer and typed_wins("insurer_name", ins.insurer_name):
+                ins.insurer_name = insurer
+            if workshop and typed_wins("workshop_name", ins.workshop_assigned):
+                ins.workshop_assigned = workshop
+            if claim_type and typed_wins("claim_type", ins.claim_type):
+                ins.claim_type = claim_type
         # Who asked for the report goes on the cover page (section 1), which
         # the AI never drafts: typed once, it stays.
         requested_by = getattr(session, "requested_by", None)
         if requested_by:
             if draft.cover_page is None:
                 draft.cover_page = CoverPageInfo()
-            if typed_wins("requested_by") or not draft.cover_page.requested_by:
+            if typed_wins("requested_by", draft.cover_page.requested_by):
                 draft.cover_page.requested_by = requested_by
         if getattr(session, "vehicle_body_type", None):
             if draft.vehicle_info:
