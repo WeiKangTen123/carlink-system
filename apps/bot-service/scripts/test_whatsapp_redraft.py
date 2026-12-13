@@ -19,7 +19,11 @@ no captions. Checked here, from the third review's WhatsApp probe:
      when the words had no removal cue ("the bonnet was like that when I
      bought it");
   5. confirm files the draft as shown: the corrected plate and time, the
-     parts.
+     parts;
+  6. a part the AI keeps though the words say it's out ("the bonnet is not
+     damaged", a stubborn re-read) stays listed, and nothing is asked:
+     Telegram asks "Take Bonnet off the list?" with buttons (flow.
+     _removal_asks), WhatsApp has none, so the AI's list stands, as before.
 
 AI readiness, the signed-in user, the media download and the PDF are
 patched; a temporary database and storage folder; no Twilio, no network.
@@ -237,6 +241,20 @@ async def run_all() -> None:
                    ["Bonnet", "Left Front Door"], "the bonnet was like that when I bought it", drop=["Bonnet"])
         check(parts() == ["Front Bumper", "Left Front Door"],
               "the bonnet (it went after words) isn't re-added; the door is", parts())
+
+        print("4. a part the AI keeps though the words say it's out")
+        state.reset_session(CHAT)
+        AI.clear()
+        AI["shows"] = {1: ["Front Bumper"], 2: ["Bonnet"]}
+        AI["stubborn"] = True
+        READS.clear()
+        await send(media=2)
+        await send(TEMPLATE)
+        reply = await send("the bonnet is not damaged")
+        check(len(READS) == 2 and parts() == ["Front Bumper", "Bonnet"] and "off the list?" not in reply
+              and not state.find_session(CHAT).damage_taken_out,
+              "'the bonnet is not damaged', the re-read keeping it: still listed, nothing asked (no buttons)",
+              (len(READS), parts(), reply))
 
 
 def make_person() -> None:

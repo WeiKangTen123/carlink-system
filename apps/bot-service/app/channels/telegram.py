@@ -139,11 +139,14 @@ from app.conversation.flow import (
     detection_notes,
     parse_template_reply,
     pin_caption_details,
+    put_back,
     summarize,
     summarize_detection,
+    take_off,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
 from app.intake.photos import is_readable_image, photo_label
+from app.parts.prefill import item_key, item_source
 from app.reports.db import SessionLocal, init_db
 from app.reports.filing import file_case_data
 from app.reports.models import ChatLink, ChatLinkCode, Report, User, gen_id
@@ -308,6 +311,28 @@ BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"
                 ("Hatchback", "body_Hatchback"))
 SIDE_HINT = "👇 Damage on: tap a side below."
 BODY_HINT = "👇 Car type: tap one below."
+# A part the AI kept though the reporter's words firmly said it's out
+# (flow._removal_asks, PR #122 round 2): asked, never taken off on words
+# alone. A button's data is REMOVE_TAP, the draft's round, the question's
+# place and the answer ("rm:1a2b3c4d:0:y", far under Telegram's 64 bytes):
+# never the part's name.
+REMOVE_TAP = "rm:"
+REMOVE_ASK = "Take {part} off the list?"
+REMOVE_YES = "✅ Yes, remove"
+REMOVE_NO = "No, keep it"
+# An answered question, edited in place (round 3 L1); Undo after a Yes.
+REMOVE_DONE = "Removed: {part}"
+REMOVE_KEPT = "Kept: {part}"
+REMOVE_UNDO = "↩ Undo"
+REMOVE_UNDONE = "Put back: {part}"
+REMOVE_ANSWERED = "Already answered."
+# A part a tap took off that new words seem to put back (round 4 H1): asked,
+# never put back on words alone ("b" Yes, "k" No).
+RETURN_ASK = "Put {part} back on the list?"
+RETURN_YES = "✅ Yes, put back"
+RETURN_NO = "No, leave it off"
+RETURN_LEFT = "Left off: {part}"
+REMOVE_STALE = "That list has changed – send it again if needed."
 # What one quick draft takes, for the progress line: a base and a little
 # per photo (one AI call with every photo), rounded up to whole minutes.
 DRAFT_BASE_SECONDS = 20
@@ -1926,24 +1951,213 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     session.ai_draft = result.ai_draft
     session.stage = Stage.AWAITING_CONFIRMATION
     session.album_redraft_owed = False
-    keyboard = _build_inline_keyboard(session)
-    hints = _button_hints(session)
-
+    session.summary_message = {"new": list(getattr(result, "new_from_photos", None) or [])}
     if msg_target:
-        # The account is named, and an unchecked one said to be so (M2):
-        # filing into a look-alike signup is what a phished link is for.
-        warning = f"\n{UNVETTED_WARNING}" if user.unvetted else ""
-        filing_as = user.filing_label or user.label
-        try:
-            await msg_target.reply_text(
-                f"👤 Filing as {escape_markdown(filing_as)}{warning}\n\n{result.summary_text}{hints}",
-                parse_mode="Markdown", reply_markup=keyboard,
-            )
-        except BadRequest:
-            logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
-            await msg_target.reply_text(f"👤 Filing as {filing_as}{warning}\n\n{result.summary_text}{hints}",
-                                        reply_markup=keyboard)
+        await _send_draft(msg_target, session, user, result.summary_text)
+        await _ask_removals(msg_target, session)
     return True
+
+
+def _draft_text(session, user: Linked, summary_text: str, plain: bool = False) -> str:
+    """The draft's message: who it files as, the summary, the button hints.
+    The account is named, and an unchecked one said to be so (M2): filing
+    into a look-alike signup is what a phished link is for."""
+    warning = f"\n{UNVETTED_WARNING}" if user.unvetted else ""
+    filing_as = user.filing_label or user.label
+    if not plain:
+        filing_as = escape_markdown(filing_as)
+    return f"👤 Filing as {filing_as}{warning}\n\n{summary_text}{_button_hints(session)}"
+
+
+async def _send_draft(msg_target, session, user: Linked, summary_text: str) -> None:
+    """The draft's summary with its buttons (Confirm, a side, a car type).
+    Which message it is is kept (session.summary_message): a tap on a
+    question edits it in place (_refresh_summary)."""
+    keyboard = _build_inline_keyboard(session)
+    try:
+        sent = await msg_target.reply_text(_draft_text(session, user, summary_text), parse_mode="Markdown",
+                                           reply_markup=keyboard)
+    except BadRequest:
+        logger.warning("Draft summary failed to parse as Markdown; sending unformatted")
+        sent = await msg_target.reply_text(_draft_text(session, user, summary_text, plain=True), reply_markup=keyboard)
+    session.summary_message = {**(getattr(session, "summary_message", None) or {}),
+                               "chat_id": getattr(sent, "chat_id", None), "message_id": getattr(sent, "message_id", None)}
+
+
+async def _refresh_summary(query, msg_target, session, user: Linked) -> None:
+    """The draft's summary after a tap changed the list (round 4 L1): the
+    message with the Confirm keyboard edited in place, its text and its
+    keyboard, the "New from your photos" line kept for the parts still
+    listed; one new summary when it can't be edited."""
+    shown = getattr(session, "summary_message", None) or {}
+    listed = {item_source(item.model_dump()) for item in session.draft.damage_summary or []}
+    summary = summarize(session.draft, [name for name in shown.get("new") or [] if name in listed])
+    keyboard = _build_inline_keyboard(session)
+    if shown.get("chat_id") is not None and shown.get("message_id") is not None:
+        for plain in (False, True):
+            try:
+                await query.get_bot().edit_message_text(
+                    _draft_text(session, user, summary, plain), chat_id=shown["chat_id"],
+                    message_id=shown["message_id"], parse_mode=None if plain else "Markdown", reply_markup=keyboard,
+                )
+                return
+            except BadRequest as exc:
+                if "not modified" in str(exc).lower():
+                    return
+                logger.warning("The draft summary wasn't edited (%s)", type(exc).__name__)
+            except Exception as exc:
+                logger.warning("The draft summary wasn't edited (%s)", type(exc).__name__)
+                break
+    if msg_target:
+        await _send_draft(msg_target, session, user, summary)
+
+
+def _asked_part(session, key: str) -> str:
+    """The part a question is about, as the summary names it (or named it,
+    for one a tap took off)."""
+    for item in getattr(session.draft, "damage_summary", None) or []:
+        data = item.model_dump()
+        if item_key(data) == key:
+            return item_source(data)
+    record = (getattr(session, "removed_by_tap", None) or {}).get(key)
+    if record and record.get("item"):
+        return item_source(record["item"])
+    return key
+
+
+def _questions(session) -> list[tuple[str, str]]:
+    """This draft's questions in order, (kind, key): "off" -- "Take <part>
+    off the list?" (flow._removal_asks) -- then "back" -- "Put <part> back
+    on the list?", for a part a tap took off that words seem to put back
+    (build_draft, round 4 H1)."""
+    return ([("off", key) for key in getattr(session, "removal_asks", None) or []]
+            + [("back", key) for key in getattr(session, "return_asks", None) or []])
+
+
+async def _ask_removals(msg_target, session) -> None:
+    """The draft's questions (_questions, at most flow.MAX_REMOVAL_ASKS),
+    each with Yes / No (_removal_tap). Plain text: a part's name is the
+    AI's, and may hold Markdown. A question that can't be sent is logged
+    (its error's type only) and counts as answered No: the draft is stored
+    either way, and the list stays as it is."""
+    for index, (kind, key) in enumerate(_questions(session)):
+        tap = f"{REMOVE_TAP}{session.removal_round}:{index}:"
+        if kind == "off":
+            ask, yes, no = REMOVE_ASK, (REMOVE_YES, "y"), (REMOVE_NO, "n")
+        else:
+            ask, yes, no = RETURN_ASK, (RETURN_YES, "b"), (RETURN_NO, "k")
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(yes[0], callback_data=tap + yes[1]),
+                                        InlineKeyboardButton(no[0], callback_data=tap + no[1])]])
+        try:
+            await msg_target.reply_text(ask.format(part=_asked_part(session, key)), reply_markup=markup)
+        except Exception as exc:
+            logger.warning("A question about the list wasn't sent (%s)", type(exc).__name__)
+            session.removal_answers = {**(getattr(session, "removal_answers", None) or {}), index: no[1]}
+
+
+# A tap's data: REMOVE_TAP, the round (8 hex), the question's place (one or
+# two ASCII digits) and the answer -- y (Yes), n (No) or u (Undo) to "Take
+# ... off", b (Yes) or k (No) to "Put ... back" -- anything else is no
+# question of this draft's (round 3 L2: "²" is a digit to str.isdigit).
+_REMOVE_DATA = re.compile(re.escape(REMOVE_TAP) + r"([0-9a-f]{8}):([0-9]{1,2}):([ynubk])")
+_ANSWERS = {"off": "ynu", "back": "bk"}
+# The answers a tap can give, by the question's state: open (None) -> y or
+# n, or b or k; taken off (y) -> u (Undo). Anything else: answered already.
+_REMOVE_MOVES = {(None, "y"), (None, "n"), ("y", "u"), (None, "b"), (None, "k")}
+
+
+def _removal_question(session, data: str):
+    """(index, kind, key, answer) of a tap on one of this draft's
+    questions, or None (an earlier draft's, a chat-owned draft's, an answer
+    that isn't one to that question, or not one at all)."""
+    found = _REMOVE_DATA.fullmatch(data or "")
+    if session is None or found is None or session.draft is None or getattr(session, "full_draft_id", None):
+        return None
+    questions = _questions(session)
+    index, answer = int(found.group(2)), found.group(3)
+    if found.group(1) != getattr(session, "removal_round", "") or index >= len(questions):
+        return None
+    kind, key = questions[index]
+    if answer not in _ANSWERS[kind]:
+        return None
+    return index, kind, key, answer
+
+
+def _removal_toast(chat_id: str, data: str) -> str | None:
+    """The tap's quick answer, before the chat lock: "Already answered." for
+    a second tap on a question of this draft (round 3 L1); None otherwise
+    (_removal_tap says the rest under the lock)."""
+    session = find_session(chat_id)
+    question = _removal_question(session, data)
+    if question is None:
+        return None
+    index, _, _, answer = question
+    state = (getattr(session, "removal_answers", None) or {}).get(index)
+    return None if (state, answer) in _REMOVE_MOVES else REMOVE_ANSWERED
+
+
+async def _edit_question(query, text: str, markup=None) -> None:
+    """The question's message, in place: its answer, and Undo after a Yes
+    (round 3 L1). Said as a reply when it can't be edited (too old)."""
+    try:
+        await query.edit_message_text(text, reply_markup=markup)
+    except Exception:
+        if query.message is not None:
+            await query.message.reply_text(text, reply_markup=markup)
+
+
+async def _removal_tap(update: Update, session, data: str, user: Linked) -> None:
+    """A tap on one of the draft's questions (_ask_removals).
+
+    "Take <part> off the list?":
+    * Yes: the part off the draft under review (flow.take_off: no AI call,
+      kept off after new photos and words too), and the question becomes
+      "Removed: <part>" with one button, ↩ Undo;
+    * No: it stays, and the question becomes "Kept: <part>" (not asked again
+      unless new words say it's out);
+    * Undo: the part back as it was (flow.put_back), "Put back: <part>".
+
+    "Put <part> back on the list?" (round 4 H1):
+    * Yes: back as it was (flow.put_back), "Put back: <part>";
+    * No: it stays off, "Left off: <part>".
+
+    A tap that changes the list edits the summary with the Confirm keyboard
+    in place (_refresh_summary, round 4 L1). A tap on an earlier draft's
+    question, or a chat-owned draft's (its words never take a part off),
+    changes nothing and says so; a second tap on an answered one was told
+    "Already answered." before the lock (_removal_toast) and changes
+    nothing."""
+    query = update.callback_query
+    msg_target = _reply_target(update)
+    question = _removal_question(session, data)
+    if question is None:
+        if msg_target:
+            await msg_target.reply_text(REMOVE_STALE)
+        return
+    index, _, key, answer = question
+    answers = session.removal_answers = dict(getattr(session, "removal_answers", None) or {})
+    if (answers.get(index), answer) not in _REMOVE_MOVES:
+        return  # answered already: the toast said so
+    part = _asked_part(session, key)
+    if answer == "y":
+        if not take_off(session, key):
+            await _edit_question(query, REMOVE_STALE)
+            return
+        answers[index] = answer
+        undo = f"{REMOVE_TAP}{session.removal_round}:{index}:u"
+        await _edit_question(query, REMOVE_DONE.format(part=part),
+                             InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_UNDO, callback_data=undo)]]))
+    elif answer in ("u", "b"):
+        if not put_back(session, key):
+            await _edit_question(query, REMOVE_STALE)
+            return
+        answers[index] = answer
+        await _edit_question(query, REMOVE_UNDONE.format(part=part))
+    else:
+        answers[index] = answer
+        await _edit_question(query, (REMOVE_KEPT if answer == "n" else RETURN_LEFT).format(part=part))
+        return  # the list is as the summary shows it
+    await _refresh_summary(query, msg_target, session, user)
 
 
 # ------------------------------------------ full detection (contract 10, T)
@@ -2756,11 +2970,18 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         if new_photos and not words:
             # New photos, no words: read as a first draft is (no earlier
             # findings carried over whole), so what the new photos show
-            # can come back; only their parts are added (corrected).
+            # can come back; only their parts are added (corrected). No
+            # draft on it either: flow.build_draft carries the draft under
+            # review over when photos were added, with no words too.
             reading = copy.copy(session)
             reading.pending_edits = []
+            reading.draft = None
         result = await asyncio.to_thread(_draft_logged, combined_description(session), reading, actor, report_id,
                                          photos, kind=runs.CHAT_CORRECTION_KIND)
+        # Words never take a part off a chat-owned draft (corrected, below):
+        # nothing to ask (flow._removal_asks).
+        session.removal_asks = []
+        session.return_asks = []
     except AiUnavailable as exc:
         if msg_target:
             await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
@@ -3410,6 +3631,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     if public:
         await tg_public.answer_tap(query)
+    elif data.startswith(REMOVE_TAP):
+        await _answer_quietly(query, _removal_toast(chat_id, data))
     else:
         await query.answer()
     async with _lock_for(chat_id):
@@ -3435,6 +3658,12 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     session, stale = await _current_session(update, chat_id, user)
     if stale:
         return  # a tap on the draft just thrown away
+    if data.startswith(REMOVE_TAP):
+        # No AI call, and the draft's round decides whether it still
+        # applies. An album's reply still waiting goes on as it would: its
+        # redraft keeps a part taken off here off.
+        await _removal_tap(update, session, data, user)
+        return
     # As a message is (_handle_text): an album's reply still waiting goes
     # first -- under review with its redraft, unless the tap redraws the
     # draft anyway (a side, an insurer, a car type) or is a Confirm, which

@@ -147,6 +147,27 @@ class Session:
     # the reporter's words, however; never re-added from new photos, only by
     # words (flow.build_draft).
     damage_gone: set = field(default_factory=set)
+    # The parts (item_key) the draft under review kept though the reporter's
+    # words firmly said they're out (flow._removal_asks): Telegram asks
+    # "Take ... off the list?" about each. return_asks: the parts a tap took
+    # off that new words seem to put back: asked "Put ... back on the
+    # list?", after those (PR #122 round 4 H1). removal_answers: question
+    # index -> "y" (taken off), "n" (kept), "u" (taken off, then Undo), "b"
+    # (put back) or "k" (left off); none yet: open. removal_round: this
+    # draft's token, in each question's buttons, so a tap on an earlier
+    # draft's question changes nothing.
+    removal_asks: list = field(default_factory=list)
+    return_asks: list = field(default_factory=list)
+    removal_answers: dict = field(default_factory=dict)
+    removal_round: str = ""
+    # Telegram: the message with the draft's summary and Confirm keyboard
+    # (chat_id, message_id) and its "New from your photos" parts (new), so
+    # a tap that changes the list edits it in place (round 4 L1).
+    summary_message: dict = field(default_factory=dict)
+    # The parts (item_key) a Yes took off, each with the item as it was, its
+    # place in the list and the overall severity before (flow.take_off):
+    # words put one back only firmly, and Undo (flow.put_back) restores it.
+    removed_by_tap: dict = field(default_factory=dict)
     # Telegram (staff), settings.telegram_chat_full_detection on: the
     # website draft behind this chat's report (its id is the case's), which
     # the website's pipeline reads (intake/telegram_bridge.py "chat-owned

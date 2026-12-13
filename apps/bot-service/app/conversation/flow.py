@@ -7,13 +7,20 @@ from here on -- drafting, summarizing, and (in the channel adapters)
 rendering and confirming.
 """
 import re
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from typing import Optional
 
 from app.ai.extraction import draft_report
 from app.ai.keys import AiActor
 from app.parts.prefill import item_key, item_source
-from app.reports.schema import CoverPageInfo, InsuranceDetails, SecurityIncidentDraft, VehicleInfo
+from app.reports.schema import (
+    CoverPageInfo,
+    DamageSummaryItem,
+    InsuranceDetails,
+    SecurityIncidentDraft,
+    VehicleInfo,
+)
 from app.reports.taxonomy import (
     CANONICAL_DAMAGE_TYPES,
     CANONICAL_PARTS,
@@ -34,6 +41,10 @@ class DraftResult:
     # were merged in: kept on the case as Report.ai_draft, so a typed plate
     # or date is never shown as "AI-read" (GET /reports/{id} ai_read).
     ai_draft: Optional[dict] = None
+    # The parts this redraft added from photos sent in review, as the
+    # summary's "New from your photos" line names them (summarize): Telegram
+    # keeps the line when it edits the summary after a tap.
+    new_from_photos: list = field(default_factory=list)
 
 
 # The firm's condition words (taxonomy.FIRM_CONDITION_TOKENS) that only
@@ -140,11 +151,12 @@ _OUT_WORDS = re.compile(
 # "Not damaged", "not broken", Malay "tak rosak", "bukan calar", a bare
 # "bukan": out only when the clause has no other damage word -- "the mirror
 # is cracked not broken", "bumper kemek bukan calar" say what the damage IS
-# (round 4 L2). Not "bukan sahaja/saja/hanya" (not only).
+# (round 4 L2). Not "bukan sahaja/saja/hanya" (not only), nor "bukan ok"
+# (not ok: damaged, PR #122 round 4 L2).
 _NEGATED_HURT = re.compile(
     _NOT + r"(?:damaged|broken)\b"
     r"|\b(?:tak|tidak|x|bukan)\s+(?:rosak|calar|kemek|pecah|retak)\b"
-    r"|\bbukan\b(?!\s+(?:sahaja|saja|hanya|setakat|sekadar)\b)",
+    r"|\bbukan\b(?!\s+(?:sahaja|saja|hanya|setakat|sekadar|ok|okay|fine|elok|baik)\b)",
     re.IGNORECASE,
 )
 # "Buang bumper lama, ganti baru" (take the old one off, fit a new one) is a
@@ -154,10 +166,24 @@ _REPLACING = re.compile(r"\b(?:ganti|tukar|replace[sd]?|baru)\b", re.IGNORECASE)
 _SHOULD_BE = re.compile(r"\b(?:patut|sepatutnya|should)\b", re.IGNORECASE)
 # "Fine", "ok", "intact", Malay "elok": out only in a clause with no damage
 # word ("bumper dented ok", "the bumper is ok and the bonnet is dented" are
-# not), and not "ok to repair", "lebih elok tukar" (better to replace).
-_FINE_WORDS = re.compile(r"(?<!lebih )\b(?:fine|ok|okay|alright|intact|elok)\b"
+# not), and not "ok to repair", "lebih elok tukar" (better to replace), nor
+# negated (_fine_said).
+_FINE_WORDS = re.compile(r"\b(?:fine|ok|okay|alright|intact|elok)\b"
                          r"(?!\s+(?:to\b|tukar|ganti|repair|replace|baiki))", re.IGNORECASE)
+# A negation (or "lebih", better) right before a fine word, one word between
+# at most: "not fine", "not really fine", "never fine", "tak berapa ok",
+# "bukan ok", "x ok", "isn't fine" (PR #122 rounds 3 and 4: "the rear bumper
+# is not fine, it is dented" said it was out).
+_FINE_NEGATED = re.compile(r"(?:\b(?:not|never|tak|tidak|bukan|x|lebih|kurang)|n['’]t)\s+(?:[\w'’]+\s+)?$",
+                           re.IGNORECASE)
 _HURT_WORD = re.compile(r"\b" + _HURT + r"\b|\b(?:broken|bent|torn|hit)\b", re.IGNORECASE)
+
+
+def _fine_said(clause: str) -> bool:
+    """Whether the clause has a fine word (_FINE_WORDS) not negated
+    (_FINE_NEGATED), spaces run together first ("not  fine")."""
+    clause = re.sub(r"[ \t]+", " ", clause or "")
+    return any(not _FINE_NEGATED.search(clause[:match.start()]) for match in _FINE_WORDS.finditer(clause))
 
 
 def _says_out(clause: str, words: str) -> bool:
@@ -173,7 +199,7 @@ def _says_out(clause: str, words: str) -> bool:
     for match in _NEGATED_HURT.finditer(clause):
         if not _HURT_WORD.search(clause[:match.start()] + " " + clause[match.end():]):
             return True
-    return bool(_FINE_WORDS.search(clause) and not _HURT_WORD.search(clause))
+    return bool(_fine_said(clause) and not _HURT_WORD.search(clause))
 
 
 _CLAUSES = re.compile(r"[.;,!?\n]|\b(?:but|however|tapi|tetapi|cuma|manakala)\b", re.IGNORECASE)
@@ -272,6 +298,9 @@ _PLACE_JOINS = {"on", "the", "at", "sebelah", "side", "hand", "a"}
 _NOT_JOINS = {"the", "a", "an", "this", "that", "my", "any", "side"}
 
 
+# The words that make a "bonnet" the boot lid (_tokens): "rear bonnet",
+# "back bonnet", "bonet belakang".
+_REAR_WORDS = {"rear", "back"}
 # A place word followed by one of these is not where the part is: "the door
 # right after the crash".
 _NOT_A_PLACE_AFTER = {"after", "away", "now", "there", "here", "before", "behind", "into", "through"}
@@ -283,12 +312,21 @@ def _tokens(words: Optional[str]) -> list[str]:
     is split when its pieces are all place words ("front-left",
     "kiri-depan") or none are ("wing-mirror", "tail-lamp" name the part:
     round 5 L2); one that mixes them stays one word ("rear-ended" is no
-    place)."""
+    place). A "rear bonnet" / "bonet belakang" (Malaysian for the boot lid)
+    is the boot lid, never the Bonnet (PR #122 round 2, M4)."""
     out: list[str] = []
     for found in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*|[.,;:!?()]", (words or "").lower()):
         pieces = [_MALAY_WORDS.get(piece, piece) for piece in found.split("-")]
         places = [piece in _OPPOSITE for piece in pieces]
         out.extend(pieces if all(places) or not any(places) else [found])
+    for i, token in enumerate(out):
+        if token != "bonnet":
+            continue
+        if i > 0 and out[i - 1] in _REAR_WORDS:
+            out[i - 1:i + 1] = ["boot", "lid"]
+        elif i + 1 < len(out) and out[i + 1] in _REAR_WORDS \
+                and not (i + 2 < len(out) and out[i + 2] in _PART_WORDS):  # not "bonnet rear bumper"
+            out[i:i + 2] = ["boot", "lid"]
     return out
 
 
@@ -364,7 +402,7 @@ def _carry_over_damage(
     draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, new_words: str,
     new_photos_from: Optional[int] = None, taken_out: frozenset | set = frozenset(), *,
     reporter_side: Optional[str] = None, level_said: bool = False, gone: frozenset | set = frozenset(),
-    added_out: Optional[list] = None,
+    added_out: Optional[list] = None, tapped: dict | frozenset | set = frozenset(),
 ) -> SecurityIncidentDraft:
     """Keeps the photo-derived findings, and the reporter's own edits to
     them, stable across a redraft.
@@ -382,7 +420,19 @@ def _carry_over_damage(
     * a part the reporter's damage words took off the list (taken_out)
       stays off whatever a re-read says -- on any redraft, a side tap's
       included -- unless these words name it again ("also the bonnet is
-      scratched after all");
+      scratched after all"), their latest word on it not that it's out
+      ("the rear bumper is fine" again keeps it off: PR #122 round 2, now
+      that words alone no longer take off a part the re-read lists); one
+      the reporter took off with a tap (tapped: a Yes to "Take ... off the
+      list?") never comes back on words: words that seem to put it back
+      make the chat ask (build_draft's return asks), and only a Yes or an
+      Undo puts it back (put_back: PR #122 round 4, H1). A part held off
+      (one the re-read names only in damaged_parts too: round 6 L3) leaves
+      damaged_parts too, and unless the reporter set a level the overall
+      severity no longer counts it -- with no part left it stays the draft
+      under review's (round 6 L1); otherwise it comes down to the most
+      severe part left, never up, only when a held part was at or above it
+      (round 6 L2) -- on every path below (round 5 M1);
     * words about the damage: the model's revised list stands, and only
       metadata it left blank is filled from the matching previous item;
     * otherwise the previous findings are carried over whole -- they hold
@@ -416,15 +466,64 @@ def _carry_over_damage(
     whose redraft failed was lost to the next correction.
     """
     taken = [key for key in taken_out if key]
-    # A removal is of that part only: the left headlamp taken out doesn't
-    # keep the right one off (_same_part without one_side).
-    draft.damage_summary = [
-        item for item in draft.damage_summary or []
-        if not (any(_same_part(item_key(item.model_dump()), key) for key in taken)
-                and not _named(item_key(item.model_dump()), new_words))
+
+    def held_off(key: Optional[str]) -> bool:
+        # A removal is of that part only: the left headlamp taken out doesn't
+        # keep the right one off (_same_part without one_side).
+        if not any(_same_part(key, out) for out in taken):
+            return False
+        if any(_same_part(key, out) for out in tapped):
+            return True
+        return not (_named(key, new_words) and not _last_said_out(key, new_words.split("\n")))
+
+    held = [item for item in draft.damage_summary or [] if held_off(item_key(item.model_dump()))]
+    draft.damage_summary = [item for item in draft.damage_summary or [] if not any(item is out for out in held)]
+    held_parts = {item.part for item in held}
+    # A held part the re-read names only in damaged_parts is held too (round
+    # 6 L3); its severity is the one it had when a tap took it off, if one
+    # did (unknown otherwise).
+    listed_names = {item.part for item in draft.damage_summary}
+    named_only = [part for part in draft.damaged_parts or []
+                  if part not in listed_names and part not in held_parts and held_off(part)]
+    records = tapped if isinstance(tapped, dict) else {}
+
+    def tap_rank(part: Optional[str]) -> int:
+        # The severity the part had when a tap took it off; -1 if none did.
+        return max((_severity_rank((record.get("item") or {}).get("severity")) for key, record in records.items()
+                    if _same_part(part, key)), default=-1)
+
+    # A held part ranks by the higher of the re-read's severity and its tap
+    # record's (round 7 L1): a re-read that rates a tapped-off part lower, or
+    # not at all, but keeps a high overall must not leave the overall above
+    # every part still listed.
+    held_ranks = [max(_severity_rank(item.severity), tap_rank(item_key(item.model_dump()))) for item in held] + [
+        tap_rank(part) for part in named_only
     ]
+
+    def clear_held(result: SecurityIncidentDraft) -> SecurityIncidentDraft:
+        # A part held off is out of the names too (PR #122 round 5 M1), and
+        # unless the reporter set a level, the overall severity no longer
+        # counts it: with no part left, it stays the draft under review's,
+        # never the re-read's (round 6 L1); otherwise down to the most severe
+        # part left, never up, as take_off -- only when a held part could
+        # have set it (its severity at or above the overall: round 6 L2), so
+        # a re-read listing a removed, lesser part again leaves the AI's own
+        # overall alone.
+        if not (held or named_only):
+            return result
+        left = {item.part for item in result.damage_summary or []}
+        result.damaged_parts = [part for part in result.damaged_parts or []
+                                if part in left or not (part in held_parts or held_off(part))]
+        if level_said:
+            return result
+        if not result.damage_summary:
+            result.severity_level = previous.severity_level
+        elif max(held_ranks) >= _severity_rank(result.severity_level):
+            _lower_severity(result)
+        return result
+
     if not previous.damage_summary:
-        return draft
+        return clear_held(draft)
     if not edit_mentions_damage(new_words):
         kept = [item.model_copy(deep=True) for item in previous.damage_summary]
         parts = list(previous.damaged_parts or []) or [i.part for i in previous.damage_summary]
@@ -467,7 +566,7 @@ def _carry_over_damage(
                 draft.severity_level = CANONICAL_SEVERITIES[top]
         if added_out is not None:
             added_out.extend(added)
-        return draft
+        return clear_held(draft)
     # By item_key: two "Other / Not Listed" items are two parts by their
     # names, and must not take each other's findings.
     by_part = {item_key(item.model_dump()): item for item in previous.damage_summary}
@@ -485,7 +584,755 @@ def _carry_over_damage(
         # The same part under the same name: if its side was inferred last
         # time, it still is.
         item.side_inferred = item.side_inferred or prev.side_inferred
-    return draft
+    return clear_held(draft)
+
+
+def _last_said_out(key: Optional[str], messages: list[str]) -> bool:
+    """Whether the reporter's latest word on the part takes it off the list:
+    of the messages (oldest first), the last one that says it's out
+    (_said_out) or names it (_named) decides. "The rear bumper is not
+    damaged" takes it out; "actually the rear bumper is damaged" after it
+    puts it back."""
+    for words in reversed(messages):
+        if _said_out(key, words):
+            return True
+        if _named(key, words):
+            return False
+    return False
+
+
+# --- a part the model KEPT that the reporter's words say is out (_removal_asks)
+#
+# _said_out was written to confirm that a part the model dropped went
+# because of the reporter's words; a misread there cost nothing while the
+# model had to agree. A part the model KEPT is never taken off on words
+# alone (PR #122 round 2, H1: "don't remove the rear bumper", "why remove
+# the rear bumper", "the workshop will remove the rear bumper" each took it
+# off). When the words FIRMLY say it's out (_firmly_out), the chat asks
+# instead (channels/telegram.py: "Take Rear Bumper off the list?", Yes /
+# No), and only a Yes takes it off (take_off). WhatsApp has no buttons:
+# there the model's list stands, as before 2026-12-13.
+#
+# Not firmly out: a sentence that only corrects the kind of damage ("not
+# damaged, just scratched", "bukan kemek, calar je"), qualifies it ("tak
+# rosak teruk"), sets old damage beside new, makes an exception ("nothing
+# wrong except the bumper"), asks ("is the bumper ok", "ok ke", "or not"),
+# talks about a photo of it ("no rear bumper photo yet"), or says not to
+# remove it, or that someone will ("don't remove", "jangan buang", "the
+# workshop will remove"); and a part is named only by every word of its
+# name ("the rear bumper" doesn't name the Rear Bumper Beam).
+
+# Clauses for _firmly_out: _CLAUSES' and "and", "dan", "&", "tp" (Malay
+# chat for "tapi"), so "the bumper was not hit and the bonnet is dented"
+# is two.
+_SEGMENTS = re.compile(r"[.;,!?\n&]|\b(?:but|however|tapi|tetapi|tp|cuma|manakala|and|dan)\b", re.IGNORECASE)
+_EXCEPT = re.compile(r"\b(?:except|besides|apart\s+from|other\s+than|no\s+other|selain|kecuali)\b", re.IGNORECASE)
+# Words that make "not damaged" a matter of degree or kind, not "out".
+_QUALIFIER = re.compile(r"\b(?:much|badly|hard|too|as|very|teruk|sangat|just|only|je|jer|sahaja|saja|cuma|hanya"
+                        r"|sikit|sedikit|slightly|little|bit)\b", re.IGNORECASE)
+_OLD = re.compile(r"\b(?:old|lama|pre-?existing|from\s+before|sedia\s+ada|already)\b", re.IGNORECASE)
+_NOW = re.compile(r"\b(?:now|new|baru|sekarang|latest)\b", re.IGNORECASE)
+# Damage said about something, outside a negation of it: a fit problem too
+# ("misaligned", "loose", "senget": round 2 L2).
+_POSITIVE = re.compile(
+    _HURT_WORD.pattern + r"|\b(?:paint|scrape[sd]?|scraping|chip(?:s|ped)?|grazed?|buckled|deformed|crumpled"
+    r"|warped|bengkok|kopak|tercalar|terkemek|gores|lekuk|severe|moderate|minor|misaligned|misalignment|loose"
+    r"|gaps?|senget|tercabut|pushed|shifted|dislodged|out\s+of\s+(?:line|place|shape))\b",
+    re.IGNORECASE,
+)
+# A question with no "?" (round 2 H1/L2): "or not", a "-kah" word, "ke",
+# "ah", "meh" or "kan" ending a clause ("rear bumper ok ke"), "ok tak",
+# "rosak ke tak"; or a clause that opens with why / how / kenapa, or with
+# is, can, should, do... and who or what ("is the rear bumper ok", "should
+# I remove ...") -- not "can you remove ..." / "could you please delete
+# ...", a request, nor "... and is not damaged".
+_QUESTION = re.compile(
+    r"\?|\bor\s+not\b|\b\w+kah\b|\b(?:ke|ah|meh|kan)\s*(?=[.,;!\n]|$)|\bke\s+(?:tak|tidak|x|belum)\b"
+    r"|\b(?:ok|okay|fine|rosak|betul|elok|boleh|correct)\s+(?:tak|tidak|x)\s*(?=[.,;!\n]|$)",
+    re.IGNORECASE,
+)
+_QUESTION_OPENER = re.compile(
+    r"^\W*(?:why|how|adakah|kenapa|mengapa|apakah|(?:is|are|was|were|isn['’]?t|aren['’]?t|can|could|should|shall"
+    r"|do|does|did|will|would)\s+(?:(?:you|u)\b(?!\s+(?:please\s+|pls\s+|kindly\s+)?(?:remove|delete|buang|take"
+    r"|ignore)\b)|(?:i|we|it|this|that|these|those|the|there|they|my|our|your|a|an)\b))",
+    re.IGNORECASE,
+)
+# Talk about a photo or a sticker of the part, not the part (round 2 L2):
+# "no rear bumper photo yet", "ignore the rear bumper photo, it's blurry".
+_PHOTO_TALK = re.compile(r"\b(?:photos?|pics?|pictures?|images?|gambar|foto|stickers?|videos?|screenshots?)\b",
+                         re.IGNORECASE)
+# The vehicle's plate number (the Vehicle Plate field), not the Front or
+# Rear Number Plate part: "plate number ok, the time is wrong" (round 2 L3).
+_PLATE_FIELD = re.compile(r"\bplate\s+(?:number|no)\b|\b(?:nombor|no)\.?\s+plat\b|\bregistration\b", re.IGNORECASE)
+# The cue words that are a verb whose object must be the part: "remove the
+# rear bumper", not "remove the sticker on the rear bumper photo".
+_VERB_CUES = {"remove", "delete", "ignore", "buang", "keluarkan", "padam"}
+_OBJECT_JOINS = _NOT_JOINS | set(_OPPOSITE) | {"please", "pls", "also", "juga", "tu", "itu", "ni", "ini"}
+# A removal cue that is an instruction (remove, delete, take ... off the
+# list, buang...), and the words that can come before it in a request: it
+# opens its clause, after these or the part's own words ("please remove the
+# rear bumper", "tolong buang bumper", "bumper belakang tu buang"), or says
+# where from ("remove the rear bumper from the list").
+_ORDER_CUES = _VERB_CUES | {"removed", "deleted", "taken", "take"}
+# "take out the rear bumper", "take the rear bumper off" (round 3 L3): an
+# order cue too, not one to repair or check something.
+_TAKE_OUT = re.compile(r"\btake\s+(?:(?:out|off)\b|(?:\w+\s+){1,3}(?:out|off)\b)"
+                       r"(?!.*\b(?:to|for)\s+(?:the\s+|a\s+)?(?:re)?(?:repair|check|fix|paint|spray|replace|access"
+                       r"|inspect|servic|weld|straighten)\w*)", re.IGNORECASE)
+# Clause separators kept (_shared_cue): "the rear bumper and boot lid are
+# not damaged" says it of both (round 3 L3).
+_SEGMENTS_KEPT = re.compile(r"([.;,!?\n&]|\b(?:but|however|tapi|tetapi|tp|cuma|manakala|and|dan)\b)", re.IGNORECASE)
+_LIST_JOINS = {"and", "dan", "&", ","}
+_MENTION_FILLER = _PLACE_WORDS | set(_OPPOSITE) | {"the", "a", "an", "my", "our", "also", "juga", "both", "tu", "ni"}
+# Words that seem to put a part taken off by a tap back (_puts_back), so
+# the chat asks: "put back / add back / bring back / keep the rear bumper",
+# "masukkan balik", "undo" (_PUT_BACK, not after a negation in the clause,
+# _NO_PUT_BACK: "don't put the rear bumper back", "jangan masukkan balik";
+# "keep" not with off/out after it: "keep the rear bumper off the list");
+# "don't remove / jangan buang it" (_DONT_REMOVE).
+_PUT_BACK = re.compile(
+    r"\b(?:put|add|bring|letak|masukkan|tambah)\s+(?:[\w'’]+\s+){0,3}?(?:back|balik|semula)\b"
+    r"|\b(?:keep|kekalkan|restore|undo)\b(?!\s+in\s+mind)"
+    r"(?!(?:\s+[\w'’]+){0,4}?\s+(?:off|out|away|removed|deleted|gone|dibuang|keluar)\b)",
+    re.IGNORECASE,
+)
+_NO_PUT_BACK = re.compile(r"\b(?:don['’]?t|dont|do\s+not|does\s+not|doesn['’]?t|never|no\s+need|not|jangan|jgn|usah"
+                          r"|(?:tak|tidak|x)\s+(?:payah|perlu|usah|nak|mahu|mau))\b", re.IGNORECASE)
+_KEEP_OFF = re.compile(r"\b(?:keep|kekalkan|leave|biar(?:kan)?)\b(?:\s+[\w'’]+){0,4}?\s+(?:off|out|away|removed"
+                       r"|deleted|gone|dibuang|keluar)\b", re.IGNORECASE)
+_DONT_REMOVE = re.compile(
+    r"\b(?:don['’]?t|do\s+not|dont|no\s+need\s+to|jangan|jgn|(?:tak|x)\s+(?:payah|perlu|usah)|usah)\s+(?:\w+\s+){0,2}?"
+    r"(?:remove|delete|buang|take|padam|keluarkan)\b",
+    re.IGNORECASE,
+)
+# Damage that was there before, not this accident's (_puts_back): "the
+# rear bumper scratch was there before", "dented last year, not this
+# accident", "calar lama", "dah ada dulu".
+_OLD_DAMAGE = re.compile(
+    r"\b(?:before|previous(?:ly)?|earlier|last\s+(?:year|month|week|time)|dulu|dahulu|sebelum(?:\s+ni|\s+ini)?"
+    r"|dah\s+ada|memang\s+ada|not\s+(?:from\s+|in\s+|during\s+)?(?:this|the)\s+(?:accident|incident|case|claim))\b",
+    re.IGNORECASE,
+)
+_COMMAND_OPENERS = {"please", "pls", "plz", "kindly", "can", "could", "you", "u", "tolong", "boleh", "also", "juga",
+                    "then", "so", "ok", "okay", "sorry", "oh", "pun"}
+_FROM_THE_LIST = re.compile(r"\b(?:from|off|out\s+of|dari|daripada)\s+(?:the\s+|this\s+)?(?:list|report|draft|senarai"
+                            r"|laporan)\b", re.IGNORECASE)
+# A word among the 3 before a removal cue that makes it no instruction of
+# the reporter's (round 2 H1): don't (don, t) / do not / never / no need /
+# jangan / tak payah / tak perlu remove; why (did you) remove; should /
+# need to / have to / must / will / going to remove (workshop talk).
+_NOT_AN_ORDER = {"don", "dont", "t", "not", "never", "no", "need", "needs", "jangan", "payah", "perlu", "usah",
+                 "tak", "tidak", "why", "should", "shall", "have", "has", "had", "must", "will", "would", "going",
+                 "gonna", "cannot", "won", "wont", "kena", "akan", "mesti", "if", "when", "before", "after", "later"}
+
+
+def _core(key: Optional[str]) -> frozenset:
+    """The words of a part's name that say which part it is (not where):
+    "Left Rear Bumper Reflector" -> bumper, reflector."""
+    name = (key or "")[len(_OTHER_KEY):] if (key or "").startswith(_OTHER_KEY) else (key or "")
+    return frozenset(_words(name) - _PLACE_WORDS)
+
+
+def _canonical_cores() -> list[frozenset]:
+    from app.reports.taxonomy import CAR_MAP_PARTS
+
+    return [core for core in {_core(name) for name in (*CANONICAL_PARTS, *CAR_MAP_PARTS)} if core]
+
+
+_CANONICAL_CORES = _canonical_cores()
+# Every word that names a part (_tokens: "bonnet rear bumper" is two parts,
+# not a rear bonnet).
+_PART_WORDS = frozenset().union(*_CANONICAL_CORES)
+
+
+def _parts_named(listed: list[str], tokens: list[str]) -> list[str]:
+    """The listed parts (keys) the words name for a removal: by every word
+    of the name, on no opposite side (_mentions), and not when the words
+    name a longer part that holds those words -- "the rear bumper beam" names
+    the beam, not the Rear Bumper, listed or not (review H2). The loose
+    _named still puts a part back."""
+    said = set(tokens)
+    named = [key for key in listed if _core(key) and _core(key) <= said and _mentions(key, tokens)]
+    bigger = [core for core in (*_CANONICAL_CORES, *map(_core, listed)) if core and core <= said]
+    return [key for key in named if not any(_core(key) < core for core in bigger)]
+
+
+def _object_is_part(tokens: list[str], at: int, key: str) -> bool:
+    """Whether the word next to the verb at tokens[at] (after it, or before:
+    "bumper tu buang"), past "the", "this", place words..., is the part's."""
+    core = _core(key)
+    for step in (1, -1):
+        i = at + step
+        while 0 <= i < len(tokens) and tokens[i] in _OBJECT_JOINS:
+            i += step
+        if 0 <= i < len(tokens) and tokens[i] in core:
+            return True
+    return False
+
+
+def _an_order(segment: str, at: int, key: str) -> bool:
+    """Whether the removal cue at segment[at:] is the reporter's instruction
+    (_ORDER_CUES' notes): none of the 3 words before it is _NOT_AN_ORDER,
+    and it opens the clause (after "please", "can you", "tolong"... or the
+    part's own words) or says from the list."""
+    before = [token for token in _tokens(segment[:at]) if token[0].isalnum()]
+    if set(before[-3:]) & _NOT_AN_ORDER:
+        return False
+    if _FROM_THE_LIST.search(segment[at:]):
+        return True
+    core = _core(key)
+    return all(token in _COMMAND_OPENERS or token in core or token in _OBJECT_JOINS for token in before)
+
+
+def _firm_cue(segment: str, message: str, key: str) -> bool:
+    """_says_out's cues (and "not the bonnet") in a clause naming the part:
+    a removal word only as the reporter's instruction (_an_order) whose
+    object is the part itself (_VERB_CUES), and not with "replace", "ganti"
+    in the message; "ok"/"fine" never for a number plate (round 2 L3)."""
+    tokens = _tokens(segment)
+    for match in _OUT_WORDS.finditer(segment):
+        cue = match.group(0).lower()
+        words = cue.split()
+        if words[0] in _ORDER_CUES:
+            if _REPLACING.search(message) or not _an_order(segment, match.start(), key):
+                continue
+        if re.match(r"(?:tak|tidak|x)\s+kena", cue) and _SHOULD_BE.search(message):
+            continue
+        if len(words) == 1 and words[0] in _VERB_CUES:
+            verb_at = len(_tokens(segment[:match.start()]))
+            if not _object_is_part(tokens, verb_at, key):
+                continue
+        return True
+    for match in _TAKE_OUT.finditer(segment):
+        if not _REPLACING.search(message) and _an_order(segment, match.start(), key):
+            return True
+    for match in _NEGATED_HURT.finditer(segment):
+        if not _HURT_WORD.search(segment[:match.start()] + " " + segment[match.end():]):
+            return True
+    if "plate" not in _core(key) and _fine_said(segment) and not _HURT_WORD.search(segment):
+        return True
+    for i in _mentions(key, tokens):
+        j = i - 1
+        while j >= 0 and tokens[j] in _NOT_JOINS | set(_OPPOSITE):
+            j -= 1
+        if j >= 0 and tokens[j] in ("not", "no", "bukan") and not _HURT_WORD.search(segment):
+            return True
+    return False
+
+
+def _bare_mention(segment: str, key: str) -> bool:
+    """Whether the clause only names the part ("the rear bumper")."""
+    words = [token for token in _tokens(segment) if token[0].isalnum()]
+    return bool(words) and all(token in _core(key) or token in _MENTION_FILLER for token in words)
+
+
+def _shared_cue(segments: list[str], joins: list[str], at: int, key: str, message: str, listed: list[str]) -> bool:
+    """Whether a clause that only names the part (segments[at]) is joined
+    by "and", "dan", "&" or "," to the clause that says it's out of another
+    listed part: "the rear bumper and boot lid are not damaged", "bumper
+    belakang dan bonet tak rosak", "the rear bumper, boot lid and bonnet
+    are fine" (round 3 L3)."""
+    if not _bare_mention(segments[at], key):
+        return False
+    for step in range(at, len(segments) - 1):
+        if joins[step] not in _LIST_JOINS:
+            return False
+        following = segments[step + 1]
+        named = _parts_named(listed, _tokens(following))
+        if len(named) != 1 or named[0] == key:
+            return False
+        if not _bare_mention(following, named[0]):
+            return not _PHOTO_TALK.search(following) and _firm_cue(following, message, named[0])
+    return False
+
+
+def _firmly_out(key: Optional[str], message: str, listed: list[str]) -> bool:
+    """Whether one message firmly says the part (key) is out though the
+    model kept it -- so the chat asks (_removal_asks). All of:
+
+    * no question ("?", or one with no "?": _QUESTION, _QUESTION_OPENER),
+      no exception ("except", "besides", "no other", "selain"), no
+      qualifier ("just", "only", "much", "badly", "hard", "too", "as", "je",
+      "cuma", "teruk", "sikit"...), no old damage ("old", "lama",
+      "pre-existing", "from before") beside new ("now", "new", "baru"), and
+      for a number plate, no talk of the plate number (_PLATE_FIELD);
+    * a clause of it (split at ",", "but", "and", "dan"...) names the part
+      (_parts_named: by every word of its name), names no other listed part,
+      isn't about a photo of it (_PHOTO_TALK), and says it's out (_firm_cue);
+    * no damage said anywhere else in it (_POSITIVE, outside the cue words
+      themselves), except in a clause about another listed part: "the rear
+      bumper is not damaged, the boot lid is dented" asks about the bumper.
+
+    A generic name that fits several listed parts ("the door" with two
+    doors listed) names none of them: nothing is asked."""
+    message = message or ""
+    if not key or _QUESTION.search(message) or _EXCEPT.search(message) or _QUALIFIER.search(message):
+        return False
+    if _OLD.search(message) and _NOW.search(message):
+        return False
+    if "plate" in _core(key) and _PLATE_FIELD.search(message):
+        return False
+    pieces = _SEGMENTS_KEPT.split(message)
+    segments = [_LEADING_OK.sub("", segment) for segment in pieces[0::2]]
+    joins = [join.strip().lower() for join in pieces[1::2]]
+    if any(_QUESTION_OPENER.match(segment) for segment in segments):
+        return False
+    firm = False
+    for at, segment in enumerate(segments):
+        named = _parts_named(listed, _tokens(segment))
+        if key in named and len(named) == 1 and not _PHOTO_TALK.search(segment) \
+                and (_firm_cue(segment, message, key) or _shared_cue(segments, joins, at, key, message, listed)):
+            firm = True
+        elif named and key not in named:
+            continue  # a clause about another listed part may say it's damaged
+        rest = segment
+        for cues in (_OUT_WORDS, _NEGATED_HURT):
+            rest = cues.sub(" ", rest)
+        if _POSITIVE.search(rest):
+            return False
+    return firm
+
+
+def _firmly_out_now(key: Optional[str], messages: list[str], listed: list[str]) -> bool:
+    """_firmly_out by the reporter's latest word on the part: of the
+    messages (oldest first), the last one that names it or says it's out
+    (_named, _said_out) decides."""
+    for words in reversed(messages):
+        if _said_out(key, words) or _named(key, words):
+            return _firmly_out(key, words, listed)
+    return False
+
+
+# At most this many "Take ... off the list?" questions after one redraft.
+MAX_REMOVAL_ASKS = 3
+
+
+def _removal_asks(draft: SecurityIncidentDraft, messages: list[str], listed: list[str]) -> list[str]:
+    """The parts (keys, prefill.item_key) the model kept that the reporter's
+    latest words firmly say are out (_firmly_out_now; listed: the parts on
+    the list, this draft's and the one under review, by key), in the list's
+    order, at most MAX_REMOVAL_ASKS. Nothing is taken off here: the chat
+    asks about each, and a Yes takes it off (take_off).
+
+    From 2026-12-13 to PR #122's second review these went at once: told
+    "the rear bumper is not damaged", the model had kept Rear Bumper on the
+    list -- its story even said the reporter had stated it wasn't damaged
+    (a real-case test on staging) -- but "don't remove the rear bumper" went
+    too. A part the model dropped is still taken out on _said_out's looser
+    reading, as before (build_draft)."""
+    asks: list[str] = []
+    for item in draft.damage_summary or []:
+        key = item_key(item.model_dump())
+        if key and key not in asks and _firmly_out_now(key, messages, listed):
+            asks.append(key)
+    return asks[:MAX_REMOVAL_ASKS]
+
+
+def _lower_severity(draft: SecurityIncidentDraft) -> None:
+    """The overall severity down to the most severe part left (never up:
+    review L1)."""
+    top = max((_severity_rank(item.severity) for item in draft.damage_summary or []), default=-1)
+    if 0 <= top < _severity_rank(draft.severity_level):
+        draft.severity_level = CANONICAL_SEVERITIES[top]
+
+
+def take_off(session, key: Optional[str]) -> bool:
+    """A Yes to "Take <part> off the list?" (channels/telegram.py, after
+    _removal_asks): the part (key) off the draft under review, no AI call,
+    and kept off as a part the reporter's words took out is -- a re-read
+    listing it again doesn't bring it back (damage_taken_out), nor do new
+    photos (damage_gone); words can. The overall severity comes down to the
+    parts left, unless the reporter set a level themselves (review L1).
+    False when it isn't on the list (any more)."""
+    draft = getattr(session, "draft", None)
+    if draft is None or not key:
+        return False
+    items = draft.damage_summary or []
+    at = next((i for i, item in enumerate(items) if item_key(item.model_dump()) == key), None)
+    if at is None:
+        return False
+    out = [item for item in items if item_key(item.model_dump()) == key]
+    kept = [item for item in items if item_key(item.model_dump()) != key]
+    severity = draft.severity_level
+    draft.damage_summary = kept
+    left = {item.part for item in kept}
+    dropped = {item.part for item in out}
+    draft.damaged_parts = [p for p in draft.damaged_parts or [] if p not in dropped or p in left]
+    session.damage_taken_out = set(getattr(session, "damage_taken_out", None) or ()) | {key}
+    session.damage_gone = set(getattr(session, "damage_gone", None) or ()) | {key}
+    # Kept apart from what words took off (round 3 M1): words put it back
+    # only firmly (_puts_back_now), and Undo (put_back) restores it as it was.
+    session.removed_by_tap = {**(getattr(session, "removed_by_tap", None) or {}),
+                              key: {"item": out[0].model_dump(), "at": at, "severity": severity}}
+    labelled = getattr(session, "labelled_edits", None) or ()
+    said = [words for at, words in enumerate(getattr(session, "pending_edits", None) or []) if at not in labelled]
+    if not any(_LEVEL_SET.search(words) for words in said):
+        _lower_severity(draft)
+    return True
+
+
+def put_back(session, key: Optional[str]) -> bool:
+    """An Undo of a Yes (channels/telegram.py): the part taken off by the
+    tap (take_off) back on the draft under review where it was, as it was,
+    no AI call; no longer taken out, gone or tapped, and the overall
+    severity back up to what it was before the tap, if that was higher.
+    False when it wasn't taken off by a tap, or is listed again."""
+    draft = getattr(session, "draft", None)
+    tapped = dict(getattr(session, "removed_by_tap", None) or {})
+    record = tapped.pop(key, None) if key else None
+    if draft is None or record is None:
+        return False
+    items = list(draft.damage_summary or [])
+    if any(_same_part(item_key(item.model_dump()), key, one_side=True) for item in items):
+        return False
+    item = DamageSummaryItem.model_validate(record["item"])
+    items.insert(min(record.get("at", len(items)), len(items)), item)
+    draft.damage_summary = items
+    named = list(draft.damaged_parts or [])
+    if item.part and item.part not in named:
+        after = {other.part for other in items[items.index(item) + 1:]}
+        named.insert(next((i for i, part in enumerate(named) if part in after), len(named)), item.part)
+        draft.damaged_parts = named
+    # Up only as far as the part needs, never past what it was before the
+    # tap: the overall is never above every listed part (round 4 M1).
+    now = _severity_rank(draft.severity_level)
+    want = min(_severity_rank(record.get("severity")), max(now, _severity_rank(item.severity)))
+    if want > now:
+        draft.severity_level = CANONICAL_SEVERITIES[want]
+    session.removed_by_tap = tapped
+    session.damage_taken_out = {k for k in getattr(session, "damage_taken_out", None) or () if k != key}
+    session.damage_gone = {k for k in getattr(session, "damage_gone", None) or () if k != key}
+    return True
+
+
+def _asks_back(segment: str) -> bool:
+    """Whether a clause asks for a part back: _PUT_BACK with no negation
+    before it in the clause (_NO_PUT_BACK), or _DONT_REMOVE."""
+    if _DONT_REMOVE.search(segment):
+        return True
+    return any(not _NO_PUT_BACK.search(segment[:match.start()]) for match in _PUT_BACK.finditer(segment))
+
+
+def _says_leave_off(segment: str) -> bool:
+    """Whether a clause says to leave a part off: "keep / leave it off
+    (out of) the list" (_KEEP_OFF), or a put-back word after a negation
+    ("don't put the rear bumper back", "jangan masukkan balik")."""
+    if _KEEP_OFF.search(segment):
+        return True
+    return any(_NO_PUT_BACK.search(segment[:match.start()]) for match in _PUT_BACK.finditer(segment))
+
+
+def _puts_back(key: Optional[str], words: str, listed: list[str]) -> bool:
+    """Whether one message seems to put back a part a tap took off, so the
+    chat asks "Put <part> back on the list?" (rounds 3 M1 and 4 H1): no
+    question, and a clause naming it asks for it back (_asks_back: "put back
+    the rear bumper", "don't remove the rear bumper", "jangan buang
+    bumper"; not "don't put the rear bumper back", "keep the rear bumper off
+    the list"), or the message names it alone among the listed parts (every
+    word of its name) and says it's damaged, not out, nor old ("the rear
+    bumper is damaged", "actually the bumper is dented", "the rear bumper is
+    not fine, it is dented"; not "the rear bumper scratch was there
+    before", "dented last year, not this accident") -- not "the boot lid
+    dent is bigger than the rear bumper one", nor talk about its photo."""
+    words = re.sub(r"[ \t]+", " ", words or "")
+    if not key or _QUESTION.search(words) or not _named(key, words):
+        return False
+    segments = _SEGMENTS.split(words)
+    if any(_named(key, segment) and _asks_back(segment) for segment in segments):
+        return True
+    if any(_named(key, segment) and _says_leave_off(segment) for segment in segments):
+        return False  # "keep it off", "don't put it back": the reporter's no
+    if _parts_named(list(dict.fromkeys([*listed, key])), _tokens(words)) != [key]:
+        return False
+    if _PHOTO_TALK.search(words) or _NEGATED_HURT.search(words) or _said_out(key, words):
+        return False
+    if _OLD.search(words) or _OLD_DAMAGE.search(words):
+        return False
+    return bool(_POSITIVE.search(words))
+
+
+def _puts_back_now(key: Optional[str], new_words: str, listed: list[str]) -> bool:
+    """_puts_back by the reporter's latest line that names the part."""
+    for line in reversed((new_words or "").split("\n")):
+        if _named(key, line):
+            return _puts_back(key, line, listed)
+    return False
+
+
+# The typed details build_draft merges, and when the AI's value for one
+# replaces the reporter's typed value (_about_field). The reporter's own
+# messages typed AFTER the value (the template, or a caption or words that
+# pin it) are "about" the field when one of them:
+#
+#  * gives the AI's value itself, any spacing or case (_words_give): "it was
+#    Tampines" -> Tampines, "2026-12-02 08:00"; for the plate, only with a
+#    plate word near it ("plate", "plat", "registration", "reg", or the
+#    template's "Vehicle Plate:"): "the plate is actually TST 9999" -> TST
+#    9999, but not "the other car WXY 1234 hit the boot lid" (review L2).
+#    Never a value the words deny ("not WXY 1234", "WXY 1234 is wrong",
+#    "instead of ..."), nor a plate when the message has another plate near
+#    a plate word that it doesn't deny ("WXY 1234 is the courtesy car plate,
+#    ours is TST 1214": unclear, so the typed plate stays; round 2 M1).
+#    Never for the type of claim -- "the third party car reversed into me"
+#    is a story, not a claim type (review M2). A plate, date/time or
+#    location given so is kept as the reporter's (build_draft: the
+#    session's value, pinned from that message), so a later redraft whose
+#    AI forgets it can't undo it (review M1); so is a date/time the AI
+#    changed on words with a real date or time in them ("the time was
+#    16:45", "it was yesterday": _WHEN_GIVEN, round 2 M2), unless they deny
+#    the AI's time ("16:45 not 08:00", the AI still saying 08:00); or
+#  * has one of the field's own cue words or patterns below (English and
+#    Malay), for every field but the plate:
+#    - date/time: a time ("16:45", "4.45pm", "jam 3", "pukul 5"; not a
+#      length: "1.50m", "12.30 inches"), a date ("2026-12-01", "on 1/12",
+#      "on the 2nd", "2nd Dec", "the 2nd, not the 1st", "Disember", a
+#      weekday -- not "the 2nd photo", "2/3 cracked", "photo 1/2": round 2
+#      L1), a day ("yesterday", "semalam", "2 days ago", "last week",
+#      "minggu lepas", "wrong day", "hari kejadian" -- not a bare "day" or
+#      "hari"), or a framed "the time was", "what time", "masa kejadian",
+#      "tarikh" -- not a bare "time", "today", "morning", "masa" or "jam",
+#      which damage sentences have ("at the same time", "the boot lid jam")
+#      (review M3);
+#    - type of claim: only a statement of it -- "it was / is / should be
+#      OD|TP|own damage|third party", a message that is only the kind
+#      ("third party", "OD", "it's own damage"), "change to third party",
+#      "make it own damage", "type of claim", "not own damage", "bukan third
+#      party", "TP claim", "claim pihak ketiga" -- not a bare "claim", "TP"
+#      (Malay chat for "tapi") or "third party" in a sentence, nor a kind
+#      with a noun after it: "it was a third party lorry that hit us", "the
+#      other car is not third party insured" (review M2, round 2 M3);
+#    - insurer: "insurer", "insurance", "takaful", "policy";
+#    - workshop: "workshop", "garage", "bengkel";
+#    - requested by: "requested", "on behalf", "diminta";
+#    - location: "location", "address", "carpark", "jalan", "lokasi".
+#
+# The plate has no cue words: it is the one fact the AI reads off the photos
+# (a real plate on a test case, a workshop's courtesy car), so only a plate
+# the reporter typed after it replaces the typed one -- "the plate is
+# wrong, see the photo" leaves it as typed; the reporter types the plate.
+# The damaged side is never the AI's: it stays the session's (given to the
+# AI as a known fact, _carry_over_damage's reporter_side).
+_CLAIM_KIND = r"(?:od|tp|own[\s-]+damage|third[\s-]+party|3rd[\s-]+party|comprehensive|special\s+case)"
+# A kind with a noun after it is a story's, not the claim's (round 2 M3).
+_CLAIM_KINDS = _CLAIM_KIND + (
+    r"(?!\s*['’]s\b)(?!\s+(?:cars?|vehicles?|lorry|lorries|trucks?|vans?|bikes?|motor\w*|drivers?|insurance|insured"
+    r"|insurers?|fault|polic(?:y|ies)|cover(?:age)?|kereta|lori|pemandu|motosikal|punya|side|party)\b)"
+)
+_MONTHS = (r"jan(?:uary|uari)?|feb(?:ruary|ruari)?|march|mac|april|apr|mei|june|jun|july|julai|jul|august|ogos|aug"
+           r"|sept?(?:ember)?|oct(?:ober)?|oktober|nov(?:ember)?|dec(?:ember)?|disember")
+_WEEKDAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad"
+# A time not followed by a length's unit: "16:45", "4.45 in the morning";
+# not "1.50m", "12.30 inches", "2.5 in".
+_CLOCK = (r"\b\d{1,2}[:.]\d{2}(?!\d)(?!\s*(?:(?:m|cm|mm|km|kg|ft|inch(?:es)?|met(?:er|re)s?)\b|in\b(?!\s+[a-z])"
+          r"|[\"”″]))")
+# A real date or time in the words (round 2 M2/L1): a time, a full date, a
+# day and month ("on 1/12", "date 1/12"), an ordinal date ("on the 2nd", "the
+# 2nd of", "2nd Dec", "the 2nd, not the 1st" -- not "the 2nd photo"), a
+# month or weekday, yesterday / semalam, "2 days ago", "malam tadi".
+_WHEN_GIVEN = re.compile(
+    _CLOCK + r"|\b\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.)(?!\w)|\b(?:jam|pukul)\s+\d"
+    r"|\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b|\b(?:on|date|dated|tarikh|pada)\s+(?:the\s+)?\d{1,2}/\d{1,2}\b"
+    r"|\bon\s+the\s+\d{1,2}(?:st|nd|rd|th)\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)(?=\s*(?:$|[,.;!?\n]|of\b|not\b|(?:" + _MONTHS + r")\b))"
+    r"|\b(?:" + _MONTHS + r"|" + _WEEKDAYS + r")\b|\b(?:yesterday|semalam|kelmarin)\b"
+    r"|\blast\s+(?:night|" + _WEEKDAYS + r")\b|\b\d+\s+(?:days?|weeks?|hari|minggu)\s+(?:ago|lepas|lalu)\b"
+    r"|\b(?:pagi|petang|malam|tengah\s+hari)\s+(?:tadi|semalam|kelmarin)\b",
+    re.IGNORECASE,
+)
+_FIELD_CUES: dict[str, re.Pattern] = {
+    "incident_datetime": re.compile(
+        r"\b(?:the\s+)?(?:time|date|day|timing)\s+(?:is|was|should\s+be|of\s+(?:the\s+)?(?:accident|incident))\b"
+        r"|\b(?:what|which)\s+(?:time|date|day)\b|\bwrong\s+(?:date|time|day)\b"
+        r"|\b(?:masa|waktu|tarikh|hari)\s+(?:kejadian|kemalangan|accident)\b|\btarikh\b|\bo['’]?clock\b"
+        r"|\bago\b|\blast\s+(?:week|month|year)\b|\bminggu\s+(?:lepas|lalu)\b"
+        r"|\b\d+\s+(?:hours?|months?|years?|bulan|tahun)\s+(?:ago|lepas|lalu)\b|" + _WHEN_GIVEN.pattern,
+        re.IGNORECASE,
+    ),
+    "location": re.compile(
+        r"\b(?:location|located|place|address|happened\s+at|was\s+at|carpark|car\s+park|parking\s+lot|road|street"
+        r"|highway|expressway|junction|roundabout|lokasi|tempat|alamat|kawasan|jalan|jln|lebuhraya|simpang"
+        r"|bulatan|persimpangan)\b",
+        re.IGNORECASE,
+    ),
+    "claim_type": re.compile(
+        r"\b(?:it|this|that|claim|case)(?:\s+is|\s+was|['’]s|\s+should\s+be|\s+must\s+be|\s+patut|\s+sepatutnya)"
+        r"\s+(?:(?:an?|actually|sebenarnya)\s+)*" + _CLAIM_KINDS + r"\b"
+        r"|\b(?:should|must|patut|sepatutnya)\s+(?:be\s+)?(?:an?\s+)?" + _CLAIM_KINDS + r"\b"
+        r"|\b(?:change|changed|set|make|put|switch|tukar|ubah)\s+(?:(?:it|this|the\s+claim(?:\s+type)?|claim(?:\s+type)?"
+        r"|type\s+of\s+claim)\s+)?(?:(?:to|as|into|kepada|kpd|ke|jadi)\s+)?(?:an?\s+)?" + _CLAIM_KINDS + r"\b"
+        r"|^\W*(?:(?:it['’]?s|its|it\s+is|this\s+is)\s+)?(?:an?\s+)?" + _CLAIM_KINDS
+        + r"(?:\s+(?:claim|case|lah|la|please|pls))?\W*$"
+        # A clause that is only the kind, "it was the" before it allowed:
+        # "it was the third party", "not my fault, third party" (round 3 L4)
+        # -- not "it was the third party that hit us", nor a bare "tp"/"od".
+        r"|(?:^|[,;.]\s*)(?:(?:it['’]?s|its|it\s+(?:is|was))\s+)?(?:the\s+|an?\s+)?"
+        r"(?:own[\s-]+damage|third[\s-]+party|3rd[\s-]+party|comprehensive|special\s+case)"
+        r"(?:\s+(?:claim|case|lah|la))?\s*(?=[.,;!?\n]|$)"
+        r"|\b(?:type\s+of\s+claim|claim\s+type|jenis\s+tuntutan)\b"
+        r"|\b(?:not|bukan)\s+(?:an?\s+)?" + _CLAIM_KINDS + r"\b"
+        r"|\b" + _CLAIM_KINDS + r"\s+(?:claim|tuntutan|case)\b"
+        r"|\b(?:claim|tuntutan)\s+(?:" + _CLAIM_KINDS + r"|pihak\s+ketiga|kerosakan\s+sendiri)\b",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    "insurer_name": re.compile(
+        r"\b(?:insurers?|insurance|insured|insurans|takaful|polic(?:y|ies)|polisi|underwriters?)\b", re.IGNORECASE,
+    ),
+    "workshop_name": re.compile(
+        r"\b(?:workshops?|garages?|bengkel|repairers?|body\s*shop|panel\s*shop|service\s+cent(?:re|er))\b",
+        re.IGNORECASE,
+    ),
+    "requested_by": re.compile(
+        r"\b(?:request(?:ed|er|ing|s)?|on\s+behalf|instruct(?:ed|ion|ions)?|appointed|diminta|permintaan"
+        r"|bagi\s+pihak|arahan)\b",
+        re.IGNORECASE,
+    ),
+}
+# A plate word near a plate in the words (_words_give): "plate", "plat",
+# "registration", "reg", "rego", "car number", "nombor kereta".
+_PLATE_WORD = re.compile(r"\b(?:plates?|plat|registration|reg|rego|(?:car|vehicle)\s+(?:no|number)"
+                         r"|(?:nombor|no)\.?\s+kereta)\b", re.IGNORECASE)
+# The fields whose value, given in the reporter's words, becomes theirs
+# (build_draft, review M1).
+_KEPT_FROM_WORDS = ("vehicle_plate", "incident_datetime", "location")
+# A value the words deny (round 2 M1): "not WXY 1234", "isn't the WXY
+# 1234", "instead of ...", "rather than ...", "bukan ..."; "WXY 1234 is
+# wrong", "WXY 1234 is not ours", "WXY 1234 salah". In its own clause only:
+# "wrong plate. TST 9999", "plate salah, TST 9999", "the plate TST 4321 is
+# wrong, it's TST 9999" give TST 9999 (round 3 H1).
+_DENIED_BEFORE = re.compile(r"(?:\bnot|\bbukan|n['’]t|\binstead\s+of|\brather\s+than|\bwrong|\bsalah|\bincorrect)"
+                            r"[^\w.,;:!?]+(?:[\w'’]+[^\w.,;:!?]+){0,2}$", re.IGNORECASE)
+_DENIED_AFTER = re.compile(r"\W{0,3}(?:(?:is|was|['’]s)\s+(?:not|wrong|incorrect|salah)\b"
+                           r"|(?:isn['’]?t|wasn['’]?t|salah|bukan|wrong|incorrect)\b)", re.IGNORECASE)
+# Something shaped as a plate (_words_give): 1-3 letters and a number
+# ("TST 1214", "wxy1234"); not a short word and a number ("at 5", "no 3",
+# "RM 500", "P01"), nor a place or thing ("bay 3", "car 2", "lot 5", "blk
+# 7": round 3 H1).
+_PLATE_SHAPE = re.compile(r"\b([a-z]{1,3})\s?([1-9]\d{0,3})\b", re.IGNORECASE)
+_NOT_PLATE_LETTERS = {
+    "a", "i", "x", "m", "p", "s", "v", "q", "am", "an", "as", "at", "be", "by", "do", "go", "in", "is", "it", "me",
+    "my", "no", "of", "on", "or", "so", "to", "up", "we", "pm", "rm", "km", "cm", "mm", "kg", "ft", "hr", "pg", "ke",
+    "di", "and", "are", "for", "the", "was", "has", "had", "his", "her", "its", "our", "you", "jam", "pkl", "dan",
+    "tak", "ada", "lot", "jln", "nos", "bil", "hrs", "min", "sec", "day", "age", "pic", "img", "ver", "rev", "no.",
+    "jan", "feb", "mac", "mar", "apr", "mei", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "gst", "sst",
+    "bay", "car", "van", "bus", "cab", "lvl", "blk", "flr", "apt", "ste", "row", "box", "tel", "ext", "hp", "ref",
+    "ic", "id", "rd", "st", "jl", "ph", "pc", "pcs", "qty", "set", "zon", "pin",
+}
+# A plate-shaped bit right after a place word is the place ("level B2",
+# "bay A12", "lot P3"), not a second plate (round 3 H1).
+_AFTER_PLACE = re.compile(r"\b(?:bay|lot|level|lvl|floor|flr|basement|block|blk|unit|no\.?|zone|zon|row|lane|petak"
+                          r"|tingkat|aras|parking|pillar|tiang|jalan|jln|taman|tmn|lorong|lrg|persiaran|psn|section"
+                          r"|seksyen|sek)\s*$", re.IGNORECASE)
+# A time said in the words, for whether they deny the AI's (_time_denied).
+_TIME_SAID = re.compile(r"\b(\d{1,2})[:.](\d{2})(?!\d)\s*(am|pm|a\.m\.|p\.m\.)?|\b(\d{1,2})\s*(am|pm|a\.m\.|p\.m\.)(?!\w)",
+                        re.IGNORECASE)
+
+
+def _value_at(value, words: str) -> list[tuple[int, int]]:
+    """Where the words have the value: its letters and digits in order, any
+    spacing, hyphens or case between them, not inside a longer word or
+    number ("TST 9999" in "plate is tst9999"; "W 1" not in "now 1")."""
+    chars = re.findall(r"[a-z0-9]", str(value or "").lower())
+    if not chars:
+        return []
+    pattern = r"(?<![a-z0-9])" + r"[\W_]*".join(chars) + r"(?![a-z0-9])"
+    return [m.span() for m in re.finditer(pattern, words or "", re.IGNORECASE)]
+
+
+def _carries(value, words: str) -> bool:
+    """Whether the words have the value in them (_value_at)."""
+    return bool(_value_at(value, words))
+
+
+def _denied(words: str, span: tuple[int, int]) -> bool:
+    """Whether the words deny what is at span (_DENIED_BEFORE/_AFTER)."""
+    start, end = span
+    return bool(_DENIED_BEFORE.search(words[:start]) or _DENIED_AFTER.match(words[end:]))
+
+
+def _words_give(name: str, words: str, ai_value) -> bool:
+    """Whether one message of the reporter's gives the AI's value for the
+    field (see the notes above): the value in it, not denied; for the plate,
+    with a plate word within a few words of it, and no other plate near a
+    plate word that it doesn't deny; never for the type of claim."""
+    if not ai_value or name == "claim_type":
+        return False
+    words = words or ""
+    spans = [span for span in _value_at(ai_value, words) if not _denied(words, span)]
+    if name != "vehicle_plate":
+        return bool(spans)
+
+    def near_plate_word(span: tuple[int, int]) -> bool:
+        return bool(_PLATE_WORD.search(words[max(0, span[0] - 30):span[1] + 25]))
+
+    if not any(near_plate_word(span) for span in spans):
+        return False
+    own = "".join(re.findall(r"[a-z0-9]", str(ai_value).lower()))
+    return not any(
+        found.group(1).lower() not in _NOT_PLATE_LETTERS
+        and not _AFTER_PLACE.search(words[:found.start()])
+        and not own.startswith((found.group(1) + found.group(2)).lower())
+        and near_plate_word(found.span()) and not _denied(words, found.span())
+        for found in _PLATE_SHAPE.finditer(words)
+    )
+
+
+def _time_denied(words: str, ai_value) -> bool:
+    """Whether the words deny the AI's time: they say other times and not
+    its own ("16:45 not 08:00", the AI saying 08:00), or only deny it."""
+    found = re.search(r"(\d{1,2}):(\d{2})", str(ai_value or ""))
+    if not found:
+        return False
+    ai = (int(found.group(1)), int(found.group(2)))
+    said, denied = [], []
+    for match in _TIME_SAID.finditer(words):
+        hour = int(match.group(1) or match.group(4))
+        minute = int(match.group(2) or 0)
+        mark = (match.group(3) or match.group(5) or "").lower().replace(".", "")
+        hours = {hour % 12 + 12} if mark == "pm" else {hour % 12} if mark == "am" else {hour, (hour + 12) % 24}
+        (denied if _denied(words, match.span()) else said).append({(h, minute) for h in hours})
+    if said:
+        return not any(ai in times for times in said)
+    return any(ai in times for times in denied)
+
+
+def _given_in_words(name: str, messages: list[str], ai_value) -> bool:
+    """Whether the reporter's messages give the field's new value (the
+    AI's), so it becomes theirs, pinned (build_draft): a plate, date/time or
+    location one of them gives (_words_give); a date/time the latest one
+    with a real date or time in it (_WHEN_GIVEN) doesn't deny (_time_denied)."""
+    if name not in _KEPT_FROM_WORDS or not ai_value:
+        return False
+    if any(_words_give(name, words, ai_value) for words in messages):
+        return True
+    if name == "incident_datetime":
+        for words in reversed(messages):
+            if _WHEN_GIVEN.search(words or ""):
+                return not _time_denied(words, ai_value)
+    return False
+
+
+# A clause that ends with "?" (_about_field, the type of claim).
+_ASKED_CLAUSE = re.compile(r"[^.,;!?\n]*\?")
+
+
+def _about_field(name: str, words, ai_value) -> bool:
+    """Whether the reporter's words (one message, or a list of them) are
+    about the typed field `name` (the session's attribute: "vehicle_plate",
+    "claim_type"...), so the AI's value for it (ai_value) replaces the typed
+    one: one of them gives that value (_words_give) or has the field's cue
+    words (_FIELD_CUES)."""
+    messages = [words] if isinstance(words, str) else list(words or [])
+    messages = [message for message in messages if (message or "").strip()]
+    if not messages:
+        return False
+    if any(_words_give(name, message, ai_value) for message in messages):
+        return True
+    if name == "claim_type":
+        # A clause asking it never changes it: "who pays, third party?"
+        # (round 4 L4).
+        messages = [_ASKED_CLAUSE.sub(" ", message) for message in messages]
+    cue = _FIELD_CUES.get(name)
+    return bool(cue and any(cue.search(message) for message in messages))
 
 
 def build_draft(description: str, photo_paths: list[str], session=None, *, actor: AiActor) -> DraftResult:
@@ -533,7 +1380,18 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     taken_out = set(getattr(session, "damage_taken_out", None) or ())
     gone = set(getattr(session, "damage_gone", None) or ())
     added: list = []
-    if session is not None and edits and getattr(session, "draft", None) is not None:
+    drafted = getattr(session, "drafted_photos", 0)
+    # Photos added since the draft under review was made carry it over too,
+    # with no message typed (until 2026-12-13 only with one: 10 photos sent
+    # in review made a fresh read of all 40, and a part only the first draft
+    # had -- the parking sensor -- silently went). The AI's input is not
+    # touched by this (known_facts above: only with messages); only what is
+    # kept of its answer.
+    photos_added = len(photo_paths) > drafted
+    asks: list = []
+    returns: list = []
+    tapped = dict(getattr(session, "removed_by_tap", None) or {})
+    if session is not None and (edits or photos_added) and getattr(session, "draft", None) is not None:
         # What is new since the draft under review was made (the counts
         # below, kept on the session): every message since then, not only
         # the last, so a damage edit whose redraft failed still counts; and
@@ -543,15 +1401,36 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # is not words about the damage.
         labelled = getattr(session, "labelled_edits", None) or set()
         said = [words for at, words in enumerate(edits) if at not in labelled]
-        new_words = "\n".join(words for at, words in enumerate(edits)
-                              if at >= getattr(session, "drafted_edits", 0) and at not in labelled)
-        drafted = getattr(session, "drafted_photos", 0)
+        messages = [words for at, words in enumerate(edits)
+                    if at >= getattr(session, "drafted_edits", 0) and at not in labelled]
+        new_words = "\n".join(messages)
         previous = session.draft
+        level_said = any(_LEVEL_SET.search(words) for words in said)
         draft = _carry_over_damage(
-            draft, previous, new_words, drafted if len(photo_paths) > drafted else None, taken_out,
+            draft, previous, new_words, drafted if photos_added else None, taken_out,
             reporter_side=getattr(session, "damaged_side", None),
-            level_said=any(_LEVEL_SET.search(words) for words in said), gone=gone, added_out=added,
+            level_said=level_said, gone=gone, added_out=added, tapped=dict(tapped),
         )
+        # A part the model kept that the reporter's words firmly say is out
+        # stays on the list: the chat asks whether to take it off
+        # (_removal_asks; a Yes: take_off). Whatever edit_mentions_damage
+        # says: it doesn't know "bonet belakang tak rosak", and a question
+        # takes nothing off.
+        listed = list(dict.fromkeys(
+            key for item in (*(draft.damage_summary or []), *(previous.damage_summary or []))
+            if (key := item_key(item.model_dump()))
+        ))
+        asks = _removal_asks(draft, messages, listed)
+        # A part a tap took off stays off (_carry_over_damage): words that
+        # seem to put it back make the chat ask "Put ... back on the list?"
+        # (_puts_back_now; a Yes: put_back), within the same 3 questions
+        # (round 4 H1). One back on the list some other way is no longer
+        # tapped.
+        for key in list(tapped):
+            if any(_same_part(key, item_key(item.model_dump()), one_side=True) for item in draft.damage_summary or []):
+                tapped.pop(key)
+            elif len(asks) + len(returns) < MAX_REMOVAL_ASKS and _puts_back_now(key, new_words, listed):
+                returns.append(key)
         # The parts the reporter's damage words took off the list stay off
         # (_carry_over_damage) until words put them back. Only a part those
         # words SAY is out (_said_out: "the bumper is fine", "not damaged"):
@@ -562,7 +1441,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if edit_mentions_damage(new_words):
             taken_out |= {
                 key for item in previous.damage_summary or [] if (key := item_key(item.model_dump()))
-                and _said_out(key, new_words) and not any(_same_part(key, a) for a in after)
+                and _last_said_out(key, messages) and not any(_same_part(key, a) for a in after)
             }
         # A part that went after the reporter's words, by its name and side:
         # one those words named (_named: "the bonnet was like that when I
@@ -600,10 +1479,26 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     #     stored empty, and the typed plate was replaced by one the model
     #     read off the photo.
     #
-    # One rule covers both: the template wins outright until the reporter
-    # has typed something after it, where it is freshly-stated ground truth;
-    # after that it only fills what the AI left empty, so a real correction
-    # still wins while nothing the AI cannot know gets silently lost.
+    # One rule covers both, field by field: a typed value wins until the
+    # reporter's own words typed after it are about THAT field
+    # (_about_field: they give the AI's new value, or have the field's cue
+    # words -- "the time was 16:45", "it was third party" -- _FIELD_CUES);
+    # after that the AI's value wins and the typed one only fills what the
+    # AI left empty, so a real correction still wins while nothing the AI
+    # cannot know gets silently lost. A plate, date/time or location the
+    # words GIVE ("the plate is actually TST 9999") becomes the reporter's
+    # typed value, pinned from then (given, below), so it is a known fact
+    # for the next redraft and a later AI forgetting it can't undo it (PR
+    # #122 review M1); so does a date/time the AI changed on words with a
+    # real date or time in them ("the time was 16:45": round 2 M2). One
+    # taken on other cue words alone is not; a value the words deny, or a
+    # plate when they name two, is neither taken nor pinned (round 2 M1).
+    #
+    # Field by field, not "anything typed after the details" (until
+    # 2026-12-13): "the rear bumper is not damaged" handed every typed
+    # detail to the AI, and its redraft showed the real plate read off a
+    # photo and "Third party" in place of the typed plate and Own damage (a
+    # real-case test on staging).
     #
     # "After it", not "any message at all" (until 2026-12-11: "not
     # session.pending_edits"): a photo caption sent before the template
@@ -613,24 +1508,30 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     # typed details took effect (channels/telegram.py sets it with the
     # template and the first draft's words); none of those can correct them.
     # In review, a caption with template labels pins only its own fields
-    # (typed_pins, pin_caption_details): a plate or time corrected by words
-    # before it keeps its correction (second review H1).
+    # (typed_pins, pin_caption_details): its fields' words start after it,
+    # and a plate or time corrected by words before it keeps its correction
+    # (second review H1).
+    given: dict = {}
     if session is not None:
         # Only the reporter's own messages count as typed after the details:
         # a caption's fields put into the words (labelled_edits) are not, or
         # a "Workshop:" caption with nothing typed before it would hand every
         # other typed detail to the AI's photo reading (round 4 H1).
-        typed_after = _typed_count(edits, getattr(session, "labelled_edits", None))
-        details_first = typed_after <= getattr(session, "edits_before_details", 0)
+        labelled = getattr(session, "labelled_edits", None) or ()
+        own = [words for at, words in enumerate(edits) if at not in labelled]
+        details_at = getattr(session, "edits_before_details", 0)
         pins = getattr(session, "typed_pins", None) or {}
 
-        def typed_wins(name: str) -> bool:
-            return details_first or typed_after <= pins.get(name, -1)
+        def typed_wins(name: str, ai_value) -> bool:
+            later = own[max(details_at, pins.get(name, 0)):]
+            if not ai_value or not _about_field(name, later, ai_value):
+                return True
+            if ai_value != getattr(session, name, None) and _given_in_words(name, later, ai_value):
+                given[name] = ai_value
+            return False
 
         def keep(field: str, value) -> None:
-            if not value:
-                return
-            if typed_wins(field) or not getattr(draft, field, None):
+            if typed_wins(field, getattr(draft, field, None)) and value:
                 setattr(draft, field, value)
 
         keep("location", session.location)
@@ -640,11 +1541,11 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # question the reporter skipped was being recorded as "No". The
         # template's facts are the printed ones below.
 
-        if session.vehicle_plate:
+        plate_read = draft.vehicle_info.plate_number if draft.vehicle_info else None
+        if typed_wins("vehicle_plate", plate_read) and session.vehicle_plate:
             if draft.vehicle_info is None:
                 draft.vehicle_info = VehicleInfo()
-            if typed_wins("vehicle_plate") or not draft.vehicle_info.plate_number:
-                draft.vehicle_info.plate_number = session.vehicle_plate
+            draft.vehicle_info.plate_number = session.vehicle_plate
 
         insurer = getattr(session, "insurer_name", None)
         workshop = getattr(session, "workshop_name", None)
@@ -652,19 +1553,20 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         if insurer or workshop or claim_type:
             if draft.insurance_details is None:
                 draft.insurance_details = InsuranceDetails()
-            if insurer and (typed_wins("insurer_name") or not draft.insurance_details.insurer_name):
-                draft.insurance_details.insurer_name = insurer
-            if workshop and (typed_wins("workshop_name") or not draft.insurance_details.workshop_assigned):
-                draft.insurance_details.workshop_assigned = workshop
-            if claim_type and (typed_wins("claim_type") or not draft.insurance_details.claim_type):
-                draft.insurance_details.claim_type = claim_type
+            ins = draft.insurance_details
+            if insurer and typed_wins("insurer_name", ins.insurer_name):
+                ins.insurer_name = insurer
+            if workshop and typed_wins("workshop_name", ins.workshop_assigned):
+                ins.workshop_assigned = workshop
+            if claim_type and typed_wins("claim_type", ins.claim_type):
+                ins.claim_type = claim_type
         # Who asked for the report goes on the cover page (section 1), which
         # the AI never drafts: typed once, it stays.
         requested_by = getattr(session, "requested_by", None)
         if requested_by:
             if draft.cover_page is None:
                 draft.cover_page = CoverPageInfo()
-            if typed_wins("requested_by") or not draft.cover_page.requested_by:
+            if typed_wins("requested_by", draft.cover_page.requested_by):
                 draft.cover_page.requested_by = requested_by
         if getattr(session, "vehicle_body_type", None):
             if draft.vehicle_info:
@@ -677,8 +1579,9 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
             draft.vehicle_info.body_type
         )
 
-    result = DraftResult(draft=draft, summary_text=summarize(draft, [item_source(i.model_dump()) for i in added]),
-                         ai_draft=ai_draft)
+    new_from_photos = [item_source(i.model_dump()) for i in added]
+    result = DraftResult(draft=draft, summary_text=summarize(draft, new_from_photos), ai_draft=ai_draft,
+                         new_from_photos=new_from_photos)
     if session is not None:
         # What this draft was made from (counted before the AI call): the
         # next redraft's new photos and words are the ones after these. Set
@@ -688,6 +1591,21 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         session.drafted_edits = len(edits)
         session.damage_taken_out = taken_out
         session.damage_gone = gone
+        # The parts to ask about (_removal_asks), for this draft only: a tap
+        # carries this draft's round, so one on an earlier draft's question
+        # changes nothing (channels/telegram.py).
+        session.removal_asks = list(asks)
+        session.return_asks = list(returns)
+        session.removal_answers = {}
+        session.removal_round = secrets.token_hex(4)
+        session.removed_by_tap = tapped
+        # A plate, date/time or location the reporter's words gave is theirs
+        # now, pinned from this message (as a caption's: pin_caption_details).
+        if given:
+            for name, value in given.items():
+                setattr(session, name, value)
+            session.typed_pins = {**(getattr(session, "typed_pins", None) or {}),
+                                  **{name: _typed_count(edits, labelled) for name in given}}
     return result
 
 
