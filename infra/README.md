@@ -388,6 +388,13 @@ telegram-bot has production's 2 GB, because Confirm & save renders the
 report PDF with headless Chrome there and a 40-photo case went over 512 MB
 (6 Dec 2026). About 4.6 GB if everything ran at once.
 
+**An init in api and telegram-bot** (`init: true`, both stacks; safety
+review L4, 13 Dec 2026): Docker's small init runs as PID 1 and python under
+it, so the Chromium helpers a PDF render leaves to PID 1 are reaped instead
+of staying as zombies. To check after a deploy, render a PDF, then
+`docker exec carlink_api sh -c 'grep -h "^State:.Z" /proc/[0-9]*/status | wc -l'`
+(staging: `carlink_staging_api`) says 0.
+
 ------
 
 ## Backups (production only)
