@@ -25,7 +25,15 @@ Checked:
      429 render_busy ("Try again") at the limit, not a hung request; the
      next one, Chromium well again, renders;
   6. Chromium that can't list its processes (an older one, a test fake)
-     still renders, with a warning that this render has no limit.
+     still renders, with a warning that this render has no limit;
+  8. a stopped render's Chromium profile folder (Playwright's
+     playwright_chromiumdev_profile-*, which it leaves after a stop): the
+     render removes its own -- found on its Chromium's command line
+     (/proc/<pid>/cmdline, a fake one here) -- and never another render's,
+     nor a folder by any other name or a relative path; a render inside the
+     limit leaves Playwright's own clean-up alone; a good render whose
+     browser close fails has its folder removed too; and a folder that
+     can't be checked never replaces RenderTimeout.
 
 Offline and self-contained: a temporary STORAGE_DIR, SECRETS_DIR and
 database, no AI, no real Chromium (test_pdf_safety stops a real one), and
@@ -33,6 +41,7 @@ made-up data only.
 """
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -84,7 +93,19 @@ def check(cond, label: str, why="") -> None:
 _pids = count(50_000, 10)
 BROWSERS: dict[int, "FakeBrowser"] = {}
 STOPPED: list[int] = []
-MODE = {"pdf_seconds": 0.1, "lists_processes": True}
+MODE = {"pdf_seconds": 0.1, "lists_processes": True, "close_fails": False}
+# Where the fake Chromium keeps its profile folder (Playwright's temp folder)
+# and its command line (the renderer reads /proc/<pid>/cmdline: a fake /proc).
+CHROME_TMP = _tmp / "chromium-tmp"
+FAKE_PROC = _tmp / "proc"
+CHROME_TMP.mkdir()
+FAKE_PROC.mkdir()
+
+
+def write_cmdline(pid: int, *args: str) -> None:
+    folder = FAKE_PROC / str(pid)
+    folder.mkdir(exist_ok=True)
+    (folder / "cmdline").write_bytes(b"\0".join(a.encode() for a in args) + b"\0")
 
 
 class FakeSession:
@@ -140,6 +161,14 @@ class FakeBrowser:
         self.page_loaded = False
         self.pdf_seconds = MODE["pdf_seconds"]
         self.stopped = threading.Event()
+        # As Playwright launches it: a profile folder of its own in the temp
+        # folder, named on the browser's command line (not the renderer's).
+        self.profile = CHROME_TMP / f"playwright_chromiumdev_profile-{self.pid}"
+        (self.profile / "Default").mkdir(parents=True)
+        (self.profile / "Default" / "Preferences").write_text("{}", encoding="utf-8")
+        write_cmdline(self.pid, "/fake/chrome-headless-shell", "--headless", f"--user-data-dir={self.profile}",
+                      "--remote-debugging-pipe", "--no-startup-window")
+        write_cmdline(self.pid + 1, "/fake/chrome-headless-shell", "--type=renderer")
         BROWSERS[self.pid] = self
 
     def new_context(self, **_kw):
@@ -149,7 +178,14 @@ class FakeBrowser:
         return FakeSession(self)
 
     def close(self):
-        pass
+        # Playwright removes the profile once a browser closes as it should;
+        # after its processes were stopped the folder is left (staging, 13
+        # Dec 2026) -- what the renderer has to clear up. A close that fails
+        # (close_fails) leaves it too.
+        if MODE["close_fails"]:
+            raise RuntimeError("Browser.close: made-up connection closed")
+        if not self.stopped.is_set():
+            shutil.rmtree(self.profile, ignore_errors=True)
 
 
 class FakePlaywright:
@@ -176,6 +212,7 @@ def fake_stop(pid: int) -> None:
 
 renderer.sync_playwright = FakePlaywright
 renderer._kill_process = fake_stop
+renderer._PROC = FAKE_PROC
 
 
 class Grab(logging.Handler):
@@ -341,6 +378,113 @@ def unlisted_section() -> None:
           grab.lines)
 
 
+def profiles_left() -> set[str]:
+    return {p.name for p in CHROME_TMP.glob("playwright_chromiumdev_profile-*")}
+
+
+def profile_section() -> None:
+    # Another render's Chromium, still printing: its folder is on ITS
+    # command line, not this render's, and must stay.
+    neighbour = CHROME_TMP / "playwright_chromiumdev_profile-neighbour"
+    (neighbour / "Default").mkdir(parents=True)
+    write_cmdline(49_990, "/fake/chrome-headless-shell", f"--user-data-dir={neighbour}")
+    other = CHROME_TMP / "not-a-playwright-profile"
+    other.mkdir()
+
+    MODE["pdf_seconds"] = None
+    grab = Grab()
+    logging.getLogger("app.rendering.renderer").addHandler(grab)
+    try:
+        renderer.html_to_pdf(page(), str(_tmp / "stopped.pdf"))
+        raised = None
+    except Exception as exc:  # noqa: BLE001 -- what it raised is the check
+        raised = exc
+    finally:
+        logging.getLogger("app.rendering.renderer").removeHandler(grab)
+    browser = BROWSERS[max(BROWSERS)]
+    check(isinstance(raised, renderer.RenderTimeout) and browser.stopped.is_set(), "(a render stopped by the limit)",
+          repr(raised))
+    check(not browser.profile.exists(), "a stopped render's own Chromium profile folder is removed", browser.profile)
+    check(neighbour.is_dir() and other.is_dir(),
+          "...and nothing else: another render's profile folder and a folder by another name stay",
+          sorted(p.name for p in CHROME_TMP.iterdir()))
+    check(any("Removed the Chromium profile folder" in line and browser.profile.name in line for line in grab.lines),
+          "the log says which folder was removed", grab.lines)
+
+    # Inside the limit: Playwright removes its own; the renderer touches
+    # nothing (the neighbour still there).
+    MODE["pdf_seconds"] = 0.1
+    renderer.html_to_pdf(page(), str(_tmp / "fine.pdf"))
+    check(profiles_left() == {neighbour.name}, "a render inside the limit: only the other render's folder is there",
+          profiles_left())
+
+    # What counts as this render's: only Playwright's own temp profiles,
+    # by an absolute path, on the given processes' command lines.
+    write_cmdline(49_980, "chrome", "--user-data-dir=playwright_chromiumdev_profile-relative")
+    write_cmdline(49_981, "chrome", f"--user-data-dir={other}")
+    write_cmdline(49_982, "chrome", "--headless")
+    check(renderer._profile_dirs([49_980, 49_981, 49_982, 49_983]) == [],
+          "a relative path, a folder by another name, no --user-data-dir, a process gone: nothing to remove")
+    check(renderer._profile_dirs([49_990, 49_990]) == [str(neighbour)], "a folder named twice is listed once")
+    renderer._remove_profiles([str(other), str(CHROME_TMP / "playwright_chromiumdev_profile-gone")])
+    check(other.is_dir(), "the remover itself refuses a folder by another name (and a gone one is no error)")
+    link = CHROME_TMP / "playwright_chromiumdev_profile-link"
+    try:
+        link.symlink_to(neighbour, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        print("    skip the link check: this system can't make one (Windows without the right)")
+    else:
+        renderer._remove_profiles([str(link)])
+        check(link.is_symlink() and (neighbour / "Default").is_dir(),
+              "a link by Playwright's name is not followed nor removed")
+        link.unlink()
+    with mock.patch.object(renderer, "_PROC", _tmp / "no-proc-here"):
+        check(renderer._profile_dirs([browser.pid]) == [], "no /proc (Windows): nothing read, nothing removed")
+
+    # A good render whose browser.close() fails (review L2-2): the PDF is
+    # made, and its folder, which Playwright then leaves, is removed too.
+    MODE["pdf_seconds"], MODE["close_fails"] = 0.1, True
+    try:
+        renderer.html_to_pdf(page(), str(_tmp / "close-failed.pdf"))
+    finally:
+        MODE["close_fails"] = False
+    browser = BROWSERS[max(BROWSERS)]
+    check((_tmp / "close-failed.pdf").exists() and not browser.profile.exists() and neighbour.is_dir(),
+          "a good render whose browser close fails: its PDF, and its folder removed (the other render's kept)")
+
+    # A folder that can't even be checked (review L2-1: Python 3.13's
+    # is_dir raises EACCES/EIO) must not replace the render's own answer:
+    # still RenderTimeout (the api's 429 "try again", not a 500), and logged.
+    real_is_dir = Path.is_dir
+
+    def denied(self, *args, **kwargs):
+        if self.name.startswith("playwright_chromiumdev_profile-") and self.name != neighbour.name:
+            raise PermissionError(13, "made-up permission denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    MODE["pdf_seconds"] = None
+    grab = Grab()
+    logging.getLogger("app.rendering.renderer").addHandler(grab)
+    try:
+        with mock.patch.object(Path, "is_dir", denied):
+            renderer.html_to_pdf(page(), str(_tmp / "denied.pdf"))
+        raised = None
+    except Exception as exc:  # noqa: BLE001 -- what it raised is the check
+        raised = exc
+    finally:
+        logging.getLogger("app.rendering.renderer").removeHandler(grab)
+        MODE["pdf_seconds"] = 0.1
+    browser = BROWSERS[max(BROWSERS)]
+    check(isinstance(raised, renderer.RenderTimeout),
+          "a profile folder that can't be checked: the render still ends in RenderTimeout", repr(raised))
+    check(any("Couldn't check or remove the Chromium profile folder" in line and "(PermissionError)" in line
+              and "made-up" not in line for line in grab.lines),
+          "...and the log says so, by the error's type only", grab.lines)
+    shutil.rmtree(browser.profile, ignore_errors=True)
+    shutil.rmtree(neighbour)
+    shutil.rmtree(other)
+
+
 def main() -> int:
     for name, fn in (
         ("1. the setting", setting_section),
@@ -350,6 +494,7 @@ def main() -> int:
         ("5. the website's answer", website_section),
         ("6. Chromium that can't list its processes", unlisted_section),
         ("7. the deadline keeps every process it was shown", deadline_section),
+        ("8. a stopped render's Chromium profile folder", profile_section),
     ):
         print(f"  {name}")
         try:

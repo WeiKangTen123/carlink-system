@@ -28,6 +28,15 @@ x-bot-service: &bot-service
     dockerfile: Dockerfile
   restart: always
   logging: *default-logging
+  # A small init (Docker's docker-init, tini) as PID 1, with python as its
+  # child (safety review L4, 13 Dec 2026): both processes print PDFs with
+  # headless Chromium (app/rendering/renderer.py; the bot on Confirm & save),
+  # and a finished or stopped render's Chromium helpers are handed to PID 1.
+  # Python as PID 1 never reaped them, so they stayed as zombies (seen on
+  # staging, and 2 in production's api). The init reaps them and passes
+  # docker stop's SIGTERM on to python, as before. Staging gets it from here
+  # too (its override doesn't change it).
+  init: true
   environment:
     - GEMINI_API_KEY=${GEMINI_API_KEY:?GEMINI_API_KEY must be set}
     # Optional here (a staging stack runs without a bot); infra/deploy.sh

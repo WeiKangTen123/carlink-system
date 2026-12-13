@@ -9,6 +9,7 @@ import base64
 import logging
 import mimetypes
 import os
+import shutil
 import signal
 import threading
 from datetime import datetime, timezone
@@ -482,6 +483,67 @@ def _chromium_pids(browser) -> list[int]:
         return []
 
 
+# The folder Playwright makes for each launch's Chromium profile, in the
+# temp folder (its --user-data-dir). Playwright deletes it once the browser
+# has gone -- but not after a render the time limit stopped: one folder
+# (about 124 KB) was left in /tmp per stopped render (staging, 13 Dec 2026).
+# So each render removes its own if it is still there at the end, whatever
+# the outcome (a stop, a failure, a close that failed after a good PDF).
+_PROFILE_PREFIX = "playwright_chromiumdev_profile-"
+_USER_DATA_ARG = b"--user-data-dir="
+# Where a running process's command line is read (Linux; a test points it
+# elsewhere). Without one (Windows) nothing is read, and nothing removed.
+_PROC = Path("/proc")
+
+
+def _profile_dirs(pids: list[int]) -> list[str]:
+    """The profile folders of THIS render's Chromium: the --user-data-dir on
+    its processes' command lines, read while they run, so another render's
+    folder is never among them. Only Playwright's own temporary profiles
+    (an absolute path named _PROFILE_PREFIX...) count. [] where no command
+    line can be read (no /proc, a process already gone)."""
+    found: list[str] = []
+    for pid in pids:
+        try:
+            args = (_PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        for arg in args:
+            if not arg.startswith(_USER_DATA_ARG):
+                continue
+            path = os.fsdecode(arg[len(_USER_DATA_ARG):])
+            if os.path.isabs(path) and Path(path).name.startswith(_PROFILE_PREFIX) and path not in found:
+                found.append(path)
+    return found
+
+
+def _remove_profiles(paths: list[str]) -> None:
+    """A render's profile folders, if Playwright left them: only a real
+    folder (not a link) by Playwright's name. Never raises -- it runs while
+    the render's own answer (a PDF, RenderTimeout, a failure) is on its way
+    out, and must not replace it: a folder that can't be checked or removed
+    is logged (the error's type only), and left."""
+    for path in paths:
+        folder = Path(path)
+        if not folder.name.startswith(_PROFILE_PREFIX):
+            continue
+        try:
+            # Python 3.13's is_symlink/is_dir/exists answer False for a
+            # missing path, but raise other errors (EACCES, EIO).
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            left = folder.exists()
+        except OSError as exc:
+            logger.warning("Couldn't check or remove the Chromium profile folder %s a PDF render left (%s)",
+                           folder.name, type(exc).__name__)
+            continue
+        if left:
+            logger.warning("Couldn't remove the Chromium profile folder %s a PDF render left", folder.name)
+        else:
+            logger.info("Removed the Chromium profile folder %s a PDF render left", folder.name)
+
+
 class _Deadline:
     """Stops one render's Chromium once the render has run `seconds`.
 
@@ -530,6 +592,7 @@ class _Deadline:
 def _chromium_pdf(html: str, output_path: str) -> None:
     limit = float(settings.pdf_render_timeout_seconds)
     deadline = _Deadline(limit)
+    profiles: list[str] = []
     try:
         with sync_playwright() as p:
             browser = None
@@ -538,6 +601,9 @@ def _chromium_pdf(html: str, output_path: str) -> None:
                 # known until it returns.
                 browser = p.chromium.launch(timeout=limit * 1000)
                 pids = _chromium_pids(browser)
+                # Its profile folder, read while Chromium runs (before any
+                # stop): removed at the end if Playwright left it.
+                profiles = _profile_dirs(pids)
                 deadline.watch(pids)
                 context = browser.new_context(java_script_enabled=False)
                 context.route("**/*", _offline_only)
@@ -572,3 +638,9 @@ def _chromium_pdf(html: str, output_path: str) -> None:
         raise RuntimeError(f"Playwright PDF generation failed: {exc}") from exc
     finally:
         deadline.finish()
+        # Playwright's driver has ended here (the with block is left): a
+        # profile folder of this render's that it didn't get to remove goes
+        # now -- after a stop or a failure, and after a good PDF whose
+        # browser.close() failed or whose limit fired just as page.pdf
+        # returned. After a clean render it is gone already: one stat.
+        _remove_profiles(profiles)

@@ -33,6 +33,10 @@
    telegram-bot get CARLINK_RELEASE in their environment, on both stacks,
    for the detection profile's stamp. These are the only other differences
    production's render may show (EXPECTED_OPS_CHANGES).
+5. AN INIT AS PID 1 (safety review L4, 13 Dec 2026): api and telegram-bot,
+   the two that print PDFs with headless Chromium, run with `init: true` on
+   both stacks, so the Chromium helpers a render leaves behind are reaped,
+   not kept as zombies; the other services are as before.
 
 Offline, no Docker, no real .env: only the repo's files and placeholders.
 """
@@ -167,6 +171,9 @@ EXPECTED_PROD_HARDENING = {
     "services.telegram-bot.volumes": ["volume:infra_bot_data:/app/storage", _CODE_RO,
                                       "volume:infra_ai_secrets:/app/secrets:ro"],
     "services.nginx.image": re.compile(r"nginx:[\w.-]+@sha256:[0-9a-f]{64}"),
+    # Section 5: an init as PID 1 where Chromium runs (safety review L4).
+    "services.api.init": True,
+    "services.telegram-bot.init": True,
 }
 
 
@@ -269,7 +276,8 @@ def prod_unchanged() -> None:
     _check_retired_switches(found, f"api and telegram-bot each lose the {len(EXPECTED_PROD_RETIRED_ENV)} retired switch"
                                    " line(s), from their defaults")
     _check_hardening(found, "hardening: caps api 4G/2, telegram-bot 2G/1.5, dashboard 1G/1, nginx 128M/0.5;"
-                            " the code read-only in api and telegram-bot; nginx pinned by digest")
+                            " the code read-only in api and telegram-bot; nginx pinned by digest;"
+                            " an init in api and telegram-bot")
     check(after["services"]["parts-worker"].get("deploy") == {"resources": {"limits": {"memory": "512M"}}},
           "parts-worker keeps its own 512M cap", repr(after["services"]["parts-worker"].get("deploy")))
     for path in EXPECTED_PROD_CHANGES:
@@ -547,7 +555,35 @@ def main() -> int:
     return 1 if FAILURES else 0
 
 
-SECTIONS = [prod_unchanged, shared_override, staging_stack, ops_safety]
+# Section 5: the services whose processes launch Chromium (the PDF: the api's
+# renders, the bot's Confirm & save). The parts worker has no browser.
+CHROMIUM_SERVICES = ("api", "telegram-bot")
+
+
+def init_reaper() -> None:
+    print("\n5. an init as PID 1 where Chromium runs (safety review L4)")
+    prod = render([cr.PROD_FILE], dict(cr.PROD_ENV_DEFAULTS))
+    shared = render([cr.PROD_FILE, SHARED_FILE], dict(cr.PROD_ENV_DEFAULTS))
+    staging = render([cr.PROD_FILE, STAGING_FILE, SHARED_FILE], staging_env())
+    for name, r in (("production", prod), ("production + shared AI folder", shared), ("staging", staging)):
+        inits = {svc: body.get("init") for svc, body in r["services"].items()}
+        want = {svc: (True if svc in CHROMIUM_SERVICES else None) for svc in inits}
+        check(inits == want and set(CHROMIUM_SERVICES) <= set(inits),
+              f"{name}: init: true for api and telegram-bot (they launch Chromium), none for the others", repr(inits))
+    # The YAML boolean, not a string: `docker compose config` refuses
+    # init: "true" with a type error.
+    check(all(prod["services"][svc]["init"] is True for svc in CHROMIUM_SERVICES),
+          "init is the YAML boolean true (not a string)")
+    # The bot-service Dockerfile has no ENTRYPOINT of its own (no tini of
+    # its own to clash with), and its command is python's, unchanged.
+    dockerfile = text("apps/bot-service/Dockerfile")
+    check(not re.search(r"(?m)^\s*ENTRYPOINT\b", dockerfile), "the bot-service image has no ENTRYPOINT of its own")
+    check(prod["services"]["api"]["command"][:3] == ["python", "-m", "uvicorn"]
+          and prod["services"]["telegram-bot"]["command"] == ["python", "-m", "app.main", "--bot-only"],
+          "api and telegram-bot run the same commands as before (under the init)")
+
+
+SECTIONS = [prod_unchanged, shared_override, staging_stack, ops_safety, init_reaper]
 
 if __name__ == "__main__":
     sys.exit(main())

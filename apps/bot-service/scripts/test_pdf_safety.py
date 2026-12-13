@@ -144,6 +144,22 @@ ok("case photos are still embedded in a normal report")
 # render ends in RenderTimeout, its slot is free, and the next one prints.
 stopped: list[int] = []
 real_kill = renderer._kill_process
+# Its Chromium profile folder (Playwright's playwright_chromiumdev_profile-*,
+# left behind after a stop): the renderer finds it on Chromium's command
+# line (/proc, so Linux: CI and the containers) and removes it. Playwright
+# makes it in its driver's temp folder: a folder of this test's own here, so
+# no other render's folder is in the count.
+own_tmp = Path(_tmp, "chromium-tmp")
+own_tmp.mkdir()
+temp_vars = {var: os.environ.get(var) for var in ("TMPDIR", "TEMP", "TMP")}
+os.environ.update({var: str(own_tmp) for var in temp_vars})
+removed: list[list[str]] = []
+real_remove = renderer._remove_profiles
+
+
+def recording_remove(paths: list[str]) -> None:
+    removed.append(list(paths))
+    real_remove(paths)
 
 
 def recording_kill(pid: int) -> None:
@@ -155,6 +171,7 @@ slow_page = "<html><body>" + "".join(
     f'<div style="page-break-after:always">Made-up page {i}</div>' for i in range(3000)) + "</body></html>"
 too_slow = out_dir / "too_slow.pdf"
 renderer._kill_process = recording_kill
+renderer._remove_profiles = recording_remove
 started = time.monotonic()
 try:
     with mock.patch.object(settings, "pdf_render_timeout_seconds", 1.5):
@@ -164,10 +181,24 @@ except renderer.RenderTimeout:
     pass
 finally:
     renderer._kill_process = real_kill
+    renderer._remove_profiles = real_remove
+    for var, value in temp_vars.items():
+        if value is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = value
 took = time.monotonic() - started
 assert stopped, "no Chromium process was stopped"
 assert took < 60, f"the render took {took:.1f}s to end after its 1.5 s limit"
 assert renderer._render_slots._value == renderer.MAX_CONCURRENT_RENDERS, "its slot was not freed"
+left = sorted(p.name for p in own_tmp.glob("playwright_chromiumdev_profile-*"))
+if Path("/proc/self/cmdline").exists():
+    assert len(removed) == 1 and len(removed[0]) == 1 and Path(removed[0][0]).parent == own_tmp, \
+        f"the render didn't find its own profile folder on Chromium's command line: {removed}"
+    assert left == [], f"a stopped render left its Chromium profile folder: {left}"
+    ok("a render past the time limit leaves no Chromium profile folder (found on its command line, removed)")
+else:
+    print("  skip the profile folder check: no /proc here (Linux only; CI runs it)")
 after = out_dir / "after_timeout.pdf"
 renderer.html_to_pdf("<html><body>Made-up page after the stop</body></html>", str(after))
 assert after.read_bytes().startswith(b"%PDF-")
