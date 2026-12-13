@@ -486,10 +486,18 @@ def _carry_over_damage(
     named_only = [part for part in draft.damaged_parts or []
                   if part not in listed_names and part not in held_parts and held_off(part)]
     records = tapped if isinstance(tapped, dict) else {}
-    held_ranks = [_severity_rank(item.severity) for item in held] + [
-        max((_severity_rank((record.get("item") or {}).get("severity")) for key, record in records.items()
-             if _same_part(part, key)), default=-1)
-        for part in named_only
+
+    def tap_rank(part: Optional[str]) -> int:
+        # The severity the part had when a tap took it off; -1 if none did.
+        return max((_severity_rank((record.get("item") or {}).get("severity")) for key, record in records.items()
+                    if _same_part(part, key)), default=-1)
+
+    # A held part ranks by the higher of the re-read's severity and its tap
+    # record's (round 7 L1): a re-read that rates a tapped-off part lower, or
+    # not at all, but keeps a high overall must not leave the overall above
+    # every part still listed.
+    held_ranks = [max(_severity_rank(item.severity), tap_rank(item_key(item.model_dump()))) for item in held] + [
+        tap_rank(part) for part in named_only
     ]
 
     def clear_held(result: SecurityIncidentDraft) -> SecurityIncidentDraft:

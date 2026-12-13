@@ -343,7 +343,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     model's fresh re-reads have done (the reason _carry_over_damage exists).
     AI["drop"]: a part this read leaves out, photos or not (a noisy re-read).
     AI["shows"]: photo number -> the parts it shows, for this read (in place of
-    SHOWS; "Other: <name>" an unlisted part); AI["sev"]: a part's severity;
+    SHOWS; "Other: <name>" an unlisted part); AI["sev"]: a part's severity
+    ("-": the read leaves it unrated);
     AI["level"]: the read's overall label, whatever its parts say.
     The time: 16:45 once a message says so (2026-12-02 08:00 once one says
     that). AI["facts"]: the plate, date, type of claim, workshop and
@@ -380,10 +381,11 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
         found.pop(AI["drop"], None)
     items = [DamageSummaryItem(part="Other / Not Listed" if p.startswith(OTHER) else p,
                                other_part_name=p[len(OTHER):] if p.startswith(OTHER) else None,
-                               damage_type="Dent", severity=AI["sev"].get(p) or SEVERITY.get(p, "Moderate"),
+                               damage_type="Dent", severity=None if AI["sev"].get(p) == "-"
+                               else AI["sev"].get(p) or SEVERITY.get(p, "Moderate"),
                                photo_reference=ref, ai_confidence="High" if ref else None)
              for p, ref in found.items()]
-    worst = max((CANONICAL_SEVERITIES.index(i.severity) for i in items), default=None)
+    worst = max((CANONICAL_SEVERITIES.index(i.severity) for i in items if i.severity), default=None)
     if AI["level"]:
         worst = CANONICAL_SEVERITIES.index(AI["level"])
     facts = {}
@@ -2150,6 +2152,21 @@ async def check_words_take_parts_out() -> None:
     await text(out, "confirm")
     check(filed_parts() == (["Boot Lid", "Parking Sensor"], ["Boot Lid", "Parking Sensor"], "Minor"),
           "...and so it is filed", filed_parts())
+
+    print("    (round 7) a tapped-off part ranks by the higher of the re-read's severity and the one it had at the tap")
+    for later, said in (("Minor", "rated lower (Minor)"), ("-", "left unrated")):
+        out = await first_draft(shows=REAR, stubborn=True, sev={**sev, "Rear Bumper": "Moderate"})
+        sent = len(out.markups)
+        await text(out, "the rear bumper is not damaged")
+        asked = questions(out, sent)
+        await tap(out, asked[0][2][0] if asked else "")
+        AI.update(sev={**sev, "Rear Bumper": later}, level="Moderate")
+        await text(out, "the boot lid is dented")
+        check(parts() == ["Boot Lid", "Parking Sensor"] and "Rear Bumper" not in session().draft.damaged_parts
+              and session().draft.severity_level == "Minor",
+              f"after a Yes on the Moderate bumper, a re-read listing it {said} with overall Moderate: Minor, "
+              "not above every part listed (round 7 L1)",
+              (parts(), session().draft.damaged_parts, session().draft.severity_level))
 
 
 def asked_about(listed: list[str], words: str) -> list[str]:
