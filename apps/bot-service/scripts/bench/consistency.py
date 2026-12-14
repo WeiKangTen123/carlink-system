@@ -10,8 +10,13 @@ The files of a set are K repeat runs of ONE setting: one file run with
 refused unless --force). Their repetitions are the K runs. The baseline,
 when given, is another set pooled the same way, shown beside it.
 
-Per case and in total (TOTAL: each run the sum over the cases, over the
-complete runs only, as benchmark_intake.summarize counts them):
+Per case and in total, every measure over the COMPLETE runs only -- the
+repetitions in which every case scored, as benchmark_intake.summarize's
+TOTAL counts them (TOTAL: each run the sum over the cases). A case's scored
+run in a repetition where another case errored or was stopped (the call
+cap stops the last cases of the last run) is left out of every measure and
+counted, with a warning (review M2): a case scored in 1 run of 3 must not
+count as "found in all runs" on that one run.
 
   - parts found, wrong sides and extras: mean [min-max] over the runs --
     the strict score (score_parts), as each run stored it (--key: scored
@@ -28,7 +33,9 @@ complete runs only, as benchmark_intake.summarize counts them):
     another (a pair of runs whose sides for it differ, neither holding the
     other's: Left+Right against Left is a part missed, not a flip); and
     parts whose side was "(side undetermined)" in some runs and placed in
-    others;
+    others -- a coarser undetermined name counts for each placed part it
+    stands for, as the strict score matches it ("Door (side undetermined)"
+    for "Left Front Door": benchmark_intake.covers; review L6);
   - extras: mean [min-max], and per case which extras came back in how many
     runs;
   - suggestions, when the result records them (contract 9's "suggestions"
@@ -69,7 +76,8 @@ PRIVACY_NOTE = ("cases are numbered 1..N in the sorted order of their names (the
                 "no case name, plate, VIN or person's name is printed")
 LIST_NOTE = ("the list = each run's drafted damage list (not the suggestions); steadiness = the mean Jaccard over "
              "every pair of runs of the list without sides and with sides (1 = the same list every run); "
-             "[min-max] are over the runs (steadiness: over the pairs of runs)")
+             "every measure is over the complete runs only (every case scored), [min-max] over those runs "
+             "(steadiness: over their pairs)")
 SIDES = ("Left", "Right")
 UNDETERMINED = "undetermined"
 NO_SOURCE = "(source not recorded)"
@@ -181,14 +189,24 @@ def side_flips(runs: list[dict]) -> tuple[list[dict], list[dict]]:
     """(flipped, unsure): per part (without its side), the runs that drafted
     it Left, Right and "(side undetermined)"; flipped = a pair of runs whose
     Left/Right differ with neither holding the other's, unsure = undetermined
-    in some runs and placed in others."""
+    in some runs and placed in others. An undetermined name marks every
+    part placed in any run that it stands for (benchmark_intake.covers:
+    "Door (side undetermined)" for "Left Front Door", review L6), or its
+    own family when it stands for none."""
+    lists = [drafted(run) for run in runs]
+    placed_parts = sorted({family(name) for names in lists for name in names if side_of(name) in SIDES})
     per_run = []
-    for run in runs:
+    for names in lists:
         sides: dict[str, set] = {}
-        for name in drafted(run):
+        for name in names:
             side = side_of(name)
-            if side is not None:
-                sides.setdefault(family(name), set()).add(side)
+            if side is None:
+                continue
+            parts = [family(name)]
+            if side == UNDETERMINED:
+                parts = [p for p in placed_parts if bench.covers(name, p)] or parts
+            for part in parts:
+                sides.setdefault(part, set()).add(side)
         per_run.append(sides)
     flipped, unsure = [], []
     for part in sorted({p for sides in per_run for p in sides}):
@@ -265,17 +283,24 @@ def _rep(run: dict) -> int:
     return int(run.get("rep") or 1)
 
 
-def analyse_case(runs: list[dict], key_parts: list[str] | None) -> dict:
-    """One case's runs (every repetition, errored ones too)."""
-    ok = sorted([r for r in runs if bench.run_ok(r)], key=_rep)
+def analyse_case(runs: list[dict], key_parts: list[str] | None, complete: list[int] | None = None) -> dict:
+    """One case's runs (every repetition, errored ones too), measured over
+    the complete runs only: `complete`, the set's complete repetitions
+    (benchmark_intake.summarize's complete_reps; None: every scored run of
+    the case). A scored run outside them is left out of every measure and
+    counted in "left_out" (review M2)."""
+    scored = [r for r in runs if bench.run_ok(r)]
+    ok = sorted([r for r in scored if complete is None or _rep(r) in complete], key=_rep)
     n = len(ok)
-    out = {"runs": n, "errors": len(runs) - n,
+    out = {"runs": n, "errors": len(runs) - len(scored), "left_out": len(scored) - n,
            "found": bench.stats([r["parts"]["found"] for r in ok]),
            "wrong_side": bench.stats([len(r["parts"]["wrong_side"]) for r in ok]),
            "extra": bench.stats([len(r["parts"]["extra"]) for r in ok]),
            "expected": sorted({r["parts"].get("expected") for r in ok if isinstance(r["parts"].get("expected"), int)})}
     if key_parts is None:
-        key_parts = sorted({p for r in ok for p in list(r["parts"].get("found_parts") or {})
+        # The key's parts as the scored runs name them (every scored run:
+        # the list of parts only, no count).
+        key_parts = sorted({p for r in scored for p in list(r["parts"].get("found_parts") or {})
                             + list(r["parts"].get("missed") or []) + [w[1] for w in r["parts"].get("wrong_side") or []]})
     parts = []
     for part in key_parts:
@@ -315,16 +340,18 @@ def steadiness_of(runs: list[dict]) -> dict:
 
 
 def analyse(runs: list[dict], numbers: dict, key: dict | None = None) -> dict:
-    """A set's measures: per case ("case N") and TOTAL."""
+    """A set's measures: per case ("case N") and TOTAL, every one over the
+    complete runs only (review M2)."""
     names = list(dict.fromkeys(r.get("case") for r in runs))
+    summary = bench.summarize(runs)
+    complete = summary["complete_reps"]
     cases = {}
     for name in sorted(names, key=lambda x: _number(numbers[str(x)])):
         key_parts = [p["part"] for p in key[name]["parts"]] if key and name in key else None
-        cases[numbers[str(name)]] = analyse_case([r for r in runs if r.get("case") == name], key_parts)
-    summary = bench.summarize(runs)
-    complete = summary["complete_reps"]
+        cases[numbers[str(name)]] = analyse_case([r for r in runs if r.get("case") == name], key_parts, complete)
     total = {"runs": summary["reps"], "complete_runs": len(complete), "cases": len(names),
-             "case_runs_errored": len(summary["errors"])}
+             "case_runs_errored": len(summary["errors"]),
+             "case_runs_left_out": sum(c["left_out"] for c in cases.values())}
     for metric in ("found", "wrong_side", "extra"):
         total[metric] = summary["total"].get(metric)
     for verdict in ("all", "some", "none"):
@@ -335,7 +362,7 @@ def analyse(runs: list[dict], numbers: dict, key: dict | None = None) -> dict:
     total["steadiness"] = {k: v for k, v in steadiness_of(runs).items() if k != "complete_runs"}
     for k in ("side_flip_parts", "side_flip_pairs", "side_unsure_parts"):
         total[k] = sum(c[k] for c in cases.values())
-    total["suggestions"] = suggestions([r for r in runs if bench.run_ok(r)])
+    total["suggestions"] = suggestions([r for r in runs if bench.run_ok(r) and _rep(r) in complete])
     return {"total": total, "cases": cases}
 
 
@@ -426,8 +453,14 @@ def _metric_rows(a: dict, b: dict | None, total: bool) -> list[list[str]]:
 
     if total:
         rows = [["  runs (complete/all)", *both(lambda s: f"{s['complete_runs']}/{s['runs']}")]]
+        left_out = "case_runs_left_out"
     else:
-        rows = [["  runs (scored/errored)", *both(lambda s: f"{s['runs']}/{s['errors']}")]]
+        rows = [["  runs (counted/errored)", *both(lambda s: f"{s['runs']}/{s['errors']}")]]
+        left_out = "left_out"
+    if a.get(left_out) or _get(b, left_out):
+        # Review M2: scored, but in a run that isn't complete -- out of
+        # every number below.
+        rows.append(["  scored runs left out (not complete)", *both(lambda s: _cell(s.get(left_out)))])
     rows += [[f"  {label}", *both(lambda s, k=k: _cell(s.get(k)))] for label, k in METRIC_ROWS]
     rows.append(["  key parts found in all runs / some / none",
                  *both(lambda s: "/".join(_cell(s.get(f"parts_{v}")) for v in ("all", "some", "none")))])
@@ -548,6 +581,11 @@ def build(files: list[Path], baseline: list[Path] | None = None, key: dict | Non
             continue
         out[name] = {"label": s["label"], "git_ref": s["git_ref"], "files": s["files"],
                      **analyse(s["runs"], numbers, key)}
+        for number, case in out[name]["cases"].items():
+            if case["left_out"]:
+                problems.append(f"{number}: {case['left_out']} scored run(s) of the {'baseline' if s is b else 'set'} "
+                                "left out of every measure -- in runs where another case errored or was stopped; "
+                                "only complete runs count")
     out["steadiness_vs_baseline"] = (steadiness_checks(steadiness_of(b["runs"]), steadiness_of(a["runs"]))
                                      if b else None)
     return out

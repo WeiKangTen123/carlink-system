@@ -3450,6 +3450,13 @@ def ai_settings(settings) -> dict:
     out.update(light_ai_settings(settings))
     out.update(walk_ai_settings(settings))
     out.update(wave2_ai_settings(settings))
+    # GEMINI_SEED while on, from the container's env or --set alike (review
+    # M1): a seeded run is another arm than an unseeded one, and join_runs /
+    # consistency.py compare ai_settings to keep the two apart. Off (None):
+    # the record as before.
+    seed = getattr(settings, "gemini_seed", None)
+    if seed is not None:
+        out["gemini_seed"] = seed
     return out
 
 
@@ -3754,10 +3761,11 @@ CALL_CAP_TEXT = "the run's call cap (--max-calls)"
 def call_cap(A, limit: int):
     """--max-calls: the C3 trial's round cap on this whole run, reused as it
     is (scripts/bench/fallback_trial.py: Round, install_round_cap) -- every
-    try noted as sent (runs.note_attempt) counts, and once `limit` are sent
-    every further try is refused at its rate-limit slot (call_structured's
-    first and retry slots) as the staging lane refuses one: a LaneRefused,
-    nothing sent. Its refusal reads "the C3 trial's round cap (--round-cost)
+    try is counted at its rate-limit slot (call_structured's first and retry
+    slots) before it is sent, and once `limit` are counted every further try
+    is refused there as the staging lane refuses one: a LaneRefused, nothing
+    sent -- tries in parallel threads can't pass the cap together (review
+    L1). Its refusal reads "the C3 trial's round cap (--round-cost)
     is reached" in the run log: the same cap. Returns the cap (.cap, .sent,
     .refused, .full())."""
     # Run as a script this module is "__main__": fallback_trial's own

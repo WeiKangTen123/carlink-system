@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Runs scripts/benchmark_intake.py for one git ref inside the live carlink_api
-# container, on a scratch database and storage, and copies the result JSON
-# out to ~/carlink-bench/out/LABEL.json. Runs ON THE SERVER as user weika.
+# Runs scripts/benchmark_intake.py (or BENCH_SCRIPT's script, below) for one
+# git ref inside STAGING's api container (BENCH_CONTAINER, by default
+# carlink_staging_api; production's containers are refused), on a scratch
+# database and storage, and copies the result JSON out to
+# ~/carlink-bench/out/LABEL.json. Runs ON THE SERVER as user weika.
 #
 #   bash run_bench.sh LABEL GIT_REF [extra benchmark_intake.py options]
 #   e.g. bash run_bench.sh baseline-3x feat/bench-harness --repeat 3
 #
-# The ref's apps/bot-service is taken with git archive -- the live checkout
-# in /opt/carlink-system is never switched, so deploys are unaffected -- and
-# copied into the container under /tmp/bench/code/LABEL. The live code,
-# database and storage are not touched. BENCH_HARNESS_REF=<ref> overlays
-# benchmark_intake.py and scripts/bench/ from another ref, to measure a
-# branch that doesn't carry this harness yet.
+# The ref's apps/bot-service is taken with git archive -- the checkout in
+# BENCH_REPO (by default staging's, /opt/carlink-staging) is never switched,
+# so deploys are unaffected -- and copied into the container under
+# /tmp/bench/code/LABEL. The stack's own code, database and storage are not
+# touched. BENCH_HARNESS_REF=<ref> overlays benchmark_intake.py and
+# scripts/bench/ from another ref, to measure a branch that doesn't carry
+# this harness yet.
 #
-# The Gemini key: the live container already has it in its environment, and
+# The Gemini key: the container already has it in its environment, and
 # docker exec inherits that. This script never reads, prints or writes it
 # (no docker inspect, no printenv, no env file).
 #
-# Quota: the benchmark's STORAGE_DIR/.ratelimit is a symlink to the live
-# /app/storage/.ratelimit, so its calls count in the same 12-per-minute
-# window as the live app's (app/ai/rate_limit.py) instead of bypassing it.
+# Quota: the benchmark's STORAGE_DIR/.ratelimit is a symlink to the
+# container's own /app/storage/.ratelimit, so its calls count in the same
+# per-minute window as that stack's app (app/ai/rate_limit.py) instead of
+# bypassing it.
 #
 # Staging (plans/2026-11-22-enhance-staging, Phase 3): production and staging
 # share ONE Gemini key, so a benchmark runs in the STAGING LANE of the shared
@@ -32,30 +36,35 @@
 # Since review M5 those are the DEFAULTS (BENCH_CONTAINER, BENCH_REPO).
 # BENCH_LANE=staging (the default) needs the shared folder mounted in the
 # container (GEMINI_SHARED_QUOTA_DIR): the script refuses otherwise.
-# Production's container (BENCH_CONTAINER=carlink_api: the live storage and
-# secrets mounted, and a benchmark would share the live api's 4 GB memory
-# cap) and BENCH_LANE=prod where the shared guard
-# is on (production's 12 a minute and its whole day for a benchmark) are
-# refused unless the FIRST option says so, with the reason:
+# Any container that is not staging's (BENCH_CONTAINER not carlink_staging_*:
+# carlink_api, carlink_telegram_bot and production's others have the live
+# storage and secrets mounted, and a benchmark would share their memory; review
+# L4) and BENCH_LANE=prod where the shared guard is on (production's 12 a
+# minute and its whole day for a benchmark) are refused unless the FIRST
+# option says so, with the reason:
 #   bash run_bench.sh --allow-prod-bench "<why>" LABEL REF ...
 #
-# The call cap (BENCH_SCRIPT=benchmark_intake, the default): every run gets
-# benchmark_intake.py --max-calls BENCH_MAX_CALLS (100) -- the C3 trial's
-# round cap reused: once the run has sent that many requests, every further
-# try is refused before it is sent and no new case starts. In the staging
+# The call cap -- for benchmark_intake runs (BENCH_SCRIPT=benchmark_intake,
+# the default) only: every such run gets benchmark_intake.py --max-calls
+# BENCH_MAX_CALLS (100) -- the C3 trial's round cap reused: each try is
+# counted at its rate-limit slot before it is sent, and once the run has
+# counted that many, every further try is refused there and no new case
+# starts (tries in parallel threads can't pass it together). In the staging
 # lane, before any code is fetched, today's quota is read in the container
 # with the C3 runner's own check (run_fallback_trial.sh quota_check, the
 # same Python): the run starts only while the staging lane may send today,
 # staging's requests so far plus the cap stay within BENCH_DAY_BUDGET (200
 # of staging's 300), production has sent under BENCH_PROD_QUIET (250), and
-# every light model of the main and zone chains has room for the cap above
-# production's reserve. A longer run asks for more with BENCH_MAX_CALLS=N
-# (the day check then needs room for N); never --max-calls in the options.
-# In the prod lane (--allow-prod-bench) the day check can't run (it is the
-# staging lane's): the cap alone applies. fallback_trial has its own cap
-# (--round-cost: run_fallback_trial.sh passes it and checks the day before
-# each round); replay_links sends nothing; replay_link_check's calls are its
-# --link-check-max-calls a case.
+# every light model of the main, zone, sort (the rescue sort's too) and link
+# chains has room for the cap above production's reserve. A longer run asks
+# for more with BENCH_MAX_CALLS=N (the day check then needs room for N);
+# never --max-calls in the options. In the prod lane (--allow-prod-bench)
+# the day check can't run (it is the staging lane's): the cap alone applies.
+# The other scripts get neither this cap nor this day check: fallback_trial
+# has its own cap (--round-cost: run_fallback_trial.sh passes it and checks
+# the day before each round); replay_links sends nothing; replay_link_check
+# is LIVE and bounded only by its --link-check-max-calls a case (times the
+# stored runs and --repeat) and the staging lane's own guard.
 #
 # PII (photos, key.json, reports, results, logs) stays in ~/carlink-bench
 # (0700) and the container's /tmp/bench (0700); none of it goes into git.
@@ -156,9 +165,13 @@ case "$LANE" in
     staging | prod) ;;
     *) die "BENCH_LANE: staging (the default) or prod" ;;
 esac
-if [ "$CONTAINER" = carlink_api ] && [ -z "$ALLOW_PROD" ]; then
-    die "carlink_api is PRODUCTION's container (live storage and secrets, the live api's memory). Benchmarks run in staging (the default, carlink_staging_api), or: bash run_bench.sh --allow-prod-bench \"<why>\" ..."
-fi
+# Review L4: every container but staging's -- carlink_api, carlink_telegram_bot
+# and production's others, not only the api by name.
+case "$CONTAINER" in
+    carlink_staging_*) ;;
+    *) [ -n "$ALLOW_PROD" ] ||
+        die "$CONTAINER is not one of staging's containers (carlink_staging_*): production's (carlink_api, carlink_telegram_bot ...) have the live storage and secrets and their memory. Benchmarks run in staging (the default, carlink_staging_api), or: bash run_bench.sh --allow-prod-bench \"<why>\" ..." ;;
+esac
 
 [ "$(id -u)" -ne 0 ] || die "run as user weika, not root (the files in $HOME_DIR must stay theirs)"
 for tool in docker git tar flock df awk; do
@@ -252,7 +265,10 @@ if totals["staging"] + cost > budget:
     say("stop", f"staging has sent {totals['staging']} today; a round may take {cost} (trial budget {budget})", totals)
 if totals["prod"] >= prod_quiet:
     say("stop", f"production has sent {totals['prod']} today (the trial pauses at {prod_quiet})", totals)
-chains =f"{settings.gemini_model_chain},{settings.gemini_zone_chain}"
+# The main read's, the zone reads', the sort's (the rescue sort's too) and
+# the linked check's chains (review L2).
+chains = ",".join((settings.gemini_model_chain, settings.gemini_zone_chain,
+                   getattr(settings, "gemini_triage_model_chain", ""), getattr(settings, "gemini_link_chain", "")))
 for model in dict.fromkeys(m.strip() for m in chains.split(",") if m.strip()):
     limit = q.model_limit(model)
     if limit is None:

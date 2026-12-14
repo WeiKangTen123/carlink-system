@@ -756,9 +756,9 @@ def wrapper_review() -> None:
           and c3.get("stopped") == 1 and c3.get("round_refused", 0) >= 1,
           f"M3: a cap of {cap} (the case sends {full}): the round's further tries refused at their slot, the "
           "case-run stopped -- left out of every number", (f1.get("stopped"), report.outcome(cut), c3))
-    check(c3.get("round_sent") == cut["_requests"] and cap <= c3["round_sent"] < full,
-          "... nothing went out past the cap but tries already in flight: the round's count is what the fake "
-          "Gemini got", (c3, cut["_requests"]))
+    check(c3.get("round_sent") == cut["_requests"] == cap,
+          "... nothing went out past the cap, not even a try in flight (each counted at its slot, before it is "
+          "sent: review L1): the round's count is what the fake Gemini got", (c3, cut["_requests"]))
 
     two = trial_run("t-capped-two", TRIAL_SET + ["--round-cost", str(full), "--repeat", "2"], whole=True)
     runs = two.get("runs") or []
@@ -1127,13 +1127,14 @@ def quota_body_checks() -> None:
     (folder / "body.py").write_text(body, encoding="utf-8")
     (folder / "driver.py").write_text(QUOTA_DRIVER, encoding="utf-8")
 
-    def ask(counts: dict, cost=60, budget=200, prod_quiet=250, lane="staging") -> dict:
+    def ask(counts: dict, cost=60, budget=200, prod_quiet=250, lane="staging", chains=None) -> dict:
         env = dict(os.environ)
         for name in list(env):
             if name.startswith("GEMINI_") or name.startswith("INTAKE_"):
                 env.pop(name)
         env.update({"GEMINI_QUOTA_LANE": lane, "GEMINI_SHARED_QUOTA_DIR": str(folder / "shared"),
                     "C3_TEST_COUNTS": json.dumps(counts), "PYTHONPATH": str(HERE.parent)})
+        env.update(chains or {})
         proc = subprocess.run([sys.executable, str(folder / "driver.py"), str(folder / "body.py"), str(budget),
                                str(cost), str(prod_quiet)], cwd=str(HERE.parent), env=env, capture_output=True,
                               text=True, timeout=120)
@@ -1167,6 +1168,20 @@ def quota_body_checks() -> None:
     got = ask({strong: {"prod": 30, "staging": 5}, lite: {"prod": 10, "staging": 7}})
     check(got.get("totals") == {"prod": 40, "staging": 12},
           "... its totals: today's requests by lane, every model (the runner's real count of a round)", got)
+    # Review L2 (seed/consistency): the sort's chain (the rescue sort's too)
+    # and the linked check's chain are checked for room as well -- here the
+    # main and zone chains don't hold the light model that is short.
+    other = "gemini-3.1-flash-lite"
+    narrow = {"GEMINI_MODEL_CHAIN": strong, "GEMINI_ZONE_CHAIN": other}
+    for label, chains in (("the sort's chain", {**narrow, "GEMINI_TRIAGE_MODEL_CHAIN": lite,
+                                                 "GEMINI_LINK_CHAIN": other}),
+                          ("the linked check's chain", {**narrow, "GEMINI_TRIAGE_MODEL_CHAIN": other,
+                                                         "GEMINI_LINK_CHAIN": lite})):
+        got = ask({lite: {"prod": 170}}, chains=chains)
+        check(got.get("verdict") == "stop" and "gemini-3.5-flash-lite has room for 30" in str(got.get("why")),
+              f"the quota check (L2): a light model short of room on {label} alone -> stop", got)
+    got = ask({lite: {"prod": 170}}, chains={**narrow, "GEMINI_TRIAGE_MODEL_CHAIN": other, "GEMINI_LINK_CHAIN": other})
+    check(got.get("verdict") == "go", "... and on no chain of the run -> go", got)
 
 
 def main() -> int:

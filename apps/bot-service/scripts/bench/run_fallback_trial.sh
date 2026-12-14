@@ -40,8 +40,9 @@
 # Before each round: the window; then today's counts from the quota guard,
 # read in the staging api (quota_guard.day_counts: counts only, never a key):
 # the staging lane's own stop rules, the trial budget, production quiet, and
-# every light model of the main and zone chains with room for a whole round
-# above production's reserve -- a run on which the lane refused a light model is
+# every light model of the main, zone, sort (the rescue sort's too) and link
+# chains with room for a whole round above production's reserve (the sort and
+# link chains since review L2 of the seed/consistency work) -- a run on which the lane refused a light model is
 # quota-limited, its reads weaker, and fallback_report.py leaves it out of the
 # verdict's numbers. "A whole round" is the most a round may send: --round-cost,
 # or more once a round has really sent more (staging's day count before and
@@ -219,7 +220,10 @@ if totals["staging"] + cost > budget:
     say("stop", f"staging has sent {totals['staging']} today; a round may take {cost} (trial budget {budget})", totals)
 if totals["prod"] >= prod_quiet:
     say("stop", f"production has sent {totals['prod']} today (the trial pauses at {prod_quiet})", totals)
-chains =f"{settings.gemini_model_chain},{settings.gemini_zone_chain}"
+# The main read's, the zone reads', the sort's (the rescue sort's too) and
+# the linked check's chains (review L2).
+chains = ",".join((settings.gemini_model_chain, settings.gemini_zone_chain,
+                   getattr(settings, "gemini_triage_model_chain", ""), getattr(settings, "gemini_link_chain", "")))
 for model in dict.fromkeys(m.strip() for m in chains.split(",") if m.strip()):
     limit = q.model_limit(model)
     if limit is None:

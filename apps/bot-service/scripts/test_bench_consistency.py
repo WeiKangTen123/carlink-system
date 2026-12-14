@@ -6,9 +6,13 @@
      undetermined sides, the extras that came back, suggestions real /
      wrong by source (and said plainly when a source or the suggestions
      aren't recorded), files pooled as one set (and other settings
-     refused), --key, the baseline's steadiness verdict, --json; and the
-     PRIVACY rule: no case name (a plate), key folder, VIN, person's name
-     or error text in the table or the JSON -- cases are "case N".
+     refused -- a seeded file and an unseeded one too), --key, the
+     baseline's steadiness verdict, --json; every measure over the
+     complete runs only (a case's scored runs beside a stopped case left
+     out and warned about); a coarser "(side undetermined)" name matched
+     with the sided part it stands for; and the PRIVACY rule: no case name
+     (a plate), key folder, VIN, person's name or error text in the table
+     or the JSON -- cases are "case N".
   2. scripts/bench/gate.py --steadiness: off by default (the gate as it
      was), on it fails a candidate whose list is less steady than the
      baseline's beyond the noise, and one with too few runs to tell.
@@ -17,12 +21,17 @@
      (BENCH_MAX_CALLS), the C3 runner's day check before any code is
      fetched (no room: no run), its Python byte for byte the C3 runner's,
      --max-calls refused in the options, a harness without the cap
-     refused, the prod lane (cap only) and fallback_trial left as it was.
+     refused, every container but staging's refused without
+     --allow-prod-bench, the prod lane (cap only) and fallback_trial left
+     as it was.
   4. scripts/benchmark_intake.py --max-calls on the real pipeline with a
      fake Gemini (scripts/test_c10_integration.py's): the requests sent
-     counted, a case-run the cap cut short "stopped" (an error, out of the
-     scores), no new case once the cap is reached, and nothing in the
-     result file without the flag.
+     counted -- never past the cap -- a case-run the cap cut short
+     "stopped" (an error, out of the scores), no new case once the cap is
+     reached, and nothing in the result file without the flag; the seed
+     (GEMINI_SEED, env or --set) recorded in ai_settings. 4b: the cap
+     reserved at the rate-limit slot -- parallel tries can't pass it, a
+     failed slot gives its count back.
 
     python scripts/test_bench_consistency.py
 
@@ -38,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 
@@ -265,6 +275,33 @@ def consistency_files() -> None:
           "files of different settings (git ref) refused as one set", (code, out[-300:]))
     code, out = run_main([first, other, "--force"])
     check(code == 0 and "2 run(s) of 2 case(s) from 2 file(s)" in out, "... unless --force", out[:400])
+    # Review M1: benchmark_intake records GEMINI_SEED in ai_settings while it
+    # is on (env or --set); a seeded file is another arm than an unseeded one.
+    plain_settings = {"model_chain": "fake-model", "read_mode": "single"}
+    unseeded = saved("unseeded", set_runs(SET_A, [1]), ai_settings=plain_settings)
+    seeded = saved("seeded", [dict(r, rep=2) for r in set_runs(SET_A, [1])],
+                   ai_settings={**plain_settings, "gemini_seed": "photos"})
+    code, out = run_main([unseeded, seeded])
+    check(code not in (0, None) and "another arm" in str(code) and "ai_settings" in str(code),
+          "M1: a seeded file and an unseeded one (ai_settings differ by gemini_seed alone) refused as one set",
+          (code, out[-300:]))
+    code, out = run_main([unseeded, seeded, "--force"])
+    check(code == 0 and "2 run(s) of 2 case(s) from 2 file(s)" in out, "M1: ... unless --force", out[:400])
+    docs = [(p.name, json.loads(p.read_text(encoding="utf-8"))) for p in (unseeded, seeded)]
+    try:
+        consistency.join_runs.join(docs)
+        refused = None
+    except ValueError as exc:
+        refused = str(exc)
+    check(refused is not None and "ai_settings" in refused and len(consistency.join_runs.join(docs, force=True)["runs"]) == 4,
+          "M1: join_runs.py the same: refused (ai_settings differ), joined with --force", refused)
+    other_seed = saved("seeded-7", [dict(r, rep=2) for r in set_runs(SET_A, [1])],
+                       ai_settings={**plain_settings, "gemini_seed": "7"})
+    code, out = run_main([seeded, other_seed])
+    check(code not in (0, None) and "another arm" in str(code), "M1: two different seeds: refused too", code)
+    code, out = run_main([seeded, saved("seeded-again", set_runs(SET_A, [2, 3]),
+                                        ai_settings={**plain_settings, "gemini_seed": "photos"})])
+    check(code == 0, "M1: the same seed in both files: pooled", out[-300:])
 
     short = {CASE_A: KEY[CASE_A][:3], CASE_B: KEY[CASE_B]}
     old_key = saved("old-key", [a_run(c, rep, parts, key=short) for rep in (1, 2, 3)
@@ -342,6 +379,59 @@ def consistency_privacy() -> None:
         code, out = run_main(args)
         check(code == 0 and not leaks(out), f"PRIVACY: nothing private with {' '.join(map(str, args[1:2])) or 'no flag'}",
               leaks(out))
+
+
+def consistency_complete_runs() -> None:
+    """Review M2 (the reviewer's scenario): 3 runs of 2 cases; the call cap
+    stops case 2 in runs 2 and 3, so only run 1 is complete. Every measure
+    -- found, the hit rate, all / some / none, side flips, suggestions --
+    over run 1 alone; case 1's runs 2 and 3 left out and said."""
+    runs = [a_run(CASE_A, 1, ["Rear Bumper", "Left Tail Lamp"], [{"part": "Boot Lid", "source": "zone"}]),
+            a_run(CASE_B, 1, ["Front Bumper", "Right Headlamp"]),
+            a_run(CASE_A, 2, ["Rear Bumper", "Right Tail Lamp"]),
+            a_run(CASE_B, 2, [], error="stopped: the run's call cap (--max-calls) (40 sent) before this case started"),
+            a_run(CASE_A, 3, ["Rear Bumper", "Boot Lid"], [{"part": "Bonnet", "source": "zone"}]),
+            a_run(CASE_B, 3, [], error="stopped: the run's call cap (--max-calls) (40 sent) before this case started")]
+    res = consistency.build([saved("capped-set", runs)])
+    t, a, b = res["set"]["total"], res["set"]["cases"]["case 1"], res["set"]["cases"]["case 2"]
+    check(t["complete_runs"] == 1 and t["found"]["mean"] == 4 and t["case_runs_left_out"] == 2,
+          "M2: one complete run (run 1): TOTAL parts found 4, case 1's 2 other scored runs left out", t)
+    check((t["parts_all"], t["parts_some"], t["parts_none"], t["key_parts"]) == (4, 0, 2, 6)
+          and near(t["part_hit_rate"], 0.667),
+          "M2: TOTAL all / some / none 4/0/2 and hit rate 0.667 over that run -- the same 4 parts as 'found', "
+          "never 3/2/1 from case 1's runs that have no case 2 beside them", t)
+    check((a["runs"], a["errors"], a["left_out"]) == (1, 0, 2) and (b["runs"], b["errors"], b["left_out"]) == (1, 2, 0)
+          and a["found"]["n"] == 1,
+          "M2: per case too -- case 1 counted on 1 run (2 left out), case 2 on 1 (2 errored)", (a, b))
+    check(t["side_flip_parts"] == 0 and a["side_flips"] == [],
+          "M2: side flips over complete runs only (the Right Tail Lamp of run 2 is left out)", a["side_flips"])
+    s = t["suggestions"]
+    check(s["recorded"] == "detail" and (s["n"], s["real"], s["wrong"]) == (1, 1, 0),
+          "M2: suggestions over complete runs only (run 3's Bonnet left out)", s)
+    check(any(p.startswith("case 1: 2 scored run(s) of the set left out of every measure") for p in res["problems"]),
+          "M2: a warning names the case with scored runs left out", res["problems"])
+    lines = "\n".join(consistency.report_lines(res))
+    check("WARNING case 1: 2 scored run(s)" in lines and "scored runs left out (not complete)" in lines
+          and not leaks(lines),
+          "M2: the table shows the warning and the left-out count (and still no case name)", lines[:1500])
+    whole = consistency.build([saved("whole-again", set_runs(SET_A))])
+    check(whole["set"]["total"]["case_runs_left_out"] == 0 and not whole["problems"]
+          and "scored runs left out" not in "\n".join(consistency.report_lines(whole)),
+          "M2: every run complete: nothing left out, no warning, no extra row")
+
+    coarse = consistency.side_flips([{"drafted_parts": ["Left Front Door", "Rear Bumper"]},
+                                     {"drafted_parts": ["Door (side undetermined)", "Rear Bumper"]},
+                                     {"drafted_parts": ["Left Front Door"]}])
+    check(coarse == ([], [{"part": "Front Door", "left": 2, "right": 0, "undetermined": 1, "flip_pairs": 0}]),
+          "L6: 'Door (side undetermined)' counts for 'Left Front Door' (the strict score's covers): undetermined in "
+          "some runs, placed in others", coarse)
+    alone = consistency.side_flips([{"drafted_parts": ["Door (side undetermined)"]}, {"drafted_parts": ["Bonnet"]}])
+    check(alone == ([], []), "L6: an undetermined name that stands for no placed part: no row", alone)
+    run = a_run(CASE_A, 1, ["Rear Bumper", "Door (side undetermined)"])
+    res = consistency.build([saved("coarse", [run, a_run(CASE_A, 2, ["Rear Bumper", "Left Rear Door"])])])
+    unsure = res["set"]["cases"]["case 1"]["side_unsure"]
+    check(res["set"]["total"]["side_unsure_parts"] == 1 and [u["part"] for u in unsure] == ["Rear Door"],
+          "L6: ... and the case and the TOTAL count it", unsure)
 
 
 # ------------------------------------------------- 2. gate.py --steadiness
@@ -563,10 +653,30 @@ def run_bench_checks() -> None:
             ("an abbreviated --max-c=5", ["x", "master", "--max-c=5"], {}, "the call cap is BENCH_MAX_CALLS"),
             ("BENCH_MAX_CALLS=0", ["x", "master"], {"BENCH_MAX_CALLS": "0"}, "BENCH_MAX_CALLS"),
             ("BENCH_MAX_CALLS=lots", ["x", "master"], {"BENCH_MAX_CALLS": "lots"}, "BENCH_MAX_CALLS"),
-            ("production's container", ["x", "master"], {"BENCH_CONTAINER": "carlink_api"}, "PRODUCTION's container")):
+            ("production's api container", ["x", "master"], {"BENCH_CONTAINER": "carlink_api"},
+             "carlink_api is not one of staging's containers"),
+            # Review L4: every production container, not only the api by name.
+            ("production's Telegram bot container (L4)", ["x", "master"],
+             {"BENCH_CONTAINER": "carlink_telegram_bot", "MOCK_RUNNING": "carlink_telegram_bot"},
+             "carlink_telegram_bot is not one of staging's containers"),
+            ("another production container (L4)", ["x", "master"],
+             {"BENCH_CONTAINER": "carlink_worker", "MOCK_RUNNING": "carlink_worker"},
+             "carlink_worker is not one of staging's containers"),
+            ("a name only like staging's (L4)", ["x", "master"],
+             {"BENCH_CONTAINER": "carlink_stagingapi", "MOCK_RUNNING": "carlink_stagingapi"},
+             "not one of staging's containers")):
         code, out, log = r.run(args, **env)
-        check(code != 0 and says in out and not _bench(log) and not _quota_asks(log),
-              f"refused: {label}, before anything is sent", out[-300:])
+        check(code != 0 and says in out and not _bench(log) and not _quota_asks(log)
+              and not [x for x in log if x.startswith("docker exec")],
+              f"refused: {label}, before anything is sent or run in it", out[-300:])
+    code, out, log = r.run(["x", "master"], BENCH_CONTAINER="carlink_staging_api2", MOCK_RUNNING="carlink_staging_api2")
+    check(code == 0 and len(_bench(log)) == 1 and "carlink_staging_api2" in _bench(log)[0],
+          "L4: another staging container (carlink_staging_*) runs as the default does", (out[-300:], log))
+    code, out, log = r.run(["--allow-prod-bench", "a made-up reason", "x", "master"],
+                           BENCH_CONTAINER="carlink_telegram_bot", MOCK_RUNNING="carlink_telegram_bot")
+    check(code == 0 and len(_bench(log)) == 1 and "--allow-prod-bench: a made-up reason" in out,
+          "L4: ... a production container only with --allow-prod-bench and its reason (said in the output)",
+          out[-300:])
 
     code, out, log = r.run(["x", "master"], src=r.old_src)
     check(code != 0 and "has no call cap (--max-calls)" in out and not _bench(log),
@@ -651,6 +761,28 @@ def max_calls_checks() -> None:
           and bi.run_ok(plain["runs"][0]),
           f"without --max-calls: the result file as before (no call_cap, nothing in args); the case sends {full}",
           (full, plain.get("call_cap"), sorted(plain["args"])))
+
+    # Review M1: GEMINI_SEED in ai_settings while on, from --set or the
+    # container's env (the settings) alike; off: the record as before.
+    by_set = bench_run(t, "seed-set", ZONES + ["--set", "gemini_seed=7"])
+    A = bi._app()
+    A.settings.gemini_seed = "photos"  # as GEMINI_SEED=photos in the container's env
+    try:
+        by_env = bench_run(t, "seed-env", ZONES)
+    finally:
+        A.settings.gemini_seed = None
+    check("gemini_seed" not in plain["ai_settings"] and by_set["ai_settings"].get("gemini_seed") == "7"
+          and (by_set["ai_settings"].get("overrides") or {}).get("gemini_seed") == "7"
+          and by_env["ai_settings"].get("gemini_seed") == "photos"
+          and "gemini_seed" not in (by_env["ai_settings"].get("overrides") or {}),
+          "M1: the seed recorded in ai_settings -- from --set (also under overrides) and from the env -- and not "
+          "when off", (plain["ai_settings"].get("gemini_seed"), by_set["ai_settings"].get("gemini_seed"),
+                       by_env["ai_settings"].get("gemini_seed")))
+    code, out = run_main([_tmp / "out" / "cap-none.json", _tmp / "out" / "seed-env.json"])
+    check(code not in (0, None) and "another arm" in str(code) and "ai_settings" in str(code),
+          "M1: consistency.py refuses to pool the unseeded run with the env-seeded one", (code, out[-300:]))
+    code, out = run_main([_tmp / "out" / "cap-none.json", _tmp / "out" / "seed-env.json", "--force"])
+    check(code == 0, "M1: ... unless --force", out[-300:])
     roomy = bench_run(t, "cap-roomy", ZONES + ["--max-calls", "1000"])
     cap = roomy.get("call_cap") or {}
     check(cap == {"max_calls": 1000, "sent": roomy["_requests"], "refused": 0, "stopped": 0}
@@ -665,9 +797,9 @@ def max_calls_checks() -> None:
           and not bi.run_ok(run) and cap.get("refused", 0) >= 1 and cap.get("stopped") == 1,
           f"a cap of {half} (the case sends {full}): further tries refused, the case-run 'stopped' -- an error, out "
           "of the scores", (run.get("error"), cap))
-    check(cap.get("sent") == cut["_requests"] and half <= cap["sent"] < full,
-          "... nothing went out past the cap (but a try already in flight): its count is what the fake Gemini got",
-          (cap, cut["_requests"]))
+    check(cap.get("sent") == cut["_requests"] == half,
+          "... nothing went out past the cap, not even a try in flight (counted at its slot, before it is sent: "
+          "review L1): its count is what the fake Gemini got", (cap, cut["_requests"]))
     check(cut["summary"]["errors"] and not cut["summary"]["complete_reps"],
           "... the stopped run is listed as an error, not averaged in as a poor one", cut["summary"]["errors"])
 
@@ -681,15 +813,72 @@ def max_calls_checks() -> None:
           (second, cap))
 
 
+def cap_race_checks() -> None:
+    """Review L1: the cap reserves each request at its rate-limit slot, so
+    tries in parallel threads can't pass it together; a slot that fails
+    (nothing sent) gives its count back."""
+    import fallback_trial as trial
+    from app.ai import quota_guard, structured
+
+    one_left = trial.Round()
+    one_left.cap, one_left.sent = 5, 4
+    start = threading.Barrier(8)
+    passed: list[bool] = []
+
+    def try_once():
+        start.wait()
+        passed.append(one_left.reserve())
+    threads = [threading.Thread(target=try_once) for _ in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(30)
+    check(passed.count(True) == 1 and one_left.sent == 5 and one_left.refused == 7,
+          "L1: 8 tries in parallel at one under the cap: exactly 1 counted and let through, 7 refused -- the count "
+          "never past the cap", (passed, one_left.sent, one_left.refused))
+
+    A = bi._app()
+    saved_slot = structured._slot
+
+    def refusing_slot(key, model_id):
+        raise quota_guard.LaneRefused(model_id, "a made-up staging lane refusal")
+    trial.ROUND.cap, trial.ROUND.sent, trial.ROUND.refused = 10, 3, 0
+    try:
+        structured._slot = refusing_slot
+        trial.install_round_cap(A)  # wraps the made-up slot as it wraps the real one
+        try:
+            structured._slot(None, "model-x")
+            raised = None
+        except quota_guard.LaneRefused as exc:
+            raised = exc
+        after_fail = trial.ROUND.sent
+        trial.ROUND.sent = 10
+        try:
+            structured._slot(None, "model-x")
+            capped = None
+        except quota_guard.LaneRefused as exc:
+            capped = str(exc)
+    finally:
+        structured._slot = saved_slot
+        trial.ROUND.cap = None
+    check(raised is not None and after_fail == 3,
+          "L1: a slot that fails (the staging lane's own refusal: nothing sent) gives its count back", after_fail)
+    check(capped is not None and trial.ROUND_CAP_TEXT in capped and trial.ROUND.refused == 1,
+          "... and at the cap the slot is refused before the made-up slot runs (the cap's refusal)", capped)
+
+
 def main() -> int:
     for name, fn in (("1. consistency.py: the measures", consistency_measures),
                      ("1b. consistency.py: what a result does and doesn't record", consistency_recording),
                      ("1c. consistency.py: files, --key, --json", consistency_files),
                      ("1d. consistency.py: against a baseline", consistency_baseline),
                      ("1e. consistency.py: PRIVACY (no case names)", consistency_privacy),
+                     ("1f. consistency.py: complete runs only (M2), coarse undetermined names (L6)",
+                      consistency_complete_runs),
                      ("2. gate.py --steadiness", gate_steadiness),
                      ("3. run_bench.sh: the staging lane, the call cap, the day check (shims)", run_bench_checks),
-                     ("4. benchmark_intake.py --max-calls (fake Gemini)", max_calls_checks)):
+                     ("4. benchmark_intake.py --max-calls and the seed record (fake Gemini)", max_calls_checks),
+                     ("4b. the cap reserved at the slot (L1)", cap_race_checks)):
         print(f"\n{name}")
         try:
             fn()

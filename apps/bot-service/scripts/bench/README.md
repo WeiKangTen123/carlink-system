@@ -6,9 +6,9 @@ folder holds what runs it on the server and compares two runs:
 
 | file | what it does |
 |---|---|
-| `run_bench.sh` | on the server, as user `weika`: runs the benchmark for one git ref inside staging's `carlink_staging_api` container, in the staging lane of the shared quota guard, on a scratch database, with a per-run call cap (`BENCH_MAX_CALLS`, 100) and the C3 runner's day check before it starts; copies the result out (production's container only with `--allow-prod-bench "<why>"`) |
+| `run_bench.sh` | on the server, as user `weika`: runs the benchmark for one git ref inside staging's `carlink_staging_api` container, in the staging lane of the shared quota guard, on a scratch database, with a per-run call cap (`BENCH_MAX_CALLS`, 100) and the C3 runner's day check before it starts (both for `benchmark_intake` runs only); copies the result out (any container but staging's `carlink_staging_*` only with `--allow-prod-bench "<why>"`) |
 | `compare.py` | before/after table of two result files, with ranges and a noise verdict |
-| `consistency.py` | offline: how steady K repeat runs of one setting are -- parts found, each key part's hit rate (all / some / no runs), the list's pairwise Jaccard without and with sides, side flips, extras, suggestions real / wrong by source -- per case ("case 1".., never a plate) and in total, beside a baseline set; a table and `--json` |
+| `consistency.py` | offline: how steady K repeat runs of one setting are -- parts found, each key part's hit rate (all / some / no runs), the list's pairwise Jaccard without and with sides, side flips, extras, suggestions real / wrong by source -- per case ("case 1".., never a plate) and in total, over the complete runs only, beside a baseline set; a table and `--json` |
 | `probe_boxes.py` | contract 9: N random evidence boxes of a result drawn on their photos, with an `index.csv` for a person to mark on / off target (run R3) |
 | `probe_crops.py` | contract 8 D1: only the sorter, with its damage box, on a few photos of one case; writes the boxes and the close-ups cut from them, to judge the light sorter's boxes before a `--read-crops` run (its docstring has the command) |
 | `gate.py` | the owner's gate: PASS or FAIL for each candidate result file against a baseline |
@@ -18,7 +18,7 @@ folder holds what runs it on the server and compares two runs:
 | `run_fallback_trial.sh` | C3, on the server: the trial's rounds over the evening, each only while the day's quota leaves room (staging lane only) |
 | `fallback_report.py` | C3, offline: the trial's outcomes, quality and cost, and its verdict by the pass rule in its header (written before the trial) |
 | `../test_fallback_trial.py` | offline tests of the three C3 files (fake Gemini, shims for the server tools) |
-| `../test_bench_consistency.py` | offline tests of `consistency.py` and `gate.py --steadiness` (synthetic results; no case name in the output), of `--max-calls` (fake Gemini) and of `run_bench.sh`'s cap and day check (shims) |
+| `../test_bench_consistency.py` | offline tests of `consistency.py` and `gate.py --steadiness` (synthetic results; no case name in the output), of `--max-calls` and the seed's record in `ai_settings` (fake Gemini), of the cap reserved at the slot, and of `run_bench.sh`'s cap, day check and container guard (shims) |
 
 ## Rules
 
@@ -30,14 +30,20 @@ folder holds what runs it on the server and compares two runs:
   minute free, none once staging has sent 300 that day, production 400, or a light model has
   fewer than 300 left). The benchmark's `STORAGE_DIR/.ratelimit` is a symlink to the container's
   own `/app/storage/.ratelimit`, so its calls count in the same per-minute window as that app's.
-- **Every run has a call cap.** `run_bench.sh` gives the benchmark `--max-calls BENCH_MAX_CALLS`
-  (100): once the run has sent that many requests, every further try is refused before it is
-  sent and no new case starts (the C3 trial's round cap, `fallback_trial.py --round-cost`,
-  reused). Before any code is fetched it reads today's counts with the C3 runner's own check
+- **Every benchmark_intake run has a call cap.** `run_bench.sh` gives the benchmark
+  (`BENCH_SCRIPT=benchmark_intake`, the default) `--max-calls BENCH_MAX_CALLS` (100): each try
+  is counted at its rate-limit slot before it is sent, and once the run has counted that many,
+  every further try is refused there and no new case starts -- tries in parallel threads can't
+  pass the cap together (the C3 trial's round cap, `fallback_trial.py --round-cost`, reused).
+  Before any code is fetched it reads today's counts with the C3 runner's own check
   (`run_fallback_trial.sh`'s `quota_check`) and refuses to start unless staging's requests so
   far plus the cap fit in `BENCH_DAY_BUDGET` (200), production has sent under
-  `BENCH_PROD_QUIET` (250), and every light model has room for the cap above production's
-  reserve. A case-run the cap cut short or never started is an error `stopped: ...`, left out of
+  `BENCH_PROD_QUIET` (250), and every light model of the main, zone, sort (the rescue sort's
+  too) and link chains has room for the cap above production's reserve. The other scripts get
+  neither: `fallback_trial` has its own cap (`--round-cost`) and its runner's day check,
+  `replay_links` sends nothing, and `replay_link_check` is live, bounded only by its
+  `--link-check-max-calls` a case (times the stored runs and `--repeat`) and the staging lane's
+  own guard. A case-run the cap cut short or never started is an error `stopped: ...`, left out of
   the scores; the result's `call_cap` says what was sent. Never put `--max-calls` in the options:
   a bigger run asks with `BENCH_MAX_CALLS=N`, and the day check needs room for N.
 - **Nothing live is written.** The code comes from `git archive` (the checkout in
@@ -123,7 +129,8 @@ run, to measure sorting itself), `BENCH_REPO` (`/opt/carlink-staging`), `BENCH_C
 staging's requests today at most, the cap included), `BENCH_PROD_QUIET` (250: no run once
 production has sent that many today). The staging lane stays the default (since review M5):
 it is the only lane where a benchmark can't take production's share of the one key, and the
-only one the day check can read. `BENCH_CONTAINER=carlink_api` or `BENCH_LANE=prod` is refused
+only one the day check can read. Any `BENCH_CONTAINER` that is not staging's (`carlink_staging_*`:
+`carlink_api`, `carlink_telegram_bot` and production's others) or `BENCH_LANE=prod` is refused
 unless the first option is `--allow-prod-bench "<why>"`; there the cap alone applies.
 
 What `run_bench.sh` does, in order:
@@ -302,7 +309,13 @@ python3 scripts/bench/consistency.py ~/carlink-bench/out/RUN-1.json [RUN-2.json 
 The files given first are ONE setting run K times (one file with `--repeat K`, or a file a
 round, pooled as `join_runs.py` pools them: files of different git refs, model chains or
 `ai_settings` are refused unless `--force`); `--baseline` takes another set the same way and
-shows it beside. Offline, 0 Gemini calls. Per case and in TOTAL (complete runs only):
+shows it beside. Seeded and unseeded runs are two settings: a result records `gemini_seed` in
+its `ai_settings` while `GEMINI_SEED` is on (from the container's env or `--set gemini_seed=...`),
+so they are refused as one set too. Offline, 0 Gemini calls. Per case and in TOTAL, every
+measure is over the **complete runs only** (the runs in which every case scored): a case's
+scored run in a run where another case errored or was stopped (the call cap stops the last
+cases of the last run) is left out, counted, and warned about -- a case scored once in three
+runs can't count as "found in all runs" on that one run.
 
 - parts found, wrong sides, extras: mean [min-max] over the runs (the strict score);
 - each key part's hit rate: found in all runs, in some, in none (as the strict score matched
@@ -311,7 +324,9 @@ shows it beside. Offline, 0 Gemini calls. Per case and in TOTAL (complete runs o
   the list the AI puts on the report, not the suggestions), without sides and with sides --
   1 is the same list every run; TOTAL per pair of complete runs, the mean over the cases;
 - side flips: a part drafted Left in one run and Right in another; and parts whose side was
-  "(side undetermined)" in some runs and placed in others;
+  "(side undetermined)" in some runs and placed in others (a coarser undetermined name counts
+  for each placed part it stands for, as the strict score matches it: "Door (side
+  undetermined)" for "Left Front Door");
 - the extras that came back, and in how many runs;
 - suggestions, as far as the result records them: real against wrong, and the precision of
   each source. A run since contract 9 keeps each suggestion with its `truth` (real, wrong side,
@@ -369,9 +384,11 @@ have no hashes; the verdict line names the code and harness it is for. A trial o
 with a new `--tag` (or the old files moved away).
 
 **Cost** (review M3). A round costs about 30-40 requests in quiet hours; that is an estimate, not
-a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request sent and,
-once the round has sent that many, starts no new case and refuses every further try at its
-rate-limit slot, nothing sent (only tries already in flight finish). A case cut short or never
+a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request at its
+rate-limit slot, before it is sent, and once the round has counted that many, starts no new case
+and refuses every further try there, nothing sent -- tries in parallel threads can't pass it
+together. (A slot whose call then gives up at its deadline before sending stays counted: the
+count can be one high there, never low.) A case cut short or never
 started is "stopped", counted in the report; above 10% of the case-runs the verdict is NOT PROVEN
 (rule S2). The cap stops the costliest runs first, and a busy failure F1 can't rescue costs the
 most, so a stopped run is never simply dropped (re-review R2-H1): a live one stopped after its
@@ -464,7 +481,8 @@ out when the output is to be pasted anywhere.
   "args": {...the command line...},
   "models": {"model_chain": "...", "triage_model_chain": "..."},
   "ai_settings": {"thinking_level_read", "thinking_level_sort",
-                  "image_resolution", "read_tools"},          # null: unset, nothing sent
+                  "image_resolution", "read_tools",           # null: unset, nothing sent
+                  "gemini_seed"},                             # only while GEMINI_SEED is on (env or --set)
   "sort_cache": {"dir", "triage_model_chain", "sort_prompt_version", "prompt_fingerprint"} | null,
   "call_cap": {"max_calls", "sent", "refused", "stopped"},     # only with --max-calls
   "started": "...", "finished": "...",
