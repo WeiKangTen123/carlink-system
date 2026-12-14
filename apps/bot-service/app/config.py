@@ -611,7 +611,8 @@ class Settings(BaseSettings):
 
     @field_validator("intake_sort_retry_skipped", "intake_keep_other_side", "intake_sort_rescue",
                      "intake_keep_sort_label", "intake_firm_words", "intake_user_fields",
-                     "photo_store_compress", "seal_company_keys", "telegram_pdf_in_chat")
+                     "photo_store_compress", "seal_company_keys", "telegram_pdf_in_chat",
+                     "telegram_keep_unnamed_parts")
     @classmethod
     def _off_on(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)
@@ -786,6 +787,15 @@ class Settings(BaseSettings):
     # last cases; the PDF comes only on a tap, to the linked account that
     # may see the case, in a private chat. Not what the AI finds.
     telegram_pdf_in_chat: str = "off"
+    # A redraft after the reporter's words about the damage (flow.
+    # _carry_over_damage, F6 of the 14 Dec 2026 real-case test): "off" --
+    # the re-read's list stands, byte for byte as before (a part nobody
+    # named can go, and come back later). "on": only the parts the words
+    # name change; a part on the draft they don't name stays, and one the
+    # re-read adds stays only if the words name it or a new photo shows it
+    # (flow._keep_unnamed_parts). Changes what becomes of the AI's answer,
+    # so it joins the detection profile once on. WhatsApp's chat shares it.
+    telegram_keep_unnamed_parts: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.
     # "off": L1 (intake/link_table.json) as it is, byte for byte. "shadow":

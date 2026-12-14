@@ -23,7 +23,10 @@ no captions. Checked here, from the third review's WhatsApp probe:
   6. a part the AI keeps though the words say it's out ("the bonnet is not
      damaged", a stubborn re-read) stays listed, and nothing is asked:
      Telegram asks "Take Bonnet off the list?" with buttons (flow.
-     _removal_asks), WhatsApp has none, so the AI's list stands, as before.
+     _removal_asks), WhatsApp has none, so the AI's list stands, as before;
+  7. (F4, 14 Dec 2026) "plate salah, TST 9999" with a read that never picks
+     the plate out of the words: TST 9999 at once, and filed (flow.
+     _plate_from_words, shared with Telegram).
 
 AI readiness, the signed-in user, the media download and the PDF are
 patched; a temporary database and storage folder; no Twilio, no network.
@@ -100,8 +103,9 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     shows), then the words -- a line saying a part "is not damaged" takes
     it out -- unless AI["stubborn"] (a re-read that ignores the words).
     AI["drop"]: parts this read leaves out. The plate from the words' last
-    "the plate is actually ..." (else one read off a photo), 16:45 once the
-    words say so."""
+    "the plate is actually ..." (else one read off a photo) -- with
+    AI["deaf_plate"], the plate it was told as a known fact (a read that
+    never picks it out of the words) -- 16:45 once the words say so."""
     READS.append((len(photo_paths), description))
     found: dict = {}
     shows = AI.get("shows") or {}
@@ -118,6 +122,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     items = [DamageSummaryItem(part=p, damage_type="Dent", severity="Moderate", photo_reference=ref,
                                ai_confidence="High") for p, ref in found.items()]
     said = re.findall(r"plate is (?:actually )?([A-Z]{3} ?\d{4})", description)
+    if AI.get("deaf_plate"):
+        said = [(known_facts or {}).get("vehicle plate") or "AIR 0001"]
     return SecurityIncidentDraft(
         description="(fake read)", damage_summary=items, damaged_parts=[i.part for i in items],
         severity_level=CANONICAL_SEVERITIES[1] if items else None,
@@ -255,6 +261,21 @@ async def run_all() -> None:
               and not state.find_session(CHAT).damage_taken_out,
               "'the bonnet is not damaged', the re-read keeping it: still listed, nothing asked (no buttons)",
               (len(READS), parts(), reply))
+
+        print("5. (F4) a plate the words give, the read not picking it out")
+        state.reset_session(CHAT)
+        AI.clear()
+        AI.update(shows={1: ["Front Bumper"], 2: ["Bonnet"]}, deaf_plate=True)
+        READS.clear()
+        await send(media=2)
+        await send(TEMPLATE)
+        await send("plate salah, TST 9999")
+        check(draft().vehicle_info.plate_number == "TST 9999" and state.find_session(CHAT).vehicle_plate == "TST 9999",
+              "'plate salah, TST 9999', the read giving the typed TST 4321 back: TST 9999 at once",
+              draft().vehicle_info.plate_number)
+        await send("confirm")
+        check((last_filed().get("vehicle_info") or {}).get("plate_number") == "TST 9999", "...and filed",
+              last_filed().get("vehicle_info"))
 
 
 def make_person() -> None:

@@ -146,6 +146,11 @@ EXPECTED_PROD_NEW_ENV = {
     # before (scripts/test_telegram_full_chat.py checks the default against
     # config.py).
     "TELEGRAM_CHAT_FULL_DETECTION": "false",
+    # A chat redraft after words about the damage keeps the parts those
+    # words don't name (app/conversation/flow._keep_unnamed_parts, F6), off =
+    # the re-read's list as before (scripts/test_telegram_redraft_photos.py
+    # section 29 checks the default against config.py).
+    "TELEGRAM_KEEP_UNNAMED_PARTS": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
@@ -422,6 +427,10 @@ def staging_stack() -> None:
           and all(st["services"][svc]["environment"].get("TELEGRAM_CHAT_FULL_DETECTION") == "false"
                   for svc in ("api", "telegram-bot")),
           "the bot's full-detection-in-chat switch: false in staging's template and its render (true for the trial)")
+    check(env.get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
+          and all(st["services"][svc]["environment"].get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
+                  for svc in ("api", "telegram-bot")),
+          "the chat's keep-unnamed-parts switch: off in staging's template and its render (on for the trial)")
     bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
     check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
           and bot_store[0] in st["services"]["api"]["volumes"],
