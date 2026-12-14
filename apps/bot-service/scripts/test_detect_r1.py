@@ -1301,6 +1301,25 @@ def bench_section() -> None:
     check(got == {"intake_sorter_hints": "on", "intake_intact_rule": "strict", "intake_zone_wrong_end": "keep",
                   "photo_store_compress": "on"},
           "--set NAME=VALUE: each through its field's own validation (any case, as config writes it)", got)
+    seeds = (overrides("gemini_seed=photos"), overrides("gemini_seed=1234"), overrides("gemini_seed=off"))
+    check(seeds == ({"gemini_seed": "photos"}, {"gemini_seed": "1234"}, {"gemini_seed": None}),
+          "--set gemini_seed=photos / a number / off: the seed switch, by its exact name, for the repeat test", seeds)
+    stopped = {}
+    for pair in ("gemini_model_chain=x", "gemini_seed=photo", "gemini_seed=-1", "gemini_seed=99999999999"):
+        try:
+            overrides(pair)
+            stopped[pair] = "accepted"
+        except SystemExit as exc:
+            stopped[pair] = exc.code
+    check(all(isinstance(v, str) and v.startswith("--set") for v in stopped.values()),
+          "...but no other gemini_* setting, and a seed the app would turn off (a typo, a sign, out of range) stops "
+          "the run: a seeded arm must never run unseeded", stopped)
+    # Review M1: the seed in the result's ai_settings while on, so join_runs /
+    # consistency.py keep seeded and unseeded files apart.
+    recorded = {value: bench.ai_settings(settings.model_copy(update={"gemini_seed": value})).get("gemini_seed", "-")
+                for value in (None, "1234", "photos")}
+    check(recorded == {None: "-", "1234": "1234", "photos": "photos"},
+          "ai_settings: gemini_seed recorded while on (a number, photos), left out when off", recorded)
     check(overrides() == {} and bench.parse_args(["--cases", "x", "--key", "y", "--out", "z"]).set_values is None
           and bench.SET_ARGS == {"set_values": None}, "no --set: nothing, and left out of a result's args")
     refused = {}

@@ -6,8 +6,9 @@ folder holds what runs it on the server and compares two runs:
 
 | file | what it does |
 |---|---|
-| `run_bench.sh` | on the server, as user `weika`: runs the benchmark for one git ref inside the live `carlink_api` container, on a scratch database, and copies the result out |
+| `run_bench.sh` | on the server, as user `weika`: runs the benchmark for one git ref inside staging's `carlink_staging_api` container, in the staging lane of the shared quota guard, on a scratch database, with a per-run call cap (`BENCH_MAX_CALLS`, 100) and the C3 runner's day check before it starts (both for `benchmark_intake` runs only); copies the result out (any container but staging's `carlink_staging_*` only with `--allow-prod-bench "<why>"`) |
 | `compare.py` | before/after table of two result files, with ranges and a noise verdict |
+| `consistency.py` | offline: how steady K repeat runs of one setting are -- parts found, each key part's hit rate (all / some / no runs), the list's pairwise Jaccard without and with sides, side flips, extras, suggestions real / wrong by source -- per case ("case 1".., never a plate) and in total, over the complete runs only, beside a baseline set; a table and `--json` |
 | `probe_boxes.py` | contract 9: N random evidence boxes of a result drawn on their photos, with an `index.csv` for a person to mark on / off target (run R3) |
 | `probe_crops.py` | contract 8 D1: only the sorter, with its damage box, on a few photos of one case; writes the boxes and the close-ups cut from them, to judge the light sorter's boxes before a `--read-crops` run (its docstring has the command) |
 | `gate.py` | the owner's gate: PASS or FAIL for each candidate result file against a baseline |
@@ -17,17 +18,36 @@ folder holds what runs it on the server and compares two runs:
 | `run_fallback_trial.sh` | C3, on the server: the trial's rounds over the evening, each only while the day's quota leaves room (staging lane only) |
 | `fallback_report.py` | C3, offline: the trial's outcomes, quality and cost, and its verdict by the pass rule in its header (written before the trial) |
 | `../test_fallback_trial.py` | offline tests of the three C3 files (fake Gemini, shims for the server tools) |
+| `../test_bench_consistency.py` | offline tests of `consistency.py` and `gate.py --steadiness` (synthetic results; no case name in the output), of `--max-calls` and the seed's record in `ai_settings` (fake Gemini), of the cap reserved at the slot, and of `run_bench.sh`'s cap, day check and container guard (shims) |
 
 ## Rules
 
-- **The Gemini key is never handled.** The live container already has it in its environment and
+- **The Gemini key is never handled.** The api container already has it in its environment and
   `docker exec` inherits it. Never `docker inspect`, `printenv` or copy it anywhere.
-- **The live quota is shared, not bypassed.** The benchmark's `STORAGE_DIR/.ratelimit` is a
-  symlink to the live `/app/storage/.ratelimit`, so its calls count in the same 12-per-minute
-  window as the app's (`app/ai/rate_limit.py`). A run slows the app's own AI use a little: run it
-  outside working hours.
+- **The quota is shared, not bypassed, and never production's.** Production and staging share
+  one Gemini key. A run goes in the STAGING lane of the shared quota guard
+  (`app/ai/quota_guard.py`: at most 2 requests a minute, only while production keeps 6 of the
+  minute free, none once staging has sent 300 that day, production 400, or a light model has
+  fewer than 300 left). The benchmark's `STORAGE_DIR/.ratelimit` is a symlink to the container's
+  own `/app/storage/.ratelimit`, so its calls count in the same per-minute window as that app's.
+- **Every benchmark_intake run has a call cap.** `run_bench.sh` gives the benchmark
+  (`BENCH_SCRIPT=benchmark_intake`, the default) `--max-calls BENCH_MAX_CALLS` (100): each try
+  is counted at its rate-limit slot before it is sent, and once the run has counted that many,
+  every further try is refused there and no new case starts -- tries in parallel threads can't
+  pass the cap together (the C3 trial's round cap, `fallback_trial.py --round-cost`, reused).
+  Before any code is fetched it reads today's counts with the C3 runner's own check
+  (`run_fallback_trial.sh`'s `quota_check`) and refuses to start unless staging's requests so
+  far plus the cap fit in `BENCH_DAY_BUDGET` (200), production has sent under
+  `BENCH_PROD_QUIET` (250), and every light model of the main, zone, sort (the rescue sort's
+  too) and link chains has room for the cap above production's reserve. The other scripts get
+  neither: `fallback_trial` has its own cap (`--round-cost`) and its runner's day check,
+  `replay_links` sends nothing, and `replay_link_check` is live, bounded only by its
+  `--link-check-max-calls` a case (times the stored runs and `--repeat`) and the staging lane's
+  own guard. A case-run the cap cut short or never started is an error `stopped: ...`, left out of
+  the scores; the result's `call_cap` says what was sent. Never put `--max-calls` in the options:
+  a bigger run asks with `BENCH_MAX_CALLS=N`, and the day check needs room for N.
 - **Nothing live is written.** The code comes from `git archive` (the checkout in
-  `/opt/carlink-system` is never switched); the database and storage are scratch folders under
+  `/opt/carlink-staging` is never switched); the database and storage are scratch folders under
   `/tmp/bench/LABEL` in the container.
 - **PII stays out of git and backups.** The photos, `key.json`, the report spreadsheets, the
   results and logs hold real plates and chassis numbers. They live only in `~/carlink-bench`
@@ -49,22 +69,22 @@ folder holds what runs it on the server and compares two runs:
 `cases/` and `key.json` have been there since the 2026-11-05 run. Copy the reports up from the
 PC once (the names have spaces: quote them), then `chmod 600 ~/carlink-bench/reports/*`.
 
-Copy the inputs into the container. A deploy that recreates `carlink_api` empties its `/tmp`, so
-this must be done again after a deploy. `run_bench.sh` checks for the inputs and prints these
-lines if any is missing:
+Copy the inputs into the container. A deploy that recreates `carlink_staging_api` empties its
+`/tmp`, so this must be done again after a staging deploy. `run_bench.sh` checks for the inputs and
+prints these lines if any is missing:
 
 ```
-docker exec carlink_api sh -c 'mkdir -p /tmp/bench && chmod 700 /tmp/bench'
-docker cp ~/carlink-bench/cases    carlink_api:/tmp/bench/cases
-docker cp ~/carlink-bench/key.json carlink_api:/tmp/bench/key.json
-docker cp ~/carlink-bench/reports  carlink_api:/tmp/bench/reports
+docker exec carlink_staging_api sh -c 'mkdir -p /tmp/bench && chmod 700 /tmp/bench'
+docker cp ~/carlink-bench/cases    carlink_staging_api:/tmp/bench/cases
+docker cp ~/carlink-bench/key.json carlink_staging_api:/tmp/bench/key.json
+docker cp ~/carlink-bench/reports  carlink_staging_api:/tmp/bench/reports
 ```
 
 ## Get the runner
 
 ```
-git -C /opt/carlink-system fetch origin feat/bench-harness     # master once merged
-git -C /opt/carlink-system show FETCH_HEAD:apps/bot-service/scripts/bench/run_bench.sh > ~/carlink-bench/run_bench.sh
+git -C /opt/carlink-staging fetch origin master
+git -C /opt/carlink-staging show FETCH_HEAD:apps/bot-service/scripts/bench/run_bench.sh > ~/carlink-bench/run_bench.sh
 chmod 700 ~/carlink-bench/run_bench.sh
 ```
 
@@ -103,23 +123,34 @@ bash ~/carlink-bench/run_bench.sh lite-medium master --repeat 3 --models gemini-
 ```
 
 Environment overrides: `BENCH_HARNESS_REF` (above), `BENCH_NO_SORT_CACHE=1` (sort afresh every
-run, to measure sorting itself), `BENCH_REPO` (`/opt/carlink-system`), `BENCH_CONTAINER`
-(`carlink_api`), `BENCH_HOME` (`~/carlink-bench`), `BENCH_MIN_FREE_GB` (5).
+run, to measure sorting itself), `BENCH_REPO` (`/opt/carlink-staging`), `BENCH_CONTAINER`
+(`carlink_staging_api`), `BENCH_LANE` (`staging`), `BENCH_HOME` (`~/carlink-bench`),
+`BENCH_MIN_FREE_GB` (5), `BENCH_MAX_CALLS` (100: the run's call cap), `BENCH_DAY_BUDGET` (200:
+staging's requests today at most, the cap included), `BENCH_PROD_QUIET` (250: no run once
+production has sent that many today). The staging lane stays the default (since review M5):
+it is the only lane where a benchmark can't take production's share of the one key, and the
+only one the day check can read. Any `BENCH_CONTAINER` that is not staging's (`carlink_staging_*`:
+`carlink_api`, `carlink_telegram_bot` and production's others) or `BENCH_LANE=prod` is refused
+unless the first option is `--allow-prod-bench "<why>"`; there the cap alone applies.
 
 What `run_bench.sh` does, in order:
 
-1. Checks the label and ref, that it isn't root, that no other run is going (a lock: two runs
-   would share one quota window), that `carlink_api` is running, that Docker's disk has 5 GB
-   free (the app refuses uploads under 3 GB), and that the inputs are in the container.
+1. Checks the label, the ref and the cap, that it isn't root, that no other run is going (a lock:
+   two runs would share one quota window), that the container is running and has the shared
+   quota folder (the staging lane), that Docker's disk has 5 GB free (the app refuses uploads
+   under 3 GB), and that the inputs are in the container; then (the benchmark, staging lane)
+   today's quota: no room for the cap, no run.
 2. `git fetch origin GIT_REF` and `git archive` of `apps/bot-service` into
    `~/carlink-bench/code/LABEL` (umask 077); with `BENCH_HARNESS_REF`, `benchmark_intake.py`
-   and `scripts/bench/` from that ref on top.
+   and `scripts/bench/` from that ref on top. A `benchmark_intake.py` without `--max-calls` is
+   refused (overlay the harness from master).
 3. Empties `/tmp/bench/LABEL` and `/tmp/bench/code/LABEL` in the container, `docker cp`s the
    code in, and links `/tmp/bench/LABEL/storage/.ratelimit` to `/app/storage/.ratelimit`.
-4. `docker exec -e BENCHMARK_SCRATCH=1 -e DATABASE_URL=sqlite:////tmp/bench/LABEL/run.db
-   -e STORAGE_DIR=/tmp/bench/LABEL/storage carlink_api python .../benchmark_intake.py
-   --cases /tmp/bench/cases --key /tmp/bench/key.json --reports /tmp/bench/reports
-   --sort-cache /tmp/bench/sortcache --out /tmp/bench/out/LABEL.json --label LABEL --ref ...`,
+4. `docker exec -e BENCHMARK_SCRATCH=1 -e GEMINI_QUOTA_LANE=staging
+   -e DATABASE_URL=sqlite:////tmp/bench/LABEL/run.db -e STORAGE_DIR=/tmp/bench/LABEL/storage
+   carlink_staging_api python .../benchmark_intake.py --cases /tmp/bench/cases
+   --key /tmp/bench/key.json --reports /tmp/bench/reports --sort-cache /tmp/bench/sortcache
+   --out /tmp/bench/out/LABEL.json --label LABEL --ref ... [options] --max-calls 100`,
    the output also going to `~/carlink-bench/LABEL.log`. Ctrl-C stops the process inside the
    container too (`docker exec` alone would leave it running).
 5. Copies `/tmp/bench/out/LABEL.json` to `~/carlink-bench/out/` (0600), even after a failed or
@@ -128,7 +159,11 @@ What `run_bench.sh` does, in order:
 Cost and time, from the 2026-11-05 numbers: one round of the four cases is about 26 Gemini calls
 without the sort cache (22 sorting batches of 12 photos, 4 reading calls) and 5-6 minutes;
 with the cache filled, 4 calls and about 2 minutes. `--repeat 3` from an empty cache: about 34
-calls, 10 minutes, plus waits when the live app is busy.
+calls, 10 minutes, plus waits when the live app is busy. Zone mode (production's) costs more: the
+C3 trial measured about 30-40 requests a round of the four cases with the cache filled, so the
+default cap of 100 holds about `--repeat 2`; for more repeats raise `BENCH_MAX_CALLS` (the day
+check must have room) or run a round a day and pool the files (`consistency.py` and
+`join_runs.py` take several).
 
 ## The model settings
 
@@ -237,7 +272,7 @@ Each run carries, beside the strict and fair scores:
 ## The gate
 
 ```
-python3 scripts/bench/gate.py ~/carlink-bench/out/BASE.json ~/carlink-bench/out/CAND.json [CAND2.json ...] [--key key.json]
+python3 scripts/bench/gate.py ~/carlink-bench/out/BASE.json ~/carlink-bench/out/CAND.json [CAND2.json ...] [--key key.json] [--steadiness]
 ```
 
 A setting is turned on only when its candidate passes, against the baseline, on the
@@ -256,6 +291,55 @@ is "inside noise" has not shown a real gain. A measure missing on either side (n
 run) fails, and so do files scored on keys of a different size: `--key` scores every run's
 strict parts again on one key first. Exit status 0 when every candidate passes. It prints no
 case names.
+
+`--steadiness` (off by default; without it the gate is the three checks above) adds two
+checks from `consistency.py`: the damage list's steadiness over repeat runs, without sides and
+with sides (for each pair of complete runs, the mean over the cases of the two lists' Jaccard).
+A candidate FAILS one when its range over its pairs of runs lies wholly below the baseline's --
+it dropped by more than the noise, compare.py's rule -- or when either file has fewer than 3
+complete runs (one pair: the noise unknown).
+
+## Consistency: the same photos, the same answer?
+
+```
+python3 scripts/bench/consistency.py ~/carlink-bench/out/RUN-1.json [RUN-2.json ...] \
+    [--baseline ~/carlink-bench/out/BASE.json [BASE-2.json ...]] [--key ~/carlink-bench/key.json] [--json OUT.json]
+```
+
+The files given first are ONE setting run K times (one file with `--repeat K`, or a file a
+round, pooled as `join_runs.py` pools them: files of different git refs, model chains or
+`ai_settings` are refused unless `--force`); `--baseline` takes another set the same way and
+shows it beside. Seeded and unseeded runs are two settings: a result records `gemini_seed` in
+its `ai_settings` while `GEMINI_SEED` is on (from the container's env or `--set gemini_seed=...`),
+so they are refused as one set too. Offline, 0 Gemini calls. Per case and in TOTAL, every
+measure is over the **complete runs only** (the runs in which every case scored): a case's
+scored run in a run where another case errored or was stopped (the call cap stops the last
+cases of the last run) is left out, counted, and warned about -- a case scored once in three
+runs can't count as "found in all runs" on that one run.
+
+- parts found, wrong sides, extras: mean [min-max] over the runs (the strict score);
+- each key part's hit rate: found in all runs, in some, in none (as the strict score matched
+  it; a wrong side is shown, not counted);
+- steadiness: the mean Jaccard over every pair of runs of the damage list (the drafted parts:
+  the list the AI puts on the report, not the suggestions), without sides and with sides --
+  1 is the same list every run; TOTAL per pair of complete runs, the mean over the cases;
+- side flips: a part drafted Left in one run and Right in another; and parts whose side was
+  "(side undetermined)" in some runs and placed in others (a coarser undetermined name counts
+  for each placed part it stands for, as the strict score matches it: "Door (side
+  undetermined)" for "Left Front Door");
+- the extras that came back, and in how many runs;
+- suggestions, as far as the result records them: real against wrong, and the precision of
+  each source. A run since contract 9 keeps each suggestion with its `truth` (real, wrong side,
+  extra against the key) and the item's `source` (`zone`, `other_side`, `sorter`; the linked
+  parts, `link`, in `link_suggestions` since contract 10). A file from before keeps only the
+  second look's counts (`parts_with_second_look`): real and wrong, no source. A row with no
+  source is counted under "(source not recorded)", and the output says when no row has one.
+
+With a baseline it also says whether the steadiness moved beyond the noise (the same rule as
+`gate.py --steadiness`). **No case name is printed**: the names in a result are plates, so the
+cases are "case 1".."case N" in the sorted order of their names, the same numbers in both sets
+(the output says so); nor are error texts, file names, VINs or people's names. `--json OUT.json`
+writes the same summary as JSON (`--json -` prints it instead of the table).
 
 ## C3: the main read's fallback trial
 
@@ -300,9 +384,11 @@ have no hashes; the verdict line names the code and harness it is for. A trial o
 with a new `--tag` (or the old files moved away).
 
 **Cost** (review M3). A round costs about 30-40 requests in quiet hours; that is an estimate, not
-a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request sent and,
-once the round has sent that many, starts no new case and refuses every further try at its
-rate-limit slot, nothing sent (only tries already in flight finish). A case cut short or never
+a limit. The limit is `--round-cost` (60): `fallback_trial.py` counts every request at its
+rate-limit slot, before it is sent, and once the round has counted that many, starts no new case
+and refuses every further try there, nothing sent -- tries in parallel threads can't pass it
+together. (A slot whose call then gives up at its deadline before sending stays counted: the
+count can be one high there, never low.) A case cut short or never
 started is "stopped", counted in the report; above 10% of the case-runs the verdict is NOT PROVEN
 (rule S2). The cap stops the costliest runs first, and a busy failure F1 can't rescue costs the
 most, so a stopped run is never simply dropped (re-review R2-H1): a live one stopped after its
@@ -395,8 +481,10 @@ out when the output is to be pasted anywhere.
   "args": {...the command line...},
   "models": {"model_chain": "...", "triage_model_chain": "..."},
   "ai_settings": {"thinking_level_read", "thinking_level_sort",
-                  "image_resolution", "read_tools"},          # null: unset, nothing sent
+                  "image_resolution", "read_tools",           # null: unset, nothing sent
+                  "gemini_seed"},                             # only while GEMINI_SEED is on (env or --set)
   "sort_cache": {"dir", "triage_model_chain", "sort_prompt_version", "prompt_fingerprint"} | null,
+  "call_cap": {"max_calls", "sent", "refused", "stopped"},     # only with --max-calls
   "started": "...", "finished": "...",
   "runs": [ one per case per repetition: everything the earlier versions wrote per case
             (parts, parts_with_checklist, checklist, vehicle, calls, answered_by, photos, read,
@@ -530,6 +618,8 @@ Offline (no Gemini call): 20 random AI boxes of the suggestions and the list (`-
 
 ```
 python scripts/test_benchmark_scoring.py          # from apps/bot-service, any venv with the app's requirements
+python scripts/test_bench_consistency.py
 python scripts/benchmark_intake.py --help
 python scripts/bench/gate.py --help
+python scripts/bench/consistency.py --help
 ```

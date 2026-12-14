@@ -1,9 +1,12 @@
+import logging
 import math
 import re
 from pathlib import Path
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 BOT_SERVICE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = (BOT_SERVICE_DIR / "carlink.db").resolve()
@@ -661,6 +664,24 @@ class Settings(BaseSettings):
     # gemini-4-hydrogen): the answers are the same. False: today's request,
     # with no store field (the benchmark's --store-on, for an A/B).
     gemini_store_off: bool = True
+    # A fixed decoding seed (detection map 13 Dec 2026, 6a): repeat reads of
+    # the same photos should give the same answer. Gemini picks a random seed
+    # for a request without one and honours one only "best effort"; the
+    # light models ignore temperature, so the seed is the one knob left.
+    # Sent in generation_config on every call kind of structured.CALL_KINDS
+    # (the read, the sort, the zone reads, the linked check, the rescue
+    # sort), and kept per try in the run log ("seed"). Blank or "off" (the
+    # default): no seed, every request byte for byte as before. A whole
+    # number 0 to SEED_MAX: that seed on every call. "photos": a seed from
+    # the sha256 of the call's images in the order sent (structured.
+    # photos_seed), so the same photos give the same seed. Anything else is
+    # off, with a warning in the log -- never a stopped start.
+    gemini_seed: str | None = None
+
+    @field_validator("gemini_seed", mode="before")
+    @classmethod
+    def _seed(cls, value):
+        return normal_seed(value)
 
     # Option B (zone mode only, settings.intake_read_mode "zones"):
     # "suggest" keeps the damage list to the parts the overall reading found
@@ -1406,6 +1427,50 @@ def normal_read_tools(value) -> str | None:
         return None
     table = read_tools_by_model(str(value))
     return ",".join(name if model == ANY else f"{model}={name}" for model, names in table.items() for name in names) or None
+
+
+# gemini_seed: Gemini's seed is an int32 (the API's GenerationConfig); the
+# SDK's GenerationConfigParam.seed is a plain int and checks no range
+# (google-genai 2.22.0 sends 2**31 or -1 as given), so the range is kept
+# here: 0 to 2**31 - 1. "photos": a seed from the call's images.
+SEED_MAX = 2**31 - 1
+SEED_PHOTOS = "photos"
+SEED_OFF = ("", "off")
+_SEED_NUMBER = re.compile(r"\d{1,10}")
+
+
+def _shown(value) -> str:
+    """A setting's value for a warning: its repr when short; a long one only
+    by its length (a key pasted into the wrong line must never be logged)."""
+    text = str(value)
+    return repr(text) if len(text) <= 16 else f"a value of {len(text)} characters"
+
+
+def seed_setting(value) -> int | str | None:
+    """gemini_seed as call_structured sends it: None (unset, blank or "off":
+    no seed), a whole number 0 to SEED_MAX, or SEED_PHOTOS. Raises
+    ValueError on anything else (text, a sign, out of range)."""
+    text = ("" if value is None else str(value)).strip().lower()
+    if text in SEED_OFF:
+        return None
+    if text == SEED_PHOTOS:
+        return SEED_PHOTOS
+    if not _SEED_NUMBER.fullmatch(text) or int(text) > SEED_MAX:
+        raise ValueError(f"gemini_seed {_shown(value)}: use off, {SEED_PHOTOS}, or a whole number 0 to {SEED_MAX}")
+    return int(text)
+
+
+def normal_seed(value) -> str | None:
+    """gemini_seed written the one way: None when off, "photos", or the
+    number ("0042" is "42"). Never raises: a value seed_setting refuses is
+    off, with a warning in the log -- a seed is a trial knob, and a typo in
+    it must not stop the app (unlike the model settings above)."""
+    try:
+        seed = seed_setting(value)
+    except ValueError as exc:
+        logger.warning("%s -- GEMINI_SEED is off (no seed sent)", exc)
+        return None
+    return None if seed is None else str(seed)
 
 
 settings = Settings()
