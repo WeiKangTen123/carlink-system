@@ -13,6 +13,8 @@ folder holds what runs it on the server and compares two runs:
 | `probe_crops.py` | contract 8 D1: only the sorter, with its damage box, on a few photos of one case; writes the boxes and the close-ups cut from them, to judge the light sorter's boxes before a `--read-crops` run (its docstring has the command) |
 | `gate.py` | the owner's gate: PASS or FAIL for each candidate result file against a baseline |
 | `replay_sorter_hints.py` | Detection Round 1, offline, 0 calls: what A1 (the sorter's finds as suggestions) and A2 (the strict intact rule) would add on stored case "trails" -- the pipeline's own `app/intake/sorter_hints.find` -- and what A2 does to the linked parts (`links_diff`: old vs strict, rebuilt with `second_look.build_links`, checked against the stored ones); its docstring has the trail format and the flags; made-up fixture: `../fixtures/sorter_hints_sample.json` |
+| `replay_zone_scope.py` | offline, 0 calls: `intake_zone_suggest_scope=impact` (only the zone suggestions in the reading's impact area) on stored result files, decided by the pipeline's own `app/intake/zone_scope.py`; per file the means per case-run of the zone suggestions kept / dropped, real / wrong (their stored `truth`) and the net change, per case by number; counts only, no case name (section "Zone suggestions' scope" below) |
+| `../test_zone_suggest_scope.py` | offline tests of the switch, the rule, the pipeline end to end (fake Gemini), the profile, the benchmark's record and `replay_zone_scope.py` (made-up files) |
 | `../test_benchmark_scoring.py` | offline tests of the scoring (synthetic data, no Gemini) |
 | `fallback_trial.py` | C3: the benchmark with each run's `f1` record (what the main read's fallback did) and the forced arm (`--force-main-read-fail both` or `first`: the main read made to fail in the harness, nothing sent); run through `run_bench.sh` with `BENCH_SCRIPT=fallback_trial` |
 | `run_fallback_trial.sh` | C3, on the server: the trial's rounds over the evening, each only while the day's quota leaves room (staging lane only) |
@@ -341,6 +343,26 @@ cases are "case 1".."case N" in the sorted order of their names, the same number
 (the output says so); nor are error texts, file names, VINs or people's names. `--json OUT.json`
 writes the same summary as JSON (`--json -` prints it instead of the table).
 
+## Zone suggestions' scope
+
+```
+python3 scripts/bench/replay_zone_scope.py ~/carlink-bench/out/RUN.json [MORE.json ...] [--json OUT.json | --json -]
+```
+
+Offline, 0 Gemini calls (it refuses to import the Gemini client or open a connection). What
+`INTAKE_ZONE_SUGGEST_SCOPE=impact` does to the zone-only suggestions (option B): a zone suggestion
+is offered only when a zone read that found it also found a part on the reading's list (the
+impact area); with no impact area at all, every zone suggestion is kept. Each stored suggestion is
+judged by `app/intake/zone_scope.py`, the function the pipeline decides with. A run made with the
+switch on (`--set intake_zone_suggest_scope=impact`) keeps the AI draft's `zone_scope` record --
+the impact zones and each suggestion not offered, marked `truth` after the ones shown -- and is
+read from it, not replayed; a record that disagrees with the rule is counted (`disagree`, should
+be 0). A dropped suggestion that a linked part also names is counted apart: the linked part is
+still shown. Per file: the means per case-run of the zone suggestions judged, kept (inside / no
+impact area), dropped, their real and wrong, the precisions, and the net change (offered, real,
+wrong), with a table per case ("case 1".."case N"). Counts only: no case name, photo, part or
+error text. The switch stays off on both stacks until a staging arm measures it.
+
 ## C3: the main read's fallback trial
 
 F1 (`intake_main_read_fallback=zones`): when the main read fails because Google is busy (503)
@@ -520,7 +542,10 @@ out when the output is to be pasted anywhere.
             part_remarks {scored, agree, disagree, unsure, surveyor_repair, repair_agree,
                           details [{part, drafted_as, surveyor, drafted, verdict}]},
             part_zones {front|rear|left|right|other: {expected, found, wrong_side, missed,
-                                                      extra, missed_parts}} ],
+                                                      extra, missed_parts}},
+            zone_scope {scope, impact, inside, no_impact, outside,       # only with
+                        dropped [{part, key, confidence, found_by,       # intake_zone_suggest_scope
+                                  verdict, truth}]} ],                   # impact
   "summary": {
     "cases_n", "reps", "complete_reps": [1, 2, 3],
     "cases": {"<case>": {"runs", "errors", "metrics": {metric: {mean, min, max, n}}}},

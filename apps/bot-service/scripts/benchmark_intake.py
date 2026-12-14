@@ -56,7 +56,13 @@ Contract 9: --zone-models CHAIN sets the zone calls' own chain
 (option B: suggestions, scored as the second look's are, "if all ticked";
 list: the damage list, as m5/m6), and --store-on sends the requests without
 store=False, as before contract 9 -- for an A/B only. Each is in
-ai_settings while it acts.
+ai_settings while it acts. --set intake_zone_suggest_scope=impact offers
+only the zone suggestions in the reading's impact area (app/intake/
+zone_scope.py); while it acts it is in ai_settings, and each run keeps the
+AI draft's record ("zone_scope": the impact zones, the counts, and each
+zone suggestion not offered -- part, key, confidence, zone reads -- with
+its "truth", classified after the suggestions shown) for scripts/bench/
+replay_zone_scope.py; the metrics add zone_scope_dropped(_real).
 
 Contract 9, the evidence: --zone-evidence reason|reason_box asks the zone
 reads for each find's reason and box (settings.intake_zone_evidence; needs
@@ -376,6 +382,39 @@ def classify_suggestions(expected: list[dict], parts: dict, suggested: list[str]
 def mark_truth(rows: list[dict], expected: list[dict], parts: dict) -> None:
     """Sets each suggestion row's "truth" (classify_suggestions), in place."""
     for row, truth in zip(rows, classify_suggestions(expected, parts, [r.get("part") for r in rows])):
+        row["truth"] = truth
+
+
+# settings.intake_zone_suggest_scope (app/intake/zone_scope.py): the counts a
+# run keeps from the AI draft's zone_scope, beside its impact zones and the
+# zone suggestions not offered.
+ZONE_SCOPE_COUNTS = ("inside", "no_impact", "outside")
+
+
+def zone_scope_rows(record, shown: list[dict], expected: list[dict], parts: dict) -> dict | None:
+    """The AI draft's zone_scope (intake/zone_scope.scope_suggestions; only
+    with intake_zone_suggest_scope "impact") as a run keeps it: the scope,
+    the impact zones, the counts, and each zone suggestion not offered
+    (part, key, confidence, zone reads -- no photo) with its "truth" against
+    the key (mark_scope_truth). None for anything else."""
+    if not isinstance(record, dict):
+        return None
+    out = {"scope": record.get("scope"), "impact": [z for z in record.get("impact") or [] if isinstance(z, str)],
+           **{k: record.get(k) for k in ZONE_SCOPE_COUNTS},
+           "dropped": [dict(d) for d in record.get("dropped") or [] if isinstance(d, dict)]}
+    mark_scope_truth(out, shown, expected, parts)
+    return out
+
+
+def mark_scope_truth(scope: dict, shown: list[dict], expected: list[dict], parts: dict) -> None:
+    """Each zone suggestion "impact" did not offer marked real, wrong_side
+    or extra, in place -- classified AFTER the suggestions shown
+    (classify_suggestions over shown + dropped), so a dropped one is real
+    only when it finds a key part that the list and every shown suggestion
+    missed: what dropping it lost."""
+    dropped = scope.get("dropped") or []
+    names = [r.get("part") for r in shown] + [d.get("part") for d in dropped]
+    for row, truth in zip(dropped, classify_suggestions(expected, parts, names)[len(shown):]):
         row["truth"] = truth
 
 
@@ -1259,6 +1298,13 @@ def run_metrics(run: dict) -> dict:
     if wrong_end_sugg:
         m["wrong_end_sugg"] = len(wrong_end_sugg)
         m["wrong_end_sugg_real"] = sum(1 for r in wrong_end_sugg if r.get("truth") == "real")
+    scope = run.get("zone_scope")
+    if isinstance(scope, dict):
+        # intake_zone_suggest_scope "impact": the zone suggestions not
+        # offered, and how many of them were real (only in such a run).
+        dropped = [r for r in scope.get("dropped") or [] if isinstance(r, dict)]
+        m["zone_scope_dropped"] = len(dropped)
+        m["zone_scope_dropped_real"] = sum(1 for r in dropped if r.get("truth") == "real")
     m.update(sorter_count_metrics(run))
     m.update(link_check_metrics(run.get("link_suggestions")))
     found_by = [i.get("found_by") for i in run.get("drafted_items") or [] if i.get("found_by")]
@@ -2343,6 +2389,13 @@ def run_case(case: dict, cases_dir: Path, *, sort_cache: Path | None = None, rep
             after = sum(x for x in after if isinstance(x, (int, float)) and not isinstance(x, bool))
             if after and "read_seconds" in out:
                 out["read_seconds"] = round(max(0.0, out["read_seconds"] - after), 1)
+        scope = zone_scope_rows((session.ai_draft or {}).get("zone_scope") if isinstance(session.ai_draft, dict)
+                                else None, out.get("suggestions") or [], case["parts"], out["parts"])
+        if scope is not None:
+            # intake_zone_suggest_scope "impact" (only then is it in the AI
+            # draft): what it did not offer, marked against the key, for
+            # scripts/bench/replay_zone_scope.py.
+            out["zone_scope"] = scope
         shadow = (session.ai_draft or {}).get("sorter_suggestions") if isinstance(session.ai_draft, dict) else None
         if isinstance(shadow, list):
             # Detection Round 1 in shadow (intake_sorter_hints /
@@ -3415,6 +3468,14 @@ def ai_settings(settings) -> dict:
     evidence = getattr(settings, "intake_zone_evidence", "off")
     if getattr(settings, "intake_read_mode", "single") == "zones" and evidence != "off":
         out["intake_zone_evidence"] = evidence
+    # The zone suggestions' scope (app/intake/zone_scope.py) only while it
+    # acts -- zone mode, option B, not "all" (from the container's env or
+    # --set alike) -- so a run at today's settings reads as before and
+    # join_runs / consistency.py keep the arms apart.
+    scope = getattr(settings, "intake_zone_suggest_scope", "all")
+    if (getattr(settings, "intake_read_mode", "single") == "zones"
+            and getattr(settings, "intake_zone_only", "suggest") == "suggest" and scope != "all"):
+        out["intake_zone_suggest_scope"] = scope
     # Contract 10, while the linked parts act: their mode and knobs, the
     # link table's version and sha256 (as git keeps the file: the L1 freeze),
     # and the linked check's settings while it runs.
@@ -3920,6 +3981,10 @@ def rescore(args: argparse.Namespace) -> int:
         run["parts_fair"] = score_fair(case["parts"], items, strict, contradicted)
         if isinstance(run.get("suggestions"), list):
             mark_truth(run["suggestions"], case["parts"], strict)
+        if isinstance(run.get("zone_scope"), dict):
+            # intake_zone_suggest_scope "impact": what it did not offer, after
+            # the suggestions shown, as run_case marked them.
+            mark_scope_truth(run["zone_scope"], run.get("suggestions") or [], case["parts"], strict)
         if isinstance(run.get("links"), dict) and isinstance(run.get("link_suggestions"), list):
             # Contract 10: the linked parts on this key, as the run scored them.
             kept = {k: run["links"][k] for k in ("mode", "zone_joined", "impact") if k in run["links"]}
