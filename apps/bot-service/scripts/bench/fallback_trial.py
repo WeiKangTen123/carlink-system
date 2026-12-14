@@ -53,11 +53,12 @@ The fresh-eyes review's fixes (C3 review H1, M1, M3):
     known daily limit: the strong model, whose day production may have
     used up) from a skip of a light model the trial depends on: only the
     second makes a run quota-limited;
-  - --round-cost N: the round's cap on requests sent (counted as each try
-    is noted). Once the round has sent N, no new case starts, and no
-    further request goes out -- each try is refused at its rate-limit
-    slot, as the staging lane refuses one, nothing sent -- so a busy case
-    can't take the round past it (only requests already in flight finish).
+  - --round-cost N: the round's cap on requests sent (each try counted at
+    its rate-limit slot, before it is sent: review L1). Once the round has
+    counted N, no new case starts, and no further request goes out -- each
+    try is refused at its slot, as the staging lane refuses one, nothing
+    sent -- so neither a busy case nor tries in parallel threads can take
+    the round past it.
     A case cut short, or never started, is "stopped": fallback_report.py
     shows how many, counts one stopped after a busy failure against F1
     (re-review R2-H1) and leaves the rest out.
@@ -99,8 +100,13 @@ ROUND_CAP_TEXT = "the C3 trial's round cap (--round-cost) is reached"
 
 class Round:
     """The requests this round -- this process: one run_bench.sh round --
-    has sent (each try noted as sent: runs.note_attempt, a skipped one
-    not), and its cap (--round-cost; None: no cap)."""
+    has sent, and its cap (--round-cost; None: no cap). A try is counted
+    when it takes its rate-limit slot, before it is sent (reserve), and
+    given back when the slot itself fails and nothing is sent (release): so
+    tries in parallel threads can't pass the cap together (review L1), and
+    the count never goes past the cap. A slot whose call then gives up at
+    its deadline before sending stays counted: the count can be one high
+    there, never low."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -108,17 +114,24 @@ class Round:
         self.sent = 0
         self.refused = 0
 
-    def add_sent(self) -> None:
+    def reserve(self) -> bool:
+        """One more request, counted now; False (nothing counted, one more
+        refused) once the cap is reached."""
         with self._lock:
+            if self.cap is not None and self.sent >= self.cap:
+                self.refused += 1
+                return False
             self.sent += 1
+            return True
+
+    def release(self) -> None:
+        """A reserved request that was never sent: given back."""
+        with self._lock:
+            self.sent = max(0, self.sent - 1)
 
     def full(self) -> bool:
         with self._lock:
             return self.cap is not None and self.sent >= self.cap
-
-    def refuse(self) -> None:
-        with self._lock:
-            self.refused += 1
 
 
 ROUND = Round()
@@ -248,35 +261,27 @@ def install(A) -> None:
 
 
 def install_round_cap(A) -> None:
-    """The round's count and cap (C3 review M3), once: every try noted as
-    sent (runs.note_attempt; a skipped one, "day_spent", was never sent)
-    counts; once ROUND is full, every further try is refused at its
-    rate-limit slot -- call_structured's first and retry slots -- as the
-    staging lane refuses one (LaneRefused: skipped, nothing sent), and the
-    reading is marked stopped."""
+    """The round's count and cap (C3 review M3), once, at call_structured's
+    rate-limit slots -- the first try's and the retry's, the one place every
+    request sent passes (a model skipped for its spent day takes none):
+    each slot reserves one request of ROUND before the try is sent (review
+    L1: parallel tries can't pass the cap together), given back when the
+    slot fails (the staging lane's own refusal, a deadline: nothing sent).
+    Once ROUND is full, every further try is refused there as the staging
+    lane refuses one (LaneRefused: skipped, nothing sent), and the reading
+    is marked stopped."""
     from app.ai import quota_guard, structured
-
-    runs = A.runs
-    if not getattr(runs.note_attempt, "_c3_counted", False):
-        note_of = runs.note_attempt
-
-        def note(attempt):
-            try:
-                return note_of(attempt)
-            finally:
-                if isinstance(attempt, dict) and attempt.get("outcome") != "day_spent":
-                    ROUND.add_sent()
-        note._c3_counted = True
-        note.__wrapped__ = note_of
-        runs.note_attempt = note
 
     def capped(fn, model_of):
         def gate(*args, **kwargs):
-            if ROUND.full():
-                ROUND.refuse()
+            if not ROUND.reserve():
                 RECORD.stop(ROUND_CAP_TEXT)
                 raise quota_guard.LaneRefused(model_of(args, kwargs), f"{ROUND_CAP_TEXT}: {ROUND.sent} sent")
-            return fn(*args, **kwargs)
+            try:
+                return fn(*args, **kwargs)
+            except BaseException:
+                ROUND.release()
+                raise
         gate._c3_capped = True
         gate.__wrapped__ = fn
         return gate

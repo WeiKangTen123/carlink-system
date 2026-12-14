@@ -146,6 +146,10 @@ EXPECTED_PROD_NEW_ENV = {
     # before (scripts/test_telegram_full_chat.py checks the default against
     # config.py).
     "TELEGRAM_CHAT_FULL_DETECTION": "false",
+    # A fixed Gemini seed (app/config.py gemini_seed; structured.call_seed),
+    # blank = off = every request as before (scripts/test_gemini_seed.py
+    # checks the default against config.py).
+    "GEMINI_SEED": "",
     # A chat redraft after words about the damage keeps the parts those
     # words don't name (app/conversation/flow._keep_unnamed_parts, F6), off =
     # the re-read's list as before (scripts/test_telegram_redraft_photos.py

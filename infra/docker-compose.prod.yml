@@ -235,6 +235,12 @@ x-bot-service: &bot-service
     # config.py's: suggestions, requests and the profile id byte for byte as
     # before (staging: on first; production only after its AI gate).
     - L1_RULE_SWITCHES=${L1_RULE_SWITCHES:-off}
+    # A fixed Gemini seed on every detection call (app/config.py gemini_seed;
+    # detection map 6a): a whole number 0-2147483647, or "photos" (one from
+    # the call's photos). Both containers read with it (the bot: Telegram
+    # drafts). Blank = config.py's off: every request and the profile id byte
+    # for byte as before (staging first; production only after its AI gate).
+    - GEMINI_SEED=${GEMINI_SEED:-}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 

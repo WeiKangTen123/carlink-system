@@ -103,6 +103,14 @@ case "$1" in
         [ -z "${MOCK_INSMOKE_OUT:-}" ] || printf '%s\n' "$MOCK_INSMOKE_OUT"
         exit "${MOCK_INSMOKE_EXIT:-0}" ;;
       *GEMINI_SHARED_QUOTA_DIR*) exit "${MOCK_CONTAINER_SHARED:-0}" ;;
+      # run_bench.sh's day check (docker exec -i -e GEMINI_QUOTA_LANE=... -w
+      # /app <container> python - BUDGET COST QUIET, its Python on stdin):
+      # MOCK_QUOTA_VERDICT go (the default) or stop.
+      *"-w /app "*"python - "*)
+        cat > /dev/null
+        printf '{"verdict": "%s", "why": "%s", "totals": {"prod": 10, "staging": 5}}\n' \
+            "${MOCK_QUOTA_VERDICT:-go}" "${MOCK_QUOTA_WHY:-}"
+        exit 0 ;;
       *) exit 0 ;;
     esac ;;
   inspect)
@@ -889,10 +897,16 @@ def bench_lane(w: World) -> None:
     w.git("checkout", "-q", "feat/x", cwd=work)
     target = work / "apps" / "bot-service" / "scripts"
     target.mkdir(parents=True, exist_ok=True)
-    (target / "benchmark_intake.py").write_text("# --sort-cache\n")
+    (target / "benchmark_intake.py").write_text('# --sort-cache\n# "--max-calls"\n')
     w.git("add", "-A", cwd=work)
     w.git("commit", "-q", "-m", "bench harness", cwd=work)
     w.git("push", "-q", "origin", "feat/x", cwd=work)
+    # A harness without the call cap, on its own branch.
+    w.git("checkout", "-q", "-B", "feat/no-cap", "feat/x", cwd=work)
+    (target / "benchmark_intake.py").write_text("# --sort-cache\n")
+    w.git("commit", "-q", "-am", "harness without the cap", cwd=work)
+    w.git("push", "-q", "origin", "feat/no-cap", cwd=work)
+    w.git("checkout", "-q", "feat/x", cwd=work)
     bench = {"BENCH_REPO": str(w.staging)}  # the container: the default (review M5: staging's)
     code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_LANE="fast", **bench)
     check(code == 1 and "BENCH_LANE: staging (the default) or prod" in out, "an unknown lane: refused", out)
@@ -905,6 +919,23 @@ def bench_lane(w: World) -> None:
     check("BENCHMARK_SCRATCH=1" in calls and "run.db" in calls and "/tmp/bench/lane-test" in calls,
           "on its scratch database under /tmp/bench (sandbox work), never the stack's own", calls)
     check("docker exec" in calls and "carlink_api" not in calls, "the default container is staging's, never production's")
+    # The call cap and the day check (detection plan, step 0).
+    check("--max-calls 100" in calls and "today's quota has room" in out and "call cap 100" in out,
+          "the run gets the call cap (BENCH_MAX_CALLS, 100) after the day check said go", out + calls)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_MAX_CALLS="40", **bench)
+    check("--max-calls 40" in w.calls(), "BENCH_MAX_CALLS=40: a cap of 40", out)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/x", MOCK_QUOTA_VERDICT="stop",
+                      MOCK_QUOTA_WHY="staging has sent 190 today", **bench)
+    check(code == 1 and "no room" in out and "staging has sent 190 today" in out and "BENCHMARK_SCRATCH" not in w.calls(),
+          "the day check says stop: refused before any run", out)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/x", "--max-calls", "500", **bench)
+    check(code == 1 and "BENCH_MAX_CALLS=N" in out and "BENCHMARK_SCRATCH" not in w.calls(),
+          "--max-calls in the options: refused (the cap is BENCH_MAX_CALLS)", out)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_MAX_CALLS="0", **bench)
+    check(code == 1 and "BENCH_MAX_CALLS" in out, "BENCH_MAX_CALLS=0: refused", out)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/no-cap", **bench)
+    check(code == 1 and "no call cap" in out and "BENCHMARK_SCRATCH" not in w.calls(),
+          "a harness without the call cap: refused", out)
     # Review M5: production's lane where the guard is on, and production's
     # container, only with --allow-prod-bench "<why>".
     code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_LANE="prod", **bench)
@@ -915,7 +946,11 @@ def bench_lane(w: World) -> None:
     check("-e GEMINI_QUOTA_LANE=prod" in w.calls() and "--allow-prod-bench: compare with the old numbers" in out,
           "... allowed with --allow-prod-bench and a reason (said in the output)", out)
     code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_CONTAINER="carlink_api", MOCK_PS="carlink_api", **bench)
-    check(code == 1 and "PRODUCTION's container" in out, "production's container: refused", out)
+    check(code == 1 and "is not one of staging's containers" in out, "production's container: refused", out)
+    code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_CONTAINER="carlink_telegram_bot",
+                      MOCK_PS="carlink_telegram_bot", **bench)
+    check(code == 1 and "is not one of staging's containers" in out and "docker exec" not in w.calls(),
+          "production's bot container: refused too (review L4)", out)
     code, out = w.run("run_bench.sh", "--allow-prod-bench", "  ", "lane-test", "feat/x", **bench)
     check(code == 1 and "needs the reason" in out, "--allow-prod-bench without a reason: refused", out)
     code, out = w.run("run_bench.sh", "lane-test", "feat/x", BENCH_LANE="prod", MOCK_CONTAINER_SHARED="1", **bench)
