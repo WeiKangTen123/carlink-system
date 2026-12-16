@@ -593,6 +593,44 @@ def _carry_over_damage(
     return clear_held(draft)
 
 
+# Words saying the parts they name are the only ones (round 1 M2): "only
+# the boot lid", "nothing else", "the rest are old damage", "everything else
+# is fine", "selain tu ok", "kecuali", "bonet je", "sahaja". With them, no
+# part the re-read left out comes back (_keep_unnamed_parts): its list
+# stands, as with the switch off.
+_ONLY_THOSE = re.compile(
+    r"\b(?:only|solely|just\s+(?:the|this|that|my|a|an)|nothing\s+else|no\s+other|none\s+of\s+the\s+others?"
+    r"|(?:the|all\s+the)\s+rest|everything\s+else|anything\s+else|all\s+(?:the\s+)?others?|other\s+than"
+    r"|apart\s+from|except|besides|selain|kecuali|sahaja|saja|je|jer|hanya|cuma|yang\s+lain)\b",
+    re.IGNORECASE,
+)
+# Names reporters use for a part that the price book's wording rules
+# (parts/history._FAMILY_RULES, read as intake/sorter_hints reads a note:
+# "tailgate", "back door" -> Boot Lid, "hood" -> Bonnet) don't have, for
+# _named_any only (round 1 M2).
+_MORE_PART_NAMES = (
+    (re.compile(r"\bhead\s?-?lights?\b|\blampu\s+(?:depan|hadapan|besar)\b", re.IGNORECASE), "Headlamp"),
+    (re.compile(r"\btail\s?-?lights?\b|\brear\s+lights?\b|\blampu\s+belakang\b", re.IGNORECASE), "Tail Lamp"),
+    (re.compile(r"\bfog\s?-?lights?\b|\blampu\s+kabus\b", re.IGNORECASE), "Fog Lamp"),
+)
+
+
+def _named_any(key: Optional[str], words: str) -> bool:
+    """Whether the reporter's words name the part (_named), or name its
+    family under another name (round 1 M2: "the tailgate", "the hood", "the
+    headlight", "lampu depan kiri"): the price book's wording rules as
+    intake/sorter_hints reads a note (its _RULES), and _MORE_PART_NAMES.
+    Either side of a sided part's family counts: the safe way for
+    _keep_unnamed_parts, which then leaves the part to the re-read."""
+    if _named(key, words):
+        return True
+    if not key or key.startswith(_OTHER_KEY) or not (words or "").strip():
+        return False
+    from app.intake.sorter_hints import _RULES, same_component
+
+    return any(rule.search(words) and same_component(family, key) for rule, family in (*_RULES, *_MORE_PART_NAMES))
+
+
 def _keep_unnamed_parts(
     draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, new_words: str, new_photos_from: Optional[int],
     *, held_off, gone: frozenset | set = frozenset(), level_said: bool = False,
@@ -603,16 +641,21 @@ def _keep_unnamed_parts(
     a part the reporter never named went from the list on one damage
     message and came back two later (the engine undercover).
 
-      * a part on the draft under review that the re-read left out stays,
-        as it was and about where it was, unless the words name it (their
-        part: "the bonnet is not damaged" -- _named), it is held off
-        (held_off: taken out by words or a tap), it went after earlier
-        words (gone), or the re-read lists it under its other side, newly
-        ("it's the left door, not the right one");
-      * a part the re-read adds stays only when the words name it or a new
-        photo shows it (its photo_reference after new_photos_from); one in
-        the list already under another name (_same_part: a "(side
-        undetermined)" part placed) is the same part.
+      * a part on the draft under review that the re-read left out comes
+        back, as it was and about where it was, unless the words name it
+        under any of its names (_named_any: "the bonnet is not damaged",
+        "the hood is fine", "the tailgate is not damaged"), say the parts
+        they name are the only ones (_ONLY_THOSE: "only the boot lid is
+        damaged, nothing else" -- round 1 M2), it is held off (held_off:
+        taken out by words or a tap), it went after earlier words (gone),
+        or the re-read lists it under its other side, newly ("it's the
+        left door, not the right one"). In doubt, the re-read's list
+        stands, as with the switch off: a part never comes back unasked
+        against the words;
+      * a part the re-read adds stays only when the words name it
+        (_named_any) or a new photo shows it (its photo_reference after
+        new_photos_from); one in the list already under another name
+        (_same_part: a "(side undetermined)" part placed) is the same part.
 
     Unless the reporter set a level (level_said), the overall severity comes
     down to the most severe part left when a part not kept was at or above
@@ -627,15 +670,16 @@ def _keep_unnamed_parts(
     kept, dropped = [], []
     for item in draft.damage_summary or []:
         key = item_key(item.model_dump())
-        if not key or any(_same_part(key, was) for was in before) or _named(key, new_words) or new_photo(item):
+        if not key or any(_same_part(key, was) for was in before) or _named_any(key, new_words) or new_photo(item):
             kept.append(item)
         else:
             dropped.append(item)
     listed = [item_key(item.model_dump()) for item in kept]
     back = []
-    for at, item in enumerate(previous.damage_summary or []):
+    only = bool(_ONLY_THOSE.search(new_words or ""))
+    for at, item in enumerate([] if only else previous.damage_summary or []):
         key = item_key(item.model_dump())
-        if not key or any(_same_part(key, now) for now in listed) or _named(key, new_words) or held_off(key) \
+        if not key or any(_same_part(key, now) for now in listed) or _named_any(key, new_words) or held_off(key) \
                 or any(_same_part(key, was) for was in gone) \
                 or (_other_side(key) in listed and _other_side(key) not in before):
             continue
@@ -1182,9 +1226,10 @@ def _puts_back_now(key: Optional[str], new_words: str, listed: list[str]) -> boo
 # (a real plate on a test case, a workshop's courtesy car), so only a plate
 # the reporter typed after it replaces the typed one -- "the plate is
 # wrong, see the photo" leaves it as typed; the reporter types the plate.
-# The AI's value when their words give it; otherwise the one plate their
-# words give, read from the words (_plate_from_words, F4: a model that
-# doesn't pick it out no longer delays it by a redraft).
+# The AI's value when their words give it; with settings.
+# telegram_plate_from_words on, otherwise the one plate their words give,
+# read from the words (_plate_from_words, F4: a model that doesn't pick it
+# out no longer delays it by a redraft), never another vehicle's.
 # The damaged side is never the AI's: it stays the session's (given to the
 # AI as a known fact, _carry_over_damage's reporter_side).
 _CLAIM_KIND = r"(?:od|tp|own[\s-]+damage|third[\s-]+party|3rd[\s-]+party|comprehensive|special\s+case)"
@@ -1358,66 +1403,152 @@ def _words_give(name: str, words: str, ai_value) -> bool:
     )
 
 
+# --- F4 (settings.telegram_plate_from_words on): the plate the reporter's
+# own words give (_plate_from_words).
+#
 # A plate's last letter, after its number and one space ("SAB 1234 A"):
-# a capital, not "I" (_plate_shapes).
-_PLATE_TAIL = re.compile(r"\s([A-Za-z])(?![A-Za-z0-9])")
+# a capital, not "I", and not an "A" that starts the next words ("TST 1214
+# A pole was hit": round 1 L2) -- the words end there, or go on as about a
+# plate ("SAB 1234 A is ours").
+_PLATE_TAIL = re.compile(r"[ \t]([A-Za-z])(?![A-Za-z0-9])")
+_TAIL_ENDS = re.compile(r"[ \t]*(?:$|[\n.,;:!?)\]\"'’”])")
+_TAIL_GOES_ON = re.compile(r"[ \t]+(?:is|was|isn['’]?t|wasn['’]?t|not|bukan|salah|betul|correct|wrong|right|ok|okay"
+                           r"|yes|ya|tu|ni|itu|ini)\b", re.IGNORECASE)
+# Letters before a number that are a word, not a plate's: _NOT_PLATE_LETTERS
+# and -- for the plates read here only, not _words_give's (as before) -- a
+# plate word, a make's or a model's ("the car reg 2019 model", "the BMW 320
+# badge", "new 2": round 1 H3).
+_NOT_PLATE_WORDS = _NOT_PLATE_LETTERS | {"reg", "vin", "new", "bmw", "mdl", "yr", "gen", "mk", "vol", "amg"}
+# A plate word for the part, not the car's plate: "the plate holder", "the
+# number plate lamp" (round 1 H3).
+_PLATE_PART_AFTER = re.compile(r"\s*(?:holder|bracket|lamp|light|frame|garnish|cover|screw|bolt|panel|area"
+                               r"|surround|recess)s?\b", re.IGNORECASE)
+# Talk of another vehicle, English and Malay (round 1 H1/H3/M1): a plate in
+# it is that vehicle's -- never taken as the case's (F4), never rewritten in
+# the story (F5). A passive "hit by ..." is another's doing; "collided
+# with a pillar" is not, "collided with a car / WXY 5678" is.
+_OTHER_VEHICLE_WORDS = (
+    r"third[\s-]+party|3rd[\s-]+party|tp|t/p|pihak\s+ketiga|counter-?party|courtesy\s+car|kereta\s+ganti"
+    r"|(?:other|another)\s+(?:[\w'’-]+\s+){0,2}?(?:vehicles?|cars?|party|parties|drivers?|motorists?|riders?|side|one)"
+    r"|(?:kereta|kenderaan|pemandu|motor|lori)\s+(?:yang\s+)?lain"
+    r"|lorry|lorries|lori|trucks?|trak|taxis?|teksi|cabs?|bus|buses|bas|vans?|motorcycl\w*|motosikal|motorbikes?"
+    r"|motor(?!\s+(?:vehicle|insurance|claim|policy))|bikes?|bikers?|riders?|penunggang|cyclists?|trailers?|treler"
+    r"|e-?hailing|(?:hit|struck|rear-?ended|rammed|knocked|bumped|side-?swiped)\s+by"
+    r"|(?:collided|collision|crashed|crash)\s+(?:with|into)\s+(?:(?:a|an|the)\s+)?(?:[\w-]+\s+){0,2}?"
+    r"(?:vehicles?|cars?|[a-z]{1,3}\s?[1-9]\d{0,3})"
+    r"|dilanggar|dirempuh|dihentam|melanggar|langgar|rempuh"
+)
+_OTHER_VEHICLE = re.compile(r"\b(?:" + _OTHER_VEHICLE_WORDS + r")\b", re.IGNORECASE)
+# The same in the reporter's chat, where "their" / "dia" is the other side.
+_OTHER_VEHICLE_SAID = re.compile(r"\b(?:" + _OTHER_VEHICLE_WORDS + r"|their|theirs|his|her|dia|mereka)\b",
+                                 re.IGNORECASE)
 
 
 def _plate_shapes(text: str):
-    """Each plate-shaped bit of the text (_PLATE_SHAPE) that _words_give
-    counts as a plate: not a short word or a place's number ("at 5", "bay
-    3", "jalan SS2"). Yields (span, plate): the plate written one way
-    ("tst9999" -> "TST 9999"), with its last letter when a capital follows
-    after one space ("SAB 1234 A"); None for the plate when a lone small
-    letter follows ("tst 9999 a": its last letter, or a word? unclear)."""
+    """Each plate-shaped bit of the text (_PLATE_SHAPE) that can be a plate:
+    not a short word or a place's number ("at 5", "bay 3", "jalan SS2"),
+    nor a plate word, make or model before a number (_NOT_PLATE_WORDS).
+    Yields (span, plate): the plate written one way ("tst9999" -> "TST
+    9999"), with its last letter when a capital follows as a plate's
+    (_PLATE_TAIL: "SAB 1234 A"); None for the plate when a lone small
+    letter does ("tst 9999 a": its last letter, or a word? unclear) -- not
+    an "a" that starts the next words ("tst 9999 a lorry ...")."""
     for found in _PLATE_SHAPE.finditer(text):
-        if found.group(1).lower() in _NOT_PLATE_LETTERS or _AFTER_PLACE.search(text[:found.start()]):
+        if found.group(1).lower() in _NOT_PLATE_WORDS or _AFTER_PLACE.search(text[:found.start()]):
             continue
         plate = f"{found.group(1).upper()} {found.group(2)}"
         end = found.end()
         tail = _PLATE_TAIL.match(text, end)
-        if tail and tail.group(1).isupper() and tail.group(1) != "I":
-            plate, end = f"{plate} {tail.group(1)}", tail.end()
-        elif tail and tail.group(1).islower():
-            plate = None
+        if tail:
+            letter = tail.group(1)
+            as_plate = bool(_TAIL_ENDS.match(text, tail.end()) or _TAIL_GOES_ON.match(text, tail.end()))
+            if letter.isupper() and letter != "I" and (letter != "A" or as_plate):
+                plate, end = f"{plate} {letter}", tail.end()
+            elif letter.islower() and (letter != "a" or as_plate):
+                plate = None
         yield (found.start(), end), plate
 
 
-def _plates_in_words(words: str) -> list:
+def _near_plate_name(words: str, span: tuple[int, int]) -> bool:
+    """Whether a plate word (_PLATE_WORD) for the car's plate is within a
+    few words of span: not the part's ("plate holder": _PLATE_PART_AFTER)."""
+    start = max(0, span[0] - 30)
+    return any(not _PLATE_PART_AFTER.match(words, start + found.end())
+               for found in _PLATE_WORD.finditer(words[start:span[1] + 25]))
+
+
+def _asked_at(words: str, span: tuple[int, int]) -> bool:
+    """Whether the clause around span asks (round 1 H3: "is the plate WXY
+    5678?", "should the plate be WXY 5678", "plate TST 9999 ke")."""
+    start = max((words.rfind(mark, 0, span[0]) for mark in ".,;!?\n"), default=-1) + 1
+    ends = [at for at in (words.find(mark, span[1]) for mark in ".,;!?\n") if at >= 0]
+    clause = words[start:min(ends) + 1 if ends else len(words)]
+    return bool(_QUESTION.search(clause) or _QUESTION_OPENER.match(clause))
+
+
+def _plates_in_words(words: str, not_plates: frozenset | set = frozenset()) -> list:
     """The plates one message of the reporter's gives, from its own words:
-    each plate-shaped bit (_plate_shapes) with a plate word near it
-    (_near_plate_word), not denied (_denied) -- the same plates _words_give
-    counts. Written one way, each once; None in the list for one that is
+    each plate-shaped bit (_plate_shapes) with a plate word for the car's
+    plate near it (_near_plate_name), not denied (_denied), not asked
+    (_asked_at), not one of not_plates (keys, _plate_key: the AI's third
+    party's). Written one way, each once; None in the list for one that is
     unclear (_plate_shapes)."""
     words = words or ""
     found: list = []
     for span, plate in _plate_shapes(words):
-        if _near_plate_word(words, span) and not _denied(words, span) and plate not in found:
+        if not _near_plate_name(words, span) or _denied(words, span) or _asked_at(words, span):
+            continue
+        if plate is not None and _plate_key(plate) in not_plates:
+            continue
+        if plate not in found:
             found.append(plate)
     return found
 
 
-def _plate_from_words(messages: list[str], ai_value) -> Optional[str]:
-    """The plate the reporter's latest words give, read from the words
-    themselves (F4, 14 Dec 2026). Of the messages (oldest first), the newest
-    that gives a plate decides: the one plate said in it (_plates_in_words)
-    -- unless that message or a newer one gives the AI's own value
-    (_words_give: the AI read it, so its value stands, in its own form).
-    None when no message gives one, or the newest that names plates names
-    two it doesn't deny, or one unclear ("WXY 1234 is the courtesy car
-    plate, ours is TST 4321": the typed plate stays, as before).
+def _plate_from_words(messages: list[str], ai_value, not_plates: frozenset | set = frozenset()) -> Optional[str]:
+    """settings.telegram_plate_from_words on (F4, 14 Dec 2026): the plate
+    the reporter's latest words give, read from the words themselves. Of
+    the messages (oldest first), the newest that gives a plate decides: the
+    one plate said in it (_plates_in_words) -- unless that message or a
+    newer one gives the AI's own value (_words_give: the AI read it, so its
+    value stands, in its own form). None when no message gives one, or the
+    newest that names plates names two it doesn't deny, or one unclear --
+    or is about another vehicle (_OTHER_VEHICLE_SAID: "the other car's
+    plate is WXY 5678", "nombor plat lori ...": round 1 H3): then the plate
+    is as it was before this switch (build_draft), never one of its.
 
-    Until then a typed plate was replaced only by the AI's value: "plate
-    salah, TST 9999" kept TST 1214 on the next redraft when the model
-    didn't pick TST 9999 out of the words, and showed it one redraft later
-    (a real-case test on staging)."""
+    Off, a typed plate was replaced only by the AI's value: "plate salah,
+    TST 9999" kept TST 1214 on the next redraft when the model didn't pick
+    TST 9999 out of the words, and showed it one redraft later (a real-case
+    test on staging)."""
     for words in reversed(messages):
-        if ai_value and _words_give("vehicle_plate", words, ai_value):
+        about_ours = ai_value and _words_give("vehicle_plate", words, ai_value)
+        if _OTHER_VEHICLE_SAID.search(words or ""):
+            if about_ours or _plates_in_words(words, not_plates):
+                return None
+            continue
+        if about_ours:
             return None
-        said = _plates_in_words(words)
+        said = _plates_in_words(words, not_plates)
         if said:
             return said[0] if len(said) == 1 else None
     return None
+
+
+def _said_as_others(messages: list[str], value) -> bool:
+    """F4: whether the reporter's words have the AI's plate value only where
+    it isn't theirs -- in a message about another vehicle
+    (_OTHER_VEHICLE_SAID) or a clause that asks (_asked_at) -- so it never
+    replaces the typed plate (build_draft: round 1 H3)."""
+    found = [(words, span) for words in messages for span in _value_at(value, words or "")]
+    return bool(found) and all(_OTHER_VEHICLE_SAID.search(words) or _asked_at(words, span) for words, span in found)
+
+
+def _third_party_plates(*drafts) -> set:
+    """The keys (_plate_key) of the third party's plate on these drafts (the
+    AI's third_party_info): never the case's (F4), never rewritten (F5)."""
+    keys = {_plate_key(getattr(getattr(draft, "third_party_info", None), "plate_number", None)) for draft in drafts}
+    return keys - {""}
 
 
 def _time_denied(words: str, ai_value) -> bool:
@@ -1479,51 +1610,67 @@ def _about_field(name: str, words, ai_value) -> bool:
     return bool(cue and any(cue.search(message) for message in messages))
 
 
-# --- the story ("What happened") the AI writes, cleaned (_clean_story, F5)
+# --- F5 (settings.telegram_story_clean on): the story ("What happened")
+# the AI writes, cleaned (_clean_story)
 #
 # The story goes into the PDF. On a real-case test (staging, 14 Dec 2026)
 # it named the plate the AI read off the photos -- not the plate the
 # reporter typed, which the plate field rightly showed -- once a VIN, and
 # once called the typed plate "misreported". Code over the AI's answer, no
-# prompt change: the same text every time for the same answer.
+# prompt change: the same text every time for the same answer. Only plates
+# known to be this car's are touched (round 1 H1): every other
+# plate-shaped bit -- another car's, a model's, a road's -- stays as written.
 #
-# A VIN: 17 letters and digits, both in it, with its label ("VIN:",
-# "chassis no.") -- taken out.
-_VIN = re.compile(r"(?:\b(?:vin|chassis(?:\s+(?:no|number))?)\b\.?\s*(?:[:#-]\s*)?)?"
-                  r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{17}(?![A-Za-z0-9])",
-                  re.IGNORECASE)
-# A plate written as a registration is: 2 or 3 capitals and a number of 3
-# or 4 digits, maybe a capital after it ("WXY 1234", "SAB 1234 A") -- not
-# "B1", "CX5", "SS15", "PJU 7", "C 200".
-_REGISTRATION = re.compile(r"[A-Z]{2,3}\s?[1-9]\d{2,3}(?:\s[A-HJ-Z])?")
-# Talk of another vehicle: its plate in the story is its own ("hit by a
-# white lorry WXY 5678").
-_OTHER_VEHICLE = re.compile(r"\b(?:third[\s-]+party|3rd[\s-]+party|other\s+(?:vehicle|car|party|driver|motorist)"
-                            r"|another\s+(?:vehicle|car)|counter-?party|courtesy\s+car|tp"
-                            r"|by\s+(?:a|an|the)\s+(?:[\w-]+\s+){0,2}(?:lorry|truck|taxi|bus|van|motorcycle|motorbike"
-                            r"|trailer|car|vehicle))\b", re.IGNORECASE)
-# A sentence saying the plate was given wrongly: one of these words, a plate
-# word, and the plate's value, a plate known to be wrong, or a word for the
-# reporter giving it. Not "the wrong way / lane / direction" (an accident's).
-_SAYS_WRONG = re.compile(
-    r"\b(?:mis-?report\w*|mis-?typed|mis-?stated|mis-?entered|typo\w*|discrepanc\w*|mismatch\w*|inconsisten\w*"
-    r"|contradict\w*|erroneous\w*|(?:wrong|incorrect)(?:ly)?\b(?!\s+(?:way|direction|lane|side|turn|road|exit|gear"
-    r"|angle|position))|(?:do|does|did)(?:\s+not|n['’]?t)\s+(?:match|correspond|agree)|not\s+match\w*"
-    r"|differ(?:s|ed|ent|ence)?)\b",
+# A VIN: 17 letters and digits, both in it -- after its label ("VIN:",
+# "chassis no.", "no. casis"), or, with none, written as a VIN is (capitals
+# and digits, two or more of each, no I, O or Q: not "job ref
+# JOB2026121600001X", round 1 L1).
+_VIN_LABELLED = re.compile(
+    r"(?P<pre>[,(]\s*)?(?P<label>\b(?:vin|chassis(?:\s+(?:no|number))?|frame\s+(?:no|number)"
+    r"|(?:no|nombor)\.?\s+(?:casis|chasis|rangka))\b\.?)(?P<sep>\s*[:#-]\s*|\s+(?:(?:no|number)\.?\s*)?)"
+    r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{17}(?![A-Za-z0-9])(?P<post>\s*[,)])?",
     re.IGNORECASE,
 )
-_GIVEN_BY = re.compile(r"\b(?:report\w*|mis-?report\w*|stated|states|provided|given|typed|mis-?typed|declared"
-                       r"|submitted|entered|recorded|quoted|supplied|template)\b", re.IGNORECASE)
+_VIN_BARE = re.compile(r"(?<![A-Za-z0-9])(?=(?:[A-HJ-NPR-Z]*\d){2})(?=(?:[0-9]*[A-HJ-NPR-Z]){2})"
+                       r"[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])")
+# A sentence saying the reporter's plate was given wrongly (round 1 H2):
+# misreported / mistyped / a typo, or the plate (registration, plate
+# number) is wrong or incorrect -- not "the bumper is incorrectly aligned",
+# "a different paint shade", "inconsistent with a low-speed impact".
+_SAYS_WRONG = re.compile(
+    r"\bmis-?(?:report|typ|stat|enter|record|quot|read)\w*|\btypos?\b|\btypographical\b"
+    r"|\b(?:wrong|incorrect)(?:ly)?\s+(?:typed|entered|given|stated|reported|recorded|quoted|plate|registration"
+    r"|reg\b|number)"
+    r"|\b(?:plate|registration|reg)\b(?:(?!\band\b)[^.;,]){0,40}?\b(?:is|was|are|were|be|been|appears?|seems?|looks?)"
+    r"\s+(?:to\s+(?:be|have\s+been)\s+)?(?:wrong|incorrect)\b(?!ly)",
+    re.IGNORECASE,
+)
 # The plate as the car's identity, not the number plate part ("the rear
 # number plate is cracked", "the plate holder"): "plate number",
 # "registration", "reg no", "vehicle number", or a plain "plate".
 _PLATE_ID = re.compile(r"\b(?:plate\s+(?:number|no)|registration|reg\.?\s*(?:no|number)|(?:vehicle|car)\s+(?:number|no)"
                        r"|nombor\s+plat|(?<!number\s)(?<!rear\s)(?<!front\s)plates?(?!\s+(?:holder|bracket|lamp|light"
                        r"|frame|garnish|panel|area)))\b", re.IGNORECASE)
+# Words of the accident or the damage: a clause with one is never taken
+# out (round 1 H2), whatever else it says.
+_STORY_FACT = re.compile(
+    _POSITIVE.pattern + r"|\b(?:accident|incident|collid\w*|collision|impact\w*|crash\w*|revers\w*|rear-?ended"
+    r"|struck|knocked|bumped|parked|parking|langgar\w*|kemalangan|dent\w*|damage\w*|repair\w*|replac\w*)\b",
+    re.IGNORECASE,
+)
 _SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)|\n")
 # A full stop that ends an abbreviation, not a sentence ("Reg. No. ...").
 _ABBREVIATION = re.compile(r"\b(?:no|nos|reg|mr|mrs|ms|dr|e\.g|i\.e|approx|vs|jln|tmn|sdn|bhd|st|rd)\.$",
                            re.IGNORECASE)
+# A sentence's clauses: split at a comma or semicolon, and at "but",
+# "however", "although", "though", "whereas", "yet" (with the comma before).
+_CLAUSE_JOIN = re.compile(r"(\s*[,;]\s*(?:(?:but|however|although|though|whereas|yet)\b,?\s*)?"
+                          r"|\s+(?:but|however|although|though|whereas|yet)\b,?\s*)", re.IGNORECASE)
+# An aside in brackets: "(shown as ABC 1234 in photo P02)".
+_ASIDE = re.compile(r"\s*\(([^()]*)\)")
+# A joining word left first once the clause before it went ("..., and the
+# boot lid is dented" -> "The boot lid is dented").
+_LEADING_JOIN = re.compile(r"^(?:and|but|however|although|though|whereas|yet|so|while)\b,?\s*", re.IGNORECASE)
 
 
 def _sentences(text: str) -> list[str]:
@@ -1551,117 +1698,153 @@ def _tidy(text: str) -> str:
     return text.strip()
 
 
-def _clean_story(story: Optional[str], plate: Optional[str], *, from_reporter: bool = False,
-                 wrong: frozenset | set = frozenset(), keep: frozenset | set = frozenset(),
-                 read: frozenset | set = frozenset(), vehicle: str = "") -> Optional[str]:
-    """The AI's story with the case's plate in it, and no VIN (F5).
+def _drop_vins(text: str) -> str:
+    """The text with no VIN (_VIN_LABELLED, _VIN_BARE). A labelled one goes
+    with its label when the label is "VIN:" or the VIN is an aside ("(chassis
+    no. ...)", ", VIN ...,"), its brackets or commas too; else the label
+    stays as the noun it is ("The VIN PM2L... was visible" -> "The VIN was
+    visible": round 1 L1)."""
+    def labelled(found: re.Match) -> str:
+        pre, post = (found.group("pre") or "").strip(), (found.group("post") or "").strip()
+        at_end = not found.string[found.end():].strip()
+        if (pre, post) in {("(", ")"), (",", ",")} or (pre == "," and at_end):
+            return ""
+        if re.search(r"[:#-]", found.group("sep")):
+            return (found.group("pre") or "") + (found.group("post") or "")
+        return (found.group("pre") or "") + found.group("label") + (found.group("post") or "")
 
-    plate: the plate the draft shows (the confirmed one); from_reporter:
-    it is the reporter's (typed, or given in their words); keys
-    (_plate_key) of plates: wrong -- known not to be the car's (the typed
-    plate their words replaced, plates their words deny); keep -- another
-    vehicle's (the AI's third party, plates the reporter's words name and
-    don't deny); read -- the plate(s) the AI read for the car; vehicle: the
-    make and model's letters and digits ("RX 350" is a model, not a plate).
+    return _VIN_BARE.sub("", _VIN_LABELLED.sub(labelled, text))
+
+
+def _plates_at(text: str, keys) -> list[tuple[int, int]]:
+    """Where the text names one of these plates (keys, _plate_key), as
+    _plate_shapes reads plates."""
+    return [span for span, _ in _plate_shapes(text) if _plate_key(text[span[0]:span[1]]) in keys]
+
+
+def _cut_clauses(body: str, plate_key: str, not_ours) -> str:
+    """One sentence (without its end mark) with the plate clauses taken out
+    (_clean_story step 2): an aside in brackets or a clause that names a
+    plate of not_ours where the sentence names the reporter's plate
+    elsewhere ("Vehicle TST 1214, shown as ABC 1234 in photo P02, was ..."),
+    or says the plate was given wrongly (_SAYS_WRONG, with a plate word as
+    its identity: _PLATE_ID) -- never one with the accident's or damage's
+    words in it (_STORY_FACT), nor one about another vehicle; once one went,
+    a clause that only talks of the plate ("The reporter typed the plate as
+    TST 1214") goes too. The body unchanged when none goes; "" when all
+    do."""
+    def ours(text: str) -> bool:
+        return plate_key in {_plate_key(text[s:e]) for (s, e), _ in _plate_shapes(text)}
+
+    def cut(piece: str, rest: str) -> bool:
+        if _STORY_FACT.search(piece) or _OTHER_VEHICLE.search(piece):
+            return False
+        if _plates_at(piece, not_ours) and ours(rest):
+            return True
+        return bool(_SAYS_WRONG.search(piece) and _PLATE_ID.search(piece))
+
+    gone = False
+    for found in reversed(list(_ASIDE.finditer(body))):
+        if cut(found.group(1), body[:found.start()] + " " + body[found.end():]):
+            body, gone = body[:found.start()] + body[found.end():], True
+    pieces = _CLAUSE_JOIN.split(body)
+    clauses, joins = pieces[0::2], [""] + pieces[1::2]
+    keep = [not cut(clause, " ".join(c for j, c in enumerate(clauses) if j != i)) for i, clause in enumerate(clauses)]
+    if not all(keep) or gone:
+        keep = [kept and not (_PLATE_ID.search(clause) and not _STORY_FACT.search(clause)
+                              and not _OTHER_VEHICLE.search(clause)) for kept, clause in zip(keep, clauses)]
+        gone = True
+    if not gone:
+        return body
+    out = ""
+    for i, clause in enumerate(clauses):
+        if not keep[i]:
+            continue
+        if not out:
+            out = _LEADING_JOIN.sub("", clause.lstrip())
+            out = out[:1].upper() + out[1:]
+            continue
+        if keep[i - 1]:
+            out += joins[i] + clause
+            continue
+        last = max(j for j in range(i) if keep[j])
+        before, after = joins[last + 1].strip(), joins[i].strip()
+        out += (" " if before == "," and after == "," else joins[i]) + clause
+    return out
+
+
+def _clean_story(story: Optional[str], plate: Optional[str], *,
+                 not_ours: frozenset | set = frozenset()) -> Optional[str]:
+    """The AI's story with the reporter's plate in it, and no VIN (F5).
+
+    plate: the reporter's plate the draft shows (typed, or given in their
+    words); None when the draft's plate is not theirs -- then only a VIN
+    goes, and no plate is touched (round 1 H1). not_ours: keys (_plate_key)
+    of plates known to be this car's under another value -- the AI's photo
+    read, plates the reporter's words replaced (_story_for) -- never a
+    third party's.
 
     In this order:
-      1. when the plate is the reporter's, a sentence goes that sets it
-         beside a wrong or read plate ("given as TST 1214, but the photos
-         show ABC 1234"), or says the plate was given wrongly ("... appears
-         to have been misreported": _SAYS_WRONG and a plate word, with the
-         plate's value, a wrong or read plate, or a word for giving it --
-         _GIVEN_BY -- with the plate named as the car's, _PLATE_ID, in a
-         sentence not about another vehicle);
-      2. a VIN goes, with its label;
-      3. a plate-shaped bit (_plate_shapes, as the reporter's words are
-         read: not "at 5", "bay 3", "jalan SS2"; nor part of the make or
-         model) that isn't the plate becomes the plate -- or goes, when the
-         draft shows none -- if it is a wrong plate; else, not another
-         vehicle's (keep), one the AI read for the car; else, in a sentence
-         not about another vehicle (_OTHER_VEHICLE), one with a plate word
-         near it or written as a registration (_REGISTRATION: "WXY 1234").
-         Any other stays: a model code, a road's, another car's.
-    Unchanged, byte for byte, when none of these is in it."""
+      1. a VIN goes (_drop_vins);
+      2. with a plate, in each sentence: an aside or clause setting a
+         not_ours plate beside the reporter's, or saying their plate was
+         given wrongly, goes -- only that clause, never one with the
+         accident's or damage's words, nor one about another vehicle
+         (_cut_clauses: round 1 H2);
+      3. with a plate, in a sentence not about another vehicle
+         (_OTHER_VEHICLE), a not_ours plate becomes the plate.
+    Unchanged, byte for byte, when none of these is in it; never emptied:
+    the story as it was when nothing would be left."""
     if not story:
         return story
     plate_key = _plate_key(plate)
-
-    def not_the_car(key: str) -> bool:
-        # Known not to be the car's plate: a wrong one, or the AI's read.
-        return key != plate_key and (key in wrong or (key in read and key not in keep))
-
-    def to_fix(sentence: str, span: tuple[int, int]) -> bool:
-        key = _plate_key(sentence[span[0]:span[1]])
-        if not key or key == plate_key or key in vehicle:
-            return False
-        if not_the_car(key):
-            return True
-        if key in keep or _OTHER_VEHICLE.search(sentence):
-            return False
-        return _near_plate_word(sentence, span) or bool(_REGISTRATION.fullmatch(sentence[span[0]:span[1]]))
-
-    text = story
-    if from_reporter and plate_key:
-        kept = []
-        for sentence in _sentences(text):
-            named = {_plate_key(sentence[start:end]) for (start, end), _ in _plate_shapes(sentence)}
-            others = any(not_the_car(key) for key in named)
-            if plate_key in named and others:
-                continue
-            if (_SAYS_WRONG.search(sentence) and _PLATE_WORD.search(sentence)
-                    and (plate_key in named or others
-                         or (_GIVEN_BY.search(sentence) and _PLATE_ID.search(sentence)
-                             and not _OTHER_VEHICLE.search(sentence)))):
-                continue
-            kept.append(sentence)
-        text = "".join(kept)
-    text = _VIN.sub("", text)
-
-    def fixed(sentence: str) -> str:
-        out, at = [], 0
-        for span, _ in list(_plate_shapes(sentence)):
-            if to_fix(sentence, span):
-                out += [sentence[at:span[0]], plate or ""]
-                at = span[1]
-        return "".join(out) + sentence[at:] if out else sentence
-
-    text = "".join(fixed(sentence) for sentence in _sentences(text))
-    return story if text == story else _tidy(text)
+    keys = set(not_ours) - {plate_key, ""}
+    out = []
+    for sentence in _sentences(story):
+        mark = re.search(r"[.!?]*\s*$", sentence)
+        body, end = sentence[:mark.start()], sentence[mark.start():]
+        was, body = body, _drop_vins(body)
+        if plate_key:
+            body = _cut_clauses(body, plate_key, keys)
+            if keys and not _OTHER_VEHICLE.search(body):
+                for start, stop in reversed(_plates_at(body, keys)):
+                    body = body[:start] + plate + body[stop:]
+        if body != was and not re.search(r"[A-Za-z0-9]", body):
+            continue  # nothing but a VIN or the plate's talk was in it
+        out.append(body + end)
+    text = "".join(out)
+    if text == story:
+        return story
+    text = _tidy(text)
+    return text if text.strip() else story
 
 
 def _story_for(draft: SecurityIncidentDraft, ai_draft: dict, description: str, session, given: dict) -> Optional[str]:
     """The draft's story cleaned (_clean_story) for build_draft, once the
-    typed details are merged: the plate the draft shows; the reporter's
-    when it is the typed one or one their words gave (given); wrong: the
-    typed plate those words replace now or did before (session.
-    replaced_plates) and the plates the reporter's words deny beside a
-    plate word ("the plate is TST 4321 not WXY 1234"); keep: the AI's third
-    party's plate and the plates the reporter's words name and don't deny;
-    read: the plate the AI read."""
+    typed details are merged (settings.telegram_story_clean on). The plate:
+    the draft's, when it is the reporter's (the typed one, or one their
+    words gave: given); not_ours: the plates the AI read for the car, now
+    and before (session.read_plates), unless the reporter's words name them
+    and don't deny them ("WXY 1234 is the courtesy car"), and the plates
+    their words replaced, now or before (session.replaced_plates) -- never
+    the third party's (round 1 M1)."""
     vehicle = draft.vehicle_info
     plate = vehicle.plate_number if vehicle else None
     typed = getattr(session, "vehicle_plate", None) if session is not None else None
     replaced = given.get("vehicle_plate")
-    from_reporter = bool(_plate_key(plate)) and _plate_key(plate) in {_plate_key(typed), _plate_key(replaced)}
-    wrong = {_plate_key(old) for old in getattr(session, "replaced_plates", None) or ()} - {""}
-    keep = set()
-    if replaced and _plate_key(typed) and _plate_key(typed) != _plate_key(replaced):
+    if not _plate_key(plate) or _plate_key(plate) not in {_plate_key(typed), _plate_key(replaced)}:
+        return _clean_story(draft.description, None)
+    wrong = {_plate_key(old) for old in getattr(session, "replaced_plates", None) or ()}
+    if replaced and _plate_key(typed) != _plate_key(replaced):
         wrong.add(_plate_key(typed))
+    reads = {_plate_key(old) for old in getattr(session, "read_plates", None) or ()}
+    reads.add(_plate_key(((ai_draft or {}).get("vehicle_info") or {}).get("plate_number")))
+    named = set()
     for line in (description or "").splitlines():
-        for span, _ in _plate_shapes(line):
-            key = _plate_key(line[span[0]:span[1]])
-            if not _denied(line, span):
-                keep.add(key)
-            elif _near_plate_word(line, span):
-                wrong.add(key)
-    third = draft.third_party_info
-    if third is not None and third.plate_number:
-        keep.add(_plate_key(third.plate_number))
-    read = {_plate_key(((ai_draft or {}).get("vehicle_info") or {}).get("plate_number"))} - {""}
-    names = [_plate_key(name) for name in ([vehicle.make, vehicle.model] if vehicle else [])
-             + [third.make_model if third is not None else None] if name]
-    return _clean_story(draft.description, plate, from_reporter=from_reporter, wrong=wrong, keep=keep - wrong,
-                        read=read, vehicle=" ".join(names) + " " + "".join(names))
+        named |= {_plate_key(line[s:e]) for (s, e), _ in _plate_shapes(line) if not _denied(line, (s, e))}
+    third = _third_party_plates(draft, getattr(session, "draft", None))
+    not_ours = (wrong | (reads - named)) - third - {""}
+    return _clean_story(draft.description, plate, not_ours=not_ours)
 
 
 def build_draft(description: str, photo_paths: list[str], session=None, *, actor: AiActor) -> DraftResult:
@@ -1876,15 +2059,24 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # template's facts are the printed ones below.
 
         plate_read = draft.vehicle_info.plate_number if draft.vehicle_info else None
-        # A plate the reporter's words give is taken from the words when the
-        # AI's value isn't it (_plate_from_words, F4): theirs from then on,
-        # pinned like one the AI read out of them.
-        said_plate = _plate_from_words(later_words("vehicle_plate"), plate_read)
+        # settings.telegram_plate_from_words on (F4): a plate the reporter's
+        # words give is taken from the words when the AI's value isn't it
+        # (_plate_from_words), never the AI's third party's -- theirs from
+        # then on, pinned like one the AI read out of them; and the AI's
+        # value never replaces the typed plate when it is the AI's third
+        # party's, or the words have it only about another vehicle or in a
+        # question (_said_as_others: round 1 H3). Off: the plate as before.
+        said_plate, others = None, False
+        if settings.telegram_plate_from_words == "on":
+            later = later_words("vehicle_plate")
+            third = _third_party_plates(draft, getattr(session, "draft", None))
+            said_plate = _plate_from_words(later, plate_read, third)
+            others = bool(plate_read) and (_plate_key(plate_read) in third or _said_as_others(later, plate_read))
         if said_plate and _plate_key(said_plate) == _plate_key(session.vehicle_plate):
             said_plate = session.vehicle_plate  # the typed plate, as typed
         elif said_plate:
             given["vehicle_plate"] = said_plate
-        if said_plate or (typed_wins("vehicle_plate", plate_read) and session.vehicle_plate):
+        if said_plate or ((others or typed_wins("vehicle_plate", plate_read)) and session.vehicle_plate):
             if draft.vehicle_info is None:
                 draft.vehicle_info = VehicleInfo()
             draft.vehicle_info.plate_number = said_plate or session.vehicle_plate
@@ -1920,9 +2112,12 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
             draft.vehicle_info.model,
             draft.vehicle_info.body_type
         )
-    draft.description = _story_for(draft, ai_draft, description, session, given)
+    story_clean = settings.telegram_story_clean == "on"
+    if story_clean:
+        # The AI's story cleaned (_story_for, F5); off: as the AI wrote it.
+        draft.description = _story_for(draft, ai_draft, description, session, given)
 
-    new_from_photos =[item_source(i.model_dump()) for i in added]
+    new_from_photos = [item_source(i.model_dump()) for i in added]
     result = DraftResult(draft=draft, summary_text=summarize(draft, new_from_photos), ai_draft=ai_draft,
                          new_from_photos=new_from_photos)
     if session is not None:
@@ -1942,14 +2137,18 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         session.removal_answers = {}
         session.removal_round = secrets.token_hex(4)
         session.removed_by_tap = tapped
+        if story_clean:
+            # This car's plates under other values, for the story's next
+            # cleaning (_story_for, F5): the one the AI read, and a typed
+            # plate the reporter's words replace now.
+            read = ((ai_draft or {}).get("vehicle_info") or {}).get("plate_number")
+            old = getattr(session, "vehicle_plate", None)
+            session.read_plates = {*(getattr(session, "read_plates", None) or ()), *([read] if read else [])}
+            if "vehicle_plate" in given and _plate_key(old) and _plate_key(old) != _plate_key(given["vehicle_plate"]):
+                session.replaced_plates = {*(getattr(session, "replaced_plates", None) or ()), old}
         # A plate, date/time or location the reporter's words gave is theirs
         # now, pinned from this message (as a caption's: pin_caption_details).
         if given:
-            old = getattr(session, "vehicle_plate", None)
-            if "vehicle_plate" in given and _plate_key(old) and _plate_key(old) != _plate_key(given["vehicle_plate"]):
-                # Never the car's plate again: the story never names it
-                # (_story_for, F5).
-                session.replaced_plates = {*(getattr(session, "replaced_plates", None) or ()), old}
             for name, value in given.items():
                 setattr(session, name, value)
             session.typed_pins = {**(getattr(session, "typed_pins", None) or {}),

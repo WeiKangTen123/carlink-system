@@ -155,6 +155,11 @@ EXPECTED_PROD_NEW_ENV = {
     # the re-read's list as before (scripts/test_telegram_redraft_photos.py
     # section 29 checks the default against config.py).
     "TELEGRAM_KEEP_UNNAMED_PARTS": "off",
+    # A plate the chat words give, taken from them (flow._plate_from_words,
+    # F4), and the AI's story cleaned (flow._clean_story, F5), off = as
+    # before (section 30 of the same script checks the defaults).
+    "TELEGRAM_PLATE_FROM_WORDS": "off",
+    "TELEGRAM_STORY_CLEAN": "off",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
@@ -435,6 +440,10 @@ def staging_stack() -> None:
           and all(st["services"][svc]["environment"].get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
                   for svc in ("api", "telegram-bot")),
           "the chat's keep-unnamed-parts switch: off in staging's template and its render (on for the trial)")
+    for name in ("TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN"):
+        check(env.get(name) == "off"
+              and all(st["services"][svc]["environment"].get(name) == "off" for svc in ("api", "telegram-bot")),
+              f"the chat's {name} switch: off in staging's template and its render (on for the trial)")
     bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
     check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
           and bot_store[0] in st["services"]["api"]["volumes"],

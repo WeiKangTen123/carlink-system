@@ -205,33 +205,50 @@ Found in a real-case test on the staging bot (2026-12-13):
 
 Found in a real-case test on the staging bot (2026-12-14):
 
- 27. (F4) a plate the words give is taken from the words when the read
-     doesn't pick it out (flow._plate_from_words; the fake's "deaf_plate"
-     read gives back the plate it was told, as the model did): "plate
-     salah, TST 9999" and the other round-3 phrasings show TST 9999 on the
-     first redraft, pinned, told to the next read, filed; every PR #122
-     case still keeps the typed plate ("the other car WXY 1234 hit the boot
-     lid", two undenied plates, the typed plate said again, "see photo 2",
-     a part, "taman TTD 5") and so does a lone small letter after the plate
-     ("tst 9999 a": its last letter, or a word?); the newest message wins
-     over a read that took an older one's plate; the read's own value
-     stands, in its form, when the words give it;
- 28. (F5) the story ("What happened") is cleaned after the AI answers
-     (flow._clean_story): a plate read off the photos becomes the case's
-     plate, a VIN goes, a sentence calling the typed plate misreported (or
-     setting it beside the plate read) goes -- in the chat, the draft and
-     what is filed; the AI's own reading is kept as it said it (ai_draft).
-     A third party's plate, another car the reporter named, a model code
-     ("RX 350", "CX5"), a road or place ("SS15", "PJU 7", "bay 3", "jalan
-     SS2"), "the wrong direction" and a story with no plate stay as they
-     are; with no plate typed, the plate the AI read is the case's;
- 29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS (default off; in the detection
-     profile only once on): on a redraft after damage words, a part those
-     words don't name stays when the re-read drops it, and one the re-read
-     adds stays only if the words name it or a new photo shows it -- off,
-     the re-read's list stands, as before. With the switch on or off alike:
-     "not damaged" removals, the Yes/No questions and their taps, a side
-     swapped by words, a reporter's level.
+ 27. (F4) TELEGRAM_PLATE_FROM_WORDS on (default off): a plate the words
+     give is taken from the words when the read doesn't pick it out
+     (flow._plate_from_words; the fake's "deaf_plate" read gives back the
+     plate it was told, as the model did): "plate salah, TST 9999" and the
+     other round-3 phrasings show TST 9999 on the first redraft, pinned,
+     told to the next read, filed; every PR #122 case still keeps the typed
+     plate ("the other car WXY 1234 hit the boot lid", two undenied plates,
+     the typed plate said again, "see photo 2", a part, "taman TTD 5"), and
+     so do (round 1 H3) another vehicle's plate in English or Malay, a
+     plate asked about, the AI's third party's plate, a plate word that is
+     the part ("plate holder") or a make or model's ("the BMW 320 badge",
+     "reg 2019"), and a read that takes any of those as the car's; a lone
+     small letter after the plate is unclear, a capital "A" starting the
+     next words is no plate's letter (L2); the newest message wins over a
+     read that took an older one's plate; a newer message about another
+     car's plate never gives its plate; the read's own value stands, in its
+     form, when the words give it;
+ 28. (F5) TELEGRAM_STORY_CLEAN on (default off): the story ("What
+     happened") is cleaned after the AI answers (flow._clean_story): a
+     plate known to be the car's under another value (the AI's photo read,
+     remembered across reads; a plate the reporter's words replaced)
+     becomes the reporter's plate, a VIN goes (by its label, or its strict
+     shape: L1), an aside or clause setting the photo's plate beside
+     theirs or calling theirs misreported goes -- only that clause, never
+     the accident's words, never emptying the story (H2) -- in the chat,
+     the draft and what is filed; the AI's own reading is kept as it said
+     it (ai_draft). Every other plate-shaped bit stays (H1): another car's
+     with or without "third party" words, a model code, a road; a known
+     plate in a sentence about another vehicle (English or Malay); the
+     third party's plate even when it was the typed one (M1); with no
+     plate of the reporter's, the plate the AI read is the case's;
+ 29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
+     damage words, a part those words don't name stays when the re-read
+     drops it, and one the re-read adds stays only if the words name it or
+     a new photo shows it -- off, the re-read's list stands, as before.
+     With the switch on or off alike: "only ...", "nothing else", "the
+     rest", "je" and a part named by another name ("the tailgate", "the
+     hood", "the headlight", "lampu depan kiri": round 1 M2) leave the
+     re-read's list; "not damaged" removals, the Yes/No questions, their
+     taps and Undo; a side swapped by words; a reporter's level;
+ 30. all three switches off (the default): build_draft as before -- the
+     plate as the AI's value leaves it, the story byte for byte as the AI
+     wrote it, the re-read's list -- and none of F4-F6's code runs; each
+     switch joins the detection profile only once on.
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -274,17 +291,19 @@ Known and decided, left as they are:
     lorry" keep the typed type of claim;
   * round 2 L5: on the full-detection path (switch off), a pinned plate can
     outlive a failed save of the website draft.
-  * F4: the plate is read from the words as _words_give reads the AI's:
-    a plate in a question ("the plate TST 9999 right?") counts, as the
-    AI's own value did before; a plate shape the code doesn't know
-    ("WXY1234A" run together, a special plate) is left to the AI, as before;
-  * F5: in the story, a plate written as a registration ("WXY 1234") in a
-    sentence with no other-vehicle words, that is not the AI's third
-    party's nor one the reporter named, is taken as the car's; the AI's own
-    reading (ai_draft) keeps its story as it was. Only build_draft's story
-    (Telegram and WhatsApp chats): the website's reading is not touched;
-  * F6: the switch works in build_draft, which WhatsApp shares (WhatsApp is
-    not deployed): on, it applies to both chats.
+  * F4: a plate shape the code doesn't know ("WXY1234A" run together, a
+    special plate) is left to the AI, as before; in one redraft (an
+    earlier one failed), a newer message about another vehicle's plate
+    leaves the plate as before, so an older "plate salah, TST 9999" in the
+    same redraft waits for the AI;
+  * F5: a plate the AI read for the car stays in a sentence about another
+    vehicle ("hit by a lorry"), and a VIN-only or plate-only story is left
+    as written rather than emptied. Only build_draft's story (Telegram and
+    WhatsApp chats): the website's reading is not touched;
+  * F6: in doubt -- "only", "the rest", a part's other name -- the
+    re-read's list stands rather than a part coming back unasked;
+  * F4-F6: the switches work in build_draft, which WhatsApp shares
+    (WhatsApp is not deployed): on, each applies to both chats.
 
 Offline: fake Telegram updates and downloads, no AI call, a temporary
 database and storage folder. Made-up people and plates only.
@@ -2258,8 +2277,32 @@ async def check_photos_alone_carry_over() -> None:
           session().draft.severity_level)
 
 
+# The chat's switches for F4-F6 (14 Dec 2026 real-case test), each default
+# off: switches() sets the ones given, the others off.
+SWITCHES = ("telegram_plate_from_words", "telegram_story_clean", "telegram_keep_unnamed_parts")
+
+
+def switches(**on):
+    return mock.patch.multiple(flow.settings, **{name: on.get(name, "off") for name in SWITCHES})
+
+
+# Another vehicle's plate, a question, junk (round 1 H3): with F4 on, each
+# leaves the typed plate as it is, as master does.
+NOT_OURS = ("the other car's plate is WXY 5678", "third party plate WXY 5678", "the lorry plate was WXY 5678",
+            "the courtesy car plate is WXY 5678", "the reg of the other vehicle is WXY 5678",
+            "plat kereta pihak ketiga WXY 5678", "nombor plat lori WXY 5678", "is the plate WXY 5678?",
+            "should the plate be WXY 5678?", "plate holder broken near the BMW 320 badge", "the car reg 2019 model",
+            "the plate is TST 9999 A lorry hit us")
+
+
 async def check_plate_from_words() -> None:
-    print("27. (F4) a plate the words give is taken from them, even when the read doesn't pick it out")
+    print("27. (F4) TELEGRAM_PLATE_FROM_WORDS on: a plate the words give is taken from them, even when the read "
+          "doesn't pick it out")
+    with switches(telegram_plate_from_words="on"):
+        await plate_from_words_on()
+
+
+async def plate_from_words_on() -> None:
     # The real case (staging, 14 Dec): told the typed plate as a known fact,
     # the model kept it for one more redraft after "plate salah, TST 9999".
     for words in ("plate salah, TST 9999", "wrong plate. TST 9999", "sorry wrong plate, TST 9999",
@@ -2283,13 +2326,42 @@ async def check_plate_from_words() -> None:
 
     for words in ("the other car WXY 1234 hit the boot lid", "WXY 1234 is the courtesy car plate, ours is TST 9999",
                   "the plate is TST 4321 not WXY 1234", "the plate is wrong, see photo 2",
-                  "the number plate is cracked too", "plate tst 9999 a", "parked at taman TTD 5"):
+                  "the number plate is cracked too", "plate tst 9999 a", "parked at taman TTD 5", *NOT_OURS):
         out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
         await text(out, words)
         check(typed()[0] == "TST 4321" and session().vehicle_plate == "TST 4321"
               and "vehicle_plate" not in session().typed_pins,
-              f"{words!r}, the same read: the typed plate stays, nothing pinned (PR #122's cases hold)",
+              f"{words!r}, the same read: the typed plate stays, nothing pinned (PR #122's and round 1 H3's cases)",
               (typed(), session().typed_pins))
+    # A read that takes another vehicle's plate, or a plate asked about, as
+    # the car's: the typed plate stays too (master took the read's value).
+    for words in NOT_OURS[:9]:
+        out = await first_draft(facts=True, shows=REAR, plate="WXY 5678")
+        await text(out, words)
+        check(typed()[0] == "TST 4321" and "vehicle_plate" not in session().typed_pins,
+              f"{words!r}, the read giving WXY 5678 as the car's: the typed plate stays", typed())
+    # The AI's third party's plate is never the car's: said with a plate
+    # word, or read as the car's too.
+    for plate in (None, "WXY 5678"):
+        out = await first_draft(facts=True, deaf_plate=plate is None, plate=plate, third="WXY 5678", shows=REAR)
+        await text(out, "the plate WXY 5678")
+        check(typed()[0] == "TST 4321" and "vehicle_plate" not in session().typed_pins,
+              f"'the plate WXY 5678', the AI's third party's plate (the read giving {plate or 'the typed one'}): "
+              "the typed plate stays", typed())
+    # The newer message about another car's plate: never its plate.
+    out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
+    await text(out, "plate salah, TST 9999")
+    await text(out, "the other car's plate is WXY 5678")
+    check(typed()[0] == "TST 9999", "'plate salah, TST 9999', then (its own redraft) 'the other car's plate is "
+          "WXY 5678': TST 9999 stays", typed())
+    for deaf in (True, False):
+        out = await first_draft(facts=True, deaf_plate=deaf, shows=REAR)
+        AI["fail"] = 1
+        await text(out, "plate salah, TST 9999")
+        await text(out, "the other car's plate is WXY 5678")
+        check(typed()[0] == "TST 4321",
+              "the same in one redraft (the first's failed), the read giving "
+              + ("the typed plate" if deaf else "WXY 5678") + ": never WXY 5678, the typed plate as before", typed())
 
     # Two plate messages in one redraft (the first's failed): the newest
     # wins, though the read took the older one's plate.
@@ -2311,8 +2383,12 @@ async def check_plate_from_words() -> None:
         ("plate salah, TST 9999", ["TST 9999"]),
         ("plate tst9999", ["TST 9999"]),
         ("the plate is SAB 1234 A", ["SAB 1234 A"]),
+        ("the plate is SAB 1234 A.", ["SAB 1234 A"]),
+        ("plate SAB 1234 A is ours", ["SAB 1234 A"]),
         ("the plate is TST 9999 I think", ["TST 9999"]),
         ("plate tst 9999 a", [None]),
+        ("plate TST 9999 A pole was hit", ["TST 9999"]),
+        ("plate tst 9999 a lorry hit us", ["TST 9999"]),
         ("the other car WXY 1234 hit the boot lid", []),
         ("WXY 1234 is the courtesy car plate, ours is TST 4321", ["WXY 1234", "TST 4321"]),
         ("the plate TST 4321 is wrong, it's TST 9999", ["TST 9999"]),
@@ -2320,8 +2396,16 @@ async def check_plate_from_words() -> None:
         ("lot 5, unit 4, car 2, plate TST 9999", ["TST 9999"]),
         ("plate TST 9999, yes TST 9999", ["TST 9999"]),
         ("plate is WXY 1234, photo P05 at 5pm", ["WXY 1234"]),
+        ("is the plate WXY 5678?", []),
+        ("should the plate be WXY 5678", []),
+        ("plate TST 9999 ke", []),
+        ("plate holder broken near the BMW 320 badge", []),
+        ("the car reg 2019 model", []),
+        ("the plate lamp near TST 9999 is out", []),
     ):
         check(plates(words) == want, f"{words!r} gives {want}", plates(words))
+    check(plates("plate WXY 5678", {"wxy5678"}) == [] and latest(["plate WXY 5678"], None, {"wxy5678"}) is None,
+          "'plate WXY 5678', the AI's third party's: no plate", plates("plate WXY 5678", {"wxy5678"}))
     for messages, ai_value, want in (
         (["plate salah, TST 9999"], "TST 4321", "TST 9999"),
         (["plate salah, TST 9999"], "TST 9999", None),
@@ -2331,9 +2415,18 @@ async def check_plate_from_words() -> None:
         (["plate TST 9999", "WXY 1234 is the courtesy car plate, ours is TST 4321"], None, None),
         (["the plate is wrong, see photo 2"], "WXY 1234", None),
         (["the boot lid is dented"], "WXY 1234", None),
+        *(([words], None, None) for words in NOT_OURS),
+        (["plate salah, TST 9999", "the other car's plate is WXY 5678"], None, None),
+        (["plate salah, TST 9999", "a lorry hit the boot lid"], None, "TST 9999"),
     ):
         check(latest(messages, ai_value) == want, f"{messages!r}, the read giving {ai_value}: {want}",
               latest(messages, ai_value))
+    others = flow._said_as_others
+    for messages, want in ((["the other car's plate is WXY 5678"], True), (["is the plate WXY 5678?"], True),
+                           (["plate WXY 5678"], False), (["the boot lid is dented"], False),
+                           (["is the plate WXY 5678?", "yes the plate is WXY 5678"], False)):
+        check(others(messages, "WXY 5678") == want, f"{messages!r}: WXY 5678 only another's or asked -- {want}",
+              others(messages, "WXY 5678"))
 
 
 VIN_MADE_UP = "JT1BR32E7W0123456"
@@ -2344,7 +2437,13 @@ CLEAN_STORY = "The insured vehicle TST 4321 reversed into a pole at the carpark.
 
 
 async def check_story_cleaned() -> None:
-    print("28. (F5) the story names the case's plate, no plate read off the photos, no VIN")
+    print("28. (F5) TELEGRAM_STORY_CLEAN on: the story names the reporter's plate, not one known to be the car's "
+          "under another value, and no VIN")
+    with switches(telegram_plate_from_words="on", telegram_story_clean="on"):
+        await story_cleaned_on()
+
+
+async def story_cleaned_on() -> None:
     out = await first_draft(facts=True, plate="WXY 1234", story=STORY, shows=REAR)
     check(session().draft.description == CLEAN_STORY,
           "a story naming the plate read off the photos, a VIN, and calling the typed plate misreported: the "
@@ -2357,6 +2456,17 @@ async def check_story_cleaned() -> None:
     await text(out, "confirm")
     check((last_filed() or {}).get("description") == CLEAN_STORY, "...and the cleaned story is what is filed",
           (last_filed() or {}).get("description"))
+
+    # The photo's plate is remembered: a later read told the typed plate
+    # still writing the photo's into its story.
+    out = await first_draft(facts=True, plate="WXY 1234", story="The insured vehicle WXY 1234 hit a pole.",
+                            shows=REAR)
+    AI["plate"] = "TST 4321"
+    await text(out, "the boot lid is dented")
+    check(session().draft.description == "The insured vehicle TST 4321 hit a pole."
+          and session().read_plates == {"WXY 1234", "TST 4321"},
+          "a later read giving the typed plate, its story still the photo's: the typed plate (the read is "
+          "remembered)", (session().draft.description, session().read_plates))
 
     out = await first_draft(facts=True, deaf_plate=True, shows=REAR,
                             story="The insured vehicle TST 4321 reversed into a pole. The boot lid is dented.")
@@ -2381,6 +2491,12 @@ async def check_story_cleaned() -> None:
     out = await first_draft(facts=True, third="WXY 5678", story=keep, shows=REAR)
     check(session().draft.description == keep, "a third party's plate (the AI read it as theirs): kept",
           session().draft.description)
+    for story in ("The insured vehicle collided with WXY 5678 at the junction.",
+                  "The insured vehicle was rear-ended by a Lexus RX 350.", "Car WXY 5678 hit the insured vehicle.",
+                  "The insured vehicle was parked beside WXY 5678.", "Kereta dilanggar oleh lori WXY 5678."):
+        out = await first_draft(facts=True, plate="ABC 1234", story=story, shows=REAR)
+        check(session().draft.description == story, f"{story!r} (the photo's plate ABC 1234): as written",
+              session().draft.description)
     other = "The other car WXY 1234 hit the boot lid of the insured vehicle."
     out = await first_draft(facts=True, story=other, shows=REAR)
     AI["plate"] = "WXY 1234"
@@ -2389,63 +2505,92 @@ async def check_story_cleaned() -> None:
           "'the other car WXY 1234 hit the boot lid', the read taking it as the plate: the story keeps it",
           (typed(), session().draft.description))
     out = await first_draft(facts=True, plate="WXY 1234", template=TEMPLATE_REPLY.replace("Vehicle Plate: TST 4321\n", ""),
-                            story="The insured vehicle WXY 1234 reversed into a pole.", shows=REAR)
+                            story=f"The insured vehicle WXY 1234 (VIN: {VIN_MADE_UP}) reversed into a pole.",
+                            shows=REAR)
     check(typed()[0] == "WXY 1234" and session().draft.description == "The insured vehicle WXY 1234 reversed into a pole.",
-          "no plate typed: the plate the AI read is the draft's, and its story stands", session().draft.description)
+          "no plate typed: the plate the AI read is the draft's, its story's plates stand (its VIN goes)",
+          session().draft.description)
+    # Round 1 M1: the typed plate was the third party's; the reporter's
+    # words give theirs. The third party's sentence is never touched.
+    tp = "The insured vehicle was hit by a third party car TST 4321. The boot lid is dented."
+    out = await first_draft(facts=True, deaf_plate=True, third="TST 4321", story=tp, shows=REAR)
+    await text(out, "ours is plate TST 9999")
+    check(typed()[0] == "TST 9999" and session().draft.description == tp,
+          "the typed TST 4321 the third party's, 'ours is plate TST 9999': TST 9999, the story as written",
+          (typed(), session().draft.description))
+    await text(out, "the boot lid is dented")
+    check(session().draft.description == tp and session().draft.third_party_info.plate_number == "TST 4321",
+          "...and on the next redraft: the story's third party car still TST 4321, as its field",
+          session().draft.description)
 
     clean = flow._clean_story
-    key = flow._plate_key
-    for story, plate, kw, want in (
+    ours = {"abc1234"}
+    for story, plate, want in (
+        # Round 1 H1: only plates known to be this car's are rewritten.
+        ("The insured vehicle collided with WXY 5678.", "TST 1214", None),
+        ("The insured vehicle was rear-ended by a Lexus RX 350.", "TST 1214", None),
+        ("The insured Mercedes GLC 300 was hit by a Nissan NV200.", "TST 1214", None),
+        ("A motorcyclist WXY 5678 hit the left mirror.", "TST 1214", None),
+        ("Car WXY 5678 hit the insured vehicle.", "TST 1214", None),
+        ("The insured vehicle was parked beside WXY 5678.", "TST 1214", None),
+        ("Kereta dilanggar oleh lori WXY 5678.", "TST 1214", None),
+        ("Kereta pihak ketiga WXY 5678 melanggar bonet.", "TST 1214", None),
+        ("The vehicle was hit by WXY 5678 while parked.", None, None),
+        ("The insured Mazda CX5 hit a pole; the Toyota RAV4 behind it was not hit.", "TST 1214", None),
         ("Nothing about plates here: Lexus RX 350 parked at SS15 near PJU 7, bay 3, level B2, jalan SS2/24, P12.",
-         "TST 4321", dict(from_reporter=True, vehicle="lexus rx350"), None),
-        ("The vehicle TST 4321 was hit by a car travelling in the wrong direction.", "TST 4321",
-         dict(from_reporter=True), None),
-        ("The insured vehicle, registration WXY 1234, reversed into a pole.", "TST 4321", dict(from_reporter=True),
-         "The insured vehicle, registration TST 4321, reversed into a pole."),
-        ("The insured vehicle WXY 1234 A was hit.", "TST 4321", dict(from_reporter=True),
-         "The insured vehicle TST 4321 was hit."),
-        ("The plate was given as TST 4321, but the photos show WXY 1234. The boot lid is dented.", "TST 4321",
-         dict(from_reporter=True, read={key("WXY 1234")}), "The boot lid is dented."),
-        ("The registration number provided by the reporter appears incorrect. The boot lid is dented.", "TST 4321",
-         dict(from_reporter=True), "The boot lid is dented."),
-        ("The registration number provided by the reporter appears incorrect. The boot lid is dented.", "WXY 1234",
-         dict(from_reporter=False), None),
-        ("The insured vehicle (WXY 1234) reversed into a pole.", None, dict(read={key("WXY 1234")}),
-         "The insured vehicle reversed into a pole."),
-        ("The vehicle (chassis no. JT1BR32E7W0123456) was hit.", "TST 4321", {}, "The vehicle was hit."),
-        ("The third party vehicle WXY 5678 reversed into the boot lid.", "TST 4321", dict(from_reporter=True), None),
-        ("The insured vehicle was hit by a white lorry WXY 5678 while parked.", "TST 4321", dict(from_reporter=True),
-         None),
-        ("The insured Mazda CX5 hit a pole; the Toyota RAV4 behind it was not hit.", "TST 4321",
-         dict(from_reporter=True), None),
-        ("The reporter stated the rear number plate is not damaged; this differs from photo P03.", "TST 4321",
-         dict(from_reporter=True), None),
-        ("The plate is TST 4321. The rear number plate holder is cracked.", "TST 4321", dict(from_reporter=True),
-         None),
+         "TST 1214", None),
+        ("The vehicle TST 1214 was hit by a car travelling in the wrong direction.", "TST 1214", None),
+        ("The insured vehicle ABC 1234 reversed into a pole.", "TST 1214",
+         "The insured vehicle TST 1214 reversed into a pole."),
+        ("The insured vehicle, registration ABC1234, reversed into a pole.", "TST 1214",
+         "The insured vehicle, registration TST 1214, reversed into a pole."),
+        ("Kereta ABC 1234 terundur ke tiang.", "TST 1214", "Kereta TST 1214 terundur ke tiang."),
+        ("The insured vehicle ABC 1234 was hit by a lorry.", "TST 1214", None),
+        ("Kenderaan ABC 1234 dilanggar oleh lori.", "TST 1214", None),
+        ("The insured vehicle ABC 1234 reversed into a pole.", None, None),
+        # Round 1 H2: never the accident's story, only the plate clause.
+        ("Vehicle TST 1214, shown as ABC 1234 in photo P02, was rear-ended by a lorry and the boot lid is dented.",
+         "TST 1214", "Vehicle TST 1214 was rear-ended by a lorry and the boot lid is dented."),
+        ("Vehicle TST 1214 (shown as ABC 1234 in photo P02) was rear-ended by a lorry and the boot lid is dented.",
+         "TST 1214", "Vehicle TST 1214 was rear-ended by a lorry and the boot lid is dented."),
+        ("The licence plate is bent and the bumper is incorrectly aligned.", "TST 1214", None),
+        ("The rear plate TST 1214 is bent and the bumper shows a different paint shade.", "TST 1214", None),
+        ("The damage to vehicle plate TST 1214 is inconsistent with a low-speed reversing impact.", "TST 1214", None),
+        ("The registration number provided by the reporter appears incorrect.", "TST 1214", None),
+        ("The registration number provided by the reporter appears incorrect. The boot lid is dented.", "TST 1214",
+         "The boot lid is dented."),
+        ("The plate was given as TST 1214, but the photos show ABC 1234. The boot lid is dented.", "TST 1214",
+         "The boot lid is dented."),
+        ("The plate TST 1214 was mistyped, and the boot lid is dented.", "TST 1214", "The boot lid is dented."),
+        ("The third party's plate was misreported. The boot lid is dented.", "TST 1214", None),
+        ("The reporter stated the rear number plate is not damaged; this differs from photo P03.", "TST 1214", None),
+        ("The plate is TST 1214. The rear number plate holder is cracked.", "TST 1214", None),
+        # Round 1 L1/L2: a VIN by its label or its shape, as a phrase; a
+        # sentence's "A" is no plate's letter.
+        ("The VIN PM2L251S1AB234567 was visible.", "TST 1214", "The VIN was visible."),
+        ("Job ref JOB2026121600001X opened.", "TST 1214", None),
+        (f"The vehicle (chassis no. {VIN_MADE_UP}) was hit.", "TST 1214", "The vehicle was hit."),
+        (f"The car, VIN {VIN_MADE_UP}, was hit.", None, "The car was hit."),
+        (f"VIN: {VIN_MADE_UP}. The boot lid is dented.", "TST 1214", "The boot lid is dented."),
+        ("TST 1214 A pole was hit.", "TST 1214", None),
+        ("ABC 1234 A pole was hit.", "TST 1214", "TST 1214 A pole was hit."),
     ):
-        got = clean(story, plate, **kw)
-        check(got == (story if want is None else want), f"{story!r} -> {'unchanged' if want is None else want!r}",
-              got)
+        got = clean(story, plate, not_ours=ours)
+        check(got == (story if want is None else want),
+              f"{story!r} ({plate or 'no plate of the reporter'}) -> {'as written' if want is None else want!r}", got)
+    for story in ("The registration number provided by the reporter appears incorrect.", f"VIN: {VIN_MADE_UP}.",
+                  "The plate was given as TST 1214, but the photos show ABC 1234."):
+        check(bool((clean(story, "TST 1214", not_ours=ours) or "").strip()), f"{story!r}: never emptied",
+              clean(story, "TST 1214", not_ours=ours))
 
 
 async def check_keep_unnamed_parts() -> None:
     print("29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS: a redraft after damage words changes only the parts they name")
-    from app import config
-    from app.ai import profile
-
-    check(config.Settings().telegram_keep_unnamed_parts == "off" and flow.settings.telegram_keep_unnamed_parts == "off"
-          and config.Settings(telegram_keep_unnamed_parts=" ON ").telegram_keep_unnamed_parts == "on"
-          and config.Settings(telegram_keep_unnamed_parts="").telegram_keep_unnamed_parts == "off",
-          "the switch: off by default, 'on' / 'off' read as the other switches are")
-    check(profile.INCLUDED_WHEN_ON.get("telegram_keep_unnamed_parts") == "off"
-          and "telegram_keep_unnamed_parts" not in profile.values()
-          and profile.values(config.Settings(telegram_keep_unnamed_parts="on")).get("telegram_keep_unnamed_parts")
-          == "on", "...in the detection profile only once on (off: the id as before)")
     three = {1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Engine Undercover"]}
 
     for switch in ("off", "on"):
         on = switch == "on"
-        with mock.patch.object(flow.settings, "telegram_keep_unnamed_parts", switch):
+        with switches(telegram_keep_unnamed_parts=switch):
             out = await first_draft(shows=three, sev={"Engine Undercover": "Severe"})
             AI["drop"] = "Engine Undercover"
             await text(out, "the boot lid dent is deep")
@@ -2480,6 +2625,31 @@ async def check_keep_unnamed_parts() -> None:
             check(parts() == want, f"{switch}: a photo captioned about the damage: the part the new photo shows "
                   "is added" + (", not one from an old photo" if on else ""), parts())
 
+            # Round 1 M2: words saying the parts they name are the only ones,
+            # or naming a part by another name -- the re-read's list stands,
+            # on or off: no part comes back unasked.
+            for words, shows, drop, want in (
+                ("only the boot lid is damaged, nothing else", {1: ["Boot Lid"]}, None, ["Boot Lid"]),
+                ("the rest are old damage, only the boot lid dent is new", {1: ["Boot Lid"]}, None, ["Boot Lid"]),
+                ("boot lid je yang kemek", {1: ["Boot Lid"]}, None, ["Boot Lid"]),
+                ("the tailgate is not damaged", None, "Boot Lid", ["Rear Bumper", "Engine Undercover"]),
+                ("the back door dent is old, ignore it", None, "Boot Lid", ["Rear Bumper", "Engine Undercover"]),
+            ):
+                out = await first_draft(shows=three)
+                AI.update(shows=shows or three, drop=drop)
+                await text(out, words)
+                check(parts() == want and session().draft.damaged_parts == want,
+                      f"{switch}: {words!r}, the re-read listing {want}: that list, nothing put back", parts())
+            front = {1: ["Front Bumper"], 2: ["Left Headlamp"], 3: ["Bonnet"]}
+            for words, drop in (("the hood is fine, the bumper dent is deep", "Bonnet"),
+                                ("the headlight is fine, the bumper dent is deep", "Left Headlamp"),
+                                ("lampu depan kiri ok, bumper kemek teruk", "Left Headlamp")):
+                out = await first_draft(shows=front)
+                AI["drop"] = drop
+                await text(out, words)
+                want = [part for part in ("Front Bumper", "Left Headlamp", "Bonnet") if part != drop]
+                check(parts() == want, f"{switch}: {words!r}, the re-read dropping the {drop}: not put back", parts())
+
             out = await first_draft(shows=three)
             await text(out, "the engine undercover is not damaged")
             check(parts() == ["Boot Lid", "Rear Bumper"] and session().damage_taken_out == {"Engine Undercover"},
@@ -2497,6 +2667,22 @@ async def check_keep_unnamed_parts() -> None:
             check([said for said, _, _ in asked] == ["Take Rear Bumper off the list?"]
                   and parts() == ["Boot Lid", "Rear Bumper", "Engine Undercover"],
                   f"{switch}: 'the rear bumper is not damaged', the re-read keeping it: kept, the chat asks", asked)
+            edited = len(out.edits)
+            await tap(out, asked[0][2][0] if asked else "")
+            check(parts() == ["Boot Lid", "Engine Undercover"], f"{switch}: ...Yes: off the list", parts())
+            answered = edits(out, edited)
+            undo = answered[0][2][0] if answered and answered[0][2] else ""
+            await tap(out, undo)
+            check(parts() == ["Boot Lid", "Rear Bumper", "Engine Undercover"] and not session().removed_by_tap,
+                  f"{switch}: ...Undo: back where it was", parts())
+            await text(out, "the boot lid dent is deep")
+            check(parts() == ["Boot Lid", "Rear Bumper", "Engine Undercover"],
+                  f"{switch}: ...then damage words, the re-read listing it: kept, once", parts())
+
+            out = await first_draft(shows=three, stubborn=True)
+            sent = len(out.markups)
+            await text(out, "the rear bumper is not damaged")
+            asked = questions(out, sent)
             await tap(out, asked[0][2][0] if asked else "")
             await text(out, "the boot lid dent is deep")
             check(parts() == ["Boot Lid", "Engine Undercover"],
@@ -2525,6 +2711,70 @@ async def check_keep_unnamed_parts() -> None:
                   and ("Engine Undercover" in parts()) == on,
                   f"{switch}: 'severity should be minor': the reporter's level stands"
                   + (", the undercover kept" if on else ""), (parts(), session().draft.severity_level))
+
+    named_any = flow._named_any
+    for key, words, want in (("Boot Lid", "the tailgate is not damaged", True), ("Bonnet", "the hood is fine", True),
+                             ("Left Headlamp", "the headlight is fine", True),
+                             ("Left Headlamp", "lampu depan kiri ok", True),
+                             ("Left Tail Lamp", "the tail light is cracked", True),
+                             ("Rear Bumper", "the boot lid dent is deep", False),
+                             ("Engine Undercover", "the boot lid dent is deep", False),
+                             ("Bonnet", "the neighbourhood carpark", False)):
+        check(named_any(key, words) == want, f"{words!r} names the {key}: {want}", named_any(key, words))
+
+
+async def check_switches_off() -> None:
+    print("30. TELEGRAM_PLATE_FROM_WORDS, TELEGRAM_STORY_CLEAN, TELEGRAM_KEEP_UNNAMED_PARTS off (the default): "
+          "build_draft as before -- none of F4-F6's code runs")
+    from app import config
+    from app.ai import profile
+
+    check(all(getattr(config.Settings(), name) == "off" == getattr(flow.settings, name) for name in SWITCHES)
+          and all(getattr(config.Settings(**{name: " ON "}), name) == "on" for name in SWITCHES)
+          and all(getattr(config.Settings(**{name: ""}), name) == "off" for name in SWITCHES),
+          "the three switches: off by default, 'on' / 'off' read as the other switches are")
+    check(all(profile.INCLUDED_WHEN_ON.get(name) == "off" and name not in profile.values()
+              and profile.values(config.Settings(**{name: "on"})).get(name) == "on" for name in SWITCHES),
+          "...each in the detection profile only once on (off: the id as before)")
+    ran: list = []
+
+    def never(name):
+        def run(*_args, **_kw):
+            ran.append(name)
+            raise AssertionError(f"{name} ran with its switch off")
+        return run
+
+    new_code = ("_plate_from_words", "_said_as_others", "_third_party_plates", "_story_for", "_clean_story",
+                "_keep_unnamed_parts", "_named_any")
+    with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}):
+        out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
+        await text(out, "plate salah, TST 9999")
+        check(typed()[0] == "TST 4321" and "vehicle_plate" not in session().typed_pins,
+              "'plate salah, TST 9999', the read giving the typed plate back: the typed plate, as before", typed())
+        out = await first_draft(facts=True, shows=REAR)
+        await text(out, "the plate is actually TST 9999")
+        check(typed()[0] == "TST 9999" and "vehicle_plate" in session().typed_pins,
+              "'the plate is actually TST 9999', the read giving it: TST 9999, pinned, as before", typed())
+        for words in NOT_OURS[:2]:
+            out = await first_draft(facts=True, shows=REAR, plate="WXY 5678")
+            await text(out, words)
+            check(typed()[0] == "WXY 5678", f"{words!r}, the read giving WXY 5678 as the car's: the read's, as "
+                  "before (the switch on keeps the typed plate)", typed())
+        out = await first_draft(facts=True, plate="WXY 1234", story=STORY, shows=REAR)
+        await text(out, "the boot lid is dented")
+        check(session().draft.description == STORY and STORY in last_summary(out)
+              and not session().replaced_plates and not session().read_plates,
+              "a story with the photo's plate, a VIN and 'misreported': as the AI wrote it, byte for byte; no plates "
+              "kept on the session", session().draft.description)
+        await text(out, "confirm")
+        check((last_filed() or {}).get("description") == STORY, "...and filed as written",
+              (last_filed() or {}).get("description"))
+        out = await first_draft(shows={1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Engine Undercover"]})
+        AI["drop"] = "Engine Undercover"
+        await text(out, "the boot lid dent is deep")
+        check(parts() == ["Boot Lid", "Rear Bumper"], "damage words, the re-read dropping a part: its list, as before",
+              parts())
+    check(ran == [], "...and none of F4-F6's code ran", ran)
 
 
 def make_person() -> None:
@@ -2572,6 +2822,7 @@ async def run_all() -> None:
         await check_plate_from_words()
         await check_story_cleaned()
         await check_keep_unnamed_parts()
+        await check_switches_off()
 
 
 def main() -> int:

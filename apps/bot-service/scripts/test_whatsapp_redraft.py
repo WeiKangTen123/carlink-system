@@ -25,8 +25,9 @@ no captions. Checked here, from the third review's WhatsApp probe:
      Telegram asks "Take Bonnet off the list?" with buttons (flow.
      _removal_asks), WhatsApp has none, so the AI's list stands, as before;
   7. (F4, 14 Dec 2026) "plate salah, TST 9999" with a read that never picks
-     the plate out of the words: TST 9999 at once, and filed (flow.
-     _plate_from_words, shared with Telegram).
+     the plate out of the words: with TELEGRAM_PLATE_FROM_WORDS on, TST 9999
+     at once, and filed (flow._plate_from_words, shared with Telegram); off
+     (the default), the typed plate, as before.
 
 AI readiness, the signed-in user, the media download and the PDF are
 patched; a temporary database and storage folder; no Twilio, no network.
@@ -262,20 +263,24 @@ async def run_all() -> None:
               "'the bonnet is not damaged', the re-read keeping it: still listed, nothing asked (no buttons)",
               (len(READS), parts(), reply))
 
-        print("5. (F4) a plate the words give, the read not picking it out")
-        state.reset_session(CHAT)
-        AI.clear()
-        AI.update(shows={1: ["Front Bumper"], 2: ["Bonnet"]}, deaf_plate=True)
-        READS.clear()
-        await send(media=2)
-        await send(TEMPLATE)
-        await send("plate salah, TST 9999")
-        check(draft().vehicle_info.plate_number == "TST 9999" and state.find_session(CHAT).vehicle_plate == "TST 9999",
-              "'plate salah, TST 9999', the read giving the typed TST 4321 back: TST 9999 at once",
-              draft().vehicle_info.plate_number)
-        await send("confirm")
-        check((last_filed().get("vehicle_info") or {}).get("plate_number") == "TST 9999", "...and filed",
-              last_filed().get("vehicle_info"))
+        print("5. (F4) a plate the words give, the read not picking it out: TELEGRAM_PLATE_FROM_WORDS off, then on")
+        for switch in ("off", "on"):
+            with mock.patch.object(flow.settings, "telegram_plate_from_words", switch):
+                state.reset_session(CHAT)
+                AI.clear()
+                AI.update(shows={1: ["Front Bumper"], 2: ["Bonnet"]}, deaf_plate=True)
+                READS.clear()
+                await send(media=2)
+                await send(TEMPLATE)
+                await send("plate salah, TST 9999")
+                want = "TST 9999" if switch == "on" else "TST 4321"
+                check(draft().vehicle_info.plate_number == want and state.find_session(CHAT).vehicle_plate == want,
+                      f"{switch}: 'plate salah, TST 9999', the read giving the typed TST 4321 back: "
+                      + ("TST 9999 at once" if switch == "on" else "TST 4321, as before"),
+                      draft().vehicle_info.plate_number)
+                await send("confirm")
+                check((last_filed().get("vehicle_info") or {}).get("plate_number") == want, f"{switch}: ...and filed",
+                      last_filed().get("vehicle_info"))
 
 
 def make_person() -> None:

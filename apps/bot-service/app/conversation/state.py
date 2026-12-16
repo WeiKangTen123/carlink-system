@@ -168,9 +168,12 @@ class Session:
     # place in the list and the overall severity before (flow.take_off):
     # words put one back only firmly, and Undo (flow.put_back) restores it.
     removed_by_tap: dict = field(default_factory=dict)
-    # The plates the reporter's words replaced (flow.build_draft): never
-    # the car's, so the draft's story never names them (flow._story_for).
+    # settings.telegram_story_clean on (F5): the plates the reporter's words
+    # replaced, and the plates the AI read for the car (flow.build_draft):
+    # this car's under another value, so the draft's story names the
+    # reporter's plate in their place (flow._story_for).
     replaced_plates: set = field(default_factory=set)
+    read_plates: set = field(default_factory=set)
     # Telegram (staff), settings.telegram_chat_full_detection on: the
     # website draft behind this chat's report (its id is the case's), which
     # the website's pipeline reads (intake/telegram_bridge.py "chat-owned

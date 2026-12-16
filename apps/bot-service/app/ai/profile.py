@@ -249,6 +249,11 @@ INCLUDED_WHEN_ON = {
     # don't name (conversation/flow._keep_unnamed_parts, F6): what becomes
     # of the bot's AI answer.
     "telegram_keep_unnamed_parts": "off",
+    # A plate the chat words give, taken from them (flow._plate_from_words,
+    # F4), and the AI's story cleaned (flow._clean_story, F5): what goes
+    # into the PDF from the bot's AI answer.
+    "telegram_plate_from_words": "off",
+    "telegram_story_clean": "off",
 }
 
 # Pacing and quota caps never change what a request asks; they can change
