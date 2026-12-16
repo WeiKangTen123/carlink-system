@@ -691,6 +691,20 @@ class Settings(BaseSettings):
     # (contract 8's m5/m6 runs). Measured offline on m6: the list's wrong
     # sides and extras fall, the zone-only finds wait for a person.
     intake_zone_only: str = "suggest"
+    # Which of option B's zone-only finds are offered (detection map 13 Dec
+    # 2026, 1.5; plans/2026-12-13-detection/baseline-nov.md). "all" (the
+    # default): every one, as before, byte for byte. "impact": only those a
+    # zone read found that also found a part on the reading's list as
+    # drafted, before the side resolver -- the impact area (intake/
+    # zone_scope.impact_zones, scope_suggestions); the rest
+    # are not offered, and what was decided is kept beside the AI draft
+    # (ai_draft["zone_scope"]), never shown. With no impact area (no zone
+    # read found a listed part) every zone suggestion is offered, as with
+    # "all". Link, sorter and other-side suggestions are never touched.
+    # Replayed offline on November's runs: impact-area zone suggestions
+    # 0.50 precision, the others 0.17. Off until a staging benchmark arm
+    # measures it (scripts/bench/replay_zone_scope.py replays stored runs).
+    intake_zone_suggest_scope: str = "all"
     # The zone reads' tail fields (ai/zone_read.py, section 4.7): "off" asks
     # for nothing new; "reason" adds each find's reason; "reason_box" also
     # its box_2d. Turned on after the R2 run (reason_box only with R3's box
@@ -734,6 +748,12 @@ class Settings(BaseSettings):
     @classmethod
     def _zone_only(cls, value):
         return normal_zone_only(value)
+
+    # A typo stops the app at start-up; blank is "all" (today's behaviour).
+    @field_validator("intake_zone_suggest_scope")
+    @classmethod
+    def _zone_suggest_scope(cls, value):
+        return _one_of(value, ZONE_SUGGEST_SCOPES, "intake_zone_suggest_scope")
 
     @field_validator("intake_zone_evidence")
     @classmethod
@@ -1242,6 +1262,8 @@ def _one_of(value, choices: tuple, name: str) -> str:
 
 ZONE_ONLY = ("suggest", "list")
 ZONE_EVIDENCE = ("off", "reason", "reason_box")
+# intake_zone_suggest_scope: the first is the default, today's behaviour.
+ZONE_SUGGEST_SCOPES = ("all", "impact")
 
 
 def normal_zone_only(value) -> str:

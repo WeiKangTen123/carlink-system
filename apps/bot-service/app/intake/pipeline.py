@@ -29,7 +29,10 @@ find into its own (intake/zones.py; their row is "read_zones").
 Contract 9, option B (settings.intake_zone_only "suggest"): the parts only
 the zone calls found are kept apart, in IntakeSession.ai_draft
 ["zone_suggestions"], and shown as suggestions (second_look._store) --
-never in the damage list until a person adds one.
+never in the damage list until a person adds one. With settings.
+intake_zone_suggest_scope "impact" only those in the reading's impact area
+are kept there (intake/zone_scope.py), the decision in ai_draft
+["zone_scope"]; "all" (the default) keeps every one.
 Contract 9, evidence: each finding -- list item or suggestion -- keeps
 which photos show it, where, and in the AI's words (ai/evidence.py),
 settled against the case's photos once the reads are in (_read_into).
@@ -51,7 +54,7 @@ from app.ai.extraction import draft_report
 from app.ai.keys import AiActor, AiUnavailable, scrub
 from app.ai.triage import BATCH_SIZE, clean_box, triage_photos
 from app.config import settings
-from app.intake import crops, geometry, zones
+from app.intake import crops, geometry, zone_scope, zones
 from app.intake.photos import ai_input_path, ordered_photos, photo_label
 from app.parts import catalogue
 from app.parts.prefill import item_key
@@ -1196,6 +1199,26 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         evidence.finish(data.get("damage_summary") or [], zone_draft.get("zone_suggestions") or [], facts)
     except Exception:
         logger.exception("Reading %s: couldn't settle the evidence; the reading stands", report_id)
+    if (zone_mode and draft is not None and zones.suggest_zone_only()
+            and zone_scope.scope() == zone_scope.SCOPE_IMPACT):
+        # settings.intake_zone_suggest_scope "impact": option B's zone-only
+        # finds outside this reading's impact area (the zone reads that also
+        # found a part on its list, as drafted -- before the side resolver
+        # below, so a duplicate it drops or an "other side" it moves still
+        # counts) are not offered; what was decided is kept beside the AI
+        # draft (zone_scope), never shown. After the evidence, as every
+        # suggestion's was settled with "all". "all" (the default): nothing
+        # of it runs. Never the reason a reading is lost: on a failure every
+        # suggestion is offered, as with "all".
+        try:
+            zone_draft["zone_suggestions"], zone_draft["zone_scope"] = zone_scope.scope_suggestions(
+                zone_draft.get("zone_suggestions") or [], data.get("damage_summary") or [])
+            logger.info("Reading %s: zone suggestions offered in the impact area %d, kept with no impact area "
+                        "%d, not offered %d", report_id, zone_draft["zone_scope"][zone_scope.INSIDE],
+                        zone_draft["zone_scope"][zone_scope.NO_IMPACT],
+                        zone_draft["zone_scope"][zone_scope.OUTSIDE])
+        except Exception:
+            logger.exception("Reading %s: couldn't scope the zone suggestions; all are offered", report_id)
     # F1 on a re-read (the review's H1): the last reading's own list stays,
     # as it was, and the zone reads' finds it hasn't got are added, each a
     # "Check" row. A person's ticked rows stay too (merge_redraft).

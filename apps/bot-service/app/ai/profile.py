@@ -254,6 +254,10 @@ INCLUDED_WHEN_ON = {
     # into the PDF from the bot's AI answer.
     "telegram_plate_from_words": "off",
     "telegram_story_clean": "off",
+    # The zone-only suggestions' scope (intake/zones.scope_suggestions):
+    # "impact" offers only the zone suggestions in the reading's impact
+    # area. Off ("all"): every zone suggestion, as before.
+    "intake_zone_suggest_scope": "all",
 }
 
 # Pacing and quota caps never change what a request asks; they can change

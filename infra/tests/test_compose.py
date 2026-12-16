@@ -160,6 +160,11 @@ EXPECTED_PROD_NEW_ENV = {
     # before (section 30 of the same script checks the defaults).
     "TELEGRAM_PLATE_FROM_WORDS": "off",
     "TELEGRAM_STORY_CLEAN": "off",
+    # The zone-only suggestions' scope (app/config.py intake_zone_suggest_scope;
+    # app/intake/zone_scope.py), blank = "all" = every zone suggestion as
+    # before (scripts/test_zone_suggest_scope.py checks the default against
+    # config.py).
+    "INTAKE_ZONE_SUGGEST_SCOPE": "",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 

@@ -247,6 +247,13 @@ x-bot-service: &bot-service
     # drafts). Blank = config.py's off: every request and the profile id byte
     # for byte as before (staging first; production only after its AI gate).
     - GEMINI_SEED=${GEMINI_SEED:-}
+    # Which zone-only finds are offered as suggestions (app/config.py
+    # intake_zone_suggest_scope; app/intake/zone_scope.py): "all" or
+    # "impact" (only those in the reading's impact area). Both containers
+    # read with it (the bot runs the pipeline). Blank = config.py's "all":
+    # every suggestion, stored draft and the profile id byte for byte as
+    # before (staging's benchmark arm first; production only after its gate).
+    - INTAKE_ZONE_SUGGEST_SCOPE=${INTAKE_ZONE_SUGGEST_SCOPE:-}
   # volumes: set per service below -- the two mount ai_secrets differently,
   # and a service's own volumes list replaces this one rather than adding.
 
