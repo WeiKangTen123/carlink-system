@@ -1199,6 +1199,26 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
         evidence.finish(data.get("damage_summary") or [], zone_draft.get("zone_suggestions") or [], facts)
     except Exception:
         logger.exception("Reading %s: couldn't settle the evidence; the reading stands", report_id)
+    if (zone_mode and draft is not None and zones.suggest_zone_only()
+            and zone_scope.scope() == zone_scope.SCOPE_IMPACT):
+        # settings.intake_zone_suggest_scope "impact": option B's zone-only
+        # finds outside this reading's impact area (the zone reads that also
+        # found a part on its list, as drafted -- before the side resolver
+        # below, so a duplicate it drops or an "other side" it moves still
+        # counts) are not offered; what was decided is kept beside the AI
+        # draft (zone_scope), never shown. After the evidence, as every
+        # suggestion's was settled with "all". "all" (the default): nothing
+        # of it runs. Never the reason a reading is lost: on a failure every
+        # suggestion is offered, as with "all".
+        try:
+            zone_draft["zone_suggestions"], zone_draft["zone_scope"] = zone_scope.scope_suggestions(
+                zone_draft.get("zone_suggestions") or [], data.get("damage_summary") or [])
+            logger.info("Reading %s: zone suggestions offered in the impact area %d, kept with no impact area "
+                        "%d, not offered %d", report_id, zone_draft["zone_scope"][zone_scope.INSIDE],
+                        zone_draft["zone_scope"][zone_scope.NO_IMPACT],
+                        zone_draft["zone_scope"][zone_scope.OUTSIDE])
+        except Exception:
+            logger.exception("Reading %s: couldn't scope the zone suggestions; all are offered", report_id)
     # F1 on a re-read (the review's H1): the last reading's own list stays,
     # as it was, and the zone reads' finds it hasn't got are added, each a
     # "Check" row. A person's ticked rows stay too (merge_redraft).
@@ -1260,24 +1280,6 @@ def _read_into(report_id: str, actor: AiActor, run: runs.Run) -> None:
                     zones.other_side_suggestion(item) for item in other_side)
             data["damaged_parts"] = [item["part"] for item in data["damage_summary"] if item.get("part")]
             run.parts_found = len(data["damage_summary"])
-        if (zone_mode and draft is not None and zones.suggest_zone_only()
-                and zone_scope.scope() == zone_scope.SCOPE_IMPACT):
-            # settings.intake_zone_suggest_scope "impact": option B's zone-only
-            # finds outside this reading's impact area (the zone reads that
-            # also found a part on its list, as the side resolver left it)
-            # are not offered; what was decided is kept beside the AI draft
-            # (zone_scope), never shown. "all" (the default): nothing of it
-            # runs. Never the reason a reading is lost: on a failure every
-            # suggestion is offered, as with "all".
-            try:
-                zone_draft["zone_suggestions"], zone_draft["zone_scope"] = zone_scope.scope_suggestions(
-                    zone_draft.get("zone_suggestions") or [], data.get("damage_summary") or [])
-                logger.info("Reading %s: zone suggestions offered in the impact area %d, kept with no impact area "
-                            "%d, not offered %d", report_id, zone_draft["zone_scope"][zone_scope.INSIDE],
-                            zone_draft["zone_scope"][zone_scope.NO_IMPACT],
-                            zone_draft["zone_scope"][zone_scope.OUTSIDE])
-            except Exception:
-                logger.exception("Reading %s: couldn't scope the zone suggestions; all are offered", report_id)
         if zone_draft.get("zone_suggestions"):
             # Against the list as the side resolver left it: the firm's
             # names and the other side's twin (zones.name_suggestions).

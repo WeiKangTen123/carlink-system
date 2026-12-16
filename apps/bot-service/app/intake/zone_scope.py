@@ -12,9 +12,12 @@ stored benchmark runs (0 AI calls), those suggestions split by area:
 "impact" offers only the first kind; "all" (the default) offers every one,
 as before -- nothing here runs. The rule:
 
-  impact zones   every "zone:<zone>" in found_by over the reading's list:
-                 the parts it drafted, as the side resolver left them
-                 (impact_zones);
+  impact zones   every "zone:<zone>" in found_by over the reading's list
+                 as drafted (impact_zones): option B's list
+                 (zones.split_suggestions), BEFORE the side resolver -- a
+                 "(side undetermined)" duplicate it drops, or one it moves
+                 to an "other side?" suggestion, was drafted all the same,
+                 and its zone reads count;
   in the area    a zone suggestion whose own "zone:<zone>" found_by
                  entries meet the impact zones (scope_verdict).
 
@@ -42,10 +45,25 @@ from each reading, so a suggestion this reading drops is gone from the
 open ones; one a person already decided on (dismissed, or added and still
 listed) stays among the decided ones, as always.
 
-Plain code, no state: the pipeline (pipeline._read_into) and the offline
-replay (scripts/bench/replay_zone_scope.py) both decide with
-scope_verdict, so the two cannot drift. Imports app.config only: no
-Gemini client, no database.
+Plain code, no state: the pipeline (pipeline._read_into, after option
+B's split and the evidence, before the side resolver) and the offline
+replay (scripts/bench/replay_zone_scope.py) both decide with impact_zones
+and scope_verdict, so the two cannot drift; the benchmark keeps each run's
+impact zones from that same list (benchmark_intake.py "zone_impact").
+Imports app.config only: no Gemini client, no database.
+
+What it does not see (limits; the benchmark records the linked parts'
+shown and real, link_shown / link_real, for a staging arm to compare):
+  - a dropped zone suggestion frees one of second_look.MAX_SUGGESTIONS'
+    places: one the cap cut under "all" may show;
+  - the sorter's finds (intake_sorter_hints) leave out only the parts a
+    read suggested, so a dropped part the sorter saw comes back as a
+    sorter suggestion;
+  - a linked part second_look._store would have joined to a dropped zone
+    suggestion is shown as its own linked part, and counts against the
+    linked parts' caps (links._cap): it can push another linked part off;
+  - with intake_zone_wrong_end "keep", an E11 "wrong end" twin _store hid
+    behind a dropped zone suggestion shows.
 """
 from app.config import ZONE_SUGGEST_SCOPES, settings
 

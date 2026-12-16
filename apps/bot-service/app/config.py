@@ -693,8 +693,9 @@ class Settings(BaseSettings):
     # Which of option B's zone-only finds are offered (detection map 13 Dec
     # 2026, 1.5; plans/2026-12-13-detection/baseline-nov.md). "all" (the
     # default): every one, as before, byte for byte. "impact": only those a
-    # zone read found that also found a part on the reading's list -- the
-    # impact area (intake/zones.impact_zones, scope_suggestions); the rest
+    # zone read found that also found a part on the reading's list as
+    # drafted, before the side resolver -- the impact area (intake/
+    # zone_scope.impact_zones, scope_suggestions); the rest
     # are not offered, and what was decided is kept beside the AI draft
     # (ai_draft["zone_scope"]), never shown. With no impact area (no zone
     # read found a listed part) every zone suggestion is offered, as with

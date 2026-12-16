@@ -61,8 +61,12 @@ only the zone suggestions in the reading's impact area (app/intake/
 zone_scope.py); while it acts it is in ai_settings, and each run keeps the
 AI draft's record ("zone_scope": the impact zones, the counts, and each
 zone suggestion not offered -- part, key, confidence, zone reads -- with
-its "truth", classified after the suggestions shown) for scripts/bench/
-replay_zone_scope.py; the metrics add zone_scope_dropped(_real).
+its "truth", judged after the list, every suggestion and, with links
+"on", every linked part shown: mark_scope_truth) for scripts/bench/
+replay_zone_scope.py; the metrics add zone_scope_dropped, _still_shown,
+_dropped_real and _dropped_wrong. Every option B run, whatever the scope,
+keeps its impact zones as the rule takes them ("zone_impact": the list as
+drafted, before the side resolver; KeptImpact).
 
 Contract 9, the evidence: --zone-evidence reason|reason_box asks the zone
 reads for each find's reason and box (settings.intake_zone_evidence; needs
@@ -389,33 +393,114 @@ def mark_truth(rows: list[dict], expected: list[dict], parts: dict) -> None:
 # run keeps from the AI draft's zone_scope, beside its impact zones and the
 # zone suggestions not offered.
 ZONE_SCOPE_COUNTS = ("inside", "no_impact", "outside")
+# The second look's cap on the open suggestions and its order of confidence
+# (second_look.MAX_SUGGESTIONS, CONFIDENCES), repeated (not imported) so
+# scoring loads without the app; test_zone_suggest_scope checks them
+# against the app's. The linked parts and the sorter's finds are outside
+# the cap.
+LOOK_MAX = 16
+LOOK_CONFIDENCES = ("High", "Medium", "Low")
+LOOK_UNCAPPED = ("link", "sorter")
+# A zone suggestion "impact" did not offer, judged (mark_scope_truth):
+# real / wrong_side / extra -- its part left the screen --, or one of
+# these: "still_shown" (its part is on the screen all the same), and
+# "listed", "joined", "past_cap" (with "all" it would not have been
+# offered either: SCOPE_NOT_OFFERED).
+SCOPE_STILL_SHOWN = "still_shown"
+SCOPE_NOT_OFFERED = ("listed", "joined", "past_cap")
+SCOPE_LOST = ("real", "wrong_side", "extra")
 
 
-def zone_scope_rows(record, shown: list[dict], expected: list[dict], parts: dict) -> dict | None:
+def twins(a, b, key_a=None, key_b=None) -> bool:
+    """Two part names for one part, as second_look._store takes them (its
+    covers_of, in score_parts' words): the same name, or a sided name and
+    its family's "(side undetermined)" one. A named "Other / Not Listed"
+    goes by its key: two unlisted parts are two."""
+    if not a or not b:
+        return False
+    if OTHER_PART in (a, b):
+        return a == b and key_a is not None and key_a == key_b
+    return a == b or covers(a, b) or covers(b, a)
+
+
+def _look_order(row: dict) -> tuple:
+    """second_look._store's order of the open suggestions: a "wrong end"
+    one (E11) last, surest first, a kit before the rest at one confidence."""
+    rank = LOOK_CONFIDENCES.index(row["confidence"]) if row.get("confidence") in LOOK_CONFIDENCES else len(
+        LOOK_CONFIDENCES)
+    return bool(row.get("wrong_end_note")), rank, row.get("source") != "kit"
+
+
+def links_shown(rows, mode) -> list[dict]:
+    """The linked parts a run showed, for mark_scope_truth: its
+    link_suggestions with intake_links "on"; none otherwise ("shadow"'s are
+    the AI draft's only)."""
+    return [r for r in rows or [] if isinstance(r, dict)] if mode == "on" else []
+
+
+def zone_scope_rows(record, drafted: list[str], shown: list[dict], linked: list[dict],
+                    expected: list[dict]) -> dict | None:
     """The AI draft's zone_scope (intake/zone_scope.scope_suggestions; only
     with intake_zone_suggest_scope "impact") as a run keeps it: the scope,
     the impact zones, the counts, and each zone suggestion not offered
-    (part, key, confidence, zone reads -- no photo) with its "truth" against
-    the key (mark_scope_truth). None for anything else."""
+    (part, key, confidence, zone reads -- no photo) with its "truth"
+    (mark_scope_truth). None for anything else."""
     if not isinstance(record, dict):
         return None
     out = {"scope": record.get("scope"), "impact": [z for z in record.get("impact") or [] if isinstance(z, str)],
            **{k: record.get(k) for k in ZONE_SCOPE_COUNTS},
            "dropped": [dict(d) for d in record.get("dropped") or [] if isinstance(d, dict)]}
-    mark_scope_truth(out, shown, expected, parts)
+    mark_scope_truth(out, drafted, shown, linked, expected)
     return out
 
 
-def mark_scope_truth(scope: dict, shown: list[dict], expected: list[dict], parts: dict) -> None:
-    """Each zone suggestion "impact" did not offer marked real, wrong_side
-    or extra, in place -- classified AFTER the suggestions shown
-    (classify_suggestions over shown + dropped), so a dropped one is real
-    only when it finds a key part that the list and every shown suggestion
-    missed: what dropping it lost."""
-    dropped = scope.get("dropped") or []
-    names = [r.get("part") for r in shown] + [d.get("part") for d in dropped]
-    for row, truth in zip(dropped, classify_suggestions(expected, parts, names)[len(shown):]):
-        row["truth"] = truth
+def mark_scope_truth(scope: dict, drafted: list[str], shown: list[dict], linked: list[dict],
+                     expected: list[dict]) -> None:
+    """Each zone suggestion "impact" did not offer, judged in place against
+    what the run shows -- the list (drafted, as stored), every suggestion
+    shown (shown: the second look's items, a sorter's or a "wrong end"
+    one's too) and the linked parts shown (linked: pass them only with
+    intake_links "on") -- taken the way second_look._store would have
+    taken it with "all", surest first (_look_order):
+
+      listed       a listed part names it or its twin: "all" leaves it out too;
+      still_shown  a shown suggestion or linked part names it or its twin:
+                   its part is on the screen all the same (as a link, a
+                   sorter's find, an "other side?" one...);
+      joined       a twin of a dropped one before it: "all" shows the two
+                   as one;
+      past_cap     past LOOK_MAX open suggestions (the shown ones outside
+                   LOOK_UNCAPPED and these, shown first at one rank): "all"'s
+                   cap cuts it;
+      else real, wrong_side or extra (classify_suggestions) against the key
+      parts that the list, every shown suggestion and every linked part
+      shown still miss -- what not offering it lost (real) or saved."""
+    dropped = [d for d in scope.get("dropped") or [] if isinstance(d, dict)]
+    drafted = [p for p in drafted if p]
+    on_screen = [r for r in list(shown) + list(linked) if isinstance(r, dict) and r.get("part")]
+    truth: dict[int, str] = {}
+    counted: list[int] = []
+    for i in sorted(range(len(dropped)), key=lambda n: _look_order(dropped[n])):
+        part, key = dropped[i].get("part"), dropped[i].get("key")
+        if any(twins(part, p) for p in drafted):
+            truth[i] = "listed"
+        elif any(twins(part, r["part"], key, r.get("key")) for r in on_screen):
+            truth[i] = SCOPE_STILL_SHOWN
+        elif any(twins(part, dropped[n].get("part"), key, dropped[n].get("key")) for n in counted):
+            truth[i] = "joined"
+        else:
+            counted.append(i)
+    capped = [(r, -1) for r in shown if isinstance(r, dict) and r.get("source") not in LOOK_UNCAPPED]
+    pool = sorted(capped + [(dropped[i], i) for i in counted], key=lambda x: (_look_order(x[0]), x[1] >= 0))
+    for _, i in pool[LOOK_MAX:]:
+        if i >= 0:
+            truth[i] = "past_cap"
+    offered = [i for i in counted if i not in truth]
+    after = score_parts(expected, drafted + [r["part"] for r in on_screen])
+    for i, verdict in zip(offered, classify_suggestions(expected, after, [dropped[i].get("part") for i in offered])):
+        truth[i] = verdict
+    for i, row in enumerate(dropped):
+        row["truth"] = truth[i]
 
 
 # ---------------------------------------------------------------- linked parts (contract 10)
@@ -1300,11 +1385,15 @@ def run_metrics(run: dict) -> dict:
         m["wrong_end_sugg_real"] = sum(1 for r in wrong_end_sugg if r.get("truth") == "real")
     scope = run.get("zone_scope")
     if isinstance(scope, dict):
-        # intake_zone_suggest_scope "impact": the zone suggestions not
-        # offered, and how many of them were real (only in such a run).
-        dropped = [r for r in scope.get("dropped") or [] if isinstance(r, dict)]
-        m["zone_scope_dropped"] = len(dropped)
-        m["zone_scope_dropped_real"] = sum(1 for r in dropped if r.get("truth") == "real")
+        # intake_zone_suggest_scope "impact" (only in such a run): the zone
+        # suggestions not offered that "all" would have offered, those of
+        # them whose part is on the screen all the same, and those whose
+        # part left it, real and wrong (mark_scope_truth).
+        truths = [r.get("truth") for r in scope.get("dropped") or [] if isinstance(r, dict)]
+        m["zone_scope_dropped"] = sum(1 for t in truths if t not in SCOPE_NOT_OFFERED)
+        m["zone_scope_still_shown"] = truths.count(SCOPE_STILL_SHOWN)
+        m["zone_scope_dropped_real"] = truths.count("real")
+        m["zone_scope_dropped_wrong"] = truths.count("wrong_side") + truths.count("extra")
     m.update(sorter_count_metrics(run))
     m.update(link_check_metrics(run.get("link_suggestions")))
     found_by = [i.get("found_by") for i in run.get("drafted_items") or [] if i.get("found_by")]
@@ -1726,6 +1815,49 @@ def _noting(fn):
 _APP: SimpleNamespace | None = None
 
 
+class KeptImpact:
+    """Option B's impact zones (zone_scope.impact_zones), as the reading's
+    split left its list (zones.split_suggestions: the list as drafted,
+    before the side resolver) -- what intake_zone_suggest_scope "impact"
+    decides on --, kept whatever the scope by wrapping split_suggestions on
+    zones' module in this harness only: no app change, no extra call. A
+    run's "zone_impact" (run_case), for scripts/bench/replay_zone_scope.py.
+    None when no split ran (single mode, zone_only "list", no main read)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._zones: list[str] | None = None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._zones = None
+
+    def set(self, zones: list[str]) -> None:
+        with self._lock:
+            self._zones = list(zones)
+
+    def taken(self) -> list[str] | None:
+        with self._lock:
+            return None if self._zones is None else list(self._zones)
+
+
+KEPT_IMPACT = KeptImpact()
+
+
+def _keeping_impact(fn, impact_zones):
+    """zones.split_suggestions: the impact zones of the list it returns,
+    taken at once (the side resolver changes that list after)."""
+    def wrapper(*args, **kwargs):
+        listed, suggested = fn(*args, **kwargs)
+        try:
+            KEPT_IMPACT.set(sorted(impact_zones(listed)))
+        except Exception:  # keeping must never fail a reading
+            log.warning("benchmark: couldn't keep the impact zones", exc_info=True)
+        return listed, suggested
+    wrapper._bench_wrapped = True
+    return wrapper
+
+
 def _app() -> SimpleNamespace:
     """The app's modules, imported once. call_structured is wrapped at its
     source before triage, extraction and pipeline import it by name, so
@@ -1760,7 +1892,10 @@ def _app() -> SimpleNamespace:
 
     from app.ai.keys import AiActor
     from app.config import settings
-    from app.intake import pipeline
+    from app.intake import pipeline, zone_scope, zones
+
+    if not getattr(zones.split_suggestions, "_bench_wrapped", False):
+        zones.split_suggestions = _keeping_impact(zones.split_suggestions, zone_scope.impact_zones)
     from app.intake.photos import intake_dir, ordered_photos
     from app.parts.history import family_and_side, family_of, import_case, normalise_item, parse_report, side_of
     from app.parts.prefill import prefill_annex_a
@@ -2280,6 +2415,7 @@ def run_case(case: dict, cases_dir: Path, *, sort_cache: Path | None = None, rep
     rid = load_case(cases_dir / case["folder"])
     ACCOUNTING.clear()
     KEPT_READS.clear()
+    KEPT_IMPACT.clear()
     out: dict = {"case": case["name"], "report_id": rid}
     cache_info = {"hits": apply_sort_cache(rid, sort_cache)} if sort_cache else None
     started = time.monotonic()
@@ -2389,13 +2525,6 @@ def run_case(case: dict, cases_dir: Path, *, sort_cache: Path | None = None, rep
             after = sum(x for x in after if isinstance(x, (int, float)) and not isinstance(x, bool))
             if after and "read_seconds" in out:
                 out["read_seconds"] = round(max(0.0, out["read_seconds"] - after), 1)
-        scope = zone_scope_rows((session.ai_draft or {}).get("zone_scope") if isinstance(session.ai_draft, dict)
-                                else None, out.get("suggestions") or [], case["parts"], out["parts"])
-        if scope is not None:
-            # intake_zone_suggest_scope "impact" (only then is it in the AI
-            # draft): what it did not offer, marked against the key, for
-            # scripts/bench/replay_zone_scope.py.
-            out["zone_scope"] = scope
         shadow = (session.ai_draft or {}).get("sorter_suggestions") if isinstance(session.ai_draft, dict) else None
         if isinstance(shadow, list):
             # Detection Round 1 in shadow (intake_sorter_hints /
@@ -2429,6 +2558,21 @@ def run_case(case: dict, cases_dir: Path, *, sort_cache: Path | None = None, rep
                     hop2=sum(1 for r in out["link_suggestions"] if r.get("hop") == 2),
                     groups=len({str(r.get("assembly") or (r.get("linked_from") or [""])[0])
                                 for r in out["link_suggestions"]}))
+        scope = zone_scope_rows((session.ai_draft or {}).get("zone_scope") if isinstance(session.ai_draft, dict)
+                                else None, drafted, out.get("suggestions") or [],
+                                links_shown(out.get("link_suggestions"), mode), case["parts"])
+        if scope is not None:
+            # intake_zone_suggest_scope "impact" (only then is it in the AI
+            # draft): what it did not offer, judged after everything shown
+            # -- the linked parts too, with "on" (mark_scope_truth) -- for
+            # scripts/bench/replay_zone_scope.py.
+            out["zone_scope"] = scope
+        impact = KEPT_IMPACT.taken()
+        if impact is not None:
+            # Option B's impact zones as zone_scope takes them (the list as
+            # drafted, before the side resolver), whatever the scope, so the
+            # replay judges a run made at "all" on the live definition.
+            out["zone_impact"] = impact
         if keep_reads:
             out["reads"] = kept_reads(label_of)
         if walk_on(A.settings):
@@ -3983,8 +4127,10 @@ def rescore(args: argparse.Namespace) -> int:
             mark_truth(run["suggestions"], case["parts"], strict)
         if isinstance(run.get("zone_scope"), dict):
             # intake_zone_suggest_scope "impact": what it did not offer, after
-            # the suggestions shown, as run_case marked them.
-            mark_scope_truth(run["zone_scope"], run.get("suggestions") or [], case["parts"], strict)
+            # everything shown, as run_case judged it.
+            mode = run["links"].get("mode") if isinstance(run.get("links"), dict) else None
+            mark_scope_truth(run["zone_scope"], drafted, run.get("suggestions") or [],
+                             links_shown(run.get("link_suggestions"), mode), case["parts"])
         if isinstance(run.get("links"), dict) and isinstance(run.get("link_suggestions"), list):
             # Contract 10: the linked parts on this key, as the run scored them.
             kept = {k: run["links"][k] for k in ("mode", "zone_joined", "impact") if k in run["links"]}
