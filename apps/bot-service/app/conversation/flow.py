@@ -616,8 +616,10 @@ _MORE_PART_NAMES = (
     (re.compile(r"\btail\s?-?lights?\b|\brear\s+lights?\b|\blampu\s+belakang\b", re.IGNORECASE), "Tail Lamp"),
     (re.compile(r"\bfog\s?-?lights?\b|\blampu\s+kabus\b", re.IGNORECASE), "Fog Lamp"),
     # Trial prep M3: "cermin sisi", "spion" ("side mirror" is the price
-    # book's own).
-    (re.compile(r"\bcermin(?:\s+sisi)?\b|\bspion\b|\bside\s+mirrors?\b", re.IGNORECASE), "Wing Mirror"),
+    # book's own); not "cermin depan" / "belakang" (a windscreen), "cermin
+    # tingkap" / "pintu" (a window: review of #126 L1).
+    (re.compile(r"\bcermin\b(?!\s+(?:depan|hadapan|belakang|tingkap|pintu)\b)(?:\s+sisi\b)?|\bspion\b"
+                r"|\bside\s+mirrors?\b", re.IGNORECASE), "Wing Mirror"),
 )
 # Words pointing to parts by a photo, a side or an area -- "photo 3", "P04",
 # "the left side", "kiri", "belakang" -- in a clause that calls what they
@@ -638,14 +640,56 @@ _SAID_FINE_OR_OLD = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_MARK = re.compile(r"[.,;!?\n]|\b(?:and|but|dan|tapi|tetapi)\b", re.IGNORECASE)
+# A side word that is part of a part's name ("rear bumper", "left door",
+# "bumper belakang", "cermin sisi") points to no side (review of #126 L1).
+_PART_WITH_SIDE = re.compile(
+    r"\b(?:left|right|front|rear|side)(?:[\s-]+(?:hand|front|rear|side))?\s+(?:bumper|door|fender|wing|mirror"
+    r"|head\s?-?(?:lamp|light)|tail\s?-?(?:lamp|light)|fog\s?-?(?:lamp|light)|lamp|light|quarter|panel|windscreen"
+    r"|windshield|glass|window|wheel|tyre|tire|rim|skirt|sill|grille|bonnet|hood|pillar|spoiler|guard|mudguard"
+    r"|arch|garnish|handle|reflector|apron|valance|absorber|cover|step|bar|bracket|member)s?\b"
+    r"|\b(?:bumper|pintu|lampu|cermin|tayar|rim|fender|spakbor|kaca|tingkap|roda|bonet|panel)"
+    r"\s+(?:depan|hadapan|belakang|kiri|kanan|sisi)\b",
+    re.IGNORECASE,
+)
+# Courtesy words opening a message ("ok the rear bumper crack is longer",
+# "good morning ...", "ok boss ...") or closing it: not what it says of the
+# parts (review of #126 L1). A closing one counts unless its clause speaks
+# of damage (_DAMAGE_SAID) and no "is" / "looks" / "masih" comes before it:
+# "the left side ok", "the left side is ok" still call the side fine.
+_OPENING_COURTESY = re.compile(
+    r"^\W*(?:(?:ok(?:ay|ey)?|good(?:\s+(?:morning|afternoon|evening|day))?|morning|boss|bro|sir|hi|hello)\b\W*)+",
+    re.IGNORECASE,
+)
+_CLOSING_COURTESY = re.compile(r"(?:\W+(?:ok(?:ay|ey)?|good|boss|bro|sir|tq|thanks))+\W*$", re.IGNORECASE)
+_DAMAGE_SAID = re.compile(
+    r"\b(?:dent(?:s|ed)?|crack(?:s|ed)?|scratch(?:es|ed)?|scrap(?:e|es|ed)|broken|bent|torn|chipped|deep(?:er)?"
+    r"|bigger|longer|larger|wider|worse|kemek|pecah|calar|retak|remuk|teruk|bengkok|koyak)\b",
+    re.IGNORECASE,
+)
+_LINKING_BEFORE = re.compile(r"\b(?:is|are|was|were|be|been|looks?|seems?|still|all|semua|nampak|masih|dah"
+                             r"|memang|tetap)\W*$", re.IGNORECASE)
+
+
+def _without_courtesy(line: str) -> str:
+    """The line without the courtesy words opening it, nor those closing it
+    after words about the damage (_OPENING_COURTESY, _CLOSING_COURTESY)."""
+    line = _OPENING_COURTESY.sub("", line)
+    closing = _CLOSING_COURTESY.search(line)
+    if closing:
+        head = line[:closing.start()]
+        if _DAMAGE_SAID.search(_CLAUSE_MARK.split(head)[-1]) and not _LINKING_BEFORE.search(head):
+            return head
+    return line
 
 
 def _points_at_fine(words: str) -> bool:
     """Whether a clause of the words points to parts by a photo, a side or
     an area and calls them old, fine or not damaged (_POINTED_AT,
-    _SAID_FINE_OR_OLD: trial prep M3)."""
-    return any(_POINTED_AT.search(clause) and _SAID_FINE_OR_OLD.search(clause)
-               for clause in _CLAUSE_MARK.split(words or ""))
+    _SAID_FINE_OR_OLD: trial prep M3) -- not by the courtesy words opening
+    or closing a message (_without_courtesy), nor by a side word in a
+    part's name (_PART_WITH_SIDE: review of #126 L1)."""
+    return any(_POINTED_AT.search(_PART_WITH_SIDE.sub(" ", clause)) and _SAID_FINE_OR_OLD.search(clause)
+               for line in (words or "").split("\n") for clause in _CLAUSE_MARK.split(_without_courtesy(line)))
 
 
 def _named_any(key: Optional[str], words: str) -> bool:
@@ -1540,23 +1584,33 @@ def _asked_at(words: str, span: tuple[int, int]) -> bool:
 # "Wrong" / "salah" (or "salah taip") right before a plate, with no mark
 # between (trial prep L1: "PLATE SALAH TST9999", "salah taip plate TST
 # 9999"): in the chat, a correction giving that plate -- unless the plate is
-# the reporter's own (typed or read), which it then denies.
+# the reporter's own (typed or read), which it then denies; or a denial
+# word stands between ("wrong plate not WXY 5678", "salah plate bukan
+# TST9999": _NOT_BETWEEN), or more than filler follows the plate in the
+# message ("salah plate WXY 5678 tu bukan kereta saya", "wrong plate WXY
+# 5678 is in photo 3, ignore": review of #126 H1).
 _WRONG_RIGHT_BEFORE = re.compile(r"(?:\bwrong|\bsalah|\bsilap|\bincorrect)(?:\s+(?:taip|type|typed|typo))?"
                                  r"[^\w.,;:!?]+(?:[\w'’]+[^\w.,;:!?]+){0,2}$", re.IGNORECASE)
+_NOT_BETWEEN = re.compile(r"\b(?:not|bukan|bkn|never|no|tak|tidak|x)\b|n['’]t\b|\binstead\s+of\b|\brather\s+than\b",
+                          re.IGNORECASE)
 
 
 def _denied_in_chat(words: str, span: tuple[int, int], plate, own) -> bool:
     """Whether the reporter's message denies the plate at span (_denied),
-    for F4: own (keys, _plate_key) given, a plate not theirs after "salah"
-    / "wrong" with no "not" / "bukan" is a correction, not denied."""
+    for F4: own (keys, _plate_key) given, a plate not theirs right after
+    "salah" / "wrong" (_WRONG_RIGHT_BEFORE) is a correction, not denied --
+    only with no denial word between (_NOT_BETWEEN) and nothing but filler
+    after it to the end of the message (_just_plate: review of #126 H1)."""
     if not _denied(words, span):
         return False
     if own is None or plate is None or _plate_key(plate) in own or _DENIED_AFTER.match(words[span[1]:]):
         return True
     before = words[:span[0]]
     found = _DENIED_BEFORE.search(before)
-    return not (found and _WRONG_RIGHT_BEFORE.search(before)
-                and _WRONG_RIGHT_BEFORE.search(before).start() == found.start())
+    wrong = _WRONG_RIGHT_BEFORE.search(before)
+    if not (found and wrong and wrong.start() == found.start()):
+        return True
+    return bool(_NOT_BETWEEN.search(wrong.group(0)) or not _just_plate(words[span[1]:], []))
 
 
 def _plate_spans(words: str, not_plates: frozenset | set = frozenset(), *, just: bool = False,
