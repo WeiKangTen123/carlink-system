@@ -833,7 +833,8 @@ class Settings(BaseSettings):
     # the re-read's list stands, byte for byte as before (a part nobody
     # named can go, and come back later). "on": a part on the draft the
     # words don't name never disappears -- it is put back, unless the words
-    # speak of the other parts ("only", "the others are fine"); a part the
+    # speak of the other parts ("only", "the others are fine") or point to
+    # a photo or side as old or fine ("photo 3 is old"); a part the
     # re-read adds stays, as before (flow._keep_unnamed_parts). Changes
     # what becomes of the AI's answer, so it joins the detection profile
     # once on. WhatsApp's chat shares it.
@@ -844,9 +845,10 @@ class Settings(BaseSettings):
     # typed plate, byte for byte as before (a correction can show one
     # redraft late). "on": the one plate a message gives when it corrects
     # the reporter's own plate ("plate salah, TST 9999", "my plate is ...")
-    # or is just a plate ("plate TST 9999 pls") -- not denied, not asked,
-    # not in a message about another vehicle, not the AI's third party's;
-    # any other message is left to the AI, as before. Changes what goes
+    # or is just a plate ("plate TST 9999 pls"; only with no other vehicle
+    # in the reporter's words and no third party claim) -- not denied, not
+    # asked, not in a message about another vehicle, not the AI's third
+    # party's; any other message is left to the AI, as before. Changes what goes
     # into the PDF, so it joins the detection profile once on. WhatsApp's
     # chat shares it.
     telegram_plate_from_words: str = "off"
