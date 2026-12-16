@@ -99,7 +99,7 @@ x-bot-service: &bot-service
     # (app/channels/tg_pdf.py): off | on. Default config.py's off = the chat
     # as before; the live value goes in infra/.env (staging's first).
     - TELEGRAM_PDF_IN_CHAT=${TELEGRAM_PDF_IN_CHAT:-off}
-    # A chat redraft after words about the damage keeps the parts those
+    # A chat redraft after words about the damage never drops a part those
     # words don't name (app/conversation/flow._keep_unnamed_parts, F6):
     # off | on. Default config.py's off = the re-read's list as before;
     # staging's trial first, production only after it passes.

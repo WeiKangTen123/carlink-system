@@ -831,30 +831,35 @@ class Settings(BaseSettings):
     # A redraft after the reporter's words about the damage (flow.
     # _carry_over_damage, F6 of the 14 Dec 2026 real-case test): "off" --
     # the re-read's list stands, byte for byte as before (a part nobody
-    # named can go, and come back later). "on": only the parts the words
-    # name change; a part on the draft they don't name stays, and one the
-    # re-read adds stays only if the words name it or a new photo shows it
-    # (flow._keep_unnamed_parts). Changes what becomes of the AI's answer,
-    # so it joins the detection profile once on. WhatsApp's chat shares it.
+    # named can go, and come back later). "on": a part on the draft the
+    # words don't name never disappears -- it is put back, unless the words
+    # speak of the other parts ("only", "the others are fine"); a part the
+    # re-read adds stays, as before (flow._keep_unnamed_parts). Changes
+    # what becomes of the AI's answer, so it joins the detection profile
+    # once on. WhatsApp's chat shares it.
     telegram_keep_unnamed_parts: str = "off"
     # A plate the reporter's chat words give, taken from the words when the
     # AI's redraft doesn't pick it out (flow._plate_from_words, F4 of the 14
     # Dec 2026 real-case test): "off" -- only the AI's value can replace the
     # typed plate, byte for byte as before (a correction can show one
-    # redraft late). "on": the one plate a message gives beside a plate
-    # word, not denied, not asked, not in a message about another vehicle,
-    # not the AI's third party's. Changes what goes into the PDF, so it
-    # joins the detection profile once on. WhatsApp's chat shares it.
+    # redraft late). "on": the one plate a message gives when it corrects
+    # the reporter's own plate ("plate salah, TST 9999", "my plate is ...")
+    # or is just a plate ("plate TST 9999 pls") -- not denied, not asked,
+    # not in a message about another vehicle, not the AI's third party's;
+    # any other message is left to the AI, as before. Changes what goes
+    # into the PDF, so it joins the detection profile once on. WhatsApp's
+    # chat shares it.
     telegram_plate_from_words: str = "off"
     # The chat draft's story ("What happened") cleaned by code after the AI
     # writes it (flow._clean_story, F5 of the same test): "off" -- the AI's
     # story as it wrote it, byte for byte as before. "on", once the plate is
     # the reporter's: a plate known to be this car's under another value
     # (the AI's photo read, a plate the reporter's words replaced) becomes
-    # theirs outside sentences about another vehicle, an aside setting it
-    # beside theirs or calling theirs misreported goes, and a VIN goes.
-    # Changes what goes into the PDF, so it joins the detection profile
-    # once on. WhatsApp's chat shares it.
+    # theirs only where it stands for the insured car ("the insured vehicle
+    # ABC 1234"); a sentence or clause setting it beside theirs or calling
+    # theirs wrong goes when it holds no fact of the accident, never
+    # rewritten; and a labelled VIN goes. Changes what goes into the PDF,
+    # so it joins the detection profile once on. WhatsApp's chat shares it.
     telegram_story_clean: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.

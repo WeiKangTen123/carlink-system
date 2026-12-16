@@ -245,7 +245,7 @@ INCLUDED_WHEN_ON = {
     # call_seed): the same requests plus generation_config.seed. Off (None:
     # blank, "off" or a bad value) sends none.
     "gemini_seed": None,
-    # A redraft after words about the damage keeps the parts those words
+    # A redraft after words about the damage never drops a part those words
     # don't name (conversation/flow._keep_unnamed_parts, F6): what becomes
     # of the bot's AI answer.
     "telegram_keep_unnamed_parts": "off",
