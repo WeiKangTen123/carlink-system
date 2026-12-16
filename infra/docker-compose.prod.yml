@@ -99,6 +99,17 @@ x-bot-service: &bot-service
     # (app/channels/tg_pdf.py): off | on. Default config.py's off = the chat
     # as before; the live value goes in infra/.env (staging's first).
     - TELEGRAM_PDF_IN_CHAT=${TELEGRAM_PDF_IN_CHAT:-off}
+    # A chat redraft after words about the damage never drops a part those
+    # words don't name (app/conversation/flow._keep_unnamed_parts, F6):
+    # off | on. Default config.py's off = the re-read's list as before;
+    # staging's trial first, production only after it passes.
+    - TELEGRAM_KEEP_UNNAMED_PARTS=${TELEGRAM_KEEP_UNNAMED_PARTS:-off}
+    # A plate the chat words give, taken from them (flow._plate_from_words,
+    # F4), and the AI's story cleaned (flow._clean_story, F5): off | on.
+    # Default config.py's off = the plate and the story as before; staging's
+    # trial first, production only after it passes.
+    - TELEGRAM_PLATE_FROM_WORDS=${TELEGRAM_PLATE_FROM_WORDS:-off}
+    - TELEGRAM_STORY_CLEAN=${TELEGRAM_STORY_CLEAN:-off}
     - INTAKE_LINKS=${INTAKE_LINKS:-off}
     - INTAKE_LINK_CHECK=${INTAKE_LINK_CHECK:-off}
     - INTAKE_LINKS_CATALOGUE=${INTAKE_LINKS_CATALOGUE:-false}

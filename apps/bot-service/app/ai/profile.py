@@ -245,6 +245,15 @@ INCLUDED_WHEN_ON = {
     # call_seed): the same requests plus generation_config.seed. Off (None:
     # blank, "off" or a bad value) sends none.
     "gemini_seed": None,
+    # A redraft after words about the damage never drops a part those words
+    # don't name (conversation/flow._keep_unnamed_parts, F6): what becomes
+    # of the bot's AI answer.
+    "telegram_keep_unnamed_parts": "off",
+    # A plate the chat words give, taken from them (flow._plate_from_words,
+    # F4), and the AI's story cleaned (flow._clean_story, F5): what goes
+    # into the PDF from the bot's AI answer.
+    "telegram_plate_from_words": "off",
+    "telegram_story_clean": "off",
     # The zone-only suggestions' scope (intake/zones.scope_suggestions):
     # "impact" offers only the zone suggestions in the reading's impact
     # area. Off ("all"): every zone suggestion, as before.

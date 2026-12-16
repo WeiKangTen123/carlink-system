@@ -150,6 +150,16 @@ EXPECTED_PROD_NEW_ENV = {
     # blank = off = every request as before (scripts/test_gemini_seed.py
     # checks the default against config.py).
     "GEMINI_SEED": "",
+    # A chat redraft after words about the damage keeps the parts those
+    # words don't name (app/conversation/flow._keep_unnamed_parts, F6), off =
+    # the re-read's list as before (scripts/test_telegram_redraft_photos.py
+    # section 29 checks the default against config.py).
+    "TELEGRAM_KEEP_UNNAMED_PARTS": "off",
+    # A plate the chat words give, taken from them (flow._plate_from_words,
+    # F4), and the AI's story cleaned (flow._clean_story, F5), off = as
+    # before (section 30 of the same script checks the defaults).
+    "TELEGRAM_PLATE_FROM_WORDS": "off",
+    "TELEGRAM_STORY_CLEAN": "off",
     # The zone-only suggestions' scope (app/config.py intake_zone_suggest_scope;
     # app/intake/zone_scope.py), blank = "all" = every zone suggestion as
     # before (scripts/test_zone_suggest_scope.py checks the default against
@@ -431,6 +441,14 @@ def staging_stack() -> None:
           and all(st["services"][svc]["environment"].get("TELEGRAM_CHAT_FULL_DETECTION") == "false"
                   for svc in ("api", "telegram-bot")),
           "the bot's full-detection-in-chat switch: false in staging's template and its render (true for the trial)")
+    check(env.get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
+          and all(st["services"][svc]["environment"].get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
+                  for svc in ("api", "telegram-bot")),
+          "the chat's keep-unnamed-parts switch: off in staging's template and its render (on for the trial)")
+    for name in ("TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN"):
+        check(env.get(name) == "off"
+              and all(st["services"][svc]["environment"].get(name) == "off" for svc in ("api", "telegram-bot")),
+              f"the chat's {name} switch: off in staging's template and its render (on for the trial)")
     bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
     check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
           and bot_store[0] in st["services"]["api"]["volumes"],
