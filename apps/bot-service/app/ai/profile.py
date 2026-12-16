@@ -245,6 +245,10 @@ INCLUDED_WHEN_ON = {
     # call_seed): the same requests plus generation_config.seed. Off (None:
     # blank, "off" or a bad value) sends none.
     "gemini_seed": None,
+    # The zone-only suggestions' scope (intake/zones.scope_suggestions):
+    # "impact" offers only the zone suggestions in the reading's impact
+    # area. Off ("all"): every zone suggestion, as before.
+    "intake_zone_suggest_scope": "all",
 }
 
 # Pacing and quota caps never change what a request asks; they can change

@@ -532,7 +532,9 @@ def split_suggestions(items: list[dict]) -> tuple[list[dict], list[dict]]:
     """Option B (contract 9): merge_reads' items as (the list, the
     suggestions). An item the overall reading found stays in the list, with
     what agreeing zone reads added; one only zone reads found becomes a
-    suggestion (as_suggestion), in the order found."""
+    suggestion (as_suggestion), in the order found. Which of them are
+    offered is settings.intake_zone_suggest_scope's (intake/zone_scope.py;
+    pipeline._read_into, once the side resolver has left the list)."""
     listed, suggested = [], []
     for item in items:
         if OVERALL in (item.get("found_by") or []):

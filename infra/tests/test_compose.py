@@ -150,6 +150,11 @@ EXPECTED_PROD_NEW_ENV = {
     # blank = off = every request as before (scripts/test_gemini_seed.py
     # checks the default against config.py).
     "GEMINI_SEED": "",
+    # The zone-only suggestions' scope (app/config.py intake_zone_suggest_scope;
+    # app/intake/zone_scope.py), blank = "all" = every zone suggestion as
+    # before (scripts/test_zone_suggest_scope.py checks the default against
+    # config.py).
+    "INTAKE_ZONE_SUGGEST_SCOPE": "",
 }
 NEW_ENV_SERVICES = ("api", "telegram-bot")
 
