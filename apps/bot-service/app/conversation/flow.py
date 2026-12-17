@@ -628,9 +628,9 @@ _MORE_PART_NAMES = (
 # reflector thing on the left is fine", "cermin sisi tak rosak"). With one,
 # no part the re-read left out comes back (_keep_unnamed_parts): which
 # parts the words mean is unclear, so the re-read's list stands.
+_PHOTO_NUMBER = r"\b(?:photos?|pics?|pictures?|gambar|foto|images?|img)\s*(?:no\.?\s*|#\s*)?\d+\b|\bP\d{1,2}\b"
 _POINTED_AT = re.compile(
-    r"\b(?:photos?|pics?|pictures?|gambar|foto|images?|img)\s*(?:no\.?\s*|#\s*)?\d+\b|\bP\d{1,2}\b"
-    r"|\b(?:left|right|kiri|kanan|front|rear|depan|belakang|hadapan|side|sides|sisi|area|bahagian)\b",
+    _PHOTO_NUMBER + r"|\b(?:left|right|kiri|kanan|front|rear|depan|belakang|hadapan|side|sides|sisi|area|bahagian)\b",
     re.IGNORECASE,
 )
 _SAID_FINE_OR_OLD = re.compile(
@@ -641,7 +641,10 @@ _SAID_FINE_OR_OLD = re.compile(
 )
 _CLAUSE_MARK = re.compile(r"[.,;!?\n]|\b(?:and|but|dan|tapi|tetapi)\b", re.IGNORECASE)
 # A side word that is part of a part's name ("rear bumper", "left door",
-# "bumper belakang", "cermin sisi") points to no side (review of #126 L1).
+# "cermin sisi") points to no side (review of #126 L1) -- only a name the
+# naming rules know (_without_known_part_names): "cermin depan", "tayar
+# depan", "front glass", "left mudguard" still point to a side, so after
+# "ok" or "old" nothing comes back (second review of #126).
 _PART_WITH_SIDE = re.compile(
     r"\b(?:left|right|front|rear|side)(?:[\s-]+(?:hand|front|rear|side))?\s+(?:bumper|door|fender|wing|mirror"
     r"|head\s?-?(?:lamp|light)|tail\s?-?(?:lamp|light)|fog\s?-?(?:lamp|light)|lamp|light|quarter|panel|windscreen"
@@ -682,13 +685,28 @@ def _without_courtesy(line: str) -> str:
     return line
 
 
+def _without_known_part_names(clause: str) -> str:
+    """The clause without the parts' names with a side word in them
+    (_PART_WITH_SIDE) that _named_any's rules know as a part ("rear
+    bumper", "left door"); a name they don't know stays ("cermin depan",
+    "front glass": second review of #126)."""
+    from app.intake.sorter_hints import _RULES
+
+    def known(found: re.Match) -> str:
+        return " " if any(rule.search(found.group(0)) for rule, _family in (*_RULES, *_MORE_PART_NAMES)) \
+            else found.group(0)
+
+    return _PART_WITH_SIDE.sub(known, clause)
+
+
 def _points_at_fine(words: str) -> bool:
     """Whether a clause of the words points to parts by a photo, a side or
     an area and calls them old, fine or not damaged (_POINTED_AT,
     _SAID_FINE_OR_OLD: trial prep M3) -- not by the courtesy words opening
     or closing a message (_without_courtesy), nor by a side word in a
-    part's name (_PART_WITH_SIDE: review of #126 L1)."""
-    return any(_POINTED_AT.search(_PART_WITH_SIDE.sub(" ", clause)) and _SAID_FINE_OR_OLD.search(clause)
+    part's name the naming rules know (_without_known_part_names: review of
+    #126 L1)."""
+    return any(_POINTED_AT.search(_without_known_part_names(clause)) and _SAID_FINE_OR_OLD.search(clause)
                for line in (words or "").split("\n") for clause in _CLAUSE_MARK.split(_without_courtesy(line)))
 
 
@@ -1586,21 +1604,26 @@ def _asked_at(words: str, span: tuple[int, int]) -> bool:
 # 9999"): in the chat, a correction giving that plate -- unless the plate is
 # the reporter's own (typed or read), which it then denies; or a denial
 # word stands between ("wrong plate not WXY 5678", "salah plate bukan
-# TST9999": _NOT_BETWEEN), or more than filler follows the plate in the
-# message ("salah plate WXY 5678 tu bukan kereta saya", "wrong plate WXY
-# 5678 is in photo 3, ignore": review of #126 H1).
+# TST9999", "wrong plate isnt WXY 5678", "salah plate tk WXY 5678":
+# _NOT_BETWEEN), or more than filler follows the plate in the message
+# ("salah plate WXY 5678 tu bukan kereta saya", "wrong plate WXY 5678 is in
+# photo 3, ignore": review of #126 H1), or the message names a photo
+# ("photo 2 wrong plate WXY 5678": the photo may show a wrong plate --
+# _PHOTO_SAID, second review of #126).
 _WRONG_RIGHT_BEFORE = re.compile(r"(?:\bwrong|\bsalah|\bsilap|\bincorrect)(?:\s+(?:taip|type|typed|typo))?"
                                  r"[^\w.,;:!?]+(?:[\w'’]+[^\w.,;:!?]+){0,2}$", re.IGNORECASE)
-_NOT_BETWEEN = re.compile(r"\b(?:not|bukan|bkn|never|no|tak|tidak|x)\b|n['’]t\b|\binstead\s+of\b|\brather\s+than\b",
-                          re.IGNORECASE)
+_NOT_BETWEEN = re.compile(r"\b(?:not|bukan|bkn|never|no|tak|tk|tidak|tdk|x|isnt|wasnt|arent|aint)\b|n['’]t\b"
+                          r"|\binstead\s+of\b|\brather\s+than\b", re.IGNORECASE)
+_PHOTO_SAID = re.compile(_PHOTO_NUMBER + r"|\b(?:photos?|pics?|pictures?|gambar|foto|images?|img)\b", re.IGNORECASE)
 
 
 def _denied_in_chat(words: str, span: tuple[int, int], plate, own) -> bool:
     """Whether the reporter's message denies the plate at span (_denied),
     for F4: own (keys, _plate_key) given, a plate not theirs right after
     "salah" / "wrong" (_WRONG_RIGHT_BEFORE) is a correction, not denied --
-    only with no denial word between (_NOT_BETWEEN) and nothing but filler
-    after it to the end of the message (_just_plate: review of #126 H1)."""
+    only with no denial word between (_NOT_BETWEEN), nothing but filler
+    after it to the end of the message (_just_plate: review of #126 H1) and
+    no photo named in the message (_PHOTO_SAID: second review of #126)."""
     if not _denied(words, span):
         return False
     if own is None or plate is None or _plate_key(plate) in own or _DENIED_AFTER.match(words[span[1]:]):
@@ -1610,7 +1633,8 @@ def _denied_in_chat(words: str, span: tuple[int, int], plate, own) -> bool:
     wrong = _WRONG_RIGHT_BEFORE.search(before)
     if not (found and wrong and wrong.start() == found.start()):
         return True
-    return bool(_NOT_BETWEEN.search(wrong.group(0)) or not _just_plate(words[span[1]:], []))
+    return bool(_NOT_BETWEEN.search(wrong.group(0)) or not _just_plate(words[span[1]:], [])
+                or _PHOTO_SAID.search(words))
 
 
 def _plate_spans(words: str, not_plates: frozenset | set = frozenset(), *, just: bool = False,

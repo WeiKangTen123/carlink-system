@@ -215,7 +215,8 @@ Found in a real-case test on the staging bot (2026-12-14):
      on the first redraft, pinned, told to the next read, filed -- not a
      plate denied or warned about after "salah" / "wrong" ("wrong plate
      not WXY 5678", "salah plate WXY 5678 tu bukan kereta saya": review of
-     #126 H1), which keeps the typed plate; a plate
+     #126 H1; "wrong plate isnt ...", "photo 2 wrong plate ...": second
+     review), which keeps the typed plate; a plate
      alone only with no other vehicle in the reporter's words and no third
      party claim ("a lorry hit our boot lid", then "WXY 5678": trial prep
      M1); only a correction of the
@@ -267,7 +268,9 @@ Found in a real-case test on the staging bot (2026-12-14):
      all", "other damage is old": round 2 M3), words pointing to parts by
      a photo, side or area as old or fine ("photo 3 damage is old", "the
      left side is old": trial prep M3; not an "ok" / "good morning"
-     opening or closing a message, nor "rear bumper": review of #126 L1)
+     opening or closing a message, nor "rear bumper": review of #126 L1;
+     but "cermin depan ok", "front glass old", a name the naming rules
+     don't know: second review of #126)
      and a part named by another
      name ("the tailgate", "the hood", "the headlight", "lampu depan kiri":
      round 1 M2; "cermin sisi", "spion": trial prep M3; not "cermin
@@ -2348,6 +2351,8 @@ WRONG_BUT_NOT_A_FIX = (
     "the wrong plate WXY 5678 is from the workshop", "wrong plate WXY 5678 is in photo 3, ignore",
     "salah plate WXY 5678 dalam gambar 3", "incorrect plate WXY 5678 pls ignore", "salah plate WXY 5678 abaikan",
     "wrong plate WXY 5678 lah, the correct one is TST 9999",
+    # Second review of #126: short denials, a photo named.
+    "wrong plate isnt WXY 5678", "salah plate tk WXY 5678", "photo 2 wrong plate WXY 5678",
 )
 
 
@@ -2880,7 +2885,17 @@ async def check_keep_unnamed_parts() -> None:
                                 ("the damage on the left side is old", "Left Tail Lamp"),
                                 ("the reflector thing on the left is fine", "Left Tail Lamp"),
                                 ("the boot lid dent is deep, cermin sisi tak rosak", "Left Wing Mirror"),
-                                ("the boot lid dent is deep, spion ok", "Left Wing Mirror")):
+                                ("the boot lid dent is deep, spion ok", "Left Wing Mirror"),
+                                # Second review of #126: a part's name the
+                                # naming rules don't know still points to a
+                                # side.
+                                ("cermin depan ok, boot lid kemek teruk", "Front Windscreen"),
+                                ("the boot lid dent is deep, kaca belakang ok", "Rear Windscreen"),
+                                ("the boot lid dent is deep, tayar depan ok", "Left Front Tyre"),
+                                ("the boot lid dent is deep, roda belakang ok", "Left Rear Wheel"),
+                                ("the boot lid dent is deep, tingkap belakang ok", "Left Rear Door Glass"),
+                                ("front glass old", "Front Windscreen"),
+                                ("left mudguard is old", "Left Front Fender")):
                 out = await first_draft(shows={1: ["Boot Lid"], 2: ["Rear Bumper"], 3: [part]})
                 AI["drop"] = part
                 await text(out, words)
@@ -3011,7 +3026,10 @@ async def check_keep_unnamed_parts() -> None:
                         ("the reflector thing on the left is fine", True),
                         ("the left side ok", True), ("the left side is ok", True),
                         ("the dent on the left side is ok", True), ("photo 2 ok", True), ("kiri ok", True),
-                        ("the boot lid dent is deep\nthe left side ok", True)):
+                        ("the boot lid dent is deep\nthe left side ok", True),
+                        ("cermin depan ok, boot lid kemek teruk", True), ("kaca belakang ok", True),
+                        ("tayar depan ok", True), ("roda belakang ok", True), ("tingkap belakang ok", True),
+                        ("front glass old", True), ("left mudguard is old", True)):
         check(fine(words) == want, f"{words!r} points to parts as old or fine: {want} (trial prep M3, review of "
               "#126 L1)", fine(words))
 
@@ -3040,7 +3058,7 @@ async def check_switches_off() -> None:
     new_code = ("_plate_from_words", "_plate_spans", "_corrects_plate", "_just_plate", "_denied_in_chat",
                 "_bare_plate_ok", "_said_as_others", "_third_party_plates", "_story_for", "_clean_story",
                 "_cut_clauses", "_stands_for_ours", "_drop_vins", "_keep_unnamed_parts", "_named_any",
-                "_points_at_fine", "_without_courtesy")
+                "_points_at_fine", "_without_courtesy", "_without_known_part_names")
     with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}):
         out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
         await text(out, "plate salah, TST 9999")
