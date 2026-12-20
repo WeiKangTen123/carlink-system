@@ -8,11 +8,14 @@ for that is "Reverse sensor". Behind settings.annex_sensor_end (off by
 default; prefill.sensor_end), Annex A only -- the damage item, detection
 and the price book's families are as before:
 
-  1. a past line's end by its wording (prefill.front_sensor_line):
-     "front" (or "frt", "fr", "fr.", "fore") first, right before "parking
-     sensor", and no rear word anywhere (review L1); the families
-     (history.family_of) and the sorter's note hints are master's (M1);
-     long near-misses in well under a second;
+  1. a past line's end by its wording (prefill.sensor_line_end): a front
+     word ("front", "frt", "fr", "fore") anywhere and no rear word, or the
+     other way round; both or neither: no one end (review L1, R2-L2:
+     "Parking sensor (front)" and "Front bumper parking sensor" are
+     front); a sub-part naming no end ("Parking sensor bracket") is kept
+     for both ends, the plain sensor naming none for the rear; the
+     families (history.family_of) and the sorter's note hints are master's
+     (M1); long near-misses in well under a second;
   2. the switch off: Annex A exactly as before -- a plain Parking Sensor on
      a front case still gets its model's "Front parking sensor" at its
      past price (review H1);
@@ -26,10 +29,14 @@ and the price book's families are as before:
   5. a case synced before (review H2, the review's own setup; switch off
      and on): its kept "Front parking sensor" -- priced, or unpriced and
      rebuilt -- stays the one sensor row, never a "Reverse sensor" beside
-     it, also when the case's parts are at the rear (the kept row's end
-     first; a person's "Reverse sensor" on a front case the same way);
-     renamed to the car map's Front Parking Sensor (names on), the
-     old row moves under it -- one row, not two (review L2);
+     it, also when the case shows no end; when the case's parts are at
+     the rear (the bumper corrected), the kept front row is flagged stale
+     -- Keep or Remove, "check" in the review -- and "Reverse sensor" is
+     offered (review R2-L1; a person's "Reverse sensor" on a front case
+     the same way); renamed to the car map's Front Parking Sensor (names
+     on), the old row moves under it -- one row, not two (review L2); past
+     front cases' "Parking sensor bracket" and odd front wordings price a
+     front case, never a rear one (review R2-L2);
   6. the PDF and the Excel copy print the Annex A wording; the damage item
      and the chat summary keep "Parking Sensor".
 
@@ -118,6 +125,7 @@ from auth_helpers import sign_in  # noqa: E402
 FAILS: list[str] = []
 MAKE, OTHER_MAKE = "Zentoro", "Solano"
 SENSA, FRONTA, FRONTB, FRONTC, TARSA, PLAIN = "Sensa", "Fronta", "Frontb", "Frontc", "Tarsa", "Plano"
+BRACKA, ODDA = "Bracka", "Odda"
 FB, RB, PS = "Front Bumper", "Rear Bumper", "Parking Sensor"
 IMPACT = "vehicle_info.point_of_impact"
 
@@ -199,11 +207,38 @@ def check_sensor_lines() -> None:
                     "Fr. parking sensor", "Front-parking sensor", "Fore parking sensor", "  Front parking sensor (centre)",
                     "Front parking sensor bracket", "front   parking  sensors"):
         check(prefill.front_sensor_line(wording), f"{wording!r}: a front sensor line")
+    # Odd front wordings (review R2-L2): front, not rear.
+    for wording in ("Parking sensor (front)", "Parking sensor front", "Front bumper parking sensor",
+                    "Parking sensor - FR", "Parking sensor bracket (frt)"):
+        check(prefill.sensor_line_end(wording) == "front", f"{wording!r}: front (review R2-L2)",
+              prefill.sensor_line_end(wording))
     for wording in ("Reverse sensor", "Parking sensor", "Rear parking sensor", "Front & rear parking sensors",
                     "Rear & front parking sensors", "RR/FR parking sensor", "Front parking sensor & rear parking sensor",
-                    "Front parking sensor (rr)", "Parking sensor front", "Frontier parking sensor",
-                    "Infra parking sensor", "", None):
+                    "Front parking sensor (rr)", "Frontier parking sensor", "Infra parking sensor",
+                    "Parking sensor bracket", "", None):
         check(not prefill.front_sensor_line(wording), f"{wording!r}: not a front sensor line (no one end, or rear)")
+    for wording, end in (("Front parking sensor", "front"), ("Reverse sensor", "rear"), ("Rear parking sensor", "rear"),
+                         ("Parking sensor (rear)", "rear"), ("Reversing sensor bracket", "rear"),
+                         ("Parking sensor holder", None), ("Parking sensor bracket", None),
+                         ("Rear & front parking sensors", None), ("Parking sensor", None), ("", None), (None, None)):
+        check(prefill.sensor_line_end(wording) == end, f"sensor_line_end({wording!r}): {end}",
+              prefill.sensor_line_end(wording))
+    # Which past sensor lines price a sensor at each end (keep_line): a
+    # sub-part naming no end for both (review R2-L2), the sensor itself
+    # naming none for the rear, as every sensor printed before c3.
+    front_keeps, rear_keeps = prefill._sensor_lines("front"), prefill._sensor_lines("rear")
+    for wording, front, rear in (
+        ("Front parking sensor", True, False), ("Parking sensor (front)", True, False),
+        ("Reverse sensor", False, True), ("Rear parking sensor", False, True),
+        ("Parking sensor bracket", True, True), ("Parking sensor holder", True, True),
+        ("Parking sensor clips", True, True), ("Parking sensor wiring harness", True, True),
+        ("Front parking sensor bracket", True, False), ("Reverse sensor bracket", False, True),
+        ("Parking sensor", False, True), ("Parking sensors", False, True),
+        ("Front & rear parking sensors", False, True),
+        ("Front bumper", True, True), ("Rear bumper", True, True), ("Front bumper parking sensor", True, True),
+    ):
+        got = (front_keeps(wording), rear_keeps(wording))
+        check(got == (front, rear), f"{wording!r}: kept for a front sensor {front}, a rear one {rear}", got)
     for wording, family in (("Front parking sensor", "Parking Sensor"), ("Reverse sensor", "Parking Sensor"),
                             ("Front & rear parking sensors", "Parking Sensor"),
                             ("Front bumper parking sensor", "Front Bumper")):
@@ -227,6 +262,13 @@ def check_sensor_lines() -> None:
         check(took < 1.0, f"{len(words):,} characters ({words[:10]!r}...): read in under a second", f"{took:.3f}s")
     found, took = timed(prefill.front_sensor_line, "front parking sensor" + " sensor" * 40_000 + " rear")
     check(found is False and took < 1.0, "...and a rear word at the very end still counts", (found, f"{took:.3f}s"))
+    # The new word searches (review R2-L2): long near-misses, linear.
+    for words in ("parking " * 60_000 + "sensr", "parking" + " " * 200_000 + "sensr", "brac" * 60_000,
+                  "parking sensor " + "bracke " * 40_000 + "x", "fronts " * 60_000 + "rearx",
+                  "parking sensor" + "-" * 200_000 + "front"):
+        took = max(timed(fn, words)[1] for fn in (prefill.sensor_line_end, prefill._sensor_line, front_keeps, rear_keeps))
+        check(took < 1.0, f"{len(words):,} characters ({words[:10]!r}...): every sensor rule in under a second",
+              f"{took:.3f}s")
 
 
 BOOK_A = (("Front bumper", "Torn", 1, 420.0), ("Rear bumper", "Torn", 1, 400.0),
@@ -321,20 +363,31 @@ def check_saved_cases() -> None:
           "(the review's case: synced on master, its model with front lines only)", before)
     off, on = both(FRONTB, [FB, PS], saved)
     check(off == before and on == before, "synced again: unchanged, no 'Reverse sensor' beside it", (off, on))
-    off, on = both(FRONTB, [RB, PS], saved)
-    check(("Front parking sensor", PS, 240.0) in on and not any(w == "Reverse sensor" for w, _, _ in on + off),
-          "its parts now at the rear: the kept front row stays the sensor's one row (its end first)", (off, on))
+    off, on = both(FRONTA, [FB, RB, PS], saved)
+    check(on == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0), ("Rear bumper", RB, 400.0)]
+          and ("Reverse sensor", PS, 250.0) in off,
+          "the case shows no end (both listed): the kept front row's end, no 'Reverse sensor' beside it (on)",
+          (off, on))
+    check_other_end(saved)
     typed = [{"part_name": "Reverse sensor", "source_part": PS, "qty": 1.0, "workshop_est": 260.0,
               "discount_pct": 20.0, "is_net_item": False, "condition": "Cracked", "origin": "typed",
               "price_source": "typed", "prefilled": False, "line_id": "sb11-typed-rear"}]
     off, on = both(FRONTA, [FB, PS], typed)
-    check(("Reverse sensor", PS, 260.0) in on and not any(w == "Front parking sensor" for w, _, _ in on),
-          "a person's own 'Reverse sensor' on a front case: kept, no front line priced beside it (on)", (off, on))
-    for wording, end in (("Front parking sensor", "front"), ("Reverse sensor", "rear"), ("Rear parking sensor", "rear"),
-                         ("Parking sensor holder", None), ("Rear & front parking sensors", None),
-                         ("Parking sensor", None)):
-        check(prefill._named_sensor_end(wording) == end, f"a kept row's end, {wording!r}: {end}",
-              prefill._named_sensor_end(wording))
+    with switch("on"):
+        flagged = stale_rows(sync(FRONTA, [FB, PS], typed))
+    check(off == [("Reverse sensor", PS, 260.0), ("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)]
+          and on == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)]
+          and flagged == [("Reverse sensor", PS, 260.0)],
+          "a person's own 'Reverse sensor' on a front case: flagged (on), 'Front parking sensor' offered; "
+          "off as before", (off, on, flagged))
+    with switch("on"):
+        flagged = stale_rows(sync(FRONTA, [RB, PS], [{**typed[0], "part_name": "Front bumper parking sensor"}]))
+    check(flagged == [("Front bumper parking sensor", PS, 260.0)],
+          "a row 'Front bumper parking sensor' under the sensor on a rear case: front, flagged (review R2-L2)", flagged)
+    with switch("on"):
+        kept = sync(FRONTA, [RB, PS], [{**typed[0], "part_name": "Parking sensor holder"}])
+    check(not stale_rows(kept) and ("Parking sensor holder", PS, 260.0) in lines(kept),
+          "a row naming no end ('Parking sensor holder') is never flagged", lines(kept))
     with switch("off"):
         unpriced = sync(FRONTC, [FB, PS])
     before = lines(unpriced)
@@ -353,6 +406,92 @@ def check_saved_cases() -> None:
                   and len(sensor) == 1, f"switch {value}: renamed to the Front Parking Sensor, the old row moves "
                   "under it -- one row, no stale copy",
                   [(r["part_name"], r.get("source_part"), r.get("stale")) for r in rows])
+
+
+def stale_rows(rows: list[dict]) -> list[tuple]:
+    """(wording, part, estimate) of each stale row (Keep or Remove)."""
+    return [(r["part_name"], r.get("source_part"), float(r.get("workshop_est") or 0)) for r in rows if r.get("stale")]
+
+
+def check_other_end(saved: list[dict]) -> None:
+    """Review R2-L1: filed as a front case ("Front parking sensor 240"
+    priced), then the surveyor corrects the bumper to the Rear Bumper."""
+    with switch("off"):
+        rows = sync(FRONTB, [RB, PS], saved)
+    check(lines(rows) == [("Front parking sensor", PS, 240.0), ("Rear bumper", RB, 400.0)]
+          and stale_rows(rows) == [("Front bumper", FB, 420.0)],
+          "corrected to the rear, switch off: as before (the front row kept, no 'Reverse sensor')",
+          (lines(rows), stale_rows(rows)))
+    with switch("on"):
+        rows = sync(FRONTB, [RB, PS], saved)
+    check(lines(rows) == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)]
+          and stale_rows(rows) == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)],
+          "corrected to the rear, switch on: the kept 'Front parking sensor' flagged stale, 'Reverse sensor' "
+          "offered (review R2-L1)", (lines(rows), stale_rows(rows)))
+    flagged = next(r for r in rows if r["part_name"] == "Front parking sensor")
+    check(review.annex_a_state(flagged, {RB, PS}, False) == ("check", False),
+          "the flagged row is 'check' in the review: Keep or Remove", review.annex_a_state(flagged, {RB, PS}, False))
+    check(prefill.unpriced_rows({"annex_a": {"items": rows}}) == 0, "...and never counted as a line to price")
+    with switch("on"):
+        again = sync(FRONTB, [RB, PS], rows)
+    check(lines(again) == lines(rows) and stale_rows(again) == stale_rows(rows),
+          "synced again: still flagged, one 'Reverse sensor'", (lines(again), stale_rows(again)))
+    # Keep (the dashboard's handleKeepStale): the person's own line; the
+    # case's end's line beside it, as master's two rows.
+    keep = [({**r, "stale": False, "source_part": None, "origin": "typed"} if r is flagged else r) for r in rows]
+    keep = [r for r in keep if r["part_name"] != "Front bumper"]
+    with switch("on"):
+        after = sync(FRONTB, [RB, PS], keep)
+    check(lines(after) == [("Front parking sensor", None, 240.0), ("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)]
+          and not stale_rows(after), "Keep: the person's own line, 'Reverse sensor' beside it, nothing flagged",
+          (lines(after), stale_rows(after)))
+    removed = [r for r in rows if r is not flagged and r["part_name"] != "Front bumper"]
+    with switch("on"):
+        after = sync(FRONTB, [RB, PS], removed)
+    check(lines(after) == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)] and not stale_rows(after),
+          "Remove: 'Reverse sensor' only", (lines(after), stale_rows(after)))
+    # Corrected back to the front: the front row is the sensor's again, the
+    # priced 'Reverse sensor' now the other end's -- flagged.
+    with switch("on"):
+        back = sync(FRONTB, [FB, PS], rows)
+    check(("Front parking sensor", PS, 240.0) in lines(back)
+          and stale_rows(back) == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)],
+          "corrected back to the front: the front row live again, 'Reverse sensor' flagged",
+          (lines(back), stale_rows(back)))
+    with switch("off"):
+        back = sync(FRONTB, [FB, PS], rows)
+    check(not any(r[1] == PS for r in stale_rows(back)), "...switch off: no sensor row flagged", stale_rows(back))
+
+
+def check_sensor_sub_parts() -> None:
+    """Review R2-L2: past cases' sensor lines that name no end."""
+    print("5b. past sensor lines that name no end, and odd front wordings (review R2-L2)")
+    front_case = (("Front bumper", "Torn", 1, 420.0), ("Front parking sensor", "Cracked", 1, 240.0),
+                  ("Parking sensor bracket", "Broken", 1, 30.0))
+    rear_case = (("Rear bumper", "Torn", 1, 400.0), ("Reverse sensor", "Cut/faulty", 1, 250.0),
+                 ("Parking sensor bracket", "Broken", 1, 30.0))
+    add_book(BRACKA, front_case, ("CL 98141", "CL 98142"))
+    add_book(BRACKA, rear_case, ("CL 98143", "CL 98144"))
+    off, on = both(BRACKA, [FB, PS])
+    check(sorted(on) == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0),
+                         ("Parking sensor bracket", PS, 30.0)],
+          "a front case: 'Front parking sensor' and the bracket past front cases used", on)
+    check(("Reverse sensor", PS, 250.0) in off and ("Parking sensor bracket", PS, 30.0) in off,
+          "...switch off: as before", off)
+    off, on = both(BRACKA, [RB, PS])
+    check(sorted(on) == [("Parking sensor bracket", PS, 30.0), ("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)],
+          "a rear case: 'Reverse sensor' and the bracket, no front line", on)
+    odd_front = (("Front bumper", "Torn", 1, 420.0), ("Parking sensor (front)", "Cracked", 1, 245.0))
+    add_book(ODDA, odd_front, ("CL 98151", "CL 98152"))
+    add_book(ODDA, (("Rear bumper", "Torn", 1, 400.0), ("Reverse sensor", "Cut/faulty", 1, 255.0)),
+             ("CL 98153", "CL 98154"))
+    off, on = both(ODDA, [FB, PS])
+    sensors = [x for x in on if x[1] == PS]
+    check(sensors == [("Parking sensor (front)", PS, 245.0)],
+          "'Parking sensor (front)' prices a front case, no 'Reverse sensor'", on)
+    off, on = both(ODDA, [RB, PS])
+    check(on == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 255.0)],
+          "...never a rear one", on)
 
 
 def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
@@ -607,6 +746,7 @@ def main() -> int:
     check_switch_on()
     check_tie_breakers()
     check_saved_cases()
+    check_sensor_sub_parts()
     check_sensor_printed()
     check_police_reading()
     check_police_ai()

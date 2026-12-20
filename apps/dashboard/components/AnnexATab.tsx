@@ -20,6 +20,7 @@ import {
   originLabel,
   parseAmount,
   qtyFromText,
+  staleNoteText,
   toAnnexRow,
   type AnnexRow,
 } from "@/lib/annexRows";
@@ -613,12 +614,13 @@ export function AnnexATab({
     ) : null;
   };
 
-  /** A kept row whose part is no longer detected: the machine never deletes
-   * it; the surveyor keeps or removes it (and saves). */
+  /** A kept row whose part is no longer detected (or a sensor line for the
+   * other end: staleNoteText): the machine never deletes it; the surveyor
+   * keeps or removes it (and saves). */
   const staleNote = (item: AnnexRow, no: number) =>
     item.stale ? (
       <div className="annex-stale-note">
-        <AlertTriangle style={{ width: 11, height: 11 }} /> part no longer detected
+        <AlertTriangle style={{ width: 11, height: 11 }} /> {staleNoteText(item, detected)}
         {!readOnly && (
           <>
             <button type="button" className="annex-stale-btn" disabled={annexALocked} onClick={() => handleKeepStale(item._key)} aria-label={`Keep line ${no}`}>

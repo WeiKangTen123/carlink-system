@@ -12,6 +12,11 @@
  *       Not known as before. The API's side:
  *       apps/bot-service/scripts/test_small_batch_11.py.
  *
+ *   c3  (ANNEX_SENSOR_END on) a parking sensor line worded for the other
+ *       end of the car than the case shows is flagged stale by the sync
+ *       (Keep or Remove); its note says so, not "part no longer detected"
+ *       (lib/annexRows.ts staleNoteText, review R2-L1).
+ *
  *   node apps/dashboard/scripts/check-small-batch-11.mjs
  *
  * Unit checks on the helpers (made-up data only), then static checks on the
@@ -40,6 +45,7 @@ registerHooks({
 
 const P = await import("../lib/policeReport.ts");
 const F = await import("../app/reports/form-payload.ts");
+const AR = await import("../lib/annexRows.ts");
 
 const source = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
@@ -186,6 +192,25 @@ check("the API types say what is stored: the bool as before, and said_no", () =>
   const api = code("../lib/api.ts");
   assert.match(api, /export type PoliceReportDetails = \{\s*reported_to_police\?: boolean;\s*said_no\?: boolean \| null;/);
   assert.doesNotMatch(api, /PoliceStored/);
+});
+
+// ---- c3: a stale sensor line's note ----------------------------------------------------------
+
+check("a stale row's note: the sensor still listed, a line for the other end; else its part is gone", () => {
+  const parts = [{ part: "Rear Bumper" }, { part: "Parking Sensor" }];
+  assert.equal(AR.staleNoteText({ source_part: "Parking Sensor" }, parts), "sensor line for the other end of the car");
+  assert.equal(AR.staleNoteText({ source_part: " parking sensor " }, parts), "sensor line for the other end of the car");
+  assert.equal(AR.staleNoteText({ source_part: "Parking Sensor" }, [{ part: "Rear Bumper" }]), "part no longer detected");
+  assert.equal(AR.staleNoteText({ source_part: "Front Bumper" }, parts), "part no longer detected");
+  assert.equal(AR.staleNoteText({ source_part: "Rear Bumper" }, parts), "part no longer detected");
+  assert.equal(AR.staleNoteText({ source_part: null }, parts), "part no longer detected");
+  assert.equal(AR.staleNoteText({}, []), "part no longer detected");
+});
+
+check("the Annex A tab's stale note uses it, with the damage list", () => {
+  const tab = code("../components/AnnexATab.tsx");
+  assert.match(tab, /<AlertTriangle style=\{\{ width: 11, height: 11 \}\} \/> \{staleNoteText\(item, detected\)\}/);
+  assert.match(tab, /const detected = store\.data\.damage_summary \|\| \[\];/);
 });
 
 if (failed) {
