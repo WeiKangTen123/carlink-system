@@ -1258,6 +1258,30 @@ def _pub_model():
         return None
 
 
+# The seeded rows' references count up in ALPHABET (TG-YYMMDD-AAAA, -AAAB,
+# ...), skipping any already in public_submissions (the bot's own, drawn at
+# random by public.new_reference) or handed out before in this run. They
+# were 4 random characters: about 50 draws from 31**4 now and then drew one
+# twice (or one the bot had made), and the UNIQUE rule on the reference
+# stopped section 8 at the seeding's commit.
+_SEED_SERIAL = [0]
+
+
+def seed_reference(day: str, taken: set[str]) -> str:
+    """The next seeded reference for the Singapore day (YYMMDD) not in
+    taken; added to taken."""
+    while True:
+        n, chars = _SEED_SERIAL[0], ""
+        _SEED_SERIAL[0] += 1
+        for _ in range(4):
+            n, at = divmod(n, len(ALPHABET))
+            chars = ALPHABET[at] + chars
+        ref = f"TG-{day}-{chars}"
+        if ref not in taken:
+            taken.add(ref)
+            return ref
+
+
 def seed_public(n: int, *, submitted: datetime) -> list[str]:
     """n untaken public reports straight into the database (the brief's
     §2.1 rows: Report + IntakeSession + PublicSubmission), for the caps."""
@@ -1267,12 +1291,14 @@ def seed_public(n: int, *, submitted: datetime) -> list[str]:
     cols = {c.name: c for c in model.__table__.columns}
     tg_int = "telegram_user_id" in cols and getattr(cols["telegram_user_id"].type, "python_type", str) is int
     naive = submitted.astimezone(timezone.utc).replace(tzinfo=None)
+    day = (submitted + timedelta(hours=8)).strftime("%y%m%d")
+    taken = {row["reference"] for row in sql("SELECT reference FROM public_submissions")}
     ids = []
     db = SessionLocal()
     try:
         for i in range(n):
             rid = gen_id()
-            ref = f"TG-{(submitted + timedelta(hours=8)).strftime('%y%m%d')}-" + "".join(random.choice(ALPHABET) for _ in range(4))
+            ref = seed_reference(day, taken)
             tg = 770000000 + random.randrange(10 ** 7)
             phone = f"+659{random.randrange(10 ** 7):07d}"
             data = SecurityIncidentDraft(description="", category=["Vehicle Collision or Damage"], reporter_name=f"Seed {i}",

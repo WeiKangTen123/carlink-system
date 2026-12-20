@@ -5,7 +5,7 @@ When the plate the reporter gave in the staff Telegram chat differs from the
 plate the AI read off the photos, the bot files the case with a plate check
 (data.plate_check: {"plate": the plate given, "confirmed": ...}; conversation/
 flow.check_plate; the chat itself: scripts/test_telegram_redraft_photos.py
-section 31). Checked here:
+section 32). Checked here:
 
   1. the PDF's line (rendering/renderer.plate_check_line): one neutral line,
      "Plate check: the plate seen in the photos may differ from the plate
