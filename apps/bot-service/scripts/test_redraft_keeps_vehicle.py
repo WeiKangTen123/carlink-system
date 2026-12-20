@@ -16,11 +16,17 @@ summarize:
   1. the staging case: the redraft's empty model is the earlier read's
      again, in the draft, the AI's own draft (so the Review step doesn't
      take it for a person's) and the chat summary; colour and year too;
-  2. a value the new read gives always wins, and a read of another car (a
-     different make or model) takes nothing from the earlier one;
-  3. words this round about the fact (its cue words, the earlier value
-     named, "wrong car") let the empty answer stand;
-  4. never invented: not on a first draft, not when the earlier draft had
+  2. a value the new read gives always wins, and a read that may be of
+     another car (a make, model, colour or body type given differently)
+     takes nothing from the earlier one (PR #127 review L2);
+  3. words this round about the car at all -- a fact's words, its type, its
+     details, not this car, someone else's car, an earlier value or a word
+     of it named -- put nothing back: the read's answer stands, as on
+     master (review M1, M2, L1, L3; one line per phrase), while words about
+     the side, the time or the other car still keep it;
+  4. a car-type tap the carried model's catalogue type would undo (review
+     M1): nothing put back;
+  5. never invented: not on a first draft, not when the earlier draft had
      none; photos added with no words carry it too.
 
     python scripts/test_redraft_keeps_vehicle.py
@@ -135,10 +141,11 @@ def main() -> int:
     check(vehicle_of(result).get("model") == "HR-V" and result.draft.vehicle_info.plate_number == PLATE,
           "a re-read with no vehicle_info: kept, beside the typed plate", vehicle_of(result))
 
-    print("\n2. what the new read gives wins; another car takes nothing")
+    print("\n2. what the new read gives wins; a read that may be of another car takes nothing")
     result = redraft([SIDE_FIX], reread(make="Honda", model="HR-V", color="Silver"))
-    check(vehicle_of(result)["color"] == "Silver", "a colour the re-read gives replaces the earlier one",
-          vehicle_of(result))
+    got = vehicle_of(result)
+    check(got["color"] == "Silver" and got["year"] is None,
+          "a colour the re-read gives replaces the earlier one, and nothing else is put back (L2)", got)
     result = redraft([SIDE_FIX], reread(make="Honda", model="Vezel"))
     got = vehicle_of(result)
     check(got["model"] == "Vezel" and got["color"] is None and got["year"] is None,
@@ -147,6 +154,12 @@ def main() -> int:
     got = vehicle_of(result)
     check(got["make"] == "Toyota" and got["model"] is None and got["color"] is None,
           "a different make read: never 'Toyota HR-V', nothing carried", got)
+    got = vehicle_of(redraft([], reread(color="Blue"), pending_edits=[], photo_paths=["p1.jpg", "p2.jpg"]))
+    check(got["make"] is None and got["model"] is None and got["color"] == "Blue",
+          "a different colour read (photos added, no words): the colour, no make or model put back (L2)", got)
+    got = vehicle_of(redraft([SIDE_FIX], reread(make="Honda", body_type="Sedan")))
+    check(got["model"] is None and got["color"] is None and got["body_type"] == "Sedan",
+          "a different body type read: nothing put back (L2)", got)
     result = redraft([SIDE_FIX], reread(model="HR-V"))
     check(vehicle_of(result)["make"] == "Honda", "the same model, the make left out: the make kept",
           vehicle_of(result))
@@ -154,32 +167,62 @@ def main() -> int:
     got = vehicle_of(result)
     check(got["make"] == "HONDA" and got["model"] == "hrv" and got["color"] == "White",
           "the same car written another way is the same car (its own spelling kept)", got)
+    got = vehicle_of(redraft([SIDE_FIX], reread(make="Honda"), vehicle=car(model="HR-V", color="White")))
+    check(got["make"] == "Honda" and got["model"] is None,
+          "a make the earlier draft didn't have: its model isn't put beside it", got)
 
-    print("\n3. words about the fact: the empty answer stands")
-    for words, gone, kept, label in (
-        ("the model is wrong", {"model"}, {"make", "color", "year"}, "'the model is wrong'"),
-        ("it's not a HRV", {"model"}, {"make", "color"}, "the earlier model named ('not a HRV')"),
-        ("it's not a Honda", {"make", "model"}, {"color"}, "the earlier make named: neither make nor model"),
-        ("the colour is wrong", {"color"}, {"make", "model"}, "'the colour is wrong'"),
-        ("warna salah", {"color"}, {"make", "model"}, "Malay 'warna'"),
-        ("it's not white", {"color"}, {"make", "model"}, "the earlier colour named"),
-        ("wrong year", {"year"}, {"make", "model"}, "'wrong year'"),
-        ("wrong car", {"make", "model", "color", "year"}, set(), "'wrong car': nothing"),
-        ("this is not my car", {"make", "model", "color", "year"}, set(), "'not my car': nothing"),
+    print("\n3. words this round about the car: nothing put back, the read's answer stands")
+    empty = {"make": None, "model": None, "year": None, "color": None}
+    for words in (
+        # one fact's words or value (round 1, now: nothing at all, L3)
+        "the model is wrong", "it's not a HRV", "it's not a Honda", "the colour is wrong", "warna salah",
+        "it's not white", "wrong year", "the brand is wrong", "wrong car", "this is not my car",
+        # review M2: not this car, someone else's car, the car's details, Malay "-nya"
+        "this isn't my car", "that car in the photo is the other party's, not mine", "the car details are wrong",
+        "wrong make", "bukan kenderaan saya", "itu kereta pihak ketiga", "you read the third party's vehicle",
+        "modelnya salah", "warnanya salah", "tahunnya salah", "jenamanya salah", "kereta lain", "salah kenderaan",
+        "make salah", "maklumat kereta salah", "the car is not ours", "keretanya salah",
+        # review M1: the car's type
+        "vehicle body type is Sedan", "it's a sedan, not an SUV", "jenis kereta salah",
     ):
         got = vehicle_of(redraft([words], reread()))
-        check(all(got[k] is None for k in gone) and all(got[k] for k in kept),
-              f"{label}: {', '.join(sorted(gone))} left empty", got)
-    got = vehicle_of(redraft(["the brand is wrong"], reread()))
-    check(got["make"] is None and got["model"] is None, "'the brand is wrong': make and model left empty", got)
-    got = vehicle_of(redraft(["make sure the right side is listed"], reread()))
-    check(got["make"] == "Honda" and got["model"] == "HR-V", "'make sure ...' is not about the make", got)
-    got = vehicle_of(redraft(["the other car hit my right side"], reread()))
-    check(got["model"] == "HR-V", "'the other car hit ...' is not 'wrong car'", got)
+        check({k: got[k] for k in empty} == empty, f"{words!r}: nothing put back", got)
+    for before, words, answer, label in (
+        (car(make="Mercedes-Benz", model="C200", color="Black"), "it's not a Mercedes", reread(),
+         "'not a Mercedes' names Mercedes-Benz (L1)"),
+        (car(make="Honda", model="Civic Type R", color="Red"), "it's not a Civic", reread(make="Honda"),
+         "'not a Civic' names Civic Type R (L1)"),
+        (car(make="Honda", model="HR-V", color="Pearl White"), "it's not white", reread(make="Honda", model="HR-V"),
+         "'not white' names Pearl White (L1)"),
+        (car(**FIRST_CAR), "the white car is the other party's, mine is blue", reread(color="Blue"),
+         "'the white car is the other party's, mine is blue' (L2)"),
+    ):
+        got = vehicle_of(redraft([words], answer, vehicle=before))
+        want = {k: (answer("", []).vehicle_info.model_dump().get(k)) for k in empty}
+        check({k: got[k] for k in empty} == want, f"{label}: only the read's own answer", got)
+    for words in ("make sure the right side is listed", "the other car hit my right side",
+                  "it's the right side of the car, not the left", "it was third party, not own damage",
+                  "the time was 16:45 not 08:00", "another car hit me from the right", "sebelah kanan, bukan kiri"):
+        got = vehicle_of(redraft([words], reread()))
+        check(got["make"] == "Honda" and got["model"] == "HR-V" and got["color"] == "White",
+              f"{words!r} is not about the car: kept", got)
     got = vehicle_of(redraft(["the model is wrong", SIDE_FIX], reread(), drafted_edits=1))
     check(got["model"] == "HR-V", "words from an earlier round don't count (that round's draft still had it)", got)
 
-    print("\n4. never invented")
+    print("\n4. a car-type tap (review M1)")
+    result = redraft(["vehicle body type is Sedan"], reread(make="Honda", body_type="Sedan"), vehicle_body_type="Sedan")
+    check(vehicle_of(result)["model"] is None and "Honda (Sedan)" in result.summary_text.splitlines()[0],
+          "Sedan tapped, the re-read gives no model: 'Honda (Sedan)', not the HR-V's SUV",
+          result.summary_text.splitlines()[0])
+    result = redraft([SIDE_FIX], reread(make="Honda"), vehicle_body_type="Sedan")
+    check(vehicle_of(result)["model"] is None and "Honda (Sedan)" in result.summary_text.splitlines()[0],
+          "a later side correction, Sedan tapped before: the HR-V (an SUV) isn't put back",
+          result.summary_text.splitlines()[0])
+    result = redraft([SIDE_FIX], reread(make="Honda"), vehicle_body_type="SUV")
+    check(vehicle_of(result)["model"] == "HR-V" and "Honda HR-V (SUV)" in result.summary_text.splitlines()[0],
+          "SUV tapped (the HR-V's own type): kept", result.summary_text.splitlines()[0])
+
+    print("\n5. never invented")
     result = redraft([], reread(make="Honda"), vehicle=False, pending_edits=[])
     check(vehicle_of(result)["model"] is None, "a first draft: the AI's answer as it is", vehicle_of(result))
     got = vehicle_of(redraft([SIDE_FIX], reread(make="Honda"), vehicle=car(make="Honda", body_type="SUV")))

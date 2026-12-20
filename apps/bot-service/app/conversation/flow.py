@@ -2240,22 +2240,37 @@ def _story_for(draft: SecurityIncidentDraft, ai_draft: dict, description: str, s
 # re-read may leave one out. On staging (19 Dec 2026) a side correction's
 # redraft showed "Honda (SUV)": the first draft's model was gone. The
 # website's re-read keeps an earlier value the new reading leaves empty
-# (intake/pipeline.merge_redraft); now the chat's does too. Code over the
-# AI's answer: what the AI is asked is unchanged.
+# (intake/pipeline.merge_redraft); now the chat's does too, only when
+# nothing says the car may be another one. Code over the AI's answer: what
+# the AI is asked is unchanged. In doubt, nothing is put back: a blank
+# model is the master behaviour, a wrong car on the PDF is worse.
 _CAR_FACTS = ("make", "model", "year", "color")  # make before model: a model goes with its make
-# Words about one of them: its cue words. Not "make" alone ("make sure").
-_CAR_FACT_CUES: dict[str, re.Pattern] = {
-    "make": re.compile(r"\b(?:brand|jenama|manufacturer|(?:the|car|vehicle)\s+make|make\s*(?:&|and|/)\s*model"
-                       r"|make\s+(?:is|was|should))\b", re.IGNORECASE),
-    "model": re.compile(r"\b(?:model|variant|varian)\b", re.IGNORECASE),
-    "year": re.compile(r"\b(?:year|tahun)\b", re.IGNORECASE),
-    "color": re.compile(r"\b(?:colou?rs?|warna)\b", re.IGNORECASE),
-}
-# Words saying the car is not this one at all: then nothing is put back.
-# Not "the other car" (the other vehicle in the accident).
-_WRONG_CAR = re.compile(
-    r"\b(?:wrong|different)\s+(?:car|vehicle|kereta)\b|\bnot\s+(?:my|our|the\s+same)\s+(?:car|vehicle)\b"
-    r"|\b(?:salah|bukan)\s+kereta\b|\bkereta\s+salah\b",
+# The facts a re-read gives that, given differently, make it another car.
+_CAR_READ = (*_CAR_FACTS, "body_type")
+_VEHICLE = r"(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)"
+_OTHER_PARTY = r"(?:third[\s-]+party|other\s+(?:party|driver)|pihak\s+(?:ketiga|lain))"
+# Words about the car itself (PR #127 review M1/M2, round 1): then nothing
+# of the earlier read is put back. Not "make" alone ("make sure"), nor "the
+# other car" (the other vehicle in the accident).
+_CAR_TALK = re.compile(
+    # a fact's own words, Malay "-nya" too: "the model is wrong", "warnanya salah"
+    r"\b(?:models?|variants?|varian|colou?rs?|warna|years?|tahun|brands?|jenama|manufacturer|buatan)(?:nya)?\b"
+    # "make" as the car's: "wrong make", "the make", "make salah", "make and model"
+    r"|\b(?:wrong|the|car|vehicle|its|a)\s+make\b|\bmake\s*(?:is|was|should|salah|wrong|&|and|/)"
+    # its type, a car-type tap's own words too ("vehicle body type is Sedan")
+    r"|\b(?:body|car|vehicle)\s+type\b|\bjenis\s+" + _VEHICLE
+    + r"|\b(?:sedan|hatchback|suv|mpv|van|pickup|pick-up|coupe|wagon)s?\b"
+    # its details: "the car details are wrong", "maklumat kereta"
+    r"|\b" + _VEHICLE + r"(?:['’]s)?\s+(?:details?|info\w*|particulars)\b|\bmaklumat\s+" + _VEHICLE
+    # not this car: "wrong car", "this isn't my car", "bukan kenderaan saya",
+    # "salah kenderaan", "kereta lain", "the car is wrong", "not mine"
+    + r"|\b(?:wrong|incorrect|different|salah|silap|bukan|not|isn['’]?t|wasn['’]?t)\s+"
+    r"(?:(?:a|an|the|my|our|this|that|your|me|saya|kami)\s+){0,2}" + _VEHICLE + r"\b"
+    r"|\b" + _VEHICLE + r"\s+(?:(?:is|was|ni|ini|itu|tu|saya|kami)\s+){0,2}(?:salah|silap|lain|bukan|wrong|incorrect)\b"
+    r"|\b(?:not|isn['’]?t|wasn['’]?t)\s+(?:mine|ours)\b|\bbukan\s+(?:saya|kami|kita|aku)\s+punya\b"
+    # someone else's: "the third party's vehicle", "itu kereta pihak ketiga"
+    r"|\b" + _OTHER_PARTY + r"(?:['’]s)?\s+" + _VEHICLE + r"\b"
+    r"|\b" + _VEHICLE + r"\b(?:\W+\w+){0,5}?\W+" + _OTHER_PARTY + r"\b",
     re.IGNORECASE,
 )
 
@@ -2266,13 +2281,18 @@ def _car_key(value) -> str:
 
 
 def _names_value(words: str, value) -> bool:
-    """Whether the words name the value: words in a row that are its letters
-    and digits ("not a HRV" names "HR-V", "it's not white" names "White"),
-    never part of a word ("covered" doesn't name "Red")."""
+    """Whether the words name the value, or part of it: words in a row that
+    are its letters and digits ("not a HRV" names "HR-V"), or one of its
+    words of 3 letters or more ("not a Mercedes" names "Mercedes-Benz",
+    "not white" names "Pearl White": review L1) -- a whole word, never part
+    of one ("covered" doesn't name "Red")."""
     key = _car_key(value)
     if not key:
         return False
     tokens = re.findall(r"[a-z0-9]+", (words or "").lower())
+    parts = {word for word in re.findall(r"[a-z]+", str(value).lower()) if len(word) >= 3}
+    if parts & set(tokens):
+        return True
     for start in range(len(tokens)):
         joined = ""
         for token in tokens[start:]:
@@ -2284,38 +2304,44 @@ def _names_value(words: str, value) -> bool:
     return False
 
 
-def _carry_over_vehicle(draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, messages: list[str]) -> None:
+def _carry_over_vehicle(draft: SecurityIncidentDraft, previous: SecurityIncidentDraft, messages: list[str],
+                        typed_body: Optional[str] = None) -> None:
     """On a redraft, the car's make, model, year and colour that the draft
     under review had (previous: the earlier reads', kept from draft to
-    draft) and the new read left empty are put back, unless:
-      * the new read is of another car: a make or model it gives is not the
-        earlier one (by letters and digits) -- then nothing is put back;
-      * the reporter's words this round (messages) say it isn't this car
-        ("wrong car", "not my car") -- nothing is put back;
-      * the words are about that fact: its cue words ("the model is
-        wrong", "warna"), or the earlier value named ("not a HRV", "it's
-        not white") -- the read's empty answer stands;
-      * a model whose make isn't the draft's now (never "Toyota HR-V", nor
-        the model alone once words took the make out).
-    A value the read gives always stands, and nothing the earlier draft
-    didn't have is made up. Called before the AI's own draft is taken
-    (build_draft): the earlier read's value is the AI's, not a person's."""
+    draft) and the new read left empty are put back -- none of them when:
+      * the new read gives one of them, or the body type, differently (by
+        letters and digits): it may be another car (review L2);
+      * the reporter's words this round (messages) are about the car at
+        all (_CAR_TALK: a fact's words, its type, its details, not this car,
+        someone else's car), or name a value the earlier read gave, or
+        part of one (_names_value) -- in doubt, the read's answer stands
+        (review M1, M2, L1, L3);
+      * the model put back would be of another type than the one the
+        reporter tapped (typed_body: the catalogue's type for it,
+        taxonomy.body_type_for, would replace theirs: review M1).
+    A model only beside its own make (never "Toyota HR-V"). A value the read
+    gives always stands, and nothing the earlier draft didn't have is made
+    up. Called before the AI's own draft is taken (build_draft): the earlier
+    read's value is the AI's, not a person's."""
     before = previous.vehicle_info if previous is not None else None
-    if before is None:
+    if before is None or not any(getattr(before, name) for name in _CAR_FACTS):
         return
     now = draft.vehicle_info
-    for name in ("make", "model"):
+    for name in _CAR_READ:
         new, old = getattr(now, name, None), getattr(before, name)
         if new and old and _car_key(new) != _car_key(old):
             return
-    words = [message for message in messages if (message or "").strip()]
-    if any(_WRONG_CAR.search(message) for message in words):
-        return
+    for message in messages:
+        if _CAR_TALK.search(message or "") or any(_names_value(message, getattr(before, name))
+                                                   for name in _CAR_FACTS):
+            return
+    if typed_body and before.model and not getattr(now, "model", None):
+        listed = body_type_for(getattr(now, "make", None) or before.make, before.model)
+        if listed and listed != typed_body:
+            return
     for name in _CAR_FACTS:
         old = getattr(before, name)
         if not old or getattr(now, name, None):
-            continue
-        if any(_CAR_FACT_CUES[name].search(message) or _names_value(message, old) for message in words):
             continue
         if name == "model" and _car_key(getattr(now, "make", None)) != _car_key(before.make):
             continue
@@ -2402,9 +2428,9 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
             keep_unnamed=settings.telegram_keep_unnamed_parts == "on",
         )
         # The car's make, model, year and colour the re-read left empty
-        # (_carry_over_vehicle): the earlier read's, unless this round's
-        # words are about them.
-        _carry_over_vehicle(draft, previous, messages)
+        # (_carry_over_vehicle): the earlier read's, unless the re-read or
+        # this round's words say it may be another car.
+        _carry_over_vehicle(draft, previous, messages, getattr(session, "vehicle_body_type", None))
         # A part the model kept that the reporter's words firmly say is out
         # stays on the list: the chat asks whether to take it off
         # (_removal_asks; a Yes: take_off). Whatever edit_mentions_damage

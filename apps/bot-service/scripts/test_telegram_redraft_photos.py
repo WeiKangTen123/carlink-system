@@ -288,8 +288,9 @@ Found on the staging bot (2026-12-19):
  31. the car's make and model the first read gave stay when a side
      correction's re-read leaves the model out ("wrong side ... it's the
      RIGHT side" showed "Honda (SUV)"): in the draft, the chat's car line
-     and what is filed (flow._carry_over_vehicle); words about the model
-     let the re-read's empty answer stand.
+     and what is filed (flow._carry_over_vehicle); words about the car
+     ("the model is wrong", "this isn't my car") or a car-type tap put
+     nothing back: the re-read's answer stands (PR #127 review M1, M2).
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -3126,13 +3127,28 @@ async def check_car_kept_on_redraft() -> None:
           "...as the AI's own reading (the earlier read's), not a person's", session().ai_draft.get("vehicle_info"))
     await text(out, "the model is wrong")
     v = session().draft.vehicle_info
-    check(v.make == "Honda" and v.model is None and v.color == "White",
-          "'the model is wrong', the re-read giving none: the model left empty, the rest kept",
-          (v.make, v.model, v.color))
+    check(v.make == "Honda" and v.model is None and v.color is None,
+          "'the model is wrong', the re-read giving no model: nothing of the earlier read put back (PR #127 "
+          "review)", (v.make, v.model, v.color))
     await text(out, "confirm")
     filed = (last_filed() or {}).get("vehicle_info") or {}
-    check(filed.get("make") == "Honda" and not filed.get("model") and filed.get("color") == "White",
+    check(filed.get("make") == "Honda" and not filed.get("model") and not filed.get("color"),
           "...and filed so", filed)
+    out = await first_draft(car={"make": "Honda", "model": "HR-V", "body_type": "SUV", "color": "White"})
+    AI["car"] = {"make": "Honda", "body_type": "SUV"}
+    await tap(out, "body_Sedan")
+    check(session().draft.vehicle_info.model is None and "Honda (Sedan)" in car_line(out),
+          "the Sedan car-type tap, the re-read giving no model: 'Honda (Sedan)', the HR-V's SUV not put back "
+          "(review M1)", car_line(out))
+    await text(out, "wrong side, it's the RIGHT side")
+    check(session().draft.vehicle_info.model is None and "Honda (Sedan)" in car_line(out),
+          "...and after a side correction too", car_line(out))
+    out = await first_draft(car={"make": "Honda", "model": "HR-V", "body_type": "SUV"})
+    AI["car"] = {"make": "Honda", "body_type": "SUV"}
+    await text(out, "this isn't my car, it's the other party's")
+    check(session().draft.vehicle_info.model is None and "HR-V" not in car_line(out),
+          "'this isn't my car', the re-read giving no model: the disowned car's model not put back (review M2)",
+          car_line(out))
     out = await first_draft(car={"make": "Honda", "model": "HR-V", "body_type": "SUV"})
     AI["car"] = {"make": "Honda", "body_type": "SUV"}
     await text(out, "wrong side, it's the RIGHT side")
