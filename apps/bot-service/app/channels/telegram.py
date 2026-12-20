@@ -130,6 +130,7 @@ from app.auth.core import audit
 from app.auth.deps import ApiError
 from app.auth.permissions import is_staff
 from app.conversation.flow import (
+    MAX_REMOVAL_ASKS,
     MAX_SUGGESTION_NAMES,
     build_draft,
     build_template_prompt,
@@ -343,6 +344,10 @@ RETURN_ASK = "Put {part} back on the list?"
 RETURN_YES = "✅ Yes, put back"
 RETURN_NO = "No, leave it off"
 RETURN_LEFT = "Left off: {part}"
+# After the questions, when the reporter's words asked about more parts
+# than they hold (session.asks_cut, flow.MAX_REMOVAL_ASKS; small batch 11).
+# Which parts are asked is unchanged; the note names none of the rest.
+ASKS_CUT = "I can only ask about {count} parts at a time. Send the rest again after these."
 REMOVE_STALE = "That list has changed – send it again if needed."
 # settings.telegram_plate_check on (M4, owner decision 20 Dec 2026): the plate
 # the reporter gave differs from the plate the AI read off the photos
@@ -2112,7 +2117,9 @@ async def _ask_removals(msg_target, session) -> None:
     each with Yes / No (_removal_tap). Plain text: a part's name is the
     AI's, and may hold Markdown. A question that can't be sent is logged
     (its error's type only) and counts as answered No: the draft is stored
-    either way, and the list stays as it is."""
+    either way, and the list stays as it is. Words that asked about more
+    parts than that (session.asks_cut): a plain note after them, ASKS_CUT
+    (small batch 11)."""
     if plate_check_on() and _questions(session):
         session.plate_check.latest = False  # a newer question than the plate question (M4)
     for index, (kind, key) in enumerate(_questions(session)):
@@ -2128,6 +2135,11 @@ async def _ask_removals(msg_target, session) -> None:
         except Exception as exc:
             logger.warning("A question about the list wasn't sent (%s)", type(exc).__name__)
             session.removal_answers = {**(getattr(session, "removal_answers", None) or {}), index: no[1]}
+    if getattr(session, "asks_cut", False) and _questions(session):
+        try:
+            await msg_target.reply_text(ASKS_CUT.format(count=MAX_REMOVAL_ASKS))
+        except Exception as exc:
+            logger.warning("The note after the questions wasn't sent (%s)", type(exc).__name__)
 
 
 # A tap's data: REMOVE_TAP, the round (8 hex), the question's place (one or
@@ -3237,6 +3249,7 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         # nothing to ask (flow._removal_asks).
         session.removal_asks = []
         session.return_asks = []
+        session.asks_cut = False
     except AiUnavailable as exc:
         if msg_target:
             await msg_target.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)

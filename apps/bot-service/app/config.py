@@ -617,7 +617,7 @@ class Settings(BaseSettings):
                      "intake_keep_sort_label", "intake_firm_words", "intake_user_fields",
                      "photo_store_compress", "seal_company_keys", "telegram_pdf_in_chat",
                      "telegram_keep_unnamed_parts", "telegram_plate_from_words", "telegram_story_clean",
-                     "telegram_plate_check")
+                     "telegram_plate_check", "annex_sensor_end")
     @classmethod
     def _off_on(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)
@@ -881,6 +881,19 @@ class Settings(BaseSettings):
     # before. Changes what goes into the PDF (and the Excel copy), so it
     # joins the detection profile once on.
     telegram_plate_check: str = "off"
+    # A parking sensor's end in Annex A (owner decision c3, 20 Dec 2026;
+    # parts/prefill.sensor_end): the AI names it only "Parking Sensor", and
+    # the firm's wording for that is "Reverse sensor" -- the rear one --
+    # even on a front-end case. "off": as before, byte for byte. "on": a
+    # plain Parking Sensor takes the end the case's other listed parts are
+    # all at (links.FRONT_END / REAR_END; a kept row of its own first, a
+    # person-confirmed point of impact when the parts say both ends or
+    # none): at the front it is worded "Front parking sensor" and priced
+    # from the past front-sensor lines only; at the rear "Reverse sensor"
+    # without them; unknown, as before. Annex A only: the damage item, what
+    # the AI is asked and what it finds stay as they are, so it is not in
+    # the detection profile. Staging's trial first, production after.
+    annex_sensor_end: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.
     # "off": L1 (intake/link_table.json) as it is, byte for byte. "shadow":

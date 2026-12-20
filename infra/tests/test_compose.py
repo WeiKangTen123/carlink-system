@@ -164,6 +164,10 @@ EXPECTED_PROD_NEW_ENV = {
     # off = no check, as before (section 30 of the same script checks the
     # default against config.py).
     "TELEGRAM_PLATE_CHECK": "off",
+    # A plain parking sensor's Annex A end (app/parts/prefill.sensor_end,
+    # c3), off = Annex A as before (scripts/test_small_batch_11.py section 2
+    # checks the default against config.py).
+    "ANNEX_SENSOR_END": "off",
     # The zone-only suggestions' scope (app/config.py intake_zone_suggest_scope;
     # app/intake/zone_scope.py), blank = "all" = every zone suggestion as
     # before (scripts/test_zone_suggest_scope.py checks the default against
@@ -453,6 +457,9 @@ def staging_stack() -> None:
         check(env.get(name) == "off"
               and all(st["services"][svc]["environment"].get(name) == "off" for svc in ("api", "telegram-bot")),
               f"the chat's {name} switch: off in staging's template and its render (on for the trial)")
+    check(env.get("ANNEX_SENSOR_END") == "off"
+          and all(st["services"][svc]["environment"].get("ANNEX_SENSOR_END") == "off" for svc in ("api", "telegram-bot")),
+          "Annex A's parking sensor end switch: off in staging's template and its render (on for the trial)")
     bot_store = [v for v in st["services"]["telegram-bot"].get("volumes") or [] if v.endswith(":/app/storage")]
     check(bot_store == ["volume:carlink-staging_bot_data:/app/storage"]
           and bot_store[0] in st["services"]["api"]["volumes"],

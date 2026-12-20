@@ -32,6 +32,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.parts.chain_rules import compile_rule
 from app.reports.models import PastAnnexLine, PastLabourLine, Report
 
 # Conditions that mean "renewed on refit" or "kept", not "damaged".
@@ -397,6 +398,13 @@ _FAMILY_RULES: list[tuple[str, str]] = [
     (r"roof", "Roof"),
 ]
 
+# The rules as family_of searches them (chain_rules.compile_rule): one
+# with ".*" in one pass, the same answers as re.search. Telegram words reach
+# these rules (intake/sorter_hints, conversation/flow._named_any), and
+# re.search took about 5 s per part on 4,000 characters of "front arch ..."
+# -- the whole bot stalled meanwhile (item 6, small batch 11).
+_COMPILED_RULES = [(compile_rule(pattern), family) for pattern, family in _FAMILY_RULES]
+
 # Families whose canonical names carry a side (taxonomy.CANONICAL_PARTS).
 _SIDED = {
     "Tail Lamp", "Headlamp", "Fog Lamp", "Rear Bumper Reflector", "Boot Lid Lamp", "Boot Side Trim",
@@ -417,8 +425,8 @@ END_FALLBACK = _END_FALLBACK
 @lru_cache(maxsize=4096)
 def family_of(item: str) -> str | None:
     text = item.lower()
-    for pattern, family in _FAMILY_RULES:
-        if re.search(pattern, text):
+    for rule, family in _COMPILED_RULES:
+        if rule.search(text):
             return family
     return None
 
@@ -1064,6 +1072,8 @@ def suggest(
     unsided: bool = False,
     body_type: str | None = None,
     held: bool = False,
+    keep_line=None,
+    main_line=None,
 ) -> dict:
     """Annex A lines past cases wrote for these damaged parts.
 
@@ -1087,11 +1097,22 @@ def suggest(
     left out because they are already in this Annex A, in the same form --
     so prefill can tell which line is the part's own from the whole kit
     (review-sb1 P2). Off, the answer is as it always was.
+    keep_line(wording) -> bool: only the past lines it keeps, before the
+    scope is chosen (prefill._sensor_lines: a plain parking sensor at a
+    known end, c3). None: every line, as always.
+    main_line(wording) -> bool: with keep_line, the lines that are a damaged
+    part itself, not its sub-parts (prefill._sensor_main_lines). Whether the
+    model's cases cover the part, or the make's are used, is decided on
+    those alone: a model whose past cases kept only a "Parking sensor
+    bracket" for this end falls back to the make's sensor lines, never
+    prices the bracket alone (review R3-M1). None: any line, as always.
     """
     lines = past_lines(db)
     if exclude_ref:
         lines = [ln for ln in lines if ln.case_ref != exclude_ref]
     lines = lines_for_car(lines, make, model, body_type)
+    if keep_line is not None:
+        lines = [ln for ln in lines if keep_line(ln.item or "")]
     scope_label, pool = "all imported cases", lines
     by_model = [ln for ln in lines if _same(ln.make, make) and _same_model(ln.model, model)]
     by_make = [ln for ln in lines if _same(ln.make, make)]
@@ -1125,6 +1146,10 @@ def suggest(
     # line's family, as the make's fallback reads them too.
     fam_of = {id(ln): _line_family(ln) for ln in lines}
     pool_families = {fam_of[id(ln)] for ln in pool}
+    # The families the scope covers: any line of theirs, or with main_line
+    # only a main one (a sub-part alone covers nothing).
+    main_families = pool_families if main_line is None else {
+        fam_of[id(ln)] for ln in pool if main_line(ln.item or "")}
     damaged_by_case: dict[str, set[str]] = {}
     for ln in pool:
         if fam_of[id(ln)] and (ln.condition or "").strip().lower() not in FITTING_CONDITIONS:
@@ -1221,8 +1246,9 @@ def suggest(
         no_side = side is None and (family in _SIDED or family in undetermined)
         left_out: list[dict] | None = [] if held else None
         found = lines_for(source, side, unsided=no_side, left_out=left_out)
-        group_scope, covered = scope_label, source in pool_families
-        if not covered and make_scope and any(fam_of[id(ln)] == family for ln in make_scope[1]):
+        group_scope, covered = scope_label, source in main_families
+        if not covered and make_scope and any(fam_of[id(ln)] == family and (main_line is None or main_line(ln.item or ""))
+                                              for ln in make_scope[1]):
             # The family itself, not the end-less rim lines: another model's
             # "Sport rim" x2 is no line for this car's one rear wheel.
             group_scope, covered = make_scope[0], True

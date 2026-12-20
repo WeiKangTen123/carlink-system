@@ -23,17 +23,20 @@ data and the past_annex_lines table (never public_submissions). A damaged
 part no past case covers stays as one unpriced row, as before.
 """
 import math
+import re
 
 from sqlalchemy.orm import Session
 
 from typing import Iterable
 
+from app.config import settings
 from app.parts.history import (
     END_FALLBACK,
     FITTING_CONDITIONS,
     _without_side,
     canonical_part,
     family_and_side,
+    family_of,
     firm_wording,
     normalise_item,
     side_of,
@@ -668,9 +671,12 @@ def _scope_of(group: dict | None, suggestion: dict) -> str:
     return (group or {}).get("scope") or suggestion.get("scope") or ""
 
 
-def _rows_for(part: dict, suggestion: dict, group: dict, floor: str | None = None) -> list[dict]:
+def _rows_for(part: dict, suggestion: dict, group: dict, floor: str | None = None, is_main=None) -> list[dict]:
     """The past cases' lines for one damaged part, as priced Annex A rows.
-    floor: the part's own wording (row_name without past cases)."""
+    floor: the part's own wording (row_name without past cases). is_main
+    (wording -> bool): only such a line is the part's own row, never a
+    sub-part (c3: _sensor_main_lines, review R3-M1); none of them: no row
+    is (the caller adds the part's own). None: any part line."""
     vehicle = _scope_vehicle(_scope_of(group, suggestion))
     lines = group["lines"]
     # The damaged part itself, which alone takes the item's condition and
@@ -686,7 +692,8 @@ def _rows_for(part: dict, suggestion: dict, group: dict, floor: str | None = Non
     # absorber" its own row, which took the bumper's Repair and was
     # disallowed in full (review-sb1 P2). When the part's own line is held,
     # no new row is its own row.
-    parts_only = [ln for ln in lines + list(group.get("held") or []) if ln["kind"] != "fitting"]
+    parts_only = [ln for ln in lines + list(group.get("held") or [])
+                  if ln["kind"] != "fitting" and (is_main is None or is_main(ln["name"]))]
     floor_key = normalise_item(floor) if floor else None
     main = next((ln for ln in parts_only if floor_key and normalise_item(ln["name"]) == floor_key), None)
     if main is None and parts_only:
@@ -828,6 +835,199 @@ def _other_rows_by_name(db: Session | None, part: dict, vehicle: dict, price_boo
     return [_unpriced_row(part, _other_wording(name))]
 
 
+# ------------------------------------------- a parking sensor's end (c3)
+#
+# The AI names a parking sensor only "Parking Sensor", from the front of the
+# car too, and the firm's wording for that is "Reverse sensor" -- the rear
+# one -- so a front-end case printed a reverse sensor (owner decision c3, 20
+# Dec 2026). With settings.annex_sensor_end on, its Annex A row takes the end
+# the case shows (sensor_end): worded "Front parking sensor" (the car map's
+# Front Parking Sensor's floor) and priced from the past front-sensor lines
+# only, or "Reverse sensor" without them. The damage item keeps its name:
+# the 3D map, links, accuracy and detection read it. Off, or no end: as
+# before, byte for byte.
+PLAIN_SENSOR = "Parking Sensor"
+FRONT_SENSOR = "Front Parking Sensor"
+# The end a sensor line's wording names (sensor_line_end): a front word
+# anywhere and no rear word, or a rear word and no front word. Both ("Front
+# & rear parking sensors", "RR/FR parking sensor", "Front parking sensor &
+# rear parking sensor") or neither ("Parking sensor bracket") name no one
+# end (review L1, R2-L2). Plain word searches: linear on any length.
+_FRONT_WORD = re.compile(r"\b(?:front|frt|fr|fore)\b", re.I)
+_REAR_WORD = re.compile(r"\b(?:rear|rr|reverse|reversing)\b", re.I)
+# A line or row about the sensor: its family (history.family_of), or the
+# sensor's own words under another family's rule ("Front bumper parking
+# sensor" is a Front Bumper line by master's rules).
+_SENSOR_WORDS = re.compile(r"\b(?:parking|reverse|reversing)\s+sensor", re.I)
+# A sensor's sub-part, not the sensor itself: with no end named, the same
+# part at either end ("Parking sensor bracket", "Parking sensor holder"),
+# so suggested for both (review R2-L2).
+_SENSOR_SUB_PART = re.compile(
+    r"\b(?:brackets?|holders?|retainers?|clips?|covers?|bezels?|rings?|grommets?|seals?|mounts?|mounting|"
+    r"wiring|wires?|harness|harnesses|sockets?|connectors?|caps?|collars?|gaskets?|rubbers?|screws?|bolts?|"
+    r"nuts?|tapes?|cushions?|spacers?|washers?|pads?|cables?)\b",
+    re.I,
+)
+# Work on the sensor, not the sensor itself ("Parking sensor calibration",
+# "Paint parking sensor", "Labour - fit parking sensor"): a kept row of it
+# never stands for the sensor's own row (review R5-L1).
+_SENSOR_SERVICE = re.compile(
+    r"\b(?:calibrat(?:e|ed|es|ing|ion)|re-?program(?:me|med|ming)?|program(?:me|med|ming)?|coding|"
+    r"initiali[sz](?:e|ed|ing|ation)|reset|set-?up|align(?:ed|ing|ment)?|aiming|paint(?:ed|ing|work)?|"
+    r"re-?spray(?:ed|ing)?|spray(?:ed|ing)?|labou?r|install(?:ed|ing|ation)?|fit|fitting|refit|remove|removal|"
+    r"diagnos(?:e|is|tic|tics)|scan(?:ned|ning)?|test(?:ed|ing)?|check(?:ed|ing)?)\b",
+    re.I,
+)
+# The end a person's point of impact names ("Front LH quarter", "Rear
+# centre"); both or neither: none.
+_IMPACT_FRONT = re.compile(r"\bfront\b", re.I)
+_IMPACT_REAR = re.compile(r"\b(?:rear|back)\b", re.I)
+
+
+def sensor_line_end(name: str | None) -> str | None:
+    """"front" | "rear" | None: the end a parking sensor line's wording
+    names. "front": a front word ("front", "frt", "fr", "fore") anywhere and
+    no rear word -- "Front parking sensor", "Fr. parking sensor bracket",
+    "Parking sensor (front)", "Front bumper parking sensor" (review R2-L2).
+    "rear": a rear word ("rear", "rr", "reverse", "reversing") and no front
+    word -- "Reverse sensor", "Rear parking sensor". Else None: both ends
+    or neither -- "Parking sensor", "Parking sensor bracket"."""
+    text = str(name or "")
+    front, rear = bool(_FRONT_WORD.search(text)), bool(_REAR_WORD.search(text))
+    if front == rear:
+        return None
+    return "front" if front else "rear"
+
+
+def front_sensor_line(name: str | None) -> bool:
+    """Whether a past parking sensor line is worded for the front sensor
+    (sensor_line_end)."""
+    return sensor_line_end(name) == "front"
+
+
+def _sensor_line(name: str | None) -> bool:
+    """A line about the parking sensor: its family is the sensor's, or it
+    says "parking / reverse sensor" under another family's rule."""
+    text = str(name or "")
+    return family_of(text) == PLAIN_SENSOR or bool(_SENSOR_WORDS.search(text))
+
+
+def sensor_end(data: dict, damaged: list[dict] | None = None) -> str | None:
+    """"front" | "rear" | None: the end of the car a plain Parking Sensor on
+    this case is at, from what the case shows (settings.annex_sensor_end):
+
+      1. the other parts listed (not dismissed) that sit at one end
+         (links.end_of: links.FRONT_END / REAR_END; doors, sills and the
+         roof at neither) -- all at the front: front; all at the rear:
+         rear. The sensor sits in a bumper, so it follows the damaged end
+         a person reviews; never a fresh AI guess about the sensor.
+      2. Both ends, or no end part: the point of impact, only once a person
+         has ticked it (data["checked"]; an AI guess is not used) and only
+         when it names one end.
+      3. Else None: unknown, worded and priced as before.
+
+    The reporter's front / rear tap in the Telegram chat is not used: it
+    lives in the chat's session only and never reaches the case, whose
+    Annex A is synced later on the website."""
+    from app.intake.links import end_of
+    from app.reports.review import checked_of
+
+    damaged = _damaged(data) if damaged is None else damaged
+    dismissed = {_part_key(p) for p in (data.get("dismissed_parts") or []) if p}
+    ends = {end_of(p["key"]) for p in damaged
+            if p["key"] and p["key"] != PLAIN_SENSOR and p["key"] not in dismissed and not p["other"]}
+    ends.discard(None)
+    if len(ends) == 1:
+        return ends.pop()
+    mark = checked_of(data).get("vehicle_info.point_of_impact")
+    impact = str(((data.get("vehicle_info") or {}).get("point_of_impact")) or "")
+    if isinstance(mark, dict) and not mark.get("na") and impact.strip():
+        front, rear = bool(_IMPACT_FRONT.search(impact)), bool(_IMPACT_REAR.search(impact))
+        if front != rear:
+            return "front" if front else "rear"
+    return None
+
+
+def _sensor_own_row(row: dict) -> bool:
+    """A kept row under the plain sensor (source_part) that stands for the
+    sensor itself: not a fitting, a sub-part (_SENSOR_SUB_PART) or work on
+    it (_SENSOR_SERVICE). Any wording else -- a person's "PDC sensor", a
+    plain "Parking sensor" (review R4-L1); not "Parking sensor
+    calibration" or "Paint parking sensor" (review R5-L1). By wording, not
+    the row's `main` mark: rows saved before it have none."""
+    name = str(row.get("part_name") or "")
+    return (bool(row.get("source_part")) and _part_key(row["source_part"]) == PLAIN_SENSOR
+            and not is_fitting_row(row) and not _SENSOR_SUB_PART.search(name)
+            and not _SENSOR_SERVICE.search(name))
+
+
+def _sensor_row(row: dict) -> bool:
+    """A kept row made for the plain sensor (source_part) about the sensor
+    (_sensor_line)."""
+    return (bool(row.get("source_part")) and _part_key(row["source_part"]) == PLAIN_SENSOR
+            and _sensor_line(row.get("part_name")))
+
+
+def _other_end_rows(kept: list[dict], end: str | None) -> set[int]:
+    """The kept sensor rows (_sensor_row; a person's too) whose wording
+    names the end the case does NOT show (review R2-L1) -- filed as
+    "Front parking sensor 240", then the bumper corrected to Rear Bumper;
+    or a case priced before c3 whose "Reverse sensor" is on a front case.
+    The sync flags them stale: printed until a person Keeps (then it is
+    their own line) or Removes them, as a row whose part is gone. None
+    when the end is unknown."""
+    if end is None:
+        return set()
+    return {id(r) for r in kept
+            if not r["stale"] and _sensor_row(r) and sensor_line_end(r.get("part_name")) not in (None, end)}
+
+
+def _kept_sensor_end(own: list[dict]) -> str | None:
+    """The end the plain sensor's own kept rows already name, when they
+    agree (a case synced before: "Front parking sensor", priced or a
+    person's) -- else None. That row is the sensor's line: the sync prices
+    no other end's line beside it (review H2). With the case's end known,
+    rows naming the other end are flagged first (_other_end_rows) and are
+    not in `own`: the case's end is used."""
+    ends = {sensor_line_end(r.get("part_name")) for r in own
+            if not is_fitting_row(r) and _sensor_row(r)}
+    ends.discard(None)
+    return ends.pop() if len(ends) == 1 else None
+
+
+def _sensor_lines(end: str):
+    """suggest()'s keep_line for a plain sensor at `end`: every past line
+    but the sensor lines of the other end. A sensor line naming no end:
+    a sub-part ("Parking sensor bracket") for both ends (review R2-L2);
+    the sensor itself ("Parking sensor", "Front & rear parking sensors")
+    for the rear only -- the firm's "Reverse sensor", as every sensor
+    printed before c3."""
+    def keep(item: str) -> bool:
+        if family_of(item) != PLAIN_SENSOR:
+            return True
+        named = sensor_line_end(item)
+        if named is not None:
+            return named == end
+        return end == "rear" or bool(_SENSOR_SUB_PART.search(item))
+    return keep
+
+
+def _sensor_main_lines(end: str):
+    """suggest()'s main_line and _rows_for's is_main for a plain sensor at
+    `end`: the lines that are the sensor itself at that end -- a sensor
+    line (_sensor_line), no sub-part, naming `end` (or naming none, for the
+    rear: "Parking sensor", as _sensor_lines). The scope and the part's own
+    row are chosen on these alone: a rear kit's "Parking sensor bracket"
+    kept for a front case never stands for the sensor, nor decides that the
+    model covers it (review R3-M1)."""
+    def main(item: str) -> bool:
+        if not _sensor_line(item) or _SENSOR_SUB_PART.search(item):
+            return False
+        named = sensor_line_end(item)
+        return named == end if named is not None else end == "rear"
+    return main
+
+
 def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None = None) -> dict:
     """Returns the case data with Annex A following its damage list and
     the annex totals worked out (synthesize_annexes_for_report).
@@ -863,6 +1063,9 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
     parts' rows and only when none of them is already that line. Parts in
     data["dismissed_parts"] get no rows. Kept rows first in their order,
     then the new List items, then S/Nett, numbered "1.0"... in that order.
+    With settings.annex_sensor_end on, a plain Parking Sensor at a known
+    end (sensor_end) is worded and priced for that end (c3), and its kept
+    rows worded for the other end are flagged stale (_other_end_rows).
     """
     data = dict(data)
     vehicle = data.get("vehicle_info") or {}
@@ -903,6 +1106,15 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             row["source_part"] = adopt
         row["stale"] = bool(row["source_part"]) and _part_key(row["source_part"]) not in damaged_keys
         kept.append(row)
+    # c3: the end a plain Parking Sensor is at (sensor_end), once per sync;
+    # its kept rows worded for the other end are flagged stale, Keep or
+    # Remove (_other_end_rows, review R2-L1). Off: none.
+    sensors_on = settings.annex_sensor_end == "on" and any(p["key"] == PLAIN_SENSOR for p in damaged)
+    case_sensor_end = sensor_end(data, damaged) if sensors_on else None
+    other_end = _other_end_rows(kept, case_sensor_end)
+    for row in kept:
+        if id(row) in other_end:
+            row["stale"] = True
 
     # Kept rows follow tab-1 changes (_refresh_kept): a main row's condition
     # and remarks, and the sided wording once an inferred side is confirmed.
@@ -1011,8 +1223,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             continue
         # The kept rows that may stand for this part's lines: its own, and
         # hand lines (no source_part). Another part's rows never do -- the
-        # other lamp's "Tail lamp" is not this one's.
-        own = [r for r in kept if not r.get("source_part") or _part_key(r["source_part"]) == key]
+        # other lamp's "Tail lamp" is not this one's. Nor a sensor row
+        # flagged for naming the other end (other_end, c3).
+        own = [r for r in kept if (not r.get("source_part") or _part_key(r["source_part"]) == key)
+               and id(r) not in other_end]
         own_names = [r.get("part_name", "") for r in own]
         own_keys = {line_key(n) for n in own_names}
         # A kept row already made for this part -- typed, priced, or a case
@@ -1024,7 +1238,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # only fittings kept, the part's own row is made again (review-4a
         # H1 -- before, the bumper's line went and only its clips printed).
         has_own_row = any(r.get("source_part") and _part_key(r["source_part"]) == key and not is_fitting_row(r)
-                          for r in kept)
+                          and id(r) not in other_end for r in kept)
         if part["other"]:
             if not has_own_row:
                 every_line = {line_key(r.get("part_name", "")) for r in kept + new_rows}
@@ -1038,6 +1252,25 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # (side_unconfirmed).
         name = canonical_part(part["part"])
         side = None if part["unsided"] else side_of(part["part"])
+        # c3: a plain Parking Sensor at a known end -- the case's
+        # (sensor_end; its rows for the other end flagged above), else its
+        # own kept rows' (a row already printed is the sensor's line; review
+        # H2) -- is worded as that end's sensor (worded_as) and priced from
+        # that end's past lines only (keep_line).
+        # Its own kept row is any but a sub-part or work on it
+        # (_sensor_own_row): a kept sub-part alone (a priced "Parking sensor
+        # bracket") or a "Parking sensor calibration" is not the sensor's
+        # row, and the sensor's own is made beside it (review R3-M1,
+        # R5-L1); a person's "PDC sensor" or a plain "Parking sensor" is
+        # (review R4-L1).
+        worded_as, keep_line, main_line = part["part"], None, None
+        if sensors_on and key == PLAIN_SENSOR:
+            end = case_sensor_end or _kept_sensor_end(own)
+            if end is not None:
+                keep_line, main_line = _sensor_lines(end), _sensor_main_lines(end)
+                if end == "front":
+                    worded_as = FRONT_SENSOR
+                has_own_row = any(_sensor_own_row(r) for r in own)
         # Kept lines that stand for this part's side (or no side): suggest()
         # strips LH/RH when it leaves out lines already in the table, so a
         # kept "Tail lamp LH" must not hide the lines for Right Tail Lamp.
@@ -1050,7 +1283,8 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
             # held: the kit's lines already here too, for _rows_for's choice
             # of the part's own row.
             suggestion = suggest(db, make=make, model=model, damaged_parts=[name], existing_items=existing,
-                                 unsided=part["unsided"], body_type=vehicle.get("body_type"), held=True)
+                                 unsided=part["unsided"], body_type=vehicle.get("body_type"), held=True,
+                                 **({"keep_line": keep_line, "main_line": main_line} if keep_line is not None else {}))
             found = next((g for g in suggestion["groups"] if g["reason"] == "damaged" and g["lines"]), None)
             # Another make's prices are no estimate for this car: with no
             # same-make history the part stays unpriced (the suggestions
@@ -1060,7 +1294,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         if not found:
             # No past case covers it (or its lines are all typed already):
             # one unpriced row, worded as the firm would (row_name).
-            row_part_name = row_name(db, part["part"], vehicle, unsided=part["unsided"])
+            row_part_name = row_name(db, worded_as, vehicle, unsided=part["unsided"])
             if part["part"] not in car_map:
                 covered = has_own_row or _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
             else:
@@ -1081,6 +1315,18 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                         line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
                                                      sided_car_map_lines, taken)
                     if line is not None:
+                        # Known limit (c1; small batch 11 documents it, no
+                        # change): the line standing for this part keeps the
+                        # condition and Repair rule of the part whose kit it
+                        # is -- this part's own condition never reaches it.
+                        # A bumper on Replace with its absorber on Repair:
+                        # filed together (or the bumper first), the absorber
+                        # is charged on the bumper kit's line, 90.00 less 20%
+                        # = 72.00; its own row priced first (car_map_holds
+                        # then keeps the kit's line out), Repair is
+                        # disallowed at 100% = 0.00. So the order decides.
+                        # Changing it changes saved cases' amounts: an owner
+                        # decision (bot-service README, "Known limits").
                         taken[id(line)] = taken.get(id(line), 0) + 1
                         covered = True
                 # Or kept under a part no longer damaged: that row, as this
@@ -1093,13 +1339,32 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                         namers[part["part"]] = _sided_namer(db, part, vehicle)
                     _refresh_kept(moved, part, namers[part["part"]])
                     covered = True
+            # c3: nor the sensor's own row a person unticked, as below (its
+            # kit's lines all kept, the next sync comes here; review R4-L1).
+            if main_line is not None and (key, *line_key(row_part_name)) in dismissed_lines:
+                covered = True
             if not covered and (key, row_part_name) not in seen:
                 seen.add((key, row_part_name))
                 new_rows.append(_unpriced_row(part, row_part_name))
             continue
+        # c3: the past lines found hold no main sensor line (its sub-parts
+        # only, e.g. a rear kit's bracket on a front case, no front sensor
+        # line in the make's cases either): the sensor's own row, unpriced,
+        # first -- the bracket beside it, never instead (review R3-M1). Not
+        # when a kept row stands for it, as on the not-found path above, nor
+        # when a person unticked it (dismissed_lines, as the kit's lines;
+        # review R4-L1).
+        if main_line is not None and not has_own_row and not any(
+                main_line(ln["name"]) for ln in found["lines"] + list(found.get("held") or [])):
+            row_part_name = row_name(db, worded_as, vehicle, unsided=part["unsided"])
+            stands = _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
+            if (not stands and (key, *line_key(row_part_name)) not in dismissed_lines
+                    and (key, row_part_name) not in seen):
+                seen.add((key, row_part_name))
+                new_rows.append(_unpriced_row(part, row_part_name))
         # _rows_for gives one row per past line, in order.
-        floor = row_name(None, part["part"], vehicle, unsided=part["unsided"])
-        for ln, row in zip(found["lines"], _rows_for(part, suggestion, found, floor)):
+        floor = row_name(None, worded_as, vehicle, unsided=part["unsided"])
+        for ln, row in zip(found["lines"], _rows_for(part, suggestion, found, floor, main_line)):
             if _covered(row["part_name"], own_keys) or car_map_covers(row["part_name"], car_map_held,
                                                                        side_of(part["part"])):
                 continue

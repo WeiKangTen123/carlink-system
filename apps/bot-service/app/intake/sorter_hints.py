@@ -64,6 +64,7 @@ from dataclasses import dataclass, field
 
 from app.ai import evidence
 from app.config import settings
+from app.parts.chain_rules import ChainRule, compile_rule
 from app.parts.history import _FAMILY_RULES, side_of
 from app.parts.prefill import item_key
 from app.reports.taxonomy import CANONICAL_PARTS, OTHER_PART, UNDETERMINED_SUFFIX, known_part, split_side, unsided_part
@@ -223,10 +224,13 @@ def _whole_words(pattern: str) -> str:
 # one word for word ("boot floor board torn") where no wording rule does.
 _NAMES = sorted({split_side(p)[0] for p in CANONICAL_PARTS if p != OTHER_PART}, key=lambda n: (-len(n), n))
 # Every way a note names a family, most specific first: these few, history's
-# rules (whole words), then the canonical names themselves.
-_RULES: list[tuple[re.Pattern, str]] = (
+# rules (whole words), then the canonical names themselves. History's rules
+# with ".*" are searched in one pass (chain_rules: the same matches as
+# re.search): Telegram words reach them (flow._named_any), and re took
+# about 5 s per part on 4,000 characters of "front arch ..." (item 6).
+_RULES: list[tuple[re.Pattern | ChainRule, str]] = (
     [(re.compile(p, re.I), family) for p, family in _EXTRA_RULES]
-    + [(re.compile(_whole_words(p), re.I), family) for p, family in _FAMILY_RULES]
+    + [(compile_rule(_whole_words(p), re.I), family) for p, family in _FAMILY_RULES]
     + [(re.compile(rf"\b{re.escape(name)}\b", re.I), name) for name in _NAMES]
 )
 

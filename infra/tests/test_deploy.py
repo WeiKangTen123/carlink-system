@@ -575,7 +575,8 @@ def staging_test_bot(w: World) -> None:
                "PUBLIC_BASE_URL=https://carlink-staging.34-16-92-98.sslip.io\n"
                f"GEMINI_API_KEY={GEMINI}\nTELEGRAM_BOT_TOKEN={STAGING_BOT}\nCOMPOSE_PROFILES=\n"
                "TELEGRAM_PDF_IN_CHAT=on\nTELEGRAM_CHAT_FULL_DETECTION=true\nTELEGRAM_KEEP_UNNAMED_PARTS=on\n"
-               "TELEGRAM_PLATE_FROM_WORDS=on\nTELEGRAM_STORY_CLEAN=on\nTELEGRAM_PLATE_CHECK=on\n")
+               "TELEGRAM_PLATE_FROM_WORDS=on\nTELEGRAM_STORY_CLEAN=on\nTELEGRAM_PLATE_CHECK=on\n"
+               "ANNEX_SENSOR_END=on\n")
     w.write_env("staging", bot_env)
     code, out = w.run("deploy.sh", *dry)
     bot = (w.rendered().get("services") or {}).get("telegram-bot") or {}
@@ -586,7 +587,7 @@ def staging_test_bot(w: World) -> None:
     check("> TELEGRAM_CHAT_FULL_DETECTION=true" in out,
           "... and TELEGRAM_CHAT_FULL_DETECTION (its trial) is in the flags list too", out)
     for name in ("TELEGRAM_KEEP_UNNAMED_PARTS", "TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN",
-                 "TELEGRAM_PLATE_CHECK"):
+                 "TELEGRAM_PLATE_CHECK", "ANNEX_SENSOR_END"):
         check(f"> {name}=on" in out, f"... and {name} (its trial) is in the flags list too", out)
     w.write_env("staging", bot_env.replace(STAGING_BOT, PROD_BOT))
     code, out = w.run("deploy.sh", *dry)

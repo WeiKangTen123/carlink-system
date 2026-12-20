@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { formatSgtDateTime } from "@/lib/caseFields";
 import { fieldView, keysInState, PARTY_REVIEW_KEYS, valueAt, type CaseReview, type FieldView } from "@/lib/fieldReview";
+import { casePoliceAnswer, POLICE_NOT_KNOWN } from "@/lib/policeReport";
 import { PublicSenderCard } from "@/components/inbox/PublicSenderCard";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { ReviewProgress } from "@/components/ReviewProgress";
@@ -218,8 +219,10 @@ export function CaseRecordDrawer({
   // Sent by a member of the public through the Telegram bot (release P6).
   const isPublic = report.channel === PUBLIC_CHANNEL;
   const publicRef = report.public_submission?.reference ?? null;
-  // Only a recorded "yes" is a fact; a default-false flag is not "No".
-  const reportedToPolice = pol?.reported_to_police || d.reported_to_authorities ? "Yes" : null;
+  // Yes / No / Not known (c9). A default-false flag is Not known, shown
+  // "Not recorded" as before -- never "No"; only a person's "No" says No.
+  const policeSaid = casePoliceAnswer(d);
+  const reportedToPolice = policeSaid === POLICE_NOT_KNOWN ? null : policeSaid;
   const history = report.history || [];
   // Newest first from the API (at most 50). An older API sends none.
   const aiRuns = report.ai_runs || [];

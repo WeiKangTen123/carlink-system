@@ -6,6 +6,7 @@ import type { InsuranceDetails, PersonInvolved, PoliceReportDetails, ReportData,
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { dropNaFor, keysInState, markChecked, partyViews, PARTY_REVIEW_KEYS as K, type FieldView, type ReviewAction } from "@/lib/fieldReview";
+import { POLICE_ANSWERS, POLICE_NOT_KNOWN, policeFields, policeSectionAnswer, type PoliceAnswer } from "@/lib/policeReport";
 import type { Review } from "@/lib/review";
 
 type Props = {
@@ -86,6 +87,14 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
   };
   const setPolice = (patch: Partial<PoliceReportDetails>) =>
     onChange((d) => filled({ ...d, police_report: { ...(d.police_report || {}), ...patch } }, "police_report.", patch));
+  // Yes / No / Not known (c9): both fields, so a changed answer clears the
+  // other; a Yes or a No is an answer (any N/A mark on it goes).
+  const setPoliceAnswer = (answer: PoliceAnswer) =>
+    onChange((d) =>
+      filled({ ...d, police_report: { ...(d.police_report || {}), ...policeFields(answer) } }, "police_report.", {
+        reported_to_police: answer !== POLICE_NOT_KNOWN,
+      }),
+    );
   const setInsurance = (patch: Partial<InsuranceDetails>) =>
     onChange((d) => filled({ ...d, insurance_details: { ...(d.insurance_details || {}), ...patch } }, "insurance_details.", patch));
   const aiKeys = keysInState(views, "ai");
@@ -166,19 +175,19 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
 
         <div className="intake-subcard">
           <h3>Police</h3>
-          {views ? (
-            <span className="review-label-row" style={{ justifyContent: "flex-start" }}>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={Boolean(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: e.target.checked })} /> Reported to police
-              </label>
-              <FieldReviewControls view={views[K.reported_to_police]} label="Reported to police" onReview={onReview} />
-            </span>
-          ) : (
-            <label className="checkbox-label">
-              <input type="checkbox" checked={Boolean(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: e.target.checked })} /> Reported to police
-            </label>
-          )}
           <div className="intake-field-grid single">
+            {/* Yes / No / Not known (c9): a default false is Not known. */}
+            <ReviewedField label="Reported to police" view={views?.[K.reported_to_police]} onReview={onReview}>
+              {(p) => (
+                <select {...p} value={policeSectionAnswer(police)} onChange={(e) => setPoliceAnswer(e.target.value as PoliceAnswer)}>
+                  {POLICE_ANSWERS.map((answer) => (
+                    <option key={answer} value={answer}>
+                      {answer}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </ReviewedField>
             <ReviewedField label="Station" view={views?.[K.police_station]} onReview={onReview}>
               {(p) => (
                 <input {...p} type="text" placeholder="e.g. Sengkang NPC" value={police.police_station ?? ""} onChange={(e) => setPolice({ police_station: e.target.value })} />

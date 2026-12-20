@@ -5,6 +5,7 @@ import { unstable_rethrow } from "next/navigation";
 import { AlertTriangle, Paperclip, Plus } from "lucide-react";
 import { attachPhotosAction } from "./actions";
 import { fileUrl, type ReportData } from "@/lib/api";
+import { casePoliceAnswer, POLICE_ANSWERS } from "@/lib/policeReport";
 
 type PersonRow = { id: number; name: string; role: string; contact: string };
 type WitnessRow = { id: number; name: string; contact: string; statement: string };
@@ -212,10 +213,18 @@ export function ReportForm({ initialData, existingPhotoUrls = [], existingPhotoT
       {/* Police */}
       <section className="card">
         <h2>Police</h2>
-        <label className="checkbox-label">
-          <input type="checkbox" name="reported_to_authorities" defaultChecked={initialData.reported_to_authorities ?? false} /> Reported to police
-        </label>
-        <div className="field-grid" style={{ marginTop: 12 }}>
+        <div className="field-grid">
+          {/* Yes / No / Not known (c9), as the Case record shows it. */}
+          <label>
+            Reported to police
+            <select name="reported_to_police" defaultValue={casePoliceAnswer(initialData)}>
+              {POLICE_ANSWERS.map((answer) => (
+                <option key={answer} value={answer}>
+                  {answer}
+                </option>
+              ))}
+            </select>
+          </label>
           <label>
             Station
             <input name="police_station" type="text" placeholder="e.g. Sengkang NPC" defaultValue={initialData.police_report?.police_station ?? ""} />

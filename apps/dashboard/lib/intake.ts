@@ -26,6 +26,7 @@ import {
 } from "./api";
 import type { ComponentsMap } from "./addComponent";
 import type { AiRead } from "./coverForm";
+import { POLICE_YES, policeFields, policeSectionAnswer } from "./policeReport";
 import type { Review } from "./review";
 
 /** "finalizing": File case was pressed and the server is turning the draft
@@ -418,7 +419,10 @@ export function prepareForSave(data: ReportData): ReportData {
   void _serverOwned;
   data = rest;
   const police = data.police_report || { reported_to_police: false };
-  const reported = Boolean(police.reported_to_police);
+  // Yes / No / Not known (c9): reported_to_police (Yes) and said_no (No),
+  // sent both ways so a changed answer clears the other. The flat flag is
+  // set for a Yes only.
+  const answer = policeSectionAnswer(police);
   const damage: DamageSummaryItem[] = (data.damage_summary || []).filter((d) => d.part && d.part.trim());
   return {
     ...data,
@@ -428,9 +432,9 @@ export function prepareForSave(data: ReportData): ReportData {
     witnesses: (data.witnesses || []).filter((w) => w.name && w.name.trim()),
     damage_summary: damage,
     damaged_parts: damage.map((d) => d.part),
-    reported_to_authorities: reported,
+    reported_to_authorities: answer === POLICE_YES,
     authority_reference: police.report_number || null,
-    police_report: { ...police, reported_to_police: reported },
+    police_report: { ...police, ...policeFields(answer) },
   };
 }
 

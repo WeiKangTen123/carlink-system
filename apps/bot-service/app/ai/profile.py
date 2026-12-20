@@ -318,6 +318,11 @@ EXCLUDED = {
                                 "suggestion or case reads them",
     "telegram_pdf_in_chat": "whether the Telegram bot sends a filed case's PDF on a tap (app/channels/tg_pdf.py): "
                             "after the reading, never what the AI is asked",
+    # c3 (small batch 11): a plain Parking Sensor's Annex A wording and which
+    # past lines price it, from the parts the case lists -- after the
+    # reading; the damage item and every request stay as they are.
+    "annex_sensor_end": "a plain Parking Sensor's Annex A wording and price lines from the case's listed parts "
+                        "(app/parts/prefill.sensor_end): after the reading, never what the AI is asked or finds",
 }
 # Personal-data retention (app/reports/retention.py): what is kept and for how
 # long, never what a request asks. Deleting old cases is state, like the
