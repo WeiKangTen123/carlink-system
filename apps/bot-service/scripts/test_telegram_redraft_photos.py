@@ -266,7 +266,15 @@ Found in a real-case test on the staging bot (2026-12-14):
      vehicle" elsewhere in the clause; never after "by" / "with" / "and",
      in a sentence naming the insured car apart from it, in another
      colour, or as the other car ("another vehicle bearing ...", "the
-     third party's Honda Vezel (...)", "TP vehicle ...");
+     third party's Honda Vezel (...)", "TP vehicle ..."). Review of #129
+     round 1: a bare "a / the white Honda Vezel ..." only with nothing
+     before it naming another party and the car the one hit after it
+     (60 other-car wordings as written, also for a draft with no colour or
+     the make only; none when the third party's car shares the make or
+     model); a sentence that names the reporter's plate already never
+     rewritten (35 side-by-side wordings, never "TST 1221 ... TST 1221");
+     a ";" or "," in brackets never splits a sentence; a plate rewritten
+     changes the plate alone;
  29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
      damage words, a part those words don't name stays when the re-read
      drops it -- off, the re-read's list stands, as before. A part the
@@ -330,7 +338,9 @@ Owner decision M4 (20 Dec 2026), and the review of #128 (round 1):
      draft at once (a failed redraft still files it, review L1), and counts
      as confirmed -- no second question about it, the PDF line confirmed
      if the photos still differ, none if they now match (trial 20 Dec
-     2026; a later caption's plate is still asked about); a message
+     2026; a later caption's plate is still asked about) -- so does a
+     photo's "Vehicle Plate:" caption sent then (review of #129 L3), never
+     the third party's plate; a message
      without one: "Please send just the plate" once, then words as before
      (review M2). Which reads count: not the plate the AI was told, given
      back; not one a draft took from the reporter's words; every other --
@@ -440,7 +450,7 @@ from app.auth.core import utc_now  # noqa: E402
 from app.conversation import state  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
 from app.reports.models import ChatLink, Report, User  # noqa: E402
-from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft  # noqa: E402
+from app.reports.schema import DamageSummaryItem, SecurityIncidentDraft, ThirdPartyInfo, VehicleInfo  # noqa: E402
 from app.reports.taxonomy import CANONICAL_SEVERITIES  # noqa: E402
 
 CHAT = 6702
@@ -2974,6 +2984,255 @@ async def story_cleaned_on() -> None:
     check((last_filed() or {}).get("description") == re.sub(r"ABC 7530 X", "TST 4321", trial[0]),
           "...and that is what is filed", (last_filed() or {}).get("description"))
 
+    # Review of #129, round 1 (made-up plates: ABC 1234 another car's, ABC
+    # 7530 X the plate read). H1: a car named by the draft's make (and
+    # model) is ours only when nothing before it says it is another's and
+    # what follows says it is the one hit -- the reporter's plate never goes
+    # on another car, for a draft with no colour or with the make only
+    # too. H2: a sentence that already names the reporter's plate is never
+    # rewritten: it sets the plates side by side. M1: a ";" or "," in
+    # brackets never splits a sentence.
+    other_car = (
+        "The other vehicle, a white Honda Vezel (ABC 1234), fled the scene.",
+        "The other vehicle, a white Honda Vezel bearing registration number ABC 1234, fled the scene.",
+        "The third-party vehicle was a white Honda Vezel bearing registration number ABC 1234.",
+        "The third party vehicle is a white Honda Vezel bearing registration number ABC 1234.",
+        "The third party, driving a white Honda Vezel bearing registration number ABC 1234, failed to stop in time.",
+        "The insured vehicle was rear-ended by the driver of a white Honda Vezel bearing registration ABC 1234.",
+        "The vehicle was rear-ended by the driver of a white Honda Vezel bearing registration ABC 1234.",
+        "While stationary at a traffic light, the vehicle was struck from behind by the driver of a white Honda "
+        "Vezel bearing registration number ABC 1234.",
+        "The offending vehicle, a white Honda Vezel bearing registration number ABC 1234, struck the rear of our "
+        "client's car.",
+        "The vehicle behind, a white Honda Vezel bearing registration number ABC 1234, failed to brake.",
+        "The vehicle that caused the collision was a white Honda Vezel bearing registration number ABC 1234.",
+        "The culprit was a white Honda Vezel bearing registration number ABC 1234.",
+        "Another vehicle, a white Honda Vezel bearing registration number ABC 1234, collided with the rear of the "
+        "car.",
+        "A second white Honda Vezel bearing registration number ABC 1234 then collided with the rear.",
+        "Behind it, a white Honda Vezel bearing plate number ABC 1234 failed to stop.",
+        "It was struck from behind; the white Honda Vezel bearing registration number ABC 1234 then fled.",
+        "It was hit from the rear. The white Honda Vezel bearing registration number ABC 1234 that hit it fled.",
+        "The driver of a white Honda Vezel bearing registration number ABC 1234 rear-ended the stationary vehicle.",
+        "A white Honda Vezel (ABC 1234) driven by the third party rear-ended the vehicle.",
+        "A white Honda Vezel bearing registration number ABC 1234, driven by the third party, rear-ended the "
+        "vehicle.",
+        "CCTV shows a white Honda Vezel bearing registration number ABC 1234 approaching from behind.",
+        "The third party's vehicle, a white Honda Vezel (ABC 1234), rear-ended the car.",
+        "The TP vehicle, a white Honda Vezel (ABC 1234), rear-ended the car.",
+        "The third party's white Honda Vezel ABC 1234 rear-ended the car.",
+        "Pihak ketiga memandu sebuah Honda Vezel putih bernombor ABC 1234.",
+        "Kenderaan pihak ketiga, sebuah Honda Vezel putih dengan nombor pendaftaran ABC 1234, melanggar bahagian "
+        "belakang.",
+        "The insured vehicle was struck from behind, after which a white Honda Vezel bearing registration number "
+        "ABC 1234 drove off.",
+        "The insured vehicle was stationary; a white Honda Vezel bearing registration number ABC 1234 then "
+        "rear-ended it.",
+        "The insured vehicle was stationary. A white Honda Vezel bearing registration number ABC 1234 then "
+        "rear-ended it.",
+        "A white Honda Vezel bearing registration number ABC 1234 rear-ended it while it waited at the light.",
+        "Both vehicles were Honda Vezels; the one bearing registration number ABC 1234 was at fault.",
+        "Both vehicles were white Honda Vezels. The Honda Vezel bearing registration number ABC 1234 was at fault.",
+        "The insured Honda Vezel (TST 1221) was hit by a white Honda Vezel. The Honda Vezel ABC 1234 was driven by "
+        "the third party.",
+        "The collision involved two white Honda Vezels, the insured unit and the Honda Vezel ABC 1234.",
+        "The rear-ending Honda Vezel ABC 1234 sustained front damage.",
+        "Witnesses identified the other driver's Honda Vezel as a white Honda Vezel bearing registration number ABC "
+        "1234.",
+        "The other driver, in a white Honda Vezel bearing registration ABC 1234, admitted fault.",
+        "The other motorist, in a white Honda Vezel (ABC 1234), admitted fault.",
+        "A police report was lodged against the white Honda Vezel bearing registration number ABC 1234.",
+        "The insured vehicle sustained rear damage. The at-fault party was a white Honda Vezel bearing registration "
+        "number ABC 1234.",
+        "A Honda Vezel registered as ABC 1234 is the third party vehicle.",
+        "The Honda (ABC 1234) that rear-ended the stationary vehicle fled.",
+        "The Honda Vezel (ABC 1234) that rear-ended the stationary vehicle fled.",
+        "The white Honda Vezel ABC 1234 that rear-ended the stationary Honda Vezel fled.",
+        "Photos also show a white Honda Vezel bearing registration number ABC 1234 parked nearby.",
+        "The insured car was parked beside a white Honda Vezel bearing plate ABC 1234.",
+        "The insured car was parked next to a white Honda Vezel bearing plate ABC 1234.",
+        "The insured car was parked near a white Honda Vezel bearing plate ABC 1234.",
+        "The car was parked near a white Honda Vezel bearing plate ABC 1234.",
+        "The car was rear-ended by a vehicle believed to be a white Honda Vezel bearing plate ABC 1234.",
+        "The vehicle was rear-ended by what appeared to be a white Honda Vezel bearing plate ABC 1234.",
+        "The vehicle was rear-ended by an unknown motorist in a white Honda Vezel bearing plate ABC 1234.",
+        "The vehicle was rear-ended by a motorist driving a white Honda Vezel bearing plate ABC 1234.",
+        "Third party details: a white Honda Vezel bearing registration number ABC 1234.",
+        "Third party: a white Honda Vezel, registration ABC 1234.",
+        "Third party vehicle: the white Honda Vezel ABC 1234.",
+        "The non-insured vehicle, a white Honda Vezel bearing registration number ABC 1234, rear-ended the car.",
+        "The third party's insured vehicle, a white Honda Vezel (ABC 1234), rear-ended the car.",
+        "A white Honda bearing registration number ABC 1234 rear-ended the stationary vehicle.",
+        "The black Honda Vezel ABC 1234 rear-ended the stationary vehicle.",
+    )
+    side_by_side = (
+        "The photos show the white Honda Vezel bearing registration number ABC 7530 X, although the reporter "
+        "provided TST 1221.",
+        "The white Honda Vezel bearing registration number ABC 7530 X was photographed; the reporter, however, gave "
+        "TST 1221.",
+        "The white Honda Vezel bearing registration number ABC 7530 X does not correspond to the registration "
+        "provided.",
+        "The white Honda Vezel bearing registration number ABC 7530 X is not the vehicle registered as TST 1221.",
+        "The white Honda Vezel bearing registration number ABC 7530 X appears in the photos rather than TST 1221.",
+        "The white Honda Vezel bearing registration number ABC 7530 X, not TST 1221 as stated, was struck from "
+        "behind.",
+        "Please note the white Honda Vezel bearing registration number ABC 7530 X in the photos; the claim form "
+        "states TST 1221.",
+        "The white Honda Vezel in the photos bears registration number ABC 7530 X, which should be verified against "
+        "TST 1221.",
+        "Verification is required as the white Honda Vezel bearing registration number ABC 7530 X was photographed "
+        "but TST 1221 was reported.",
+        "The insured Honda Vezel (Plate: ABC 7530 X) was struck from behind; the reporter listed the plate as TST "
+        "1221.",
+        "The insured Honda Vezel (Plate: ABC 7530 X per photos; TST 1221 per reporter) was struck from behind.",
+        "The insured Honda Vezel (Plate: ABC 7530 X, reported as TST 1221) was struck from behind by another "
+        "vehicle.",
+        "The insured Honda Vezel (photographed plate: ABC 7530 X) was struck from behind by another vehicle.",
+        "The photographed plate of the white Honda Vezel, ABC 7530 X, should be checked.",
+        "The white Honda Vezel bearing registration number ABC 7530 X should be verified by the surveyor.",
+        "A discrepancy was noted: the white Honda Vezel bearing registration number ABC 7530 X versus the stated "
+        "TST 1221.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (reported as TST 1221) was struck from "
+        "behind.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (the reporter typed TST 1221) was struck from "
+        "behind.",
+        "The insured white Honda Vezel bearing registration number ABC 7530 X, while the reporter typed TST 1221, "
+        "was struck from behind by another vehicle.",
+        "The plate number of the white Honda Vezel is ABC 7530 X but the template says TST 1221.",
+        "The vehicle in the photos is a white Honda Vezel bearing registration number ABC 7530 X; the stated plate "
+        "is TST 1221.",
+        "The vehicle in the photos is a white Honda Vezel bearing registration number ABC 7530 X, whereas TST 1221 "
+        "was stated.",
+        "The insured vehicle, a white Honda Vezel bearing registration number ABC 7530 X (the reporter provided TST "
+        "1221), was struck from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (as seen in the photos; the reporter stated "
+        "TST 1221) was struck from behind.",
+        "The white Honda Vezel, photographed with plate ABC 7530 X although reported as TST 1221, was struck from "
+        "behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (stated by the reporter as TST 1221) was "
+        "struck from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (given as TST 1221 in the report) was struck "
+        "from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X, reported as TST 1221, was struck from behind "
+        "by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X, given by the reporter as TST 1221, was "
+        "struck from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (per photos) / TST 1221 (per reporter) was "
+        "struck from behind.",
+        "The white Honda Vezel bearing registration number ABC 7530 X or TST 1221 was struck from behind by another "
+        "vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X (also referred to as TST 1221) was struck "
+        "from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X, which the reporter typed as TST 1221, was "
+        "struck from behind by another vehicle.",
+        "The white Honda Vezel bearing registration number ABC 7530 X, not TST 1221 as stated, was struck from "
+        "behind.",
+        "The white Honda Vezel bearing registration number ABC 7530 X rather than TST 1221 was struck from behind "
+        "by another vehicle.",
+    )
+    for story in other_car:
+        got = [clean(story, "TST 1221", not_ours=both, car=draft_car)
+               for draft_car in (car, ("Honda", "Vezel", None), ("Honda", None, "White"))]
+        check(got == [story] * 3, f"(review of #129 H1) {story!r}: as written -- another car's plate (also for a "
+              "draft with no colour, or the make only)", got)
+    cut = {
+        "The insured Honda Vezel (Plate: ABC 7530 X) was struck from behind; the reporter listed the plate as "
+        "TST 1221.": "The insured Honda Vezel was struck from behind.",
+        "The white Honda Vezel, photographed with plate ABC 7530 X although reported as TST 1221, was struck from "
+        "behind by another vehicle.": "The white Honda Vezel was struck from behind by another vehicle.",
+    }
+    check(set(cut) <= set(side_by_side), "...the two side-by-side sentences whose plate talk goes are on the list")
+    for story in side_by_side:
+        got = clean(story, "TST 1221", not_ours=read, car=car)
+        check(got == cut.get(story, story) and got.count("TST 1221") <= 1 and got.count("(") == got.count(")"),
+              f"(review of #129 H2/M1) {story!r}: "
+              + ("the plate talk goes, the rest kept" if story in cut else
+                 "as written -- the plates side by side, never 'TST 1221 ... TST 1221', never broken"), got)
+    for body in ("The insured Honda Vezel (Plate: ABC 7530 X per photos; TST 1221 per reporter) was struck from behind",
+                 "The white Honda Vezel bearing registration number ABC 7530 X (as seen in the photos; the reporter "
+                 "stated TST 1221) was struck from behind",
+                 "The insured Honda Vezel (Plate: ABC 7530 X, reported as TST 1221) was struck from behind by another "
+                 "vehicle"):
+        got = flow._cut_clauses(body, flow._plate_key("TST 1221"), read)
+        check(got == body, f"(review of #129 M1) {body!r}: one clause -- never cut at the ';' or ',' in its "
+              "brackets (it was cut to 'TST 1221 per reporter) was struck ...')", got)
+    for story, want in (
+            # The same make and model named as another party's anywhere in
+            # the story: a bare name may be either car; "insured" still ours.
+            ("The white Honda Vezel ABC 7530 X was struck from behind by another white Honda Vezel ABC 1234.", None),
+            ("The white Honda Vezel ABC 7530 X was struck from behind. The third party's Honda Vezel ABC 1234 fled.",
+             None),
+            ("The insured Honda Vezel ABC 7530 X was struck from behind by a white Honda Vezel ABC 1234.",
+             "The insured Honda Vezel TST 1221 was struck from behind by a white Honda Vezel ABC 1234."),
+            ("The insured vehicle, a white Honda Vezel ABC 7530 X, was struck from behind by a white Honda Vezel "
+             "ABC 1234.", "The insured vehicle, a white Honda Vezel TST 1221, was struck from behind by a white "
+             "Honda Vezel ABC 1234.")):
+        got = clean(story, "TST 1221", not_ours=both, car=car)
+        check(got == (want or story), f"(review of #129 H1) {story!r}: "
+              + ("as written -- the bare name may be either car" if want is None else "ours rewritten, the other "
+                 "car's kept"), got)
+    # A plate word after "the insured ..." (round 2 M1): never where another
+    # car is brought in between, nor where the insured car comes after the
+    # plate (on master too; review of #129 H1).
+    for story in ("A white Honda Vezel bearing plate ABC 1234 hit the insured vehicle.",
+                  "A car with registration ABC 1234 rear-ended the insured vehicle.",
+                  "A vehicle bearing plate ABC 1234 rear-ended the insured car.",
+                  "The insured vehicle was struck from behind by a white Honda Vezel bearing plate ABC 1234.",
+                  "The insured vehicle was hit from behind by a car with registration ABC 1234.",
+                  "The insured vehicle was struck from behind by a lorry bearing plate ABC 1234.",
+                  "Plate ABC 1234 was seen on the car that hit the insured vehicle.",
+                  "The insured car was parked behind a white Honda Vezel bearing plate ABC 1234.",
+                  "The insured car was parked in front of a lorry bearing plate ABC 1234."):
+        got = [clean(story, "TST 1221", not_ours=both, car=draft_car) for draft_car in (car, (None, None, None))]
+        check(got == [story] * 2, f"(review of #129 H1) {story!r}: as written -- another car's plate (with the "
+              "draft's make and model or without)", got)
+    for story in ("The insured vehicle's rear plate ABC 7530 X was damaged when it was struck from behind.",
+                  "The insured car, registration ABC 7530 X, was hit from behind at the junction."):
+        got = clean(story, "TST 1221", not_ours=both, car=car)
+        check(got == story.replace("ABC 7530 X", "TST 1221"), f"{story!r}: the reporter's plate -- 'struck from "
+              "behind' is no car beside it", got)
+    story = ("The insured Honda Vezel ABC 7530 X was struck from behind.\n  - Rear bumper ( cracked )\n  - Boot lid  "
+             "dented [ ] at RM 2,500 , subject to approval.")
+    got = clean(story, "TST 1221", not_ours=read, car=car)
+    check(got == story.replace("ABC 7530 X", "TST 1221"),
+          "(review of #129 L1) a plate rewritten changes the plate alone: the list's indents, '( cracked )', '[ ]' "
+          "and 'RM 2,500 ,' as written", got)
+
+    # _story_for, end to end (review of #129 H1): an earlier draft read the
+    # other car's plate ABC 1234 as the car's (session.read_plates); this
+    # draft's story names that car, with no third-party plate or with one.
+    story = ("While stationary at a traffic light, the vehicle was struck from behind. The other vehicle, a white "
+             "Honda Vezel bearing registration number ABC 1234, then fled.")
+    words = "Vehicle Plate: TST 1221\nWhat happened: Hit from behind by another car while stopped at a traffic light."
+    for tp_plate in (None, "ABC 1234"):
+        draft = SecurityIncidentDraft(
+            description=story, third_party_info=ThirdPartyInfo(plate_number=tp_plate),
+            vehicle_info=VehicleInfo(plate_number="TST 1221", make="Honda", model="Vezel", color="White"))
+        chat = SimpleNamespace(vehicle_plate="TST 1221", replaced_plates=set(), read_plates={"ABC 1234"},
+                               draft=SecurityIncidentDraft(description="earlier"))
+        got = flow._story_for(draft, {"vehicle_info": {"plate_number": "WXY 9876"}}, words, chat, {})
+        check(got == story, f"_story_for, an old read of the other car's plate kept, third-party plate {tp_plate}: "
+              "the other car's plate as written", got)
+    # The third party's car of the same make or model (this draft's or the
+    # one before's make_model): no bare name; "the insured ..." still ours.
+    for tp_car, on_earlier in (("Honda Vezel", False), ("Honda City", False), ("white Honda Vezel", True),
+                               ("Proton Saga", False), (None, False)):
+        bare_off = tp_car is not None and "Honda" in tp_car
+        for story in (trial[0], trial[2]):
+            tp = ThirdPartyInfo(make_model=tp_car)
+            draft = SecurityIncidentDraft(
+                description=story, third_party_info=None if on_earlier else tp,
+                vehicle_info=VehicleInfo(plate_number="TST 1221", make="Honda", model="Vezel", color="White"))
+            chat = SimpleNamespace(vehicle_plate="TST 1221", replaced_plates=set(), read_plates={"ABC 7530 X"},
+                                   draft=SecurityIncidentDraft(description="earlier",
+                                                               third_party_info=tp if on_earlier else None))
+            got = flow._story_for(draft, {"vehicle_info": {"plate_number": "ABC 7530 X"}}, words, chat, {})
+            want = story if bare_off and story is trial[0] else story.replace("ABC 7530 X", "TST 1221")
+            check(got == want, f"_story_for, the third party's car {tp_car!r}"
+                  + (" (on the draft before)" if on_earlier else "") + f", {story[:40]!r}...: "
+                  + ("as written -- a bare 'the white Honda Vezel' may be theirs" if want == story else
+                     "the reporter's plate"), got)
+
 
 async def check_keep_unnamed_parts() -> None:
     print("29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS: a redraft after damage words changes only the parts they name")
@@ -3227,16 +3486,17 @@ async def check_switches_off() -> None:
     new_code = ("_plate_from_words", "_plate_spans", "_corrects_plate", "_just_plate", "_denied_in_chat",
                 "_bare_plate_ok", "_said_as_others", "_third_party_plates", "_story_for", "_clean_story",
                 "_cut_clauses", "_stands_for_ours", "_drop_vins", "_plates_at", "_named_ours", "_named_ours_patterns",
-                "_car_names", "_keep_unnamed_parts", "_named_any",
+                "_car_names", "_clause_joins", "_clause_in_story", "_names_other_party", "_tidy_sentence",
+                "_keep_unnamed_parts", "_named_any",
                 "_points_at_fine", "_without_courtesy", "_without_known_part_names",
                 # M4's (flow and the chat's own).
                 "check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live",
                 "plate_question_open", "set_plate_check", "take_typed_plate", "_check_key", "_plate_differs",
-                "plate_after_fix", "plate_only", "is_plate_given")
+                "plate_after_fix", "plate_only", "is_plate_given", "caption_answers_fix")
     chat_code = ("check_plate", "confirm_plate", "fix_plate", "plate_question_live",
                  "plate_question_open", "take_typed_plate", "_ask_plate", "_plate_answer", "_plate_toast", "_plate_tap",
                  "_shown_plate", "_plate_text", "_said_plainly", "_edit_plate_question", "plate_after_fix",
-                 "plate_only", "is_plate_given")
+                 "plate_only", "is_plate_given", "caption_answers_fix")
     with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}), \
             mock.patch.multiple(tg, **{name: never(f"tg.{name}") for name in chat_code}):
         out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
@@ -3287,6 +3547,12 @@ async def check_switches_off() -> None:
         await text(out, "yes")
         check(filed_count() == filed + 1 and "plate_check" not in (last_filed() or {}),
               "...a typed 'yes' files it at once, as before, and the filed case has none", last_filed())
+        out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+        await photo(out, caption="Vehicle Plate: TST 2222")
+        check(typed()[0] == "TST 2222" and session().draft.plate_check is None
+              and session().plate_check == state.PlateCheck() and not plate_questions(out),
+              "M4 off: a photo captioned 'Vehicle Plate: TST 2222' in review: the plate set, nothing asked, no plate "
+              "check, as before", (typed(), session().draft.plate_check))
     check(ran == [], "...and none of F4-F6's or M4's code ran", ran)
 
 
@@ -3461,6 +3727,32 @@ async def plate_check_on() -> None:
           and html.count("Plate check:") == 1 and line + confirmed in html and "WXY" not in html,
           "...filed confirmed: the PDF line adds '(reporter confirmed the plate given)', never the plate read",
           (last_filed() or {}).get("plate_check"))
+    # Review of #129 L3: Fix, then a photo captioned "Vehicle Plate: TST
+    # 2222" -- the answer to Fix, as the plate typed is: no second question,
+    # confirmed.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    reads, sent, marks = len(READS), len(out.sent), len(out.markups)
+    await photo(out, caption="Vehicle Plate: TST 2222")
+    check(typed()[0] == "TST 2222" and len(READS) == reads + 1
+          and session().ai_draft["vehicle_info"]["plate_number"] == "WXY 1234"
+          and not plate_questions(out, marks) and not any(said.startswith(PLATE_ASKED) for said in out.sent[sent:])
+          and session().draft.plate_check == {"plate": "TST 2222", "confirmed": True}
+          and not session().plate_check.fix_waiting,
+          "Fix, then a photo captioned 'Vehicle Plate: TST 2222' (still not the read): the answer to Fix, as a typed "
+          "plate is -- one redraft, no second question, confirmed (review of #129 L3)",
+          (out.sent[sent:], session().draft.plate_check))
+    # ...not the third party's plate: asked about, as any plate given is.
+    out = await first_draft(facts=True, plate="WXY 1234", third="WXY 5678", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    marks = len(out.markups)
+    await photo(out, caption="Vehicle Plate: WXY 5678")
+    check(session().plate_check.confirmed == set() and not session().plate_check.fix_waiting
+          and len(plate_questions(out, marks)) == 1,
+          "Fix, then a photo captioned with the third party's plate: not the answer -- asked about, not confirmed",
+          (plate_questions(out, marks), session().draft.plate_check))
     # Fix, then the plate the photos show: no check, no line (as before).
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
     (_, _, (yes, fix)), = plate_questions(out)

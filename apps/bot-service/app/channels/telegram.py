@@ -133,6 +133,7 @@ from app.conversation.flow import (
     MAX_SUGGESTION_NAMES,
     build_draft,
     build_template_prompt,
+    caption_answers_fix,
     check_plate,
     combined_description,
     confirm_plate,
@@ -1394,6 +1395,11 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("requested_by"): session.requested_by = parsed["requested_by"]
             if parsed.get("claim_type"): session.claim_type = parsed["claim_type"]
             if parsed.get("vehicle_plate"): session.vehicle_plate = parsed["vehicle_plate"]
+            if parsed.get("vehicle_plate") and plate_check_on():
+                # After "Fix the plate", a "Vehicle Plate:" caption is its
+                # answer, as a typed plate is (flow.caption_answers_fix:
+                # review of #129 L3).
+                caption_answers_fix(session, parsed["vehicle_plate"])
             if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
