@@ -1336,7 +1336,12 @@ export type VehicleInfo = {
 };
 
 export type PoliceReportDetails = {
+  /** Yes (true) or not; false is Not known unless said_no (c9): read the
+   * answer with lib/policeReport.ts policeSectionAnswer. */
   reported_to_police?: boolean;
+  /** A person's "No" to "Reported to police" (c9). Missing on a case
+   * nobody said No for. */
+  said_no?: boolean | null;
   police_station?: string | null;
   report_number?: string | null;
   officer_name?: string | null;

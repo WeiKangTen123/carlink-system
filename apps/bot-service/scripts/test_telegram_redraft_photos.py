@@ -368,6 +368,13 @@ Owner decision M4 (20 Dec 2026), and the review of #128 (round 1):
      The third party's plate read as the car's: the same neutral question.
      F5 on or off: one line in the PDF (the story isn't printed there).
      Never blocks Confirm & save.
+ 33. (small batch 11, R5-L1) words that ask about more parts than the 3
+     questions hold -- more than 3 said out, or take-off questions that
+     leave no room for a part a tap took off that the words put back --
+     get the same 3 questions as before, then one plain note: "I can only
+     ask about 3 parts at a time. Send the rest again after these." No
+     note when everything was asked (3 or fewer), nor on the next redraft
+     that asks about fewer; a note that can't be sent changes nothing.
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -4651,6 +4658,99 @@ async def check_car_kept_on_redraft() -> None:
           "is filed", filed)
 
 
+CUT_NOTE = "I can only ask about 3 parts at a time. Send the rest again after these."
+FIVE = {1: ["Rear Bumper", "Boot Lid"], 2: ["Parking Sensor", "Bonnet"], 3: ["Left Tail Lamp"]}
+
+
+def notes(out: Outbox, since: int = 0) -> list[str]:
+    """The cut notes sent after the first `since` messages."""
+    return [said for said in out.sent[since:] if said == CUT_NOTE]
+
+
+async def check_asks_cut_notice() -> None:
+    print("33. (small batch 11, R5-L1) more parts asked about than the 3 questions hold: the same 3 questions, "
+          "then a note to send the rest again")
+    check(tg.ASKS_CUT.format(count=flow.MAX_REMOVAL_ASKS) == CUT_NOTE, "the note, in plain words",
+          tg.ASKS_CUT.format(count=flow.MAX_REMOVAL_ASKS))
+
+    # 4 parts said out: the 3 questions master asks, then the note, once, last.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the rear bumper is not damaged. the boot lid is not damaged. the parking sensor is not damaged. "
+                    "the bonnet is not damaged")
+    asked = [q for q, _, _ in questions(out, sent)]
+    check(asked == ["Take Rear Bumper off the list?", "Take Boot Lid off the list?", "Take Parking Sensor off the list?"]
+          and not returns(out, sent) and len(parts()) == 5,
+          "4 parts said out: the same 3 questions, in the list's order, nothing off yet", (asked, parts()))
+    check(notes(out, said) == [CUT_NOTE] and out.sent[-1] == CUT_NOTE and session().asks_cut,
+          "...then the note, once, after the last question", out.sent[said:])
+    check(out.markups[-1] == (CUT_NOTE, None), "...plain text, no buttons", out.markups[-1:])
+
+    # Exactly 3 said out: all asked, no note.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the rear bumper is not damaged. the boot lid is not damaged. the parking sensor is not damaged")
+    check(len(questions(out, sent)) == 3 and not notes(out, said) and not session().asks_cut,
+          "3 parts said out: 3 questions, no note", out.sent[said:])
+    # The next redraft asks about one: no note again.
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the left tail lamp is not damaged")
+    check([q for q, _, _ in questions(out, sent)] == ["Take Left Tail Lamp off the list?"] and not notes(out, said)
+          and not session().asks_cut, "...then 1 said out: 1 question, no note", out.sent[said:])
+
+    # After a cut round, a smaller one: the note isn't repeated.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    await text(out, "the rear bumper is not damaged. the boot lid is not damaged. the parking sensor is not damaged. "
+                    "the bonnet is not damaged")
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the bonnet is not damaged")
+    check([q for q, _, _ in questions(out, sent)] == ["Take Bonnet off the list?"] and not notes(out, said)
+          and not session().asks_cut, "a cut round, then 'the bonnet is not damaged': 1 question, no note",
+          out.sent[said:])
+
+    # Take-off questions leave room for one put-back question: two parts a
+    # tap took off, both put back -- 2 Take, the first Put back, the note.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    sent = len(out.markups)
+    await text(out, "the rear bumper and boot lid are not damaged")
+    for q in questions(out, sent):
+        await tap(out, q[2][0])
+    check(parts() == ["Parking Sensor", "Bonnet", "Left Tail Lamp"] and set(session().removed_by_tap)
+          == {"Rear Bumper", "Boot Lid"}, "the rear bumper and boot lid taken off by a tap", parts())
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the parking sensor is not damaged\nthe bonnet is not damaged\nput back the rear bumper\n"
+                    "put back the boot lid")
+    asked = [q for q, _, _ in questions(out, sent)]
+    back = [q for q, _, _ in returns(out, sent)]
+    check(asked == ["Take Parking Sensor off the list?", "Take Bonnet off the list?"]
+          and back == ["Put Rear Bumper back on the list?"],
+          "2 said out, 2 put back: 2 Take questions and the first Put back (as before)", (asked, back))
+    check(notes(out, said) == [CUT_NOTE] and out.sent[-1] == CUT_NOTE and session().asks_cut,
+          "...then the note: the boot lid is left to send again", out.sent[said:])
+    # One put back with room for it: no note.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    sent = len(out.markups)
+    await text(out, "the rear bumper is not damaged")
+    for q in questions(out, sent):
+        await tap(out, q[2][0])
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the parking sensor is not damaged\nput back the rear bumper")
+    check([q for q, _, _ in questions(out, sent)] == ["Take Parking Sensor off the list?"]
+          and [q for q, _, _ in returns(out, sent)] == ["Put Rear Bumper back on the list?"] and not notes(out, said),
+          "1 said out, 1 put back: both asked, no note", out.sent[said:])
+
+    # A note that can't be sent: the questions stand, the draft is kept.
+    out = await first_draft(shows=FIVE, stubborn=True)
+    out.fail_prefix = "I can only"
+    sent, said = len(out.markups), len(out.sent)
+    await text(out, "the rear bumper is not damaged. the boot lid is not damaged. the parking sensor is not damaged. "
+                    "the bonnet is not damaged")
+    out.fail_prefix = None
+    check(len(questions(out, sent)) == 3 and not notes(out, said) and len(parts()) == 5
+          and session().stage == state.Stage.AWAITING_CONFIRMATION,
+          "the note fails to send: the 3 questions stand and the draft is under review", out.sent[said:])
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -4699,6 +4799,7 @@ async def run_all() -> None:
         await check_switches_off()
         await check_car_kept_on_redraft()
         await check_plate_check()
+        await check_asks_cut_notice()
 
 
 def main() -> int:

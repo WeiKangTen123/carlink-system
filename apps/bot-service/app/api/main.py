@@ -1302,6 +1302,13 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
         if "report_id" in sent:
             sent["report_id"] = limits.checked_our_ref(user, sent["report_id"], (r.data or {}).get("report_id"))
         data = _merge_into(dict(r.data or {}), sent)
+        # c9: a "Reported to police" answer sent is the whole answer. A dump
+        # leaves said_no out unless it is a No, so a Yes or a Not known sent
+        # clears a stored No here (a save of the station alone keeps it).
+        sent_police = sent.get("police_report")
+        if (isinstance(sent_police, dict) and "reported_to_police" in sent_police and "said_no" not in sent_police
+                and isinstance(data.get("police_report"), dict)):
+            data["police_report"] = {k: v for k, v in data["police_report"].items() if k != "said_no"}
         data["sign_off"] = (r.data or {}).get("sign_off") or blank_sign_off()
         # Step 3B: only a learned component this save may carry stays on an
         # item or a line (parts/components.check_keys).

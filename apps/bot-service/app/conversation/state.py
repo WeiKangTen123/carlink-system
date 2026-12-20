@@ -196,9 +196,12 @@ class Session:
     # index -> "y" (taken off), "n" (kept), "u" (taken off, then Undo), "b"
     # (put back) or "k" (left off); none yet: open. removal_round: this
     # draft's token, in each question's buttons, so a tap on an earlier
-    # draft's question changes nothing.
+    # draft's question changes nothing. asks_cut: the words asked about more
+    # parts than the 3 questions hold (flow.MAX_REMOVAL_ASKS); Telegram
+    # tells the reporter to send the rest again (small batch 11).
     removal_asks: list = field(default_factory=list)
     return_asks: list = field(default_factory=list)
+    asks_cut: bool = False
     removal_answers: dict = field(default_factory=dict)
     removal_round: str = ""
     # Telegram: the message with the draft's summary and Confirm keyboard

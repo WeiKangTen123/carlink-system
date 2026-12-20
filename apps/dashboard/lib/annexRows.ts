@@ -189,6 +189,17 @@ export function annexLinesByPart(items: AnnexAPartItem[], parts: string[] = []):
   return out;
 }
 
+/** The note on a stale Annex A row, which waits on Keep or Remove: its
+ * part is gone from the damage list -- or, the parking sensor still listed,
+ * the line is worded for the other end of the car than the case shows
+ * (ANNEX_SENSOR_END on: bot-service prefill._other_end_rows, review R2-L1).
+ * `parts`: the damage list. */
+export function staleNoteText(it: Pick<AnnexAPartItem, "source_part">, parts: { part?: string | null }[]): string {
+  const part = (it.source_part ?? "").trim().toLowerCase();
+  const listed = part === "parking sensor" && parts.some((p) => (p.part ?? "").trim().toLowerCase() === part);
+  return listed ? "sensor line for the other end of the car" : "part no longer detected";
+}
+
 // ---------------------------------------------------------------------------
 // Annex B rows
 

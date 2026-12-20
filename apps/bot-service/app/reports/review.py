@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from app.auth.core import display_name
 from app.parts.prefill import origin_of, side_unconfirmed
 from app.parts.prices import FILLED_SOURCES, awaits_confirmation, unit_of
+from app.reports.schema import POLICE_NO, police_answer_of
 
 # How a field is judged while nobody has confirmed it (lib/review.ts
 # FieldRule): doc -- read from a document or plate photo, the AI is
@@ -347,10 +348,24 @@ def _marked(mark, value) -> dict:
     return {"state": state, "by": mark.get("by"), "at": mark.get("at")}
 
 
+# A person's "No" to "Reported to police" (c9: schema.PoliceReportDetails
+# said_no) is an answer, theirs: stored as false, which reads blank (Not
+# known) everywhere else -- the accuracy counts too, so a No is never
+# counted as an AI field filled (review L3).
+_POLICE_KEY = "police_report.reported_to_police"
+
+
+def _answer_at(data: dict, key: str):
+    """value_at, with a person's No to "Reported to police" as "No"."""
+    if key == _POLICE_KEY and police_answer_of((data or {}).get("police_report")) == POLICE_NO:
+        return POLICE_NO
+    return value_at(data, key)
+
+
 def _field_state(key: str, data: dict, ai_draft: dict | None, photos: dict, checked: dict, signed_off: bool,
                  rules: dict | None = None) -> dict:
     mark = checked.get(key)
-    value = value_at(data, key)
+    value = _answer_at(data, key)
     if isinstance(mark, dict) and (mark.get("na") or not is_blank(value)):
         return _marked(mark, value)
     if signed_off:
