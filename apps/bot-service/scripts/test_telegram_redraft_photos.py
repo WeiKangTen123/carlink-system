@@ -257,7 +257,16 @@ Found in a real-case test on the staging bot (2026-12-14):
      plate not named as the insured car's ("A white Myvi ABC 1234 hit the
      insured vehicle", "Their car ABC 1234 ..."); the
      third party's plate even when it was the typed one (M1); with no
-     plate of the reporter's, the plate the AI read is the case's;
+     plate of the reporter's, the plate the AI read is the case's. Trial
+     20 Dec 2026: the insured car named by its make and model right before
+     the plate ("The white Honda Vezel bearing registration number ...",
+     "a white Honda Vezel bearing plate number ...", "the insured white
+     Honda Vezel ...", "The insured Honda Vezel (Plate: ...)", "kereta
+     Honda Vezel yang diinsuranskan ...") stands for it, with "another
+     vehicle" elsewhere in the clause; never after "by" / "with" / "and",
+     in a sentence naming the insured car apart from it, in another
+     colour, or as the other car ("another vehicle bearing ...", "the
+     third party's Honda Vezel (...)", "TP vehicle ...");
  29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
      damage words, a part those words don't name stays when the re-read
      drops it -- off, the re-read's list stands, as before. A part the
@@ -318,7 +327,10 @@ Owner decision M4 (20 Dec 2026), and the review of #128 (round 1):
      "Please type the correct number plate ...", then a message with one
      plate in it ("wxy1234", "should be TST 9999", "plat betul TST 9999",
      "tst-9999", "Vehicle Plate: TST 9999") is the typed plate, set on the
-     draft at once (a failed redraft still files it, review L1); a message
+     draft at once (a failed redraft still files it, review L1), and counts
+     as confirmed -- no second question about it, the PDF line confirmed
+     if the photos still differ, none if they now match (trial 20 Dec
+     2026; a later caption's plate is still asked about); a message
      without one: "Please send just the plate" once, then words as before
      (review M2). Which reads count: not the plate the AI was told, given
      back; not one a draft took from the reporter's words; every other --
@@ -2885,6 +2897,83 @@ async def story_cleaned_on() -> None:
         check(bool((clean(story, "TST 1214", not_ours=ours) or "").strip()), f"{story!r}: never emptied",
               clean(story, "TST 1214", not_ours=ours))
 
+    # Trial 20 Dec 2026: the AI's stories named the insured car by its make
+    # and model, the plate it read off the photos right after it, and the
+    # other car in the same clause ("struck from behind by another
+    # vehicle") -- 5 stories of 5 kept the plate read. Made-up plates only.
+    car = ("Honda", "Vezel", "White")
+    read = {flow._plate_key("ABC7530X")}
+    both = read | {"abc1234"}
+    trial = (
+        "The white Honda Vezel bearing registration number ABC 7530 X sustained rear-end collision damage when it was "
+        "struck from behind by another vehicle while stationary at a traffic light.",
+        "Official loss assessment report for a rear-end collision involving a white Honda Vezel bearing plate number "
+        "ABC 7530 X. The incident occurred while the vehicle was stationary at a traffic light.",
+        "On the reported date, the insured white Honda Vezel bearing registration number ABC 7530 X was stationary at "
+        "a traffic light when it was struck from behind by another vehicle.",
+        "Official loss assessment report for a rear-end collision occurring on 19/12/2026 at 18:10. The insured Honda "
+        "Vezel (Plate: ABC 7530 X) was struck from behind by another vehicle while stationary at a traffic light.",
+    )
+    for story in (*trial,
+                  # The same, written other ways.
+                  "The insured Honda HR-V bearing reg. no. ABC 7530 X was struck from behind by another vehicle.",
+                  "The white Honda Vezel ABC7530X was struck from behind by another vehicle.",
+                  "The insured vehicle, a white Honda Vezel bearing registration number ABC 7530 X, was struck from "
+                  "behind by another vehicle.",
+                  "The white Honda Vezel (ABC 7530 X), the insured vehicle, was struck from behind by another vehicle.",
+                  "The pearl white Honda Vezel, registration ABC 7530 X, was rear-ended by a lorry.",
+                  "The insured's Honda Vezel with plate number ABC 7530 X was rear-ended by a lorry.",
+                  "Kereta Honda Vezel yang diinsuranskan ABC 7530 X telah dilanggar dari belakang oleh kenderaan lain.",
+                  # Ours rewritten, the other car's beside it kept.
+                  "The insured Honda Vezel ABC 7530 X was struck from behind by another vehicle bearing registration "
+                  "number ABC 1234."):
+        want = re.sub(r"ABC ?7530 ?X", "TST 1221", story)
+        got = clean(story, "TST 1221", not_ours=both, car=car)
+        check(got == want, f"(trial 20 Dec 2026) {story!r}: the plate read becomes the reporter's TST 1221, the rest "
+              "as written", got)
+    for story, why in (
+            ("The insured Honda Vezel was struck from behind by another vehicle bearing registration number ABC 1234.",
+             "another vehicle's plate"),
+            ("The insured Honda Vezel was hit by the third party's Honda Vezel (ABC 1234).",
+             "the third party's car, of the same make and model"),
+            ("The insured Honda Vezel was hit by the other car (ABC 1234).", "the other car's"),
+            ("TP vehicle ABC 1234 hit the insured Honda Vezel.", "the TP vehicle's"),
+            ("The insured vehicle was struck from behind by a white Honda Vezel ABC 1234.",
+             "a car of the same make and model after 'by'"),
+            ("A Myvi and a white Honda Vezel ABC 1234 collided at the junction.", "after 'and': either car"),
+            ("A white Honda Vezel ABC 1234 then hit the insured vehicle.", "the insured car named apart from it"),
+            ("The black Honda Vezel ABC 1234 was struck from behind.", "another colour than the draft's white"),
+            ("The vehicle ABC 1234 was struck from behind by another vehicle.", "a plain 'the vehicle' (trial prep M2)"),
+            ("The non-insured Honda Vezel ABC 1234 was struck from behind.", "'non-insured'"),
+            ("The third party owner's Honda Vezel ABC 1234 hit the insured vehicle.", "an owner's, not the insured's"),
+            # Plates set against each other: never rewritten.
+            ("The white Honda Vezel bearing registration number ABC 1234 does not match the plate provided.",
+             "a plate set against the given one, alone (never emptied)"),
+            ("The white Honda Vezel bearing registration number ABC 1234, while the reporter typed TST 1221, was "
+             "struck from behind by another vehicle.", "set against the reporter's in another clause, with a fact")):
+        got = clean(story, "TST 1221", not_ours=both, car=car)
+        check(got == story, f"(trial 20 Dec 2026) {story!r}: as written -- {why}", got)
+    got = clean(trial[0] + " The plate in the photos (ABC 7530 X) does not match the plate provided by the reporter.",
+                "TST 1221", not_ours=read, car=car)
+    check(got == re.sub(r"ABC 7530 X", "TST 1221", trial[0]),
+          "...a sentence setting the plates against each other still goes, as before", got)
+    check(all(clean(story, "TST 1221", not_ours={"abc1234"}, car=car) == story for story in trial)
+          and all(clean(story, None, not_ours=read, car=car) == story for story in trial),
+          "...a plate not known to be the car's, or no plate of the reporter's: the trial's stories as written",
+          [clean(story, "TST 1221", not_ours={"abc1234"}, car=car) for story in trial])
+    check([clean(story, "TST 1221", not_ours=read) == story for story in trial] == [True, True, False, False],
+          "...without the draft's make and model: 'the (white) Honda Vezel ...' as written, 'the insured (white) "
+          "Honda Vezel ...' still the reporter's plate", [clean(story, "TST 1221", not_ours=read) for story in trial])
+    out = await first_draft(facts=True, plate="ABC 7530 X", story=trial[0], shows=REAR,
+                            car={"make": "Honda", "model": "Vezel", "body_type": "SUV", "color": "White"})
+    check(session().draft.description == re.sub(r"ABC 7530 X", "TST 4321", trial[0])
+          and "7530" not in last_summary(out) and session().ai_draft["description"] == trial[0],
+          "a chat draft, the AI reading ABC 7530 X off the photos and writing the trial's story: the typed TST 4321 in "
+          "its place (the draft's make, model and colour passed on)", session().draft.description)
+    await text(out, "confirm")
+    check((last_filed() or {}).get("description") == re.sub(r"ABC 7530 X", "TST 4321", trial[0]),
+          "...and that is what is filed", (last_filed() or {}).get("description"))
+
 
 async def check_keep_unnamed_parts() -> None:
     print("29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS: a redraft after damage words changes only the parts they name")
@@ -3137,7 +3226,8 @@ async def check_switches_off() -> None:
 
     new_code = ("_plate_from_words", "_plate_spans", "_corrects_plate", "_just_plate", "_denied_in_chat",
                 "_bare_plate_ok", "_said_as_others", "_third_party_plates", "_story_for", "_clean_story",
-                "_cut_clauses", "_stands_for_ours", "_drop_vins", "_keep_unnamed_parts", "_named_any",
+                "_cut_clauses", "_stands_for_ours", "_drop_vins", "_plates_at", "_named_ours", "_named_ours_patterns",
+                "_car_names", "_keep_unnamed_parts", "_named_any",
                 "_points_at_fine", "_without_courtesy", "_without_known_part_names",
                 # M4's (flow and the chat's own).
                 "check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live",
@@ -3171,6 +3261,13 @@ async def check_switches_off() -> None:
         await text(out, "confirm")
         check((last_filed() or {}).get("description") == STORY, "...and filed as written",
               (last_filed() or {}).get("description"))
+        named = ("The insured white Honda Vezel bearing registration number ABC 7530 X was struck from behind by "
+                 "another vehicle.")
+        out = await first_draft(facts=True, plate="ABC 7530 X", story=named, shows=REAR,
+                                car={"make": "Honda", "model": "Vezel", "color": "White"})
+        check(session().draft.description == named,
+              "the trial's story (20 Dec 2026), the car named by make and model: as the AI wrote it, byte for byte",
+              session().draft.description)
         out = await first_draft(shows={1: ["Boot Lid"], 2: ["Rear Bumper"], 3: ["Engine Undercover"]})
         AI["drop"] = "Engine Undercover"
         await text(out, "the boot lid dent is deep")
@@ -3313,22 +3410,94 @@ async def plate_check_on() -> None:
     check(filed_typed()[0] == "WXY 1234" and "plate_check" not in (last_filed() or {}),
           "...filed with WXY 1234 and no plate check", last_filed())
 
+    # Trial 20 Dec 2026: a plate typed in answer to Fix is the reporter's
+    # answer -- never asked about again (it was: "Is TST 2222 right?").
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
     (_, _, first), = plate_questions(out)
     await tap(out, first[1])
     sent = len(out.markups)
     await text(out, "Vehicle Plate: TST 9999")
-    asked = plate_questions(out, sent)
-    check(typed()[0] == "TST 9999" and len(asked) == 1 and asked[0][0] == tg.PLATE_ASK.format(plate="TST 9999")
-          and asked[0][2] != first and session().draft.plate_check == {"plate": "TST 9999", "confirmed": False},
-          "Fix, then 'Vehicle Plate: TST 9999' (still not the read): a new plate given, asked once more, a new token",
-          (typed(), asked))
+    check(typed()[0] == "TST 9999" and not plate_questions(out, sent)
+          and session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
+          "Fix, then 'Vehicle Plate: TST 9999' (still not the read): the reporter's answer -- no second question, "
+          "the check confirmed", (typed(), plate_questions(out, sent), session().draft.plate_check))
     await tap(out, first[0])
-    check(out.sent[-1] == tg.PLATE_STALE and session().draft.plate_check["confirmed"] is False,
+    check(out.sent[-1] == tg.PLATE_STALE and session().draft.plate_check["confirmed"] is True,
           "...a tap on the older question: out of date, nothing changed", out.sent[-1])
+    # A later plate given some other way (a caption) is asked about as any is.
+    sent = len(out.markups)
+    await photo(out, caption="Vehicle Plate: TST 8888")
+    asked = plate_questions(out, sent)
+    check(typed()[0] == "TST 8888" and len(asked) == 1 and asked[0][0] == tg.PLATE_ASK.format(plate="TST 8888")
+          and asked[0][2] != first and session().draft.plate_check == {"plate": "TST 8888", "confirmed": False},
+          "...then a caption 'Vehicle Plate: TST 8888' (still not the read): a new plate given some other way -- "
+          "asked once, a new token, not confirmed", (typed(), asked, session().draft.plate_check))
     await tap(out, asked[0][2][0])
-    check(session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
-          "...the newer question's Yes confirms TST 9999", session().draft.plate_check)
+    check(session().draft.plate_check == {"plate": "TST 8888", "confirmed": True},
+          "...the newer question's Yes confirms TST 8888", session().draft.plate_check)
+
+    # Trial 20 Dec 2026, Case 2: Fix, then "should be TST 2222", the
+    # redraft's read still WXY 1234: one redraft, no second question, and
+    # the PDF line says the reporter confirmed the plate given.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    reads, sent, marks = len(READS), len(out.sent), len(out.markups)
+    await text(out, "should be TST 2222")
+    check(out.sent[sent] == tg.PLATE_SET.format(plate="TST 2222") and len(READS) == reads + 1
+          and typed()[0] == "TST 2222" and session().ai_draft["vehicle_info"]["plate_number"] == "WXY 1234"
+          and not plate_questions(out, marks) and not any(said.startswith(PLATE_ASKED) for said in out.sent[sent:])
+          and session().draft.plate_check == {"plate": "TST 2222", "confirmed": True},
+          "Fix, then 'should be TST 2222', the redraft still reading WXY 1234: 'Plate set to', one redraft, no "
+          "second question -- the plate typed counts as confirmed", (out.sent[sent:], session().draft.plate_check))
+    sent = len(out.markups)
+    await text(out, "the boot lid is dented")
+    check(not plate_questions(out, sent) and session().draft.plate_check == {"plate": "TST 2222", "confirmed": True},
+          "...a later redraft: still no question, still confirmed", session().draft.plate_check)
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    html = PDF_HTML[-1] if PDF_HTML else ""
+    check((last_filed() or {}).get("plate_check") == {"plate": "TST 2222", "confirmed": True}
+          and html.count("Plate check:") == 1 and line + confirmed in html and "WXY" not in html,
+          "...filed confirmed: the PDF line adds '(reporter confirmed the plate given)', never the plate read",
+          (last_filed() or {}).get("plate_check"))
+    # Fix, then the plate the photos show: no check, no line (as before).
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    marks = len(out.markups)
+    await text(out, "should be WXY 1234")
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    check(filed_typed()[0] == "WXY 1234" and not plate_questions(out, marks) and "plate_check" not in (last_filed() or {})
+          and "Plate check" not in (PDF_HTML[-1] if PDF_HTML else ""),
+          "Fix, then 'should be WXY 1234' (the plate read): no question, filed with no plate check and no PDF line",
+          (filed_typed()[0], (last_filed() or {}).get("plate_check")))
+    # Trial 20 Dec 2026, Case 3: Fix, then words (the hint and a redraft),
+    # then the plate: taken, the part kept, no second question.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    marks = len(out.markups)
+    await text(out, "also the left wing mirror is broken")
+    check(tg.PLATE_IF_FIX in out.sent and "Left Wing Mirror" in parts() and not plate_questions(out, marks)
+          and session().plate_check.fix_waiting,
+          "Fix, then 'also the left wing mirror is broken': the hint, the mirror added, no question", parts())
+    await text(out, "TST 3333")
+    check(typed()[0] == "TST 3333" and "Left Wing Mirror" in parts() and not plate_questions(out, marks)
+          and session().draft.plate_check == {"plate": "TST 3333", "confirmed": True},
+          "...then 'TST 3333': taken, the mirror kept, no second question, confirmed",
+          (typed(), parts(), plate_questions(out, marks), session().draft.plate_check))
+    # The plate and words in one message: the same.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    marks = len(out.markups)
+    await text(out, "TST 9999, also the left wing mirror is broken")
+    check(typed()[0] == "TST 9999" and "also the left wing mirror is broken" in READS[-1][2]
+          and not plate_questions(out, marks) and session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
+          "Fix, then 'TST 9999, also the left wing mirror is broken': the plate taken, the words with the AI, no "
+          "second question, confirmed", (typed(), plate_questions(out, marks), session().draft.plate_check))
 
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
     (_, _, (yes, fix)), = plate_questions(out)
@@ -3584,8 +3753,12 @@ async def plate_check_on() -> None:
               and out.summary_edits[-1:] == [(asked_id, tg.PLATE_TYPE_IT, None)],
               f"a bare {words!r}, the plate question the latest: its Fix -- the question edited, the plate asked for, "
               "no AI call", out.sent[sent:])
+    marks = len(out.markups)
     await text(out, "TST 9999")
-    check(typed()[0] == "TST 9999", "...then 'TST 9999': taken", typed())
+    check(typed()[0] == "TST 9999" and not plate_questions(out, marks)
+          and session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
+          "...then 'TST 9999': taken, no second question, confirmed (trial 20 Dec 2026)",
+          (typed(), session().draft.plate_check))
 
     # L1: "Plate set to" is true even if the redraft after it fails.
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
@@ -3597,15 +3770,15 @@ async def plate_check_on() -> None:
     AI["fail"] = 0
     check(out.sent[sent] == tg.PLATE_SET.format(plate="TST 9999") and tg.DRAFT_FAILED in out.sent[sent:]
           and typed()[0] == "TST 9999" == session().vehicle_plate
-          and session().draft.plate_check == {"plate": "TST 9999", "confirmed": False},
-          "Fix, then 'TST 9999', the redraft failing: the draft under review shows TST 9999 already, its check by it",
-          (out.sent[sent:], typed()[0], session().draft.plate_check))
+          and session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
+          "Fix, then 'TST 9999', the redraft failing: the draft under review shows TST 9999 already, its check by it "
+          "(confirmed: the reporter typed it in answer)", (out.sent[sent:], typed()[0], session().draft.plate_check))
     PDF_HTML.clear()
     await text(out, "confirm")
     check(filed_typed()[0] == "TST 9999" and (last_filed() or {}).get("plate_check") == {"plate": "TST 9999",
-                                                                                      "confirmed": False}
-          and line in (PDF_HTML[-1] if PDF_HTML else ""),
-          "...Confirm & save files TST 9999, with the line (the photos' plate differs)", filed_typed())
+                                                                                      "confirmed": True}
+          and line + confirmed in (PDF_HTML[-1] if PDF_HTML else ""),
+          "...Confirm & save files TST 9999, with the line (the photos' plate differs), confirmed", filed_typed())
 
     # Which reads count (review of #128): not the plate the AI was told,
     # given back; not a plate the draft took from the reporter's words;

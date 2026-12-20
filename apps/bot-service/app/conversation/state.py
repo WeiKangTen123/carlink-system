@@ -84,7 +84,8 @@ class PlateCheck:
     (review of #128 rounds 1 and 2: those are the reporter's own plates,
     not the photos'). given: every plate the reporter's plate has held.
     asked / confirmed: the plates given (keys) asked about once, and the
-    ones a "Yes, it's right" answered -- per plate given, not per plate
+    ones a "Yes, it's right" answered (a plate typed in answer to "Fix the
+    plate" is both: trial 20 Dec 2026) -- per plate given, not per plate
     read (review M3: the question never names the read, so a new misread
     asks nothing new). The live question: its token (round, in its
     buttons), the plate given it asked about (asked_for, a key; asked_plate,

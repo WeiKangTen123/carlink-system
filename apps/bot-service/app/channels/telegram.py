@@ -2295,7 +2295,9 @@ async def _plate_text(update: Update, session, text: str, user: Linked) -> bool:
     * a message with a plate given as theirs (flow.plate_after_fix): the
       plate given again -- its Yes, no AI call (review R2-L3); another --
       set at once, also on the draft under review (flow.take_typed_plate),
-      "Plate set to", and one redraft. A message with more than the plate
+      "Plate set to", and one redraft -- the plate typed counts as
+      confirmed: no question for it after the redraft (trial 20 Dec
+      2026). A message with more than the plate
       (flow.plate_only: "TST 9999, also the left wing mirror is broken", a
       template with a "Workshop:" line) is words too, kept before the
       plate's pin so the plate typed still wins (review R2-M3);

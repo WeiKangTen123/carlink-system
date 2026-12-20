@@ -9,6 +9,7 @@ rendering and confirming.
 import re
 import secrets
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
 from app.ai.extraction import draft_report
@@ -1558,7 +1559,7 @@ _PLATE_FILLER = re.compile(
 )
 
 
-def _plate_shapes(text: str):
+def _plate_shapes(text: str, plate_no: bool = False):
     """Each plate-shaped bit of the text (_PLATE_SHAPE) that can be a plate:
     not a short word or a place's number ("at 5", "bay 3", "jalan SS2"),
     nor a plate word, make or model before a number (_NOT_PLATE_WORDS).
@@ -1566,9 +1567,14 @@ def _plate_shapes(text: str):
     9999"), with its last letter when a capital follows as a plate's
     (_PLATE_TAIL: "SAB 1234 A"); None for the plate when a lone small
     letter does ("tst 9999 a": its last letter, or a word? unclear) -- not
-    an "a" that starts the next words ("tst 9999 a lorry ...")."""
+    an "a" that starts the next words ("tst 9999 a lorry ...").
+    plate_no (the story's plates only, _plates_at): a plate after a plate
+    word's "no." is one ("reg. no. ABC 1234": trial 20 Dec 2026), not a
+    place's number as after a lone "no." ("no. 3")."""
     for found in _PLATE_SHAPE.finditer(text):
-        if found.group(1).lower() in _NOT_PLATE_WORDS or _AFTER_PLACE.search(text[:found.start()]):
+        before = text[:found.start()]
+        if found.group(1).lower() in _NOT_PLATE_WORDS or (
+                _AFTER_PLACE.search(before) and not (plate_no and _PLATE_NO_BEFORE.search(before))):
             continue
         plate = f"{found.group(1).upper()} {found.group(2)}"
         end = found.end()
@@ -1907,22 +1913,74 @@ _WRONG_WORD = re.compile(r"\b(?:wrong(?:ly)?|incorrect(?:ly)?)\b", re.IGNORECASE
 # A plate word as the car's identity or its number plate, for whether a
 # clause setting plates against each other is about plates (round 2 H2).
 _PLATE_TALK = re.compile(r"\b(?:plates?|registration|reg|plat)\b", re.IGNORECASE)
+# What may stand between a name for the car and its plate, to the plate
+# (_OURS_BEFORE, _named_ours): a comma or bracket, "bearing" / "with" /
+# "registered as" / "dengan" / "bernombor", and a plate word ("registration
+# number", "plate number", "Plate:", "reg. no.", "licence plate", "nombor
+# pendaftaran") -- each optional.
+_PLATE_LEAD = (
+    r"(?:\s*[,(]\s*|\s+)(?:(?:bearing|with|registered\s+as|dengan|bernombor)\s+)?"
+    r"(?:(?:the\s+)?(?:(?:licen[cs]e\s+|number\s+)?plates?|registration|reg\.?|plat|nombor\s+(?:plat|pendaftaran)"
+    r"|no\.?\s+(?:plat|pendaftaran))(?:\s+(?:number|no\.?|plate))?\s*(?:[:#]|\b(?:is|was)\b)?\s*)?$"
+)
 # The insured car named right before a plate (round 2 M1): "the insured
 # vehicle ABC 1234", "the insured vehicle, registration ABC 1234", "the
 # reporter's car (plate ABC 1234)", "the insured vehicle's plate ABC 1234",
 # "kenderaan / kereta yang diinsuranskan ABC 1234": only there is a plate
 # known to be the car's rewritten (_clean_story) -- never after a plain "the
 # vehicle", which can be another's ("The vehicle (ABC 1234) that rear-ended
-# the insured car fled": trial prep M2).
+# the insured car fled": trial prep M2). By its make and model:
+# _named_ours (trial 20 Dec 2026).
 _OURS_BEFORE = re.compile(
     r"(?:\b(?:insured|reporter['’]s|claimant['’]s|policy\s?holder['’]s|owner['’]s)\s+"
     r"(?:vehicle|car)(?:['’]s)?"
-    r"|\b(?:kenderaan|kereta)\s+(?:yang\s+)?(?:diinsuranskan|diinsurans|pelapor))"
-    r"(?:\s*[,(]\s*|\s+)(?:(?:bearing|with|registered\s+as|dengan)\s+)?"
-    r"(?:(?:the\s+)?(?:(?:number\s+)?plates?|registration|reg\.?|plat|nombor\s+plat)(?:\s+(?:number|no\.?))?"
-    r"\s*(?:[:#]|\b(?:is|was)\b)?\s*)?$",
+    r"|\b(?:kenderaan|kereta)\s+(?:yang\s+)?(?:diinsuranskan|diinsurans|pelapor))" + _PLATE_LEAD,
     re.IGNORECASE,
 )
+# The insured car by its make and model (trial 20 Dec 2026): on staging the
+# AI named the plate it read off the photos in 5 stories of 5, each time
+# right after the car's name -- "The white Honda Vezel bearing registration
+# number ...", "involving a white Honda Vezel bearing plate number ...",
+# "the insured white Honda Vezel bearing registration number ...", "The
+# insured Honda Vezel (Plate: ...)" -- and each with the other car in the
+# same clause ("struck from behind by another vehicle"), so neither
+# _OURS_BEFORE nor a plate word in a clause with no other vehicle
+# (_PLATE_BEFORE) took it. The words right before the plate are judged
+# (_named_ours), not the whole clause: "another vehicle" elsewhere in it no
+# longer stops the rewrite.
+#
+# Colours, English and Malay, and the words that shade one.
+_COLOURS = ("white|black|silver|grey|gray|red|blue|green|yellow|orange|brown|gold|golden|beige|maroon|purple|bronze"
+            "|champagne|putih|hitam|perak|kelabu|merah|biru|hijau|kuning|oren|jingga|coklat|emas|ungu")
+_SHADES = "dark|light|bright|pearl|pearly|metallic|matte|matt|solid|gelap|cerah|metalik"
+_COLOUR_WORDS = frozenset((_COLOURS + "|" + _SHADES).split("|"))
+# A word for the car after its name ("the white Honda Vezel SUV").
+_CAR_BODIES = r"vehicle|car|suv|mpv|sedan|saloon|hatchback|hatch|crossover|coupe|wagon|estate|pick-?up"
+# Whose car: the insured's -- not a bare "owner's", which before a name
+# can be anyone's ("the third party owner's Honda Vezel").
+_OWNER_OF_OURS = r"(?:insured(?:['’]s)?|reporter['’]s|claimant['’]s|policy\s?holder['’]s)"
+# After "insured", a name the draft may not have, as a story writes one:
+# up to three capitalised words ("the insured Honda HR-V", "the insured
+# Proton X70"). Only after "insured": there the car is ours whatever it is
+# called.
+_NAME_WORDS = r"(?-i:[A-Z][A-Za-z0-9-]*)(?:\s+(?-i:[A-Z][A-Za-z0-9-]*)){0,2}"
+# Right before "a" / "the" and the car's name, words that make it the other
+# party (_named_ours): "hit by a white Honda Vezel ...", "collided with the
+# Honda Vezel ...", "a Myvi and a white Honda Vezel ...", "dilanggar oleh
+# ..." -- a car of the same make and model as the insured car.
+_OTHER_PARTY_LEAD = re.compile(
+    r"\b(?:by|with|into|onto|behind|against|from|and|or|nor|than|between|versus|vs\.?|hit|hits|struck|strikes"
+    r"|striking|rammed|rams|ramming|bumped|bumps|knocked|knocks|rear-?ended|rear-?ending|collided|colliding|overtook"
+    r"|overtaking|followed|following|chased|oleh|dengan|melanggar|dilanggar|merempuh|dirempuh|menghentam|dihentam)"
+    r"\s*$",
+    re.IGNORECASE,
+)
+# The insured car said beside the name, as the same car: "the insured
+# vehicle, a white Honda Vezel bearing ...", "... Honda Vezel (ABC 1234),
+# the insured vehicle, ...".
+_OURS_SAID_BEFORE = re.compile(r"\b" + _OWNER_OF_OURS + r"\s+(?:vehicle|car)\s*[,(]\s*$", re.IGNORECASE)
+_OURS_SAID_AFTER = re.compile(r"\s*\)?\s*,\s*(?:(?:which\s+is|being)\s+)?the\s+" + _OWNER_OF_OURS
+                              + r"\s+(?:vehicle|car)\b", re.IGNORECASE)
 # A plate word right before a plate ("plate ABC 1234", "registration:
 # ABC 1234"): the plate is rewritten when its clause is about the insured
 # car (_OUR_CAR) and no other vehicle (round 2 M1).
@@ -2023,10 +2081,24 @@ def _drop_vins(text: str) -> str:
     return _VIN_BARE.sub("", cleaned) if _VIN_WORD.search(text) else cleaned
 
 
+# A plate as a story may write it that _plate_shapes leaves out (trial 20
+# Dec 2026; the story's known plates only, _plates_at): after a plate
+# word's "no." ("reg. no. ABC 1234", "registration no. ABC 1234"), and
+# with its last letter joined on ("ABC1234X").
+_PLATE_NO_BEFORE = re.compile(r"\b(?:reg(?:istration)?|plate|vehicle|car)\.?\s+no\.?\s*$", re.IGNORECASE)
+_PLATE_JOINED = re.compile(r"\b[A-Za-z]{1,3}\s?[1-9]\d{0,3}[A-Za-z]\b")
+
+
 def _plates_at(text: str, keys) -> list[tuple[int, int]]:
-    """Where the text names one of these plates (keys, _plate_key), as
-    _plate_shapes reads plates."""
-    return [span for span, _ in _plate_shapes(text) if _plate_key(text[span[0]:span[1]]) in keys]
+    """Where the text names one of these plates (keys, _plate_key), in
+    order: as _plate_shapes reads plates, after a plate word's "no." too,
+    or with the last letter joined on (_PLATE_NO_BEFORE, _PLATE_JOINED:
+    trial 20 Dec 2026)."""
+    spans = [span for span, _ in _plate_shapes(text, plate_no=True) if _plate_key(text[span[0]:span[1]]) in keys]
+    for found in _PLATE_JOINED.finditer(text):
+        if _plate_key(found.group(0)) in keys and not any(s < found.end() and found.start() < e for s, e in spans):
+            spans.append(found.span())
+    return sorted(spans)
 
 
 def _clause_in_story(body: str, span: tuple[int, int]) -> str:
@@ -2138,25 +2210,136 @@ def _cut_clauses(body: str, plate_key: str, not_ours) -> str:
     return lead + out if out else out
 
 
-def _stands_for_ours(body: str, span: tuple[int, int]) -> bool:
+def _car_names(make, model) -> str:
+    """The draft's car as a story may name it, as a pattern: make and model,
+    the model, or the make ("Honda Vezel", "Vezel", "Honda") -- the model
+    also by its first words ("Vezel" for a "Vezel 1.5 RS"), and without the
+    make when it starts with it ("Honda Vezel" as the model); "HR-V" also as
+    "HRV" or "HR V". A part of a name of fewer than two letters and digits,
+    or with no letter ("3" of "3 Series"), names nothing. "" for none."""
+    def chunks(value) -> list[str]:
+        return re.findall(r"[A-Za-z0-9]+", str(value or ""))
+
+    def pattern(words: list[str]) -> str:
+        return r"[\s.-]*".join(re.escape(word) for word in words)
+
+    def names_a_car(words: list[str]) -> bool:
+        joined = "".join(words)
+        return len(joined) >= 2 and bool(re.search(r"[A-Za-z]", joined))
+
+    make_words, model_words = chunks(make), chunks(model)
+    if make_words and [w.lower() for w in model_words[:len(make_words)]] == [w.lower() for w in make_words]:
+        model_words = model_words[len(make_words):]
+    models = [pattern(model_words[:n]) for n in range(len(model_words), 0, -1) if names_a_car(model_words[:n])]
+    names = [pattern(make_words) + r"\s+" + name for name in models] if names_a_car(make_words) else []
+    names += models
+    if names_a_car(make_words):
+        names.append(pattern(make_words))
+    return "|".join(f"(?:{name})" for name in names)
+
+
+@lru_cache(maxsize=64)
+def _named_ours_patterns(make, model, colour) -> tuple:
+    """_named_ours's two patterns for a draft's make, model and colour
+    (trial 20 Dec 2026), each to the plate (_PLATE_LEAD):
+
+      * the insured car by name: "the insured (colour) <name>", "the
+        insured Honda Vezel (Plate: ", "the insured's white Myvi, plate ",
+        and in Malay "(kereta) <name> (colour) yang diinsuranskan" -- the
+        name the draft's (_car_names) or up to three capitalised words
+        (_NAME_WORDS), a word for the car after it ("SUV", "car") or the
+        word alone ("the insured white car");
+      * "a" / "an" / "the", a colour and the draft's make and/or model:
+        "the white Honda Vezel bearing registration number ", "a white
+        Honda Vezel bearing plate number " -- None when the draft names no
+        make or model. A colour here is the draft's own (or a word that
+        shades it, "pearl white") when the draft has one: "the black
+        Honda Vezel" beside a white one is another car; with none, any.
+
+    The first named group, "np", is where the name starts."""
+    names = _car_names(make, model)
+    name = f"(?:{names}|{_NAME_WORDS})" if names else f"(?:{_NAME_WORDS})"
+    any_colour = rf"(?:(?:{_COLOURS}|{_SHADES})\s+){{0,2}}"
+    year = r"(?:(?:19|20)\d\d\s+)?"
+    insured = re.compile(
+        rf"(?P<np>(?<![\w-]){_OWNER_OF_OURS}\s+{year}{any_colour}(?:{name}(?:\s+(?:{_CAR_BODIES}))?|(?:{_CAR_BODIES}))"
+        rf"|\b(?:(?:kereta|kenderaan)\s+)?{name}(?:\s+(?:{_COLOURS}|{_SHADES})){{0,2}}\s+(?:yang\s+)?"
+        rf"(?:diinsuranskan|diinsurans))(?:['’]s)?" + _PLATE_LEAD,
+        re.IGNORECASE,
+    )
+    if not names:
+        return insured, None
+    words = re.findall(r"[A-Za-z]+", str(colour or ""))
+    if any(word.lower() in _COLOUR_WORDS for word in words):
+        colours = "|".join(re.escape(word) for word in words) + "|" + _SHADES
+    else:
+        colours = _COLOURS + "|" + _SHADES
+    named = re.compile(
+        rf"(?P<np>\b(?:a|an|the)\s+{year}(?:(?:{colours})\s+){{0,2}}(?:{names})(?:\s+(?:{_CAR_BODIES}))?)"
+        rf"(?:['’]s)?" + _PLATE_LEAD,
+        re.IGNORECASE,
+    )
+    return insured, named
+
+
+def _named_ours(body: str, span: tuple[int, int], car: tuple) -> bool:
+    """Whether the words right before the plate at span name the insured
+    car by its make and model (trial 20 Dec 2026; _named_ours_patterns):
+    "the insured (white) Honda Vezel ..." always; "a / the (white) Honda
+    Vezel ..." (car: the draft's make, model and colour) unless that name
+    can be another car of the same make and model -- after "by", "with",
+    "and", "hit" ... (_OTHER_PARTY_LEAD: "struck by the white Honda Vezel
+    ABC 1234"), or in a sentence that names the insured car apart from it
+    ("A white Myvi ABC 1234 then hit the insured vehicle"), unless it says
+    that is the same car ("the insured vehicle, a white Honda Vezel ...":
+    _OURS_SAID_BEFORE/_AFTER). Another vehicle's own words right before the
+    plate ("another vehicle bearing plate ...", "the other car (...)", "the
+    third party's Myvi ...", "TP vehicle ...") never match. In doubt the
+    plate stays as written: a plate the AI read for the car, left in the
+    story, says less than the reporter's plate put on another car.
+    A later mention of the same plate after a plain "the vehicle" is not
+    rewritten either (trial prep M2 stands)."""
+    insured, named = _named_ours_patterns(*car)
+    before, after = body[:span[0]], body[span[1]:]
+    if insured.search(before):
+        return True
+    found = named.search(before) if named is not None else None
+    if found is None:
+        return False
+    lead = before[:found.start("np")]
+    if _OTHER_PARTY_LEAD.search(lead):
+        return False
+    if _OURS_SAID_BEFORE.search(lead) or _OURS_SAID_AFTER.match(after):
+        return True
+    return not (_OUR_CAR.search(lead) or _OUR_CAR.search(after))
+
+
+def _stands_for_ours(body: str, span: tuple[int, int], car: tuple = (None, None, None)) -> bool:
     """Whether the plate at span in a story's sentence stands for the
     insured car (round 2 M1): the insured car named right before it
     (_OURS_BEFORE: "the insured vehicle ABC 1234", "the reporter's car
-    (ABC 1234)"), or a plate word right before it in a clause about the insured
-    car and no other vehicle ("the insured vehicle's rear plate ABC 1234").
-    Never in a clause setting plates against each other
-    (_SAYS_WRONG with a plate word or a second plate: round 2 H2)."""
+    (ABC 1234)"; by its make and model, car the draft's make, model and
+    colour: _named_ours, trial 20 Dec 2026), or a plate word right before
+    it in a clause about the insured car and no other vehicle ("the
+    insured vehicle's rear plate ABC 1234"). Never in a clause setting
+    plates against each other (_SAYS_WRONG with a plate word or a second
+    plate: round 2 H2), nor in a sentence that does so with a second plate
+    in another clause, which _cut_clauses left as it was ("The white Honda
+    Vezel ABC 1234, while the reporter typed TST 1214, was struck ...":
+    trial 20 Dec 2026, where a name now reaches such a plate)."""
     clause = _clause_in_story(body, span)
     if _SAYS_WRONG.search(clause) and (_PLATE_TALK.search(clause) or len(list(_plate_shapes(clause))) > 1):
         return False
+    if _SAYS_WRONG.search(body) and any(_plate_shapes(body[:span[0]] + " " + body[span[1]:])):
+        return False
     before = body[:span[0]]
-    if _OURS_BEFORE.search(before):
+    if _OURS_BEFORE.search(before) or _named_ours(body, span, car):
         return True
     return bool(_PLATE_BEFORE.search(before) and _OUR_CAR.search(clause) and not _OTHER_VEHICLE.search(clause))
 
 
 def _clean_story(story: Optional[str], plate: Optional[str], *,
-                 not_ours: frozenset | set = frozenset()) -> Optional[str]:
+                 not_ours: frozenset | set = frozenset(), car: tuple = (None, None, None)) -> Optional[str]:
     """The AI's story with the reporter's plate in it, and no VIN (F5).
 
     plate: the reporter's plate the draft shows (typed, or given in their
@@ -2164,7 +2347,8 @@ def _clean_story(story: Optional[str], plate: Optional[str], *,
     goes, and no plate is touched (round 1 H1). not_ours: keys (_plate_key)
     of plates known to be this car's under another value -- the AI's photo
     read, plates the reporter's words replaced (_story_for) -- never a
-    third party's.
+    third party's. car: the draft's make, model and colour, for where the
+    story names the car by them (_named_ours: trial 20 Dec 2026).
 
     In this order:
       1. a VIN goes (_drop_vins);
@@ -2192,7 +2376,7 @@ def _clean_story(story: Optional[str], plate: Optional[str], *,
         if plate_key:
             body = _cut_clauses(body, plate_key, keys)
             for start, stop in reversed(_plates_at(body, keys) if keys else []):
-                if _stands_for_ours(body, (start, stop)):
+                if _stands_for_ours(body, (start, stop), car):
                     body = body[:start] + plate + body[stop:]
         if body != was and not re.search(r"[A-Za-z0-9]", body):
             continue  # nothing but a VIN or the plate's talk was in it
@@ -2212,7 +2396,8 @@ def _story_for(draft: SecurityIncidentDraft, ai_draft: dict, description: str, s
     and before (session.read_plates), unless the reporter's words name them
     and don't deny them ("WXY 1234 is the courtesy car"), and the plates
     their words replaced, now or before (session.replaced_plates) -- never
-    the third party's (round 1 M1)."""
+    the third party's (round 1 M1); car: the draft's make, model and colour
+    (trial 20 Dec 2026: the AI's stories name the car by them)."""
     vehicle = draft.vehicle_info
     plate = vehicle.plate_number if vehicle else None
     typed = getattr(session, "vehicle_plate", None) if session is not None else None
@@ -2229,7 +2414,8 @@ def _story_for(draft: SecurityIncidentDraft, ai_draft: dict, description: str, s
         named |= {_plate_key(line[s:e]) for (s, e), _ in _plate_shapes(line) if not _denied(line, (s, e))}
     third = _third_party_plates(draft, getattr(session, "draft", None))
     not_ours = (wrong | (reads - named)) - third - {""}
-    return _clean_story(draft.description, plate, not_ours=not_ours)
+    return _clean_story(draft.description, plate, not_ours=not_ours,
+                        car=(vehicle.make, vehicle.model, vehicle.color))
 
 
 # --- The car's own facts on a redraft (_carry_over_vehicle)
@@ -2742,7 +2928,10 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
 #    (round 2 L1: old words can still hold one the model may prefer).
 # So a reporter who typed the plate the photos show and later gives another
 # is asked once and the PDF has the line; one who fixes a typo to the plate
-# the photos show is not (the plate given is then the plate read).
+# the photos show is not (the plate given is then the plate read). A plate
+# typed in answer to "Fix the plate" is the reporter's answer: never asked
+# about again, confirmed in the line if the photos still differ
+# (take_typed_plate, trial 20 Dec 2026).
 
 
 def plate_check_on() -> bool:
@@ -2880,14 +3069,28 @@ def take_typed_plate(session, plate: str) -> None:
     (pin_caption_details), and the draft under review shows it at once --
     so if the redraft after it fails, Confirm & save still files the plate
     the chat said was set (review L1) -- with its plate check by it
-    (set_plate_check; nothing asked: the redraft asks, if anything)."""
+    (set_plate_check; nothing asked here).
+
+    The plate typed is the reporter's answer to the question, so it counts
+    as asked and confirmed (trial 20 Dec 2026: the redraft after "should be
+    TST 2222" asked "Is TST 2222 right?" about the plate just typed). The
+    redraft asks nothing about it; if the photos' plate still differs, the
+    PDF line says "(reporter confirmed the plate given)"; if it now
+    matches, there is no line, as before. A different plate given later
+    some other way (a "Vehicle Plate:" caption, words) is asked about as
+    any plate given is."""
     session.vehicle_plate = plate
     pin_caption_details(session, {"vehicle_plate": plate})
     draft = session.draft
     if draft.vehicle_info is None:
         draft.vehicle_info = VehicleInfo()
     draft.vehicle_info.plate_number = plate
-    session.plate_check.fix_waiting = False
+    check = session.plate_check
+    check.fix_waiting = False
+    key = _check_key(plate)
+    if key:
+        check.asked.add(key)
+        check.confirmed.add(key)
     set_plate_check(session)
 
 
