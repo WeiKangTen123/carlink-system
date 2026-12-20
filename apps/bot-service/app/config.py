@@ -615,7 +615,8 @@ class Settings(BaseSettings):
     @field_validator("intake_sort_retry_skipped", "intake_keep_other_side", "intake_sort_rescue",
                      "intake_keep_sort_label", "intake_firm_words", "intake_user_fields",
                      "photo_store_compress", "seal_company_keys", "telegram_pdf_in_chat",
-                     "telegram_keep_unnamed_parts", "telegram_plate_from_words", "telegram_story_clean")
+                     "telegram_keep_unnamed_parts", "telegram_plate_from_words", "telegram_story_clean",
+                     "telegram_plate_check")
     @classmethod
     def _off_on(cls, value, info):
         return _one_of(value, OFF_ON, info.field_name)
@@ -863,6 +864,22 @@ class Settings(BaseSettings):
     # rewritten; and a labelled VIN goes. Changes what goes into the PDF,
     # so it joins the detection profile once on. WhatsApp's chat shares it.
     telegram_story_clean: str = "off"
+    # The plate the reporter gave against the plate the AI read off the
+    # photos, in the staff Telegram chat (flow.check_plate, M4: owner
+    # decision of 20 Dec 2026): "off" -- nothing checked, byte for byte as
+    # before. "on": when they differ, the draft carries a plate check and
+    # the PDF one neutral line under the registration number ("Plate
+    # check: the plate seen in the photos may differ from the plate given.
+    # Please verify.", never the plate read), and the bot asks once per
+    # plate given "... Is <plate> right?" [Yes, it's right] [Fix the plate]
+    # (a typed "yes" / "ok" / "betul" while it is open is its Yes, never a
+    # Confirm); a Yes adds "(reporter confirmed the plate given)". Never
+    # blocks Confirm & save. The staff chat's quick drafts only: with
+    # TELEGRAM_CHAT_FULL_DETECTION on, M4 does nothing on its readings
+    # (only on a quick draft it falls back to); WhatsApp's chat is as
+    # before. Changes what goes into the PDF (and the Excel copy), so it
+    # joins the detection profile once on.
+    telegram_plate_check: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.
     # "off": L1 (intake/link_table.json) as it is, byte for byte. "shadow":

@@ -88,6 +88,36 @@ TOO_LARGE_IMAGE_DATA_URI = "data:image/svg+xml;base64," + base64.standard_b64enc
 # What the letter says in place of a figure the surveyor hasn't agreed yet.
 TO_BE_AGREED = "(to be agreed)"
 
+# TELEGRAM_PLATE_CHECK (M4, owner decision 20 Dec 2026): the one neutral line
+# under the registration number when the staff chat found the plate given
+# different from the plate the AI read off the photos (data.plate_check,
+# conversation/flow.check_plate), and what a reporter's "Yes, it's right"
+# adds. Never the plate read: it is not on the case to print.
+PLATE_CHECK_LINE = "Plate check: the plate seen in the photos may differ from the plate given. Please verify."
+PLATE_CHECK_CONFIRMED = " (reporter confirmed the plate given)"
+
+
+def _plate_key(value) -> str:
+    """A plate's letters and digits, lower case, O as 0 and I as 1
+    (conversation/flow._check_key's rule): "TST 1214", "tst-1214" and
+    "TST 12I4" are one plate."""
+    key = "".join(ch for ch in str(value or "").lower() if ch.isascii() and ch.isalnum())
+    return key.replace("o", "0").replace("i", "1")
+
+
+def plate_check_line(report: dict) -> str:
+    """The plate check's line for the PDF, or "": only while the case's plate
+    is still the plate the check was about (a person who changed it on the
+    case page has looked at it), with the reporter's confirmation when they
+    gave one."""
+    check = (report or {}).get("plate_check")
+    if not isinstance(check, dict):
+        return ""
+    plate = ((report or {}).get("vehicle_info") or {}).get("plate_number")
+    if not _plate_key(plate) or _plate_key(plate) != _plate_key(check.get("plate")):
+        return ""
+    return PLATE_CHECK_LINE + (PLATE_CHECK_CONFIRMED if check.get("confirmed") is True else "")
+
 
 def _num(value) -> float:
     try:
@@ -215,6 +245,9 @@ def report_view(report: dict) -> dict:
         # not "Not recorded" / "(to be issued)" (review M5).
         "na": na_must_haves(report),
         "plate": str(vehicle.get("plate_number") or "").strip(),
+        # The chat's plate check (TELEGRAM_PLATE_CHECK): "" when there is
+        # none, as on every case before it (plate_check_line).
+        "plate_check": plate_check_line(report),
         "make_model": " ".join(str(x).strip() for x in (vehicle.get("make"), vehicle.get("model")) if x and str(x).strip()),
         "workshop": str(insurance.get("workshop_assigned") or "").strip(),
         "list_rows": list_rows,

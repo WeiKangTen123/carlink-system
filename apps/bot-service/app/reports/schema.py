@@ -1021,6 +1021,19 @@ class SecurityIncidentDraft(BaseModel):
     # a dump while None (_without_unset_ai_words), so with the switch off a
     # reading saves byte for byte what it did before.
     ai_words: SkipJsonSchema[Optional[dict]] = None
+    # TELEGRAM_PLATE_CHECK on (M4, owner decision 20 Dec 2026): the staff
+    # chat found the plate the reporter gave different from the plate the
+    # AI read off the photos (conversation/flow.check_plate). {"plate": the
+    # plate given, as the draft shows it; "confirmed": True once the
+    # reporter tapped "Yes, it's right"}. The PDF prints one neutral line
+    # under the registration number while the case's plate is still that
+    # one (rendering/renderer.plate_check_line) -- never the plate read,
+    # which is kept nowhere here. Out of the schema like ai_words (code
+    # writes it, never the model; POST/PUT /reports never take a browser's:
+    # api/main.py),
+    # and left out of a dump while None, so with the switch off a draft
+    # saves byte for byte what it did before.
+    plate_check: SkipJsonSchema[Optional[dict]] = None
     bola_assessment: Optional[BolaLiabilityAssessment] = Field(default_factory=BolaLiabilityAssessment)
     reported_to_authorities: bool = False
     authority_reference: Optional[str] = None
@@ -1032,6 +1045,6 @@ class SecurityIncidentDraft(BaseModel):
 
     @model_serializer(mode="wrap")
     def _without_unset_ai_words(self, handler):
-        return _without_defaults(handler(self), {"ai_words": None})
+        return _without_defaults(handler(self), {"ai_words": None, "plate_check": None})
 
 
