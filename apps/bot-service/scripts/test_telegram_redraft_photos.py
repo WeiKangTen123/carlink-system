@@ -283,6 +283,14 @@ Found in a real-case test on the staging bot (2026-12-14):
      wrote it, the re-read's list -- and none of F4-F6's code runs; each
      switch joins the detection profile only once on.
 
+Found on the staging bot (2026-12-19):
+
+ 31. the car's make and model the first read gave stay when a side
+     correction's re-read leaves the model out ("wrong side ... it's the
+     RIGHT side" showed "Honda (SUV)"): in the draft, the chat's car line
+     and what is filed (flow._carry_over_vehicle); words about the model
+     let the re-read's empty answer stand.
+
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
     for is not added (_carry_over_damage);
@@ -423,7 +431,8 @@ SHOWS = {1: "Front Bumper", 2: "Bonnet", 3: "Front Bumper", 4: "Left Front Door"
 SEVERITY = {"Front Bumper": "Moderate", "Bonnet": "Minor", "Left Front Door": "Severe", "Left Wing Mirror": "Minor"}
 NAMED = tuple(SEVERITY)
 AI = {"stubborn": False, "fail": 0, "drop": None, "facts": False, "shows": None, "sev": {}, "level": None,
-      "plate": None, "when": None, "where": None, "names": None, "deaf_plate": False, "story": None, "third": None}
+      "plate": None, "when": None, "where": None, "names": None, "deaf_plate": False, "story": None, "third": None,
+      "car": None}
 FRESH_AI = dict(AI)
 # What the AI "reads off the photos" when AI["facts"] (made up): each loses to
 # the typed template's value.
@@ -460,7 +469,9 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     never picks the plate out of the words -- it gives the plate it was told
     as a known fact (the typed one: what the model did on staging), or the
     photo's on a first read. AI["story"] (F5): the story ("What happened")
-    it writes; AI["third"]: a third party's plate it reads."""
+    it writes; AI["third"]: a third party's plate it reads. AI["car"]: the
+    make, model, body type... it reads off the photos (made up; a key left
+    out is left empty, as the model leaves a model it can't read)."""
     READS.append((len(photo_paths), dict(known_facts or {}), description, known_facts))
     if AI["fail"]:
         AI["fail"] -= 1
@@ -509,6 +520,8 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
                           else PHOTO_FACTS["when"] if AI["facts"] else None)
     if AI["third"]:
         facts["third_party_info"] = {"plate_number": AI["third"]}
+    if AI["car"]:
+        facts["vehicle_info"] = {**(facts.get("vehicle_info") or {}), **AI["car"]}
     return SecurityIncidentDraft(
         description=AI["story"] or "(fake read)", damage_summary=items,
         damaged_parts=[i.part for i in items] + [p for p in AI["names"] or [] if p not in {i.part for i in items}],
@@ -3090,6 +3103,45 @@ async def check_switches_off() -> None:
     check(ran == [], "...and none of F4-F6's code ran", ran)
 
 
+def car_line(out: Outbox) -> str:
+    """The summary's car line as the chat shows it now."""
+    return next((line for line in shown_summary(out).splitlines() if line.startswith("\N{AUTOMOBILE}")), "")
+
+
+async def check_car_kept_on_redraft() -> None:
+    print("31. the car's model the first read gave stays when a side correction's re-read leaves it out "
+          "(staging, 2026-12-19)")
+    out = await first_draft(car={"make": "Honda", "model": "HR-V", "body_type": "SUV", "color": "White"})
+    v = session().draft.vehicle_info
+    check((v.make, v.model) == ("Honda", "HR-V") and "Honda HR-V (SUV)" in car_line(out),
+          "first draft: the make and model the photos show, in the car line", car_line(out))
+    AI["car"] = {"make": "Honda", "body_type": "SUV"}  # the re-read leaves the model and colour out
+    await text(out, "wrong side, the damage is on the other side. it's the RIGHT side")
+    v = session().draft.vehicle_info
+    check((v.make, v.model, v.color) == ("Honda", "HR-V", "White"),
+          "the side correction's redraft keeps the model and colour the re-read left out", (v.make, v.model, v.color))
+    check("Honda HR-V (SUV)" in car_line(out), "...and the chat's car line has the model (not 'Honda (SUV)')",
+          car_line(out))
+    check((session().ai_draft.get("vehicle_info") or {}).get("model") == "HR-V",
+          "...as the AI's own reading (the earlier read's), not a person's", session().ai_draft.get("vehicle_info"))
+    await text(out, "the model is wrong")
+    v = session().draft.vehicle_info
+    check(v.make == "Honda" and v.model is None and v.color == "White",
+          "'the model is wrong', the re-read giving none: the model left empty, the rest kept",
+          (v.make, v.model, v.color))
+    await text(out, "confirm")
+    filed = (last_filed() or {}).get("vehicle_info") or {}
+    check(filed.get("make") == "Honda" and not filed.get("model") and filed.get("color") == "White",
+          "...and filed so", filed)
+    out = await first_draft(car={"make": "Honda", "model": "HR-V", "body_type": "SUV"})
+    AI["car"] = {"make": "Honda", "body_type": "SUV"}
+    await text(out, "wrong side, it's the RIGHT side")
+    await text(out, "confirm")
+    filed = (last_filed() or {}).get("vehicle_info") or {}
+    check((filed.get("make"), filed.get("model")) == ("Honda", "HR-V"), "a side correction, then Confirm: the model "
+          "is filed", filed)
+
+
 def make_person() -> None:
     db = SessionLocal()
     try:
@@ -3136,6 +3188,7 @@ async def run_all() -> None:
         await check_story_cleaned()
         await check_keep_unnamed_parts()
         await check_switches_off()
+        await check_car_kept_on_redraft()
 
 
 def main() -> int:
