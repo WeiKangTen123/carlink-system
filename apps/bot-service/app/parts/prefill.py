@@ -1234,9 +1234,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # own kept rows' (a row already printed is the sensor's line; review
         # H2) -- is worded as that end's sensor (worded_as) and priced from
         # that end's past lines only (keep_line).
-        # Its own row is a main sensor line (main_line): a kept sub-part
-        # alone (a priced "Parking sensor bracket") is not the sensor's row,
-        # and the sensor's own is made beside it (review R3-M1).
+        # Its own kept row is any but a sub-part: a kept sub-part alone (a
+        # priced "Parking sensor bracket") is not the sensor's row, and the
+        # sensor's own is made beside it (review R3-M1); a person's "PDC
+        # sensor" or a plain "Parking sensor" is (review R4-L1).
         worded_as, keep_line, main_line = part["part"], None, None
         if sensors_on and key == PLAIN_SENSOR:
             end = case_sensor_end or _kept_sensor_end(own)
@@ -1245,7 +1246,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 if end == "front":
                     worded_as = FRONT_SENSOR
                 has_own_row = any(r.get("source_part") and not is_fitting_row(r)
-                                  and main_line(r.get("part_name") or "") for r in own)
+                                  and not _SENSOR_SUB_PART.search(r.get("part_name") or "") for r in own)
         # Kept lines that stand for this part's side (or no side): suggest()
         # strips LH/RH when it leaves out lines already in the table, so a
         # kept "Tail lamp LH" must not hide the lines for Right Tail Lamp.
@@ -1314,6 +1315,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                         namers[part["part"]] = _sided_namer(db, part, vehicle)
                     _refresh_kept(moved, part, namers[part["part"]])
                     covered = True
+            # c3: nor the sensor's own row a person unticked, as below (its
+            # kit's lines all kept, the next sync comes here; review R4-L1).
+            if main_line is not None and (key, *line_key(row_part_name)) in dismissed_lines:
+                covered = True
             if not covered and (key, row_part_name) not in seen:
                 seen.add((key, row_part_name))
                 new_rows.append(_unpriced_row(part, row_part_name))
@@ -1321,11 +1326,16 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # c3: the past lines found hold no main sensor line (its sub-parts
         # only, e.g. a rear kit's bracket on a front case, no front sensor
         # line in the make's cases either): the sensor's own row, unpriced,
-        # first -- the bracket beside it, never instead (review R3-M1).
+        # first -- the bracket beside it, never instead (review R3-M1). Not
+        # when a kept row stands for it, as on the not-found path above, nor
+        # when a person unticked it (dismissed_lines, as the kit's lines;
+        # review R4-L1).
         if main_line is not None and not has_own_row and not any(
                 main_line(ln["name"]) for ln in found["lines"] + list(found.get("held") or [])):
             row_part_name = row_name(db, worded_as, vehicle, unsided=part["unsided"])
-            if not _covered(row_part_name, own_keys) and (key, row_part_name) not in seen:
+            stands = _covered(row_part_name, own_keys) or _covered(part["part"], own_keys)
+            if (not stands and (key, *line_key(row_part_name)) not in dismissed_lines
+                    and (key, row_part_name) not in seen):
                 seen.add((key, row_part_name))
                 new_rows.append(_unpriced_row(part, row_part_name))
         # _rows_for gives one row per past line, in order.

@@ -40,7 +40,9 @@ and the price book's families are as before:
      cases kept only a sub-part for the case's end (a rear kit's bracket
      on a front case) never prints the sub-part alone: the sensor's own
      row -- the make's front line, else unpriced -- with it, on every
-     sync (review R3-M1);
+     sync (review R3-M1); a kept row of the sensor's that is no sub-part
+     ("Parking sensor", a person's "PDC sensor") stands for it, and a
+     sensor row a person unticked stays out (review R4-L1);
   6. the PDF and the Excel copy print the Annex A wording; the damage item
      and the chat summary keep "Parking Sensor".
 
@@ -563,6 +565,52 @@ def check_sub_parts_alone() -> None:
           "...switch off: as master", off)
 
 
+def check_kept_sensor_rows() -> None:
+    """Review R4-L1: on a front case whose lines are sub-parts only, a kept
+    sensor row the end rules don't read as front still stands for the
+    sensor -- no extra unpriced "Front parking sensor" beside it."""
+    print("5d. a kept sensor row stands for the sensor; an unticked one stays out (review R4-L1)")
+
+    def typed(wording: str, est: float, line_id: str) -> dict:
+        return {"part_name": wording, "source_part": PS, "qty": 1.0, "workshop_est": est, "discount_pct": 20.0,
+                "is_net_item": False, "condition": "Cracked", "origin": "typed", "price_source": "typed",
+                "prefilled": False, "line_id": line_id}
+
+    for row, label in ((typed("Parking sensor", 0.0, "sb11-plain"), "a typed plain 'Parking sensor'"),
+                       (typed("Parking sensor", 230.0, "sb11-plain-priced"), "a kept priced 'Parking sensor 230'"),
+                       (typed("PDC sensor", 230.0, "sb11-pdc"), "a person's 'PDC sensor 230'")):
+        with switch("on"):
+            first = sync(VREAR, [FB, PS], [row], make=VEXOR)
+            second = sync(VREAR, [FB, PS], first, make=VEXOR)
+            third = sync(VREAR, [FB, PS], second, make=VEXOR)
+        want = sorted([(row["part_name"], PS, row["workshop_est"]), ("Parking sensor bracket", PS, 15.0)])
+        got = [sorted(x for x in lines(rows) if x[1] == PS) for rows in (first, second, third)]
+        check(got == [want] * 3 and not any(stale_rows(rows) for rows in (first, second, third)),
+              f"{label} on a front case, the model's lines a rear kit: no 'Front parking sensor' beside it, "
+              "syncs 1, 2 and 3 (on)", got)
+        with switch("off"):
+            off = sorted(x for x in lines(sync(VREAR, [FB, PS], [row], make=VEXOR)) if x[1] == PS)
+        check(off == sorted([(row["part_name"], PS, row["workshop_est"]), ("Parking sensor bracket", PS, 15.0),
+                             ("Reverse sensor", PS, 250.0)]), "...switch off: as master ('Reverse sensor' beside it)",
+              off)
+    # The sensor's own row unticked (the step-4A checklist, dismissed_lines):
+    # it stays out, also once the bracket is a kept row (the next sync takes
+    # the path with no past line left to add).
+    unticked = {"dismissed_lines": [[PS, *prefill.line_key("Front parking sensor")]]}
+    with switch("on"):
+        first = sync(VREAR, [FB, PS], extra=unticked, make=VEXOR)
+        second = sync(VREAR, [FB, PS], first, extra=unticked, make=VEXOR)
+    got = [[x for x in lines(rows) if x[1] == PS] for rows in (first, second)]
+    check(got == [[("Parking sensor bracket", PS, 15.0)]] * 2,
+          "the unpriced 'Front parking sensor' unticked: it stays out, syncs 1 and 2 (on)", got)
+    with switch("on"):
+        first = sync(VREAR, [FB, PS], make=VEXOR)
+        second = sync(VREAR, [FB, PS], first, make=VEXOR)
+    got = [sorted(x for x in lines(rows) if x[1] == PS) for rows in (first, second)]
+    check(got == [[("Front parking sensor", PS, 0.0), ("Parking sensor bracket", PS, 15.0)]] * 2,
+          "...not unticked: there, syncs 1 and 2 (review R3-M1, unchanged)", got)
+
+
 def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
     draft = SecurityIncidentDraft(description="Reversed into a post at the car park.",
                                   vehicle_info={"make": MAKE, "model": FRONTA, "plate_number": "TST 1234"},
@@ -817,6 +865,7 @@ def main() -> int:
     check_saved_cases()
     check_sensor_sub_parts()
     check_sub_parts_alone()
+    check_kept_sensor_rows()
     check_sensor_printed()
     check_police_reading()
     check_police_ai()
