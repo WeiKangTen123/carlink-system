@@ -274,7 +274,12 @@ Found in a real-case test on the staging bot (2026-12-14):
      model); a sentence that names the reporter's plate already never
      rewritten (35 side-by-side wordings, never "TST 1221 ... TST 1221");
      a ";" or "," in brackets never splits a sentence; a plate rewritten
-     changes the plate alone;
+     changes the plate alone. Round 2: never a name beside "the insured
+     car, ..." after "that" / "which" / a collision verb; "was struck",
+     "sustained", "was stationary" only with another vehicle named after
+     it as what hit it, never with "the reporter" / "the policyholder"
+     after it; "involving ..." only after "collision / accident", never a
+     hit-and-run (27 more other-car wordings as written);
  29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
      damage words, a part those words don't name stays when the re-read
      drops it -- off, the re-read's list stands, as before. A part the
@@ -340,7 +345,8 @@ Owner decision M4 (20 Dec 2026), and the review of #128 (round 1):
      if the photos still differ, none if they now match (trial 20 Dec
      2026; a later caption's plate is still asked about) -- so does a
      photo's "Vehicle Plate:" caption sent then (review of #129 L3), never
-     the third party's plate; a message
+     the third party's plate, and a failed redraft after it still files it
+     (round 2 L2); a message
      without one: "Please send just the plate" once, then words as before
      (review M2). Which reads count: not the plate the AI was told, given
      back; not one a draft took from the reporter's words; every other --
@@ -3158,19 +3164,81 @@ async def story_cleaned_on() -> None:
               "brackets (it was cut to 'TST 1221 per reporter) was struck ...')", got)
     for story, want in (
             # The same make and model named as another party's anywhere in
-            # the story: a bare name may be either car; "insured" still ours.
+            # the story: a bare name may be either car, and so may one beside
+            # "the insured vehicle, ..." (round 2 H1); "the insured Honda
+            # Vezel" is still ours.
             ("The white Honda Vezel ABC 7530 X was struck from behind by another white Honda Vezel ABC 1234.", None),
             ("The white Honda Vezel ABC 7530 X was struck from behind. The third party's Honda Vezel ABC 1234 fled.",
              None),
-            ("The insured Honda Vezel ABC 7530 X was struck from behind by a white Honda Vezel ABC 1234.",
-             "The insured Honda Vezel TST 1221 was struck from behind by a white Honda Vezel ABC 1234."),
             ("The insured vehicle, a white Honda Vezel ABC 7530 X, was struck from behind by a white Honda Vezel "
-             "ABC 1234.", "The insured vehicle, a white Honda Vezel TST 1221, was struck from behind by a white "
-             "Honda Vezel ABC 1234.")):
+             "ABC 1234.", None),
+            ("The insured Honda Vezel ABC 7530 X was struck from behind by a white Honda Vezel ABC 1234.",
+             "The insured Honda Vezel TST 1221 was struck from behind by a white Honda Vezel ABC 1234.")):
         got = clean(story, "TST 1221", not_ours=both, car=car)
         check(got == (want or story), f"(review of #129 H1) {story!r}: "
-              + ("as written -- the bare name may be either car" if want is None else "ours rewritten, the other "
+              + ("as written -- the name may be either car" if want is None else "ours rewritten, the other "
                  "car's kept"), got)
+    # Review of #129, round 2. H1: a name beside "the insured car, ..."
+    # after a relative word or a collision verb is the car that hit it. M1:
+    # "was struck / sustained / was stationary" counts only with another
+    # vehicle named after it as what hit it (both cars of a collision are
+    # hit and damaged), never with our side named after it as a person.
+    # L1: "involving ..." only after "collision / accident", never a
+    # hit-and-run or what the police look into. ABC 1234 another car's.
+    other_car_r2 = (
+        "While reversing, the insured vehicle struck a stationary white Honda Vezel. The Honda Vezel bearing "
+        "registration number ABC 1234 sustained damage to its front bumper.",
+        "While reversing, the reporter's car hit a white Honda Vezel. The white Honda Vezel bearing registration "
+        "number ABC 1234 was damaged at the rear.",
+        "The insured vehicle rear-ended a white Honda Vezel at the traffic light. The white Honda Vezel bearing "
+        "registration number ABC 1234 was stationary at the time.",
+        "A white Honda Vezel, driven by the third party, rear-ended the insured vehicle. The Honda Vezel bearing "
+        "registration number ABC 1234 was also damaged at the front.",
+        "The insured vehicle was stationary when a white Honda Vezel struck it. The Honda Vezel (ABC 1234) was "
+        "damaged at the front.",
+        "A white Honda Vezel lost control and struck the insured vehicle. The white Honda Vezel (ABC 1234) "
+        "sustained front-end damage.",
+        "Two cars were involved. The white Honda Vezel bearing registration number ABC 1234 sustained front damage.",
+        "The insured vehicle collided with a white Honda Vezel. The white Honda Vezel bearing registration number "
+        "ABC 1234 sustained front damage.",
+        "The insured vehicle was struck from behind by a white Honda Vezel. The white Honda Vezel bearing "
+        "registration number ABC 1234 sustained front damage.",
+        "A white Honda Vezel bearing registration number ABC 1234 was hit when the reporter reversed out of the "
+        "bay.",
+        "A white Honda Vezel bearing registration number ABC 1234 was struck by the policyholder while reversing.",
+        "A white Honda Vezel bearing registration number ABC 1234 was struck by the claimant's vehicle while it was "
+        "stationary.",
+        "A white Honda Vezel bearing registration number ABC 1234 was hit by our client while parked.",
+        "A white Honda Vezel bearing registration number ABC 1234 was stationary when the reporter's vehicle "
+        "reversed into it.",
+        "A white Honda Vezel bearing registration number ABC 1234 was stationary when it was hit.",
+        "A white Honda Vezel bearing registration number ABC 1234 was damaged in the collision as well.",
+        "The vehicle that struck the insured car, a white Honda Vezel (ABC 1234), fled the scene.",
+        "The car that rear-ended the insured vehicle, a white Honda Vezel bearing registration number ABC 1234, did "
+        "not stop.",
+        "The car which hit the insured vehicle, a white Honda Vezel bearing registration number ABC 1234, was later "
+        "traced.",
+        "Official loss assessment report for a hit-and-run involving a white Honda Vezel bearing plate number ABC "
+        "1234.",
+        "Police are investigating an incident involving a white Honda Vezel bearing plate number ABC 1234.",
+        "The white Honda Vezel bearing registration number ABC 1234 that was stationary in front was struck by the "
+        "insured vehicle.",
+        "In front, a white Honda Vezel bearing registration number ABC 1234 was stationary.",
+        "The white Honda Vezel ABC 1234 was waiting at the junction when the insured vehicle hit it.",
+        "The white Honda Vezel ABC 1234 was waiting at the junction when the vehicle hit it.",
+        "Then a white Honda Vezel bearing registration number ABC 1234 was struck in the chain collision.",
+        "In the chain collision, a white Honda Vezel bearing registration number ABC 1234 was struck as well.",
+    )
+    for story in other_car_r2:
+        got = [clean(story, "TST 1221", not_ours=both, car=draft_car)
+               for draft_car in (car, ("Honda", "Vezel", None), ("Honda", None, "White"))]
+        check(got == [story] * 3, f"(review of #129 round 2) {story!r}: as written -- another car's plate (also for "
+              "a draft with no colour, or the make only)", got)
+    for story in ("The rear of the white Honda Vezel bearing registration number ABC 7530 X was struck.",
+                  "The rear bumper of the white Honda Vezel (ABC 7530 X) was damaged."):
+        got = clean(story, "TST 1221", not_ours=read, car=car)
+        check(got == story, f"(review of #129 round 2 M1) {story!r}: as written -- no other vehicle named as what "
+              "hit it, so it may be either car (the plate read left: the safe way to fail)", got)
     # A plate word after "the insured ..." (round 2 M1): never where another
     # car is brought in between, nor where the insured car comes after the
     # plate (on master too; review of #129 H1).
@@ -3213,6 +3281,18 @@ async def story_cleaned_on() -> None:
         got = flow._story_for(draft, {"vehicle_info": {"plate_number": "WXY 9876"}}, words, chat, {})
         check(got == story, f"_story_for, an old read of the other car's plate kept, third-party plate {tp_plate}: "
               "the other car's plate as written", got)
+    # ...and the striking car named beside "the insured car, ..." (round 2
+    # H1), with the third party's car unknown or the same make and model.
+    for story in (s for s in other_car_r2 if "insured car, a" in s or "insured vehicle, a" in s):
+        for tp_car in (None, "Honda Vezel"):
+            draft = SecurityIncidentDraft(
+                description=story, third_party_info=ThirdPartyInfo(make_model=tp_car),
+                vehicle_info=VehicleInfo(plate_number="TST 1221", make="Honda", model="Vezel", color="White"))
+            chat = SimpleNamespace(vehicle_plate="TST 1221", replaced_plates=set(), read_plates={"ABC 1234"},
+                                   draft=SecurityIncidentDraft(description="earlier"))
+            got = flow._story_for(draft, {"vehicle_info": {"plate_number": "WXY 9876"}}, words, chat, {})
+            check(got == story, f"_story_for, {story[:45]!r}..., the third party's car {tp_car!r}: the striking "
+                  "car's plate as written (review of #129 round 2 H1)", got)
     # The third party's car of the same make or model (this draft's or the
     # one before's make_model): no bare name; "the insured ..." still ours.
     for tp_car, on_earlier in (("Honda Vezel", False), ("Honda City", False), ("white Honda Vezel", True),
@@ -3743,6 +3823,28 @@ async def plate_check_on() -> None:
           "Fix, then a photo captioned 'Vehicle Plate: TST 2222' (still not the read): the answer to Fix, as a typed "
           "plate is -- one redraft, no second question, confirmed (review of #129 L3)",
           (out.sent[sent:], session().draft.plate_check))
+    # ...the redraft after the photo failing: the draft under review shows
+    # TST 2222 already, so Confirm & save files it (review of #129 round 2
+    # L2; the typed answer's review L1).
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    AI["fail"] = 5
+    sent, marks = len(out.sent), len(out.markups)
+    await photo(out, caption="Vehicle Plate: TST 2222")
+    AI["fail"] = 0
+    check(tg.DRAFT_FAILED in out.sent[sent:] and typed()[0] == "TST 2222" == session().vehicle_plate
+          and not plate_questions(out, marks)
+          and session().draft.plate_check == {"plate": "TST 2222", "confirmed": True},
+          "Fix, then a photo captioned 'Vehicle Plate: TST 2222', the redraft failing: the draft under review shows "
+          "TST 2222, its check by it, confirmed (review of #129 round 2 L2)",
+          (out.sent[sent:], typed()[0], session().draft.plate_check))
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    check(filed_typed()[0] == "TST 2222" and (last_filed() or {}).get("plate_check") == {"plate": "TST 2222",
+                                                                                      "confirmed": True}
+          and line + confirmed in (PDF_HTML[-1] if PDF_HTML else ""),
+          "...Confirm & save files TST 2222, with the line, confirmed -- never the old TST 4321", filed_typed())
     # ...not the third party's plate: asked about, as any plate given is.
     out = await first_draft(facts=True, plate="WXY 1234", third="WXY 5678", shows=REAR)
     (_, _, (yes, fix)), = plate_questions(out)

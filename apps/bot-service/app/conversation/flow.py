@@ -1999,12 +1999,14 @@ _OURS_SAID_BEFORE = re.compile(r"(?<![\w-])" + _OWNER_OF_OURS + r"\s+(?:vehicle|
 _OURS_SAID_AFTER = re.compile(r"\s*\)?\s*,\s*(?:(?:which\s+is|being)\s+)?the\s+" + _OWNER_OF_OURS
                               + r"\s+(?:vehicle|car)\b", re.IGNORECASE)
 # After the plate, words that make a car named by its make and model the
-# one that was hit, or the subject the story is about (review of #129 H1):
-# "... was struck / hit / rear-ended / damaged / stationary / stopped ...",
-# "... sustained / suffered ...", "..., which was struck ...". Not "was
-# parked" or "was travelling" (another car can be either), nor what a car
-# did ("... rear-ended the vehicle", "... then fled", "... driven by the
-# third party"): a car named so stays as written.
+# one that was hit (review of #129 H1): "... was struck / hit / rear-ended
+# / damaged / stationary / stopped ...", "... sustained / suffered ...",
+# "..., which was struck ...". Not "was parked" or "was travelling"
+# (another car can be either), nor what a car did ("... rear-ended the
+# vehicle", "... then fled", "... driven by the third party"): a car named
+# so stays as written. Both cars of a collision are hit and damaged, so
+# these count only with another vehicle named after them as what hit it
+# (_named_ours: review of #129 round 2 M1).
 _OURS_AFTER = re.compile(
     r"\s*\)?\s*,?\s*(?:(?:which|that)\s+(?:was|is|had\s+been|has\s+been)|was|is|had\s+been|has\s+been|got)\s+"
     r"(?:(?:then|later|subsequently|allegedly|reportedly|also|initially)\s+)?"
@@ -2012,10 +2014,30 @@ _OURS_AFTER = re.compile(
     r"|\s*\)?\s*,?\s*(?:sustained|suffered|incurred)\b",
     re.IGNORECASE,
 )
-# A sentence that ends right after the plate, after "involving ..." ("Official
-# loss assessment report for a rear-end collision involving a white Honda
-# Vezel bearing plate number ...": trial 20 Dec 2026).
-_INVOLVING_LEAD = re.compile(r"\binvolving\s*$", re.IGNORECASE)
+# A sentence that ends right after the plate, after "collision / accident
+# involving ..." ("Official loss assessment report for a rear-end collision
+# involving a white Honda Vezel bearing plate number ...": trial 20 Dec
+# 2026) -- never a hit-and-run, nor what the police look into, where the
+# car named may be the one that ran (_INVOLVING_NOT: review of #129 round 2
+# L1).
+_INVOLVING_LEAD = re.compile(r"\b(?:collision|accident|crash)\s+involving\s*$", re.IGNORECASE)
+_INVOLVING_NOT = re.compile(r"\b(?:hit[\s-]+and[\s-]+run|langgar[\s-]+lari|police|polis|investigat\w*|siasat\w*"
+                            r"|fled|flee\w*|escaped|abscond\w*)\b", re.IGNORECASE)
+# Before "the insured vehicle, a white Honda Vezel ...": a relative word or
+# a collision verb makes the name the other car's ("The vehicle that struck
+# the insured car, a white Honda Vezel (...), fled": review of #129 round
+# 2 H1). "A rear-end collision involving the insured vehicle, a ..." stays
+# ours.
+_RELATIVE_OR_HIT = re.compile(
+    r"\b(?:that|which|who|whose)\b|\b(?:struck|strikes|striking|hit|hits|hitting|rear-?ended|rear-?ending|rammed"
+    r"|rams|collided|bumped|knocked|crashed|reversed|melanggar|merempuh|menghentam)\b",
+    re.IGNORECASE,
+)
+# After the plate, our side as a person: "... was hit when the reporter
+# reversed", "... was struck by the policyholder", "... by our client"
+# (review of #129 round 2 M1): the car named is the one ours hit.
+_OUR_SIDE = re.compile(r"(?<![\w-])(?:reporter|policy\s?holder|claimant|assured|insured|our\s+client|pelanggan"
+                       r"\s+kami)\b", re.IGNORECASE)
 _SENTENCE_LEFT = re.compile(r"\s*\)?\s*$")
 # A plate word right before a plate ("plate ABC 1234", "registration:
 # ABC 1234"): the plate is rewritten when its clause is about the insured
@@ -2329,7 +2351,9 @@ def _named_ours_patterns(make, model, colour) -> tuple:
       * anywhere in a story, the draft's make or model named as another
         party's ("hit by a white Honda Vezel", "the third party's Honda
         Vezel", "two white Honda Vezels", "the other Honda": review of
-        #129 H1) -- None as the second is.
+        #129 H1), or as the car another hit ("the insured vehicle struck a
+        stationary white Honda Vezel": round 2 M1) -- None as the second
+        is.
 
     The first two have a named group, "np", where the name starts."""
     names = _car_names(make, model)
@@ -2354,10 +2378,12 @@ def _named_ours_patterns(make, model, colour) -> tuple:
         rf"(?:['’]s)?" + _PLATE_LEAD,
         re.IGNORECASE,
     )
-    shade = rf"(?:(?:{_COLOURS}|{_SHADES}|other|another|(?:19|20)\d\d)\s+){{0,3}}"
+    shade = (rf"(?:(?:{_COLOURS}|{_SHADES}|other|another|stationary|parked|stopped|moving|oncoming|(?:19|20)\d\d)"
+             rf"\s+){{0,3}}")
     other = re.compile(
         r"\b(?:by|with|into|onto|against|behind|third[\s-]+party(?:['’]s)?|3rd[\s-]+party(?:['’]s)?|tp|t/p|other"
-        r"|another|second|drivers?|driver['’]s|culprit|offending|at[\s-]fault|oleh|dengan|pihak\s+ketiga)"
+        r"|another|second|drivers?|driver['’]s|culprit|offending|at[\s-]fault|oleh|dengan|pihak\s+ketiga"
+        r"|struck|strikes|hit|hits|rear-?ended|rammed|bumped|knocked|overtook|melanggar|merempuh|menghentam)"
         rf"\s+(?:(?:a|an|the|sebuah)\s+)?{shade}(?:{names})(?:e?s)?\b"
         rf"|\b(?:both|two)\s+(?:(?:vehicles?|cars?)\s+(?:were|are)\s+)?{shade}(?:{names})(?:e?s)?\b",
         re.IGNORECASE,
@@ -2379,23 +2405,34 @@ def _named_ours(body: str, span: tuple[int, int], car: tuple, bare: bool = True)
     party's", "the other" (_OTHER_OWNER_END).
 
     "a / the (white) Honda Vezel ..." (car: the draft's make, model and
-    colour) only when nothing says it is another car and something says it
-    is the one hit (review of #129 H1, where it put the reporter's plate on
-    the other car in 45 wordings of 56):
+    colour) only when bare (the story never names that make or model as
+    another party's, nor does the draft: _clean_story), nothing says it is
+    another car, and something says it is the one hit (review of #129 H1,
+    where it put the reporter's plate on the other car in 45 wordings of
+    56, and round 2):
       * nothing before it, in its sentence, names another party
         (_names_other_party: "The other vehicle, a white Honda Vezel ...",
         "the driver of a white Honda Vezel ...", "The culprit was a ..."),
         nor the insured car apart from it, and it doesn't follow "by",
         "with", "and", "near", "beside" ... (_OTHER_PARTY_LEAD);
-      * and after the plate the car is the one hit or the subject ("...
-        was struck", "... sustained", "..., which was struck":
-        _OURS_AFTER), or the sentence ends after "involving ..." -- only
-        when bare (the story never names that make or model as another
-        party's, nor does the draft: _clean_story) -- or the sentence says
-        it is the insured car ("the insured vehicle, a white Honda Vezel
-        ...", "..., the insured vehicle, ...": _OURS_SAID_BEFORE/_AFTER).
+      * and either the sentence says it is the insured car ("the insured
+        vehicle, a white Honda Vezel ...", "..., the insured vehicle, ...":
+        _OURS_SAID_BEFORE/_AFTER) -- never after a relative word or a
+        collision verb ("The vehicle that struck the insured car, a ...":
+        _RELATIVE_OR_HIT, round 2 H1); or after the plate the car is the
+        one hit and another vehicle what hit it ("... sustained damage when
+        it was struck from behind by another vehicle", "... was rear-ended
+        by a lorry": _OURS_AFTER and _OTHER_VEHICLE), with our side not
+        named after it as a person ("... was struck by the policyholder",
+        "... when the reporter reversed": _OUR_SIDE, round 2 M1); or the
+        sentence ends after "collision / accident involving ..." (never a
+        hit-and-run, nor what the police look into: _INVOLVING_NOT, round 2
+        L1).
     "... rear-ended the vehicle", "... then fled", "... driven by the third
-    party", "... parked nearby" stay as written. In doubt the plate stays
+    party", "... parked nearby", "... sustained front damage" or "... was
+    stationary" with no other vehicle named after it (both cars of a
+    collision are hit and damaged: round 2 M1) stay as written. In doubt
+    the plate stays
     as written: a plate the AI read for the car, left in the story, says
     less than the reporter's plate put on another car. A later mention of
     the same plate after a plain "the vehicle" is not rewritten either
@@ -2405,20 +2442,23 @@ def _named_ours(body: str, span: tuple[int, int], car: tuple, bare: bool = True)
     found = insured.search(before)
     if found is not None:
         return not _OTHER_OWNER_END.search(before[:found.start("np")])
-    found = named.search(before) if named is not None else None
+    found = named.search(before) if named is not None and bare else None
     if found is None:
         return False
     lead = before[:found.start("np")]
     said = _OURS_SAID_BEFORE.search(lead)
     if said is not None:
-        return not _names_other_party(lead[:said.start()])
+        head = lead[:said.start()]
+        return not (_names_other_party(head) or _RELATIVE_OR_HIT.search(head))
     if _OTHER_PARTY_LEAD.search(lead) or _names_other_party(lead) or _OUR_CAR.search(lead):
         return False
     if _OURS_SAID_AFTER.match(after):
         return True
-    if not bare or _OUR_CAR.search(after):
+    if _OUR_CAR.search(after) or _OUR_SIDE.search(after):
         return False
-    return bool(_OURS_AFTER.match(after) or (_SENTENCE_LEFT.fullmatch(after) and _INVOLVING_LEAD.search(lead)))
+    if _SENTENCE_LEFT.fullmatch(after):
+        return bool(_INVOLVING_LEAD.search(lead) and not _INVOLVING_NOT.search(lead))
+    return bool(_OURS_AFTER.match(after) and _OTHER_VEHICLE.search(after))
 
 
 def _stands_for_ours(body: str, span: tuple[int, int], car: tuple = (None, None, None), bare: bool = True) -> bool:
@@ -2478,9 +2518,10 @@ def _clean_story(story: Optional[str], plate: Optional[str], *, not_ours: frozen
     read, plates the reporter's words replaced (_story_for) -- never a
     third party's. car: the draft's make, model and colour, for where the
     story names the car by them (_named_ours: trial 20 Dec 2026);
-    bare_name False: never by a bare "the <make> <model>", only where the
-    sentence says it is the insured car (_story_for: the third party's car
-    shares the make or model).
+    bare_name False: only by "the insured <make> <model>", never by a bare
+    "the <make> <model>" nor beside "the insured vehicle, ..." (_story_for:
+    the third party's car shares the make or model; review of #129 round 2
+    H1).
 
     In this order:
       1. a VIN goes (_drop_vins);
@@ -3263,18 +3304,28 @@ def caption_answers_fix(session, plate) -> bool:
     given). Only a plate a "Vehicle Plate:" line gives after "Fix the
     plate" (plate_typed: letters and digits, not the third party's); else
     nothing changes, and the plate is asked about as any plate given. The
-    caption sets the plate itself (channels/telegram._handle_photo).
-    Whether it was taken as the answer."""
+    caption has set the reporter's plate and pinned it already
+    (channels/telegram._handle_photo); as for a typed plate, the draft
+    under review shows it at once, with its plate check by it, so if the
+    redraft after the photo fails, Confirm & save files this plate, not
+    the old one (review of #129 round 2 L2). Whether it was taken as the
+    answer."""
     check = session.plate_check
     if not check.fix_waiting:
         return False
-    value = plate_typed(f"Vehicle Plate: {plate}", (), _third_party_plates(getattr(session, "draft", None)))
+    draft = getattr(session, "draft", None)
+    value = plate_typed(f"Vehicle Plate: {plate}", (), _third_party_plates(draft))
     key = _check_key(value)
     if not key:
         return False
     check.fix_waiting = False
     check.asked.add(key)
     check.confirmed.add(key)
+    if draft is not None:
+        if draft.vehicle_info is None:
+            draft.vehicle_info = VehicleInfo()
+        draft.vehicle_info.plate_number = value
+        set_plate_check(session)
     return True
 
 
