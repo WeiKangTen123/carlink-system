@@ -36,7 +36,11 @@ and the price book's families are as before:
      the same way); renamed to the car map's Front Parking Sensor (names
      on), the old row moves under it -- one row, not two (review L2); past
      front cases' "Parking sensor bracket" and odd front wordings price a
-     front case, never a rear one (review R2-L2);
+     front case, never a rear one (review R2-L2); a model whose past
+     cases kept only a sub-part for the case's end (a rear kit's bracket
+     on a front case) never prints the sub-part alone: the sensor's own
+     row -- the make's front line, else unpriced -- with it, on every
+     sync (review R3-M1);
   6. the PDF and the Excel copy print the Annex A wording; the damage item
      and the chat summary keep "Parking Sensor".
 
@@ -126,6 +130,8 @@ FAILS: list[str] = []
 MAKE, OTHER_MAKE = "Zentoro", "Solano"
 SENSA, FRONTA, FRONTB, FRONTC, TARSA, PLAIN = "Sensa", "Fronta", "Frontb", "Frontc", "Tarsa", "Plano"
 BRACKA, ODDA = "Bracka", "Odda"
+KESTRA, KREAR, KFRONT = "Kestra", "Krear", "Kfront"
+VEXOR, VREAR, VPLAIN, WYVRA, WCLIP = "Vexor", "Vrear", "Vplain", "Wyvra", "Wclip"
 FB, RB, PS = "Front Bumper", "Rear Bumper", "Parking Sensor"
 IMPACT = "vehicle_info.point_of_impact"
 
@@ -494,6 +500,69 @@ def check_sensor_sub_parts() -> None:
           "...never a rear one", on)
 
 
+def check_sub_parts_alone() -> None:
+    """Review R3-M1: the model's past sensor lines for the case's end are
+    sub-parts only -- the sensor's own row is never left out."""
+    print("5c. a sub-part alone never stands for the sensor (review R3-M1)")
+    rear_kit = (("Rear bumper", "Torn", 1, 400.0), ("Reverse sensor", "Cut/faulty", 1, 250.0),
+                ("Parking sensor bracket", "Broken", 1, 15.0))
+    # A make with a front sensor line on another model: the make's price.
+    add_book(KREAR, rear_kit, ("CL 98161", "CL 98162"), make=KESTRA)
+    add_book(KFRONT, (("Front bumper", "Torn", 1, 410.0), ("Front parking sensor", "Cracked", 1, 235.0)),
+             ("CL 98163", "CL 98164"), make=KESTRA)
+    off, on = both(KREAR, [FB, PS], make=KESTRA)
+    check(sorted(off) == [("Front bumper", FB, 410.0), ("Parking sensor bracket", PS, 15.0), ("Reverse sensor", PS, 250.0)],
+          "a front case on a rear kit, switch off: as master ('Reverse sensor' and the bracket)", off)
+    check(on == [("Front bumper", FB, 410.0), ("Front parking sensor", PS, 235.0), ("Parking sensor bracket", PS, 15.0)],
+          "...switch on: the make's 'Front parking sensor' at 235.00 and the bracket, no 'Reverse sensor'", on)
+    # A make with no front sensor line anywhere: unpriced, needs a price.
+    add_book(VREAR, rear_kit, ("CL 98171", "CL 98172"), make=VEXOR)
+    add_book(VPLAIN, (("Rear bumper", "Torn", 1, 400.0), ("Parking sensor", "Cut/faulty", 1, 230.0),
+                      ("Parking sensor holder", "Broken", 1, 12.0)), ("CL 98173", "CL 98174"), make=VEXOR)
+    add_book(WCLIP, (("Rear bumper", "Torn", 1, 400.0), ("Front & rear parking sensors", "Cut/faulty", 1, 300.0),
+                     ("Front parking sensor clip", "Broken", 1, 8.0)), ("CL 98181", "CL 98182"), make=WYVRA)
+    for model, make, sub_line, master_sensor in (
+        (VREAR, VEXOR, ("Parking sensor bracket", PS, 15.0), ("Reverse sensor", PS, 250.0)),
+        (VPLAIN, VEXOR, ("Parking sensor holder", PS, 12.0), ("Parking sensor", PS, 230.0)),
+        (WCLIP, WYVRA, ("Front parking sensor clip", PS, 8.0), ("Front & rear parking sensors", PS, 300.0)),
+    ):
+        off, on = both(model, [FB, PS], make=make)
+        sensors_on = [x for x in on if x[1] == PS]
+        check(sensors_on == [("Front parking sensor", PS, 0.0), sub_line],
+              f"{model} ({sub_line[0]!r} the only front line): an unpriced 'Front parking sensor' first, "
+              f"then the {sub_line[0]!r}", on)
+        check(master_sensor in off and sub_line in off, f"...switch off: as master ({master_sensor[0]!r})", off)
+        with switch("on"):
+            rows = sync(model, [FB, PS], make=make)
+            again = sync(model, [FB, PS], rows, make=make)
+        main = [r for r in rows if r.get("source_part") == PS and r.get("main")]
+        check([r["part_name"] for r in main] == ["Front parking sensor"]
+              and next(r for r in rows if r["part_name"] == sub_line[0]).get("condition") == "",
+              "...the sensor's own row carries the item's condition, the sub-part none",
+              [(r["part_name"], r.get("main"), r.get("condition")) for r in rows])
+        check(sorted(lines(again)) == sorted(lines(rows)) and not stale_rows(again),
+              "...synced again (its sub-part now a kept priced row): the same rows", (lines(rows), lines(again)))
+    off, on = both(KREAR, [RB, PS], make=KESTRA)
+    check(on == off and sorted(on) == [("Parking sensor bracket", PS, 15.0), ("Rear bumper", RB, 400.0),
+                                       ("Reverse sensor", PS, 250.0)],
+          "a rear case on the rear kit: unchanged, off and on", (off, on))
+    off, on = both(VPLAIN, [RB, PS], make=VEXOR)
+    check(on == off and sorted(on) == [("Parking sensor", PS, 230.0), ("Parking sensor holder", PS, 12.0),
+                                       ("Rear bumper", RB, 400.0)],
+          "a rear case on the plain sensor's kit: unchanged", (off, on))
+    # A kept priced sub-part alone on a case synced before: the sensor's own
+    # row is made beside it, never left out.
+    held = [{"part_name": "Parking sensor bracket", "source_part": PS, "qty": 1.0, "workshop_est": 15.0,
+             "discount_pct": 20.0, "is_net_item": False, "condition": "", "origin": "history", "prefilled": True,
+             "suggested_from": "2 past cases (Vexor Vrear)", "line_id": "sb11-kept-bracket"}]
+    off, on = both(VREAR, [FB, PS], held, make=VEXOR)
+    on_sensor, off_sensor = [x for x in on if x[1] == PS], [x for x in off if x[1] == PS]
+    check(on_sensor == [("Parking sensor bracket", PS, 15.0), ("Front parking sensor", PS, 0.0)],
+          "a kept priced bracket alone (front case): the sensor's own row beside it (on)", on)
+    check(off_sensor == [("Parking sensor bracket", PS, 15.0), ("Reverse sensor", PS, 250.0)],
+          "...switch off: as master", off)
+
+
 def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
     draft = SecurityIncidentDraft(description="Reversed into a post at the car park.",
                                   vehicle_info={"make": MAKE, "model": FRONTA, "plate_number": "TST 1234"},
@@ -747,6 +816,7 @@ def main() -> int:
     check_tie_breakers()
     check_saved_cases()
     check_sensor_sub_parts()
+    check_sub_parts_alone()
     check_sensor_printed()
     check_police_reading()
     check_police_ai()
