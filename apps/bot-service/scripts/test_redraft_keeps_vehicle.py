@@ -201,10 +201,12 @@ def main() -> int:
         "that's the other party's", "that one belongs to the other party",
         "the one in the photo is the other driver's", "that's the TP's",
         "the vehicle you described is the opponent's", "itu pihak ketiga punya",
+        # ...TP only as another party's or beside a car word ("tp" is also Malay "tapi")
+        "itu TP punya", "that's the TP car", "kereta TP",
         # ...broad on purpose: these fall back to master's behaviour too (the read's answer stands)
         "the other car hit my right side", "another car hit me from the right",
         "it's the right side of the car, not the left", "wrong side, it's the right side of the car",
-        "it was third party, not own damage", "the other driver hit me", "bukan kiri tp kanan",
+        "it was third party, not own damage", "the other driver hit me",
     ):
         got = vehicle_of(redraft([words], reread()))
         check({k: got[k] for k in empty} == empty, f"{words!r}: nothing put back", got)
@@ -227,7 +229,9 @@ def main() -> int:
                   # round 3: side words with "other" or "driver" are no other party
                   "it's on the other side", "driver side, not passenger side",
                   "passenger side is fine, it's the driver side", "the driver's side door is dented",
-                  "it's not on the left, it's on the right", "I don't think the bumper is dented"):
+                  "it's not on the left, it's on the right", "I don't think the bumper is dented",
+                  # "tp" = Malay "tapi" (but): a side correction, no other party
+                  "bukan kiri tp kanan", "kiri tp kanan"):
         got = vehicle_of(redraft([words], reread()))
         check(got["make"] == "Honda" and got["model"] == "HR-V" and got["color"] == "White",
               f"{words!r} is not about the car: kept", got)

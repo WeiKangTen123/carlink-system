@@ -2272,14 +2272,16 @@ _CAR_TALK = re.compile(
 # side, time, plate or insurer correction with no car word ("wrong side,
 # the damage is on the RIGHT side") still keeps the car.
 _CAR_WORD = re.compile(r"\b(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)\b", re.IGNORECASE)
-# Party words: "that's the other party's", "the other driver's", "that's
-# the TP's", "the opponent's" too (review round 3, R3-M1) -- not "other
-# side" nor a bare "driver" ("it's on the other side", "driver side, not
-# passenger side" are side corrections). "the other driver hit me" falls
-# back to master's behaviour, and so does Malay "tp" for "tapi" (but):
-# "bukan kiri tp kanan".
+# Party words: "that's the other party's", "the other driver's", "the
+# opponent's" too (review round 3, R3-M1) -- not "other side" nor a bare
+# "driver" ("it's on the other side", "driver side, not passenger side" are
+# side corrections); "the other driver hit me" falls back to master's
+# behaviour. "TP" only beside a car word ("the TP car", "kereta TP"), or as
+# another party's (_THEIRS: "the TP's", "TP punya"): a bare "tp" is Malay
+# for "tapi" (but), "bukan kiri tp kanan" a side correction.
 _PARTY_WORD = re.compile(
-    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|tp|opponents?|pihak|orang\s+lain"
+    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|opponents?|pihak|orang\s+lain"
+    r"|tp\s+(?:cars?|vehicles?|kereta|kenderaan)|(?:kereta|kenderaan)\s+tp"
     r"|some(?:one|body)\s+else|mine|ours|punya)\b",
     re.IGNORECASE,
 )
