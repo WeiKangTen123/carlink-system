@@ -279,7 +279,18 @@ Found in a real-case test on the staging bot (2026-12-14):
      "sustained", "was stationary" only with another vehicle named after
      it as what hit it, never with "the reporter" / "the policyholder"
      after it; "involving ..." only after "collision / accident", never a
-     hit-and-run (27 more other-car wordings as written);
+     hit-and-run (27 more other-car wordings as written). Round 3: "the
+     insured car, a <name> (...)" only with the insured car the subject,
+     never after a place or role ("The vehicle behind / following the
+     insured car, a ..."); "..., the insured vehicle" after the plate only
+     after an opening phrase, never "To avoid a ... (...), the insured car
+     ..."; no chain after the plate ("... and pushed into ...", "...
+     which then hit our car"); "involving ..." never after a collision
+     verb; only a vehicle after "by" counts as what hit it; a car named by
+     its make and model alone only alone in its story; never a plate a
+     list or "vs" goes on after, nor one tied to something else by the
+     words after it (25 more other-car wordings and 125 in-doubt
+     wordings as written; the trial-2 shape still the reporter's plate);
  29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
      damage words, a part those words don't name stays when the re-read
      drops it -- off, the re-read's list stands, as before. A part the
@@ -3266,6 +3277,251 @@ async def story_cleaned_on() -> None:
           "(review of #129 L1) a plate rewritten changes the plate alone: the list's indents, '( cracked )', '[ ]' "
           "and 'RM 2,500 ,' as written", got)
 
+    # Review of #129, round 3. M1: "the insured car, a <name> (plate)" only
+    # with the insured car the subject -- not after a place or role ("The
+    # vehicle behind / in front of / following ... the insured car, a ...").
+    # M2: "..., the insured vehicle" after the plate only after nothing or
+    # an opening phrase -- not "To avoid / Upon seeing a white Honda Vezel
+    # (...), the insured car ...". M3: no chain after the plate ("... and
+    # pushed into the car in front", "... which then hit our car"). L1: no
+    # "involving ..." after a collision verb. L2: only a vehicle after "by"
+    # hit it ("... waiting behind a bus when it was struck" has no hitter).
+    # ABC 1234 another car's.
+    other_car_r3 = (
+        "The vehicle behind the insured car, a white Honda Vezel (ABC 1234), failed to stop.",
+        "The car in front of the insured vehicle, a white Honda Vezel (ABC 1234), braked suddenly.",
+        "The car following the insured vehicle, a white Honda Vezel bearing registration number ABC 1234, failed to "
+        "brake.",
+        "The car tailing the insured vehicle, a white Honda Vezel (ABC 1234), failed to keep a safe distance.",
+        "Behind the insured vehicle, a white Honda Vezel (ABC 1234) failed to stop in time.",
+        "The car responsible for the damage to the insured vehicle, a white Honda Vezel (ABC 1234), was not traced.",
+        "The car approaching the insured vehicle, a white Honda Vezel (ABC 1234), did not slow down.",
+        "The vehicle ahead of the insured car, a white Honda Vezel (ABC 1234), stopped abruptly.",
+        "The car parked next to the insured car, a white Honda Vezel (ABC 1234), was also scratched.",
+        "Swerving to avoid a white Honda Vezel bearing registration number ABC 1234, the insured vehicle struck a "
+        "pillar.",
+        "To avoid a white Honda Vezel (ABC 1234), the insured car braked hard.",
+        "Upon seeing a white Honda Vezel (ABC 1234), the insured vehicle stopped.",
+        "Unable to stop in time for a white Honda Vezel (ABC 1234), the insured car hit its rear.",
+        "Having stopped for a white Honda Vezel (ABC 1234), the insured car was struck from behind.",
+        "In the chain collision, a white Honda Vezel bearing registration number ABC 1234 was struck from behind by "
+        "a lorry and pushed into the stationary car.",
+        "A white Honda Vezel bearing registration number ABC 1234 was stationary behind a lorry when the car in "
+        "front reversed into it.",
+        "A white Honda Vezel bearing registration number ABC 1234 was rear-ended by another vehicle, which then hit "
+        "our car.",
+        "A white Honda Vezel bearing registration number ABC 1234 was hit by another vehicle and then collided with "
+        "the car in front.",
+        "A white Honda Vezel bearing registration number ABC 1234 was struck from behind by another vehicle and "
+        "pushed into the rear of the car in front.",
+        "The white Honda Vezel bearing registration number ABC 1234 was waiting behind a bus when it was struck.",
+        "A white Honda Vezel bearing registration number ABC 1234 was damaged by a falling tree.",
+        "The insured car was involved in a collision. Report for a collision involving a white Honda Vezel bearing "
+        "plate number ABC 1234.",
+        "Two-car collision involving a white Honda Vezel bearing plate number ABC 1234.",
+        "Multi-vehicle collision involving a white Honda Vezel bearing plate number ABC 1234.",
+        "It rear-ended the car ahead in an accident involving a white Honda Vezel bearing plate number ABC 1234.",
+    )
+    for story in other_car_r3:
+        got = [clean(story, "TST 1221", not_ours=both, car=draft_car)
+               for draft_car in (car, ("Honda", "Vezel", None), ("Honda", None, "White"))]
+        check(got == [story] * 3, f"(review of #129 round 3) {story!r}: as written -- another car's plate (also for "
+              "a draft with no colour, or the make only)", got)
+    # More found while fixing round 3: an owner not ours before "insured", a
+    # car named in object place, a second car or our side in another
+    # sentence, a list or "vs" at the plate, a plate that owns what follows
+    # it or has words tying it to something else, chains and "and fled",
+    # whoever made the claim. Each another car's plate, or no telling
+    # whose: in doubt the plate stays.
+    in_doubt_r3 = (
+        "The third party driver's insured vehicle ABC 1234 was also damaged.",
+        "The other party's insured Honda Vezel ABC 1234 was also damaged.",
+        "The other driver's insured car (ABC 1234) fled.",
+        "Their insured vehicle ABC 1234 was also damaged.",
+        "The lorry driver said his insured vehicle ABC 1234 was not at fault.",
+        "The vehicle insured by the third party's insurer, ABC 1234, fled.",
+        "A second insured car ABC 1234 was also damaged.",
+        "The insured car was overtaking a car bearing plate ABC 1234 when it braked.",
+        "The insured car was following a white Honda Vezel bearing plate ABC 1234 when it braked.",
+        "The insured vehicle was stationary. A white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "The insured vehicle was hit from behind. The white Honda Vezel ABC 1234 was also struck from behind by "
+        "another vehicle.",
+        "Then a white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "Meanwhile, a white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "A white Honda Vezel ABC 1234 was struck by the vehicle while it was reversing.",
+        "A white Honda Vezel ABC 1234 was struck from behind by another vehicle as well.",
+        "A white Honda Vezel ABC 1234 was struck from behind by another vehicle driven by the reporter's son.",
+        "The insured's driver hit the white Honda Vezel ABC 1234, which was then struck by another vehicle.",
+        "The white Honda Vezel ABC 1234 that the insured car hit was then struck by another vehicle.",
+        "Our car hit a white Honda Vezel ABC 1234, which was then struck by a lorry.",
+        "We hit a white Honda Vezel ABC 1234.",
+        "The insured vehicle's driver saw a white Honda Vezel ABC 1234 being struck by another vehicle.",
+        "The claimant reported that a white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "According to the reporter, a white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "The insured vehicle, a white Honda Vezel, was hit by the car behind, ABC 1234.",
+        "The insured vehicle was hit by the car behind (ABC 1234).",
+        "The insured car (a white Honda Vezel) and the car behind (ABC 1234) collided.",
+        "The car that struck the insured vehicle (ABC 1234) fled.",
+        "The vehicle behind the insured car (ABC 1234) failed to stop.",
+        "The car that hit the insured car had plate ABC 1234.",
+        "The car behind the insured vehicle bore registration number ABC 1234.",
+        "The vehicle following the insured car, registration ABC 1234, failed to brake.",
+        "The third party collided with the insured vehicle ABC 1234.",
+        "The driver of the car behind the insured vehicle, plate ABC 1234, admitted fault.",
+        "The insured vehicle was hit by a car; plate ABC 1234 was noted.",
+        "The insured vehicle's driver noted the other plate ABC 1234.",
+        "The insured vehicle's driver noted plate ABC 1234.",
+        "The insured driver noted plate ABC 1234 on the car that fled.",
+        "The insured vehicle stopped behind plate ABC 1234.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle after it hit a stationary car.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle, causing it to hit the car in "
+        "front.",
+        "The vehicle was stationary at the junction. A white Honda Vezel ABC 1234 was struck from behind by another "
+        "vehicle.",
+        "The white Honda Vezel ABC 1234 was hit by a lorry, which had earlier hit the insured car.",
+        "The white Honda Vezel ABC 1234 was rear-ended by another car at the same junction where the insured car "
+        "stopped.",
+        "Witnesses said the white Honda Vezel ABC 1234 was struck by another vehicle.",
+        "At the scene, a white Honda Vezel ABC 1234 was struck from behind by another vehicle and fled.",
+        "The white Honda Vezel ABC 1234 was rear-ended by a taxi, and the taxi driver then hit the insured car.",
+        "The white Honda Vezel ABC 1234, which was rear-ended by another car, was not the insured vehicle.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle; the reporter's car was not "
+        "involved.",
+        "The insured vehicle, a white Honda Vezel (ABC 1234 belonged to the other car), was struck.",
+        "The white Honda Vezel (ABC 1234), the insured vehicle's attacker, fled.",
+        "The white Honda Vezel (ABC 1234), the insured car's twin, was parked nearby.",
+        "The insured vehicle, a white Honda Vezel, ABC 1234's victim, was struck.",
+        "The insured vehicle ABC 1234's driver was the third party.",
+        "The insured vehicle (ABC 1234 was the third party's plate) was struck.",
+        "The insured vehicle, registration ABC 1234 according to the third party, was struck.",
+        "Insured vehicle: TST 1221. Third party vehicle: white Honda Vezel ABC 1234.",
+        "The insured car hit the white Honda Vezel ABC 1234.",
+        "The insured car and the white Honda Vezel ABC 1234 were both damaged.",
+        "In the collision, the insured vehicle and a white Honda Vezel ABC 1234 were damaged.",
+        "A report for an accident involving a white Honda Vezel bearing plate number ABC 1234 was lodged by the "
+        "other driver.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234 and the insured vehicle.",
+        "The insured vehicle, not ABC 1234, was struck.",
+        "The insured vehicle, unlike ABC 1234, was undamaged.",
+        "The insured vehicle or ABC 1234 caused the collision.",
+        "The insured vehicle vs ABC 1234.",
+        "The insured vehicle (vs ABC 1234) was struck.",
+        "The insured vehicle, a white Honda Vezel, and ABC 1234 collided.",
+        "The insured vehicle, a white Honda Vezel, was struck by ABC 1234.",
+        "The insured vehicle - then ABC 1234 - was struck.",
+        "Insured vehicle vs third party: ABC 1234.",
+        "The insured vehicle collided with: ABC 1234.",
+        "The insured vehicle, ABC 1234 and a lorry collided.",
+        "The insured vehicle, ABC 1234, and a lorry collided.",
+        "The insured vehicle, ABC 1234, WXY 5678 and a lorry were involved.",
+        "A white Honda Vezel ABC 1234, the insured vehicle, and a lorry collided.",
+        "The insured vehicle, a white Honda Vezel ABC 1234, and a lorry collided.",
+        "The insured car hit a white Honda Vezel. The white Honda Vezel ABC 1234 was struck from behind by another "
+        "vehicle.",
+        "A white Honda Vezel ABC 1234 was struck from behind by another vehicle, driven by the insured.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle driven by the person who made "
+        "this claim.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle driven by the policy owner.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle driven by the client.",
+        "The driver was reversing out of a parking bay. The white Honda Vezel ABC 1234 was struck from behind by "
+        "another vehicle.",
+        "The Vezel reversed. The white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "Two white Honda Vezels were involved. The white Honda Vezel ABC 1234 was struck from behind by another "
+        "vehicle.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The other white Honda Vezel was "
+        "not damaged.",
+        "The insured vehicle's victim ABC 1234 was a white Honda Vezel.",
+        "The insured vehicle hit the rear of ABC 1234.",
+        "The insured vehicle, while ABC 1234 was stationary, reversed.",
+        "The insured vehicle (whose driver noted ABC 1234) was struck.",
+        "The insured vehicle, plate ABC 1234 of the other car, was struck.",
+        "The insured white Honda Vezel, behind ABC 1234, was struck.",
+        "The insured white Honda Vezel struck ABC 1234.",
+        "The insured white Honda Vezel and ABC 1234 collided.",
+        "The insured white Honda Vezel or ABC 1234 was at fault.",
+        "The insured vehicle's rear plate ABC 1234 and the lorry's plate were damaged.",
+        "The insured vehicle (plate ABC 1234, as read from the lorry) was struck.",
+        "The insured vehicle (ABC 1234 being the lorry) was struck.",
+        "The insured vehicle, ABC 1234's opponent, was struck.",
+        "The reporter's car ABC 1234 driver fled.",
+        "The insured vehicle ABC 1234 driver fled.",
+        "Kenderaan yang diinsuranskan dan ABC 1234 berlanggar.",
+        "Kenderaan yang diinsuranskan ABC 1234 dan lori berlanggar.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The vehicle that hit it fled.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The car in front braked.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. It was hit by the insured car.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. It was hit by the car.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The car struck it from behind.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The vehicle reversed into it.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The other driver fled.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. Both vehicles were damaged.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. A lorry was involved.",
+        "Official loss assessment report for a collision involving a white Honda Vezel bearing plate number ABC "
+        "1234. The Vezel was parked.",
+        "The car struck it from behind. Official loss assessment report for a collision involving a white Honda "
+        "Vezel bearing plate number ABC 1234.",
+        "The vehicle was stationary. Official loss assessment report for a collision involving a white Honda Vezel "
+        "bearing plate number ABC 1234.",
+        "It reversed into the junction. The white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+        "The vehicle was stationary at the junction. The white Honda Vezel ABC 1234 was struck from behind by "
+        "another vehicle.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The car that hit it was a white "
+        "Honda Vezel too.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. Our client was not involved.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The Vezel then hit a wall.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. It then hit the car in front.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The vehicle then collided with a "
+        "wall.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The insured driver saw it happen.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. The driver of the car behind "
+        "fled.",
+        "The white Honda Vezel ABC 1234 was struck from behind by another vehicle. A second car was damaged.",
+        "We were stopped at the lights. The white Honda Vezel ABC 1234 was struck from behind by another vehicle.",
+    )
+    for story in in_doubt_r3:
+        got = [clean(story, "TST 1221", not_ours=both, car=draft_car)
+               for draft_car in (car, ("Honda", "Vezel", None), ("Honda", None, "White"))]
+        check(got == [story] * 3, f"(round 3) {story!r}: as written -- another car's plate, or no telling whose (also "
+              "for a draft with no colour, or the make only)", got)
+    # The trial-2 shape, alone in its story, is still ours (kept on purpose
+    # in round 3: "collision involving" a car named so, nothing else said).
+    story = ("Official loss assessment report for a collision involving a white Honda Vezel bearing plate number "
+             "ABC 1234.")
+    got = clean(story, "TST 1221", not_ours=both, car=car)
+    check(got == story.replace("ABC 1234", "TST 1221"), f"(review of #129 round 3) {story!r}: the reporter's plate -- "
+          "the trial-2 shape, kept on purpose", got)
+    # Insured wordings round 3 no longer takes (safe misses: a vehicle word
+    # before the name, or "Damage to the insured vehicle, a ..." -- the
+    # insured car's, but not the subject).
+    for story in ("The vehicle, a white Honda Vezel bearing registration number ABC 7530 X, was struck from behind by "
+                  "another vehicle.",
+                  "The subject vehicle, a white Honda Vezel (ABC 7530 X), was struck from behind by another vehicle.",
+                  "Damage to the insured vehicle, a white Honda Vezel (ABC 7530 X), was caused by another car."):
+        got = clean(story, "TST 1221", not_ours=read, car=car)
+        check(got == story, f"(review of #129 round 3) {story!r}: as written -- no longer taken (the plate read "
+              "left: the safe way to fail)", got)
+    # ...and what round 3 still takes: the car alone in its story, the
+    # other sentences naming no vehicle but "the vehicle" going back to it.
+    for story in ("The collision happened at a traffic light. The white Honda Vezel ABC 7530 X was struck from behind "
+                  "by another vehicle.",
+                  "The white Honda Vezel ABC 7530 X was struck from behind by another vehicle. The rear bumper was "
+                  "dented.",
+                  "According to witnesses, the white Honda Vezel ABC 7530 X was struck from behind by another "
+                  "vehicle."):
+        got = clean(story, "TST 1221", not_ours=read, car=car)
+        check(got == story.replace("ABC 7530 X", "TST 1221"), f"(round 3) {story!r}: the reporter's plate -- the "
+              "car alone in its story, hit by another vehicle", got)
+
     # _story_for, end to end (review of #129 H1): an earlier draft read the
     # other car's plate ABC 1234 as the car's (session.read_plates); this
     # draft's story names that car, with no third-party plate or with one.
@@ -3282,8 +3538,10 @@ async def story_cleaned_on() -> None:
         check(got == story, f"_story_for, an old read of the other car's plate kept, third-party plate {tp_plate}: "
               "the other car's plate as written", got)
     # ...and the striking car named beside "the insured car, ..." (round 2
-    # H1), with the third party's car unknown or the same make and model.
-    for story in (s for s in other_car_r2 if "insured car, a" in s or "insured vehicle, a" in s):
+    # H1, round 3 M1/M2), with the third party's car unknown or the same
+    # make and model.
+    for story in (s for s in other_car_r2 + other_car_r3
+                  if re.search(r"insured (?:car|vehicle), a\b|, the insured (?:car|vehicle)\b", s)):
         for tp_car in (None, "Honda Vezel"):
             draft = SecurityIncidentDraft(
                 description=story, third_party_info=ThirdPartyInfo(make_model=tp_car),
