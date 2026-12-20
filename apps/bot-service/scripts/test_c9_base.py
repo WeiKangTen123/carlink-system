@@ -115,8 +115,7 @@ structured.acquire = lambda key=None: 0.0
 structured.OVERLOADED_RETRY_SECONDS = 0.0
 structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
 
-import httpx  # noqa: E402
-from google.genai import types as genai_types  # noqa: E402
+import httpx2  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from app.ai import client as ai_client  # noqa: E402
@@ -293,11 +292,11 @@ _SDK_BODIES: list[dict] = []
 _SDK_RAW: list[bytes] = []
 
 
-def _sdk_handler(request: httpx.Request) -> httpx.Response:
+def _sdk_handler(request: httpx2.Request) -> httpx2.Response:
     body = json.loads(request.content or b"{}")
     _SDK_BODIES.append(body)
     _SDK_RAW.append(bytes(request.content))
-    return httpx.Response(200, json={
+    return httpx2.Response(200, json={
         "id": "int-1", "status": "completed", "model": body.get("model", ""),
         "usage": {"total_input_tokens": 10, "total_output_tokens": 2},
         "steps": [{"type": "model_output", "content": [{"type": "text", "text": json.dumps({"ok": True})}]}]})
@@ -327,8 +326,8 @@ def store_off() -> None:
 
     # The real SDK on a mock transport: what goes over the wire.
     saved_client = (ai_client._HTTP_OPTIONS, structured.get_client)
-    ai_client._HTTP_OPTIONS = genai_types.HttpOptions(
-        retry_options=saved_client[0].retry_options, httpx_client=httpx.Client(transport=httpx.MockTransport(_sdk_handler)))
+    ai_client._HTTP_OPTIONS = saved_client[0].model_copy(
+        update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(_sdk_handler))})
     ai_client.reset_client_cache()
     structured.get_client = ai_client.get_client
     try:

@@ -10,6 +10,7 @@ is a crash in the tests, never a call quietly made on the company's key.
 """
 import base64
 import hashlib
+import inspect
 import logging
 import mimetypes
 import re
@@ -172,9 +173,9 @@ def request_settings(purpose: str, model_id: str, seed: int | None = None) -> di
     with a thinking_level, and tools on the reading call -- each for this
     model of the chain, or for every model. {} when none is set -- the
     request is then byte for byte what it was before they existed. Field
-    names as google-genai 2.22.0's interactions.create takes them
-    (GenerationConfigParam.thinking_level and .seed, the code_execution
-    ToolParam).
+    names as google-genai's interactions.create takes them (2.22.0 and
+    3.7.0: GenerationConfigParam.thinking_level and .seed, the
+    code_execution ToolParam).
 
     seed: call_seed's number for this call (settings.gemini_seed), put in
     generation_config beside the level -- the dict made for it when no
@@ -261,6 +262,30 @@ def store_setting() -> dict:
     for later retrieval, which nothing here asks for. {} when off: the
     request as before, with no store field."""
     return {"store": False} if getattr(settings, "gemini_store_off", True) else {}
+
+
+def continuation_setting(create: Callable) -> dict:
+    """{"automatic_continuation": False} when this client's
+    interactions.create takes that argument, else {}.
+
+    google-genai 3.7.0 added it, on by default: an answer the server stops
+    at its per-request output limit (status "requires_continuation") is
+    resumed by the SDK itself, request after request, each sending the
+    whole input -- every photo -- again (store=False), with no cap. None of
+    those extra requests takes a rate-limit slot or counts in the shared
+    quota guard or the day allowance; a 429 on one comes back as
+    ContinuationInterruptedError, with no status for refusal() to read; and
+    the tokens are summed over them. Off, a try is one request, as on
+    2.22.0: the cut-off answer doesn't parse and the try fails as "schema".
+    A keyword of create(), not a field of the request JSON. 2.22.0 refuses
+    it (TypeError), and the tests' fakes don't name it: neither is given it,
+    so this code also runs on an image that still has 2.22.0 (a benchmark
+    copied into an older container)."""
+    try:
+        takes = "automatic_continuation" in inspect.signature(create).parameters
+    except (TypeError, ValueError):
+        takes = False
+    return {"automatic_continuation": False} if takes else {}
 
 
 def tools_try(extra: dict, timeout: float, system_instruction: str, tools_note: str | None = None) -> tuple[float, str]:
@@ -492,9 +517,10 @@ def call_structured(
                 tries += 1
                 this_timeout = try_timeout if deadline is None else max(1.0, min(try_timeout, deadline - started))
                 try:
+                    create = client.interactions.create
                     interaction = _create_within(
                         this_timeout + DEADLINE_MARGIN,
-                        client.interactions.create,
+                        create,
                         model=model_id,
                         system_instruction=system,
                         input=input_parts,
@@ -514,6 +540,9 @@ def call_structured(
                         # any other error and the chain moves on.
                         **extra,
                         **store_setting(),
+                        # One request per try: the SDK's own continuation
+                        # off (3.7.0+), whose extra requests no guard sees.
+                        **continuation_setting(create),
                     )
                     result = _parse_answer(parse, interaction)
                     # Which model actually answered. The fallbacks return
@@ -633,6 +662,44 @@ def _steps(interaction) -> list:
     return list(steps) if isinstance(steps, (list, tuple)) else []
 
 
+def _answer_text(interaction) -> str | None:
+    """The text parsed as the answer: the run of text items that ends the
+    model's last output, by google-genai 2.22.0's output_text rule
+    (_gaos/google_genai.py _output_properties_from_steps) -- what every
+    benchmark and gate so far was measured on. 3.0 changed that rule: it
+    skips a "thought" step (and a model_output step without a content list)
+    inside the run, so text either side of a thought comes back joined
+    ("Let me look." + the JSON) and no longer parses. Worked out here from
+    the steps, so an SDK upgrade can't change which text is read. An
+    interaction with no steps, or no text item in them (the tests' fakes),
+    gives the SDK's own output_text, as before; text items that are all
+    empty give "", as 2.22.0 did (3.x could still find text past a thought
+    there)."""
+    parts: list[str] = []
+    collecting = False
+    for step in reversed(_steps(interaction)):
+        kind = _get(step, "type")
+        if kind == "user_input":
+            break
+        content = _get(step, "content") if kind == "model_output" else None
+        if not isinstance(content, list):
+            if collecting:
+                break
+            continue
+        stop = False
+        for item in reversed(content):
+            if _get(item, "type") == "text":
+                collecting = True
+                text = _get(item, "text")
+                parts.append(text if isinstance(text, str) else "")
+            elif collecting:
+                stop = True
+                break
+        if stop:
+            break
+    return "".join(reversed(parts)) if parts else _get(interaction, "output_text")
+
+
 def _code_ran(interaction) -> bool:
     return any(str(_get(step, "type") or "").startswith("code_execution") for step in _steps(interaction))
 
@@ -645,12 +712,12 @@ ANSWER_TEXTS_TRIED = 6
 def _answer_candidates(interaction) -> list[str]:
     """Where else the JSON answer may be once the model ran code (contract 8
     D1). The interaction's steps are then its thoughts, code, the code's
-    results, and text; the SDK's output_text (google-genai 2.22.0,
-    _gaos/google_genai.py _output_properties_from_steps) is the run of text
-    items that ends the last model output after the last code step -- the
-    answer, normally. But a run of two items ("Here is the JSON:" and the
-    JSON) comes back joined, and an answer written before a last code step
-    leaves a closing remark as output_text. So: each text item of the
+    results, and text; _answer_text (google-genai 2.22.0's output_text
+    rule) is the run of text items that ends the last model output after
+    the last code step -- the answer, normally. But a run of two items
+    ("Here is the JSON:" and the JSON) comes back joined, and an answer
+    written before a last code step leaves a closing remark as the answer
+    text. So: each text item of the
     model's output since the request, newest first, and the {...} inside
     each."""
     texts: list[str] = []
@@ -675,13 +742,13 @@ def _answer_candidates(interaction) -> list[str]:
 
 
 def _parse_answer(parse: Callable[[str], T], interaction) -> T:
-    """parse() of the answer: the SDK's output_text, as always. Only when
-    that fails and the model ran code are the other text items tried
-    (_answer_candidates); the first parse() accepts is the answer, and when
-    none is, output_text's own error is raised -- the try fails as
-    "schema", as before. A reading without tools is parsed exactly as it
-    was."""
-    raw_output = _without_fences(_get(interaction, "output_text"))
+    """parse() of the answer: _answer_text, google-genai 2.22.0's
+    output_text, as always. Only when that fails and the model ran code are
+    the other text items tried (_answer_candidates); the first parse()
+    accepts is the answer, and when none is, the answer text's own error is
+    raised -- the try fails as "schema", as before. A reading without tools
+    is parsed exactly as it was."""
+    raw_output = _without_fences(_answer_text(interaction))
     try:
         return parse(raw_output)
     except Exception as exc:
@@ -810,7 +877,11 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
     schema; None for a try never sent (its model's day used up, the staging
     lane's share), which sent nothing to hash. seed: the generation_config
     seed the try sent (GEMINI_SEED), kept as "seed"; None (none sent, the
-    switch off): no key, the entry as before."""
+    switch off): no key, the entry as before. "cut_off": True on a try whose
+    answer Google stopped part-way (status "requires_continuation", not
+    resumed: continuation_setting), beside its outcome -- still "schema"
+    when the part doesn't parse -- so the run log and the benchmark can
+    count cut-off answers; absent otherwise."""
     try:
         attempt = {
             "model": model_id,
@@ -824,6 +895,8 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
             attempt["spent_until"] = allowance.iso(spent_until)
         if busy:
             attempt["busy"] = True
+        if interaction is not None and _get(interaction, "status") == "requires_continuation":
+            attempt["cut_off"] = True
         # Why the shared quota guard's staging lane didn't send it.
         if lane_stop:
             attempt["lane_stop"] = lane_stop

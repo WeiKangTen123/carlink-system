@@ -14,9 +14,10 @@ DEFAULT_STORAGE_DIR = (BOT_SERVICE_DIR / "storage").resolve()
 # /app/secrets in the container (BOT_SERVICE_DIR is /app there).
 DEFAULT_SECRETS_DIR = (BOT_SERVICE_DIR / "secrets").resolve()
 
-# The values Gemini's Interactions API takes (google-genai 2.22.0:
-# GenerationConfig.thinking_level, ImageContent.resolution, the
-# code_execution tool), for the model settings below.
+# The values Gemini's Interactions API takes (google-genai 2.22.0 and
+# 3.7.0: GenerationConfig.thinking_level, ImageContent.resolution, the
+# code_execution tool), for the model settings below. 3.1 added an "xhigh"
+# thinking level; not offered here until it is measured.
 THINKING_LEVELS = ("minimal", "low", "medium", "high")
 IMAGE_RESOLUTIONS = ("low", "medium", "high", "ultra_high")
 READ_TOOLS = ("code_execution",)
@@ -1519,8 +1520,8 @@ def normal_read_tools(value) -> str | None:
 
 # gemini_seed: Gemini's seed is an int32 (the API's GenerationConfig); the
 # SDK's GenerationConfigParam.seed is a plain int and checks no range
-# (google-genai 2.22.0 sends 2**31 or -1 as given), so the range is kept
-# here: 0 to 2**31 - 1. "photos": a seed from the call's images.
+# (google-genai 2.22.0 and 3.7.0 send 2**31 or -1 as given), so the range
+# is kept here: 0 to 2**31 - 1. "photos": a seed from the call's images.
 SEED_MAX = 2**31 - 1
 SEED_PHOTOS = "photos"
 SEED_OFF = ("", "off")

@@ -32,6 +32,9 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message
 # the bot token (POST /setup/test/telegram): see app/main.py.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# httpx2: the Gemini SDK's HTTP client since google-genai 3.0 (app/main.py).
+logging.getLogger("httpx2").setLevel(logging.WARNING)
+logging.getLogger("httpcore2").setLevel(logging.WARNING)
 
 from app.ai import company_seal
 

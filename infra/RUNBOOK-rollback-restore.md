@@ -45,6 +45,16 @@ healthcheck "unhealthy", the in-container smoke (database, storage, signed-in
 pages, a PDF), the HTTP checks. Log lines alone never do: live users cause
 ERROR lines too.
 
+Expected, not a fault: the api or bot log may show, at most once per
+process, google-genai's `UserWarning: Interaction stopped before completion
+(status='requires_continuation') ... pass automatic_continuation=True ...`.
+Continuation is off on purpose (`app/ai/structured.py`
+`continuation_setting`: one request per try, which the rate limits and
+quota guards count). That try fails as "schema" and the next model is
+asked. Don't "fix" the warning by turning continuation on. The run log
+marks each such try `"cut_off": true`, and the benchmark counts them as
+`n_cut_off`.
+
 Before it rolls back, it readies the old release's images, **stops the new
 api and bot** whatever their state (one between a crash and its restart
 too) and checks they really are stopped (a one-time step still running is

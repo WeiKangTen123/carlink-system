@@ -883,14 +883,19 @@ def the_replay() -> None:
         "assert r.zone_scope.impact_zones is z.impact_zones\n"
         "try:\n    import google.genai\nexcept ImportError as e:\n    print('refused:', e)\n"
         "try:\n    import app.ai.keys\nexcept ImportError as e:\n    print('refused:', e)\n"
+        "try:\n    import httpx2\nexcept ImportError as e:\n    print('refused:', e)\n"
+        "try:\n    import httpcore2\nexcept ImportError as e:\n    print('refused:', e)\n"
         "import socket\n"
         "try:\n    socket.create_connection(('127.0.0.1', 9))\nexcept r.GuardError:\n    print('network refused')\n"
         "print('same rule')\n") % (str(ROOT), str(ROOT / "scripts"), bench_dir)],
         capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=300)
-    check(same.returncode == 0 and "same rule" in same.stdout and same.stdout.count("refused:") == 2
+    # httpx2 / httpcore2 (google-genai 3.x's HTTP client) refused by the
+    # guard itself -- not merely missing, which is an ImportError too.
+    check(same.returncode == 0 and "same rule" in same.stdout and same.stdout.count("refused:") == 4
+          and "importing httpx2 is refused" in same.stdout and "importing httpcore2 is refused" in same.stdout
           and "network refused" in same.stdout,
-          "the replay decides with the pipeline's own zone_scope functions; Gemini imports and the network "
-          "refused", same.stdout[-600:] + same.stderr[-600:])
+          "the replay decides with the pipeline's own zone_scope functions; Gemini imports, the HTTP clients "
+          "(httpx2 too) and the network refused", same.stdout[-600:] + same.stderr[-600:])
     loaded_first = subprocess.run([sys.executable, "-c", (
         "import sys; sys.path[:0] = [%r, %r, %r]\n"
         "import app.ai.keys\n"

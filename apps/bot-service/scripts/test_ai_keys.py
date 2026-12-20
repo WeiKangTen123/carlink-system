@@ -95,6 +95,8 @@ from google.genai import errors as genai_errors  # noqa: E402
 # quota, network, server. Every key it was asked about, in order.
 GOOGLE: dict[str, str] = {}
 PROBED: list[str] = []
+# The http_options each probe's client was built with.
+PROBE_OPTIONS: list = []
 # Run once while Google is "thinking" about a key: what someone else does
 # meanwhile (a race).
 GOOGLE_HOOKS: dict[str, object] = {}
@@ -132,6 +134,7 @@ class _FakeModels:
 
 class FakeGenaiClient:
     def __init__(self, *args, api_key=None, **kwargs):
+        PROBE_OPTIONS.append(kwargs.get("http_options"))
         self.models = _FakeModels(api_key)
         self.interactions = None
 
@@ -508,6 +511,11 @@ def put_and_get() -> None:
     check(body.get("ai_available") is True and body.get("source") == "own" and body.get("company_allowed") is False,
           "a plain user with a working key: AI available on their own key", brief(r))
     check(PROBED[-1:] == [key], "Google was asked about exactly that key (trimmed)")
+    options = PROBE_OPTIONS[-1] if PROBE_OPTIONS else None
+    check(options is not None and options.api_version == "v1beta" and options.timeout == keys.PROBE_TIMEOUT_MS
+          and options.retry_options.attempts == 0,
+          "...on the pinned API version v1beta (google-genai 3.0's default is v1), 10s, no retry",
+          repr(options))
     check(jd(W.A.get()) == body, "GET says the same")
     row = row_of(W.A.id)
     need(row is not None, "the key is stored")

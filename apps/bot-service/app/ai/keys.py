@@ -132,11 +132,14 @@ def probe_key(key: str) -> tuple[str, str | None]:
     from google import genai
     from google.genai import errors, types
 
+    from app.ai.client import API_VERSION
+
     client = None
     try:
         client = genai.Client(
             api_key=key,
-            http_options=types.HttpOptions(timeout=PROBE_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=0)),
+            http_options=types.HttpOptions(api_version=API_VERSION, timeout=PROBE_TIMEOUT_MS,
+                                           retry_options=types.HttpRetryOptions(attempts=0)),
         )
         next(iter(client.models.list(config={"page_size": 1})), None)
         return "ok", None
