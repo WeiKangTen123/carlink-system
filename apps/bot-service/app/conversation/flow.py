@@ -2737,7 +2737,9 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
 #    the reporter's plate as a known fact once there are messages: the
 #    model echoes it -- what it did on staging);
 #  * a plate that draft took from the reporter's words (the reporter's
-#    plate changed on it, to the plate read).
+#    plate changed on it, to the plate read);
+#  * on a draft it was told the plate, any plate the reporter gave before
+#    (round 2 L1: old words can still hold one the model may prefer).
 # So a reporter who typed the plate the photos show and later gives another
 # is asked once and the PDF has the line; one who fixes a typo to the plate
 # the photos show is not (the plate given is then the plate read).
@@ -2781,9 +2783,10 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
     channels/telegram._light_draft_and_reply), the draft under review being
     session.draft: records the plate the AI read (ai_draft) when it counts
     -- not the plate it was told given back (told: build_draft told it
-    before, the reporter's plate before this draft), nor the plate this
-    draft took from the reporter's words (their plate changed from before
-    to it) -- and sets the draft's plate check (set_plate_check).
+    before, the reporter's plate before this draft), nor, told, any plate
+    the reporter gave before (PlateCheck.given: round 2 L1), nor the plate
+    this draft took from the reporter's words (their plate changed from
+    before to it) -- and sets the draft's plate check (set_plate_check).
 
     Returns the plate to ask about -- as the draft shows it -- when the
     draft has a check and its plate given was never asked about: it then
@@ -2803,10 +2806,11 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
         # The plate given changed (a caption, words): a "Fix the plate"
         # waiting for one is done.
         check.fix_waiting = False
-    echo = told and read == was
+    echo = told and read in check.given | {was}
     from_words = was != given_key and read == given_key
     if read and not echo and not from_words:
         check.reads.add(read)
+    check.given |= {was, given_key} - {""}
     set_plate_check(session)
     draft = session.draft
     if draft.plate_check is None or given_key in check.asked:
@@ -2815,7 +2819,9 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
     check.round = secrets.token_hex(4)
     check.asked_for = given_key
     check.asked_plate = str(draft.plate_check["plate"])
+    check.asked_in = None
     check.answer = None
+    check.latest = False
     check.fix_waiting = False
     check.fix_reminded = False
     return draft.plate_check["plate"]
@@ -2861,6 +2867,13 @@ def fix_plate(session) -> None:
     check.fix_reminded = False
 
 
+def is_plate_given(session, plate) -> bool:
+    """Whether a plate is the reporter's plate as it stands (_check_key):
+    after "Fix the plate", the plate given typed again is its Yes (review
+    R2-L3)."""
+    return bool(_check_key(plate)) and _check_key(plate) == _check_key(getattr(session, "vehicle_plate", None))
+
+
 def take_typed_plate(session, plate: str) -> None:
     """After "Fix the plate": the plate typed (plate_typed) is the
     reporter's plate, pinned as a "Vehicle Plate:" caption in review is
@@ -2883,31 +2896,76 @@ def take_typed_plate(session, plate: str) -> None:
 _PLATE_HYPHEN = re.compile(r"(?<=[A-Za-z])-(?=\d)")
 
 
-def plate_typed(text: str) -> Optional[str]:
+def plate_typed(text: str, own: frozenset | set = frozenset(), not_plates: frozenset | set = frozenset()
+                ) -> Optional[str]:
     """After "Fix the plate" (the bot has just asked for the plate): the
-    plate a message gives as the reporter's typed plate -- a "Vehicle
-    Plate: ..." line and nothing else, as typed, when it has letters and
-    digits (not "-" or "tak tahu"); or the one plate in the message
-    (_plate_shapes, a hyphen as a space: "should be TST 9999", "correct
-    plate TST 9999", "plat betul TST 9999", "tst-9999"), written one way,
-    when it is not denied ("not TST 9999", "bukan TST 9999") nor asked
-    ("is it TST 9999?") and no other plate is given beside it ("TST 9999
-    or TST 9998": none) -- else None: the chat asks once for just the
-    plate (review M2)."""
+    plate a message gives as the reporter's typed plate, else None.
+
+    * A "Vehicle Plate: ..." line (other template lines may come with it:
+      plate_only says), as typed, when it has letters and digits (not "-"
+      or "tak tahu") and isn't the third party's (not_plates).
+    * Otherwise the one plate the message gives as theirs (_plate_shapes,
+      a hyphen as a space), as F4 reads a plate from the words: not in a
+      message about another vehicle (_OTHER_VEHICLE_SAID: "WXY 5678 hit
+      us", "third party plate WXY 5678", "nombor plat lori WXY 5678":
+      review R2-M2), nor the third party's (not_plates, keys), nor denied
+      ("not TST 9999") or asked ("is it TST 9999?"); and given as a plate
+      -- alone in its clause ("TST 9999", "tst-9999", "TST 9999, also the
+      mirror is broken"), with a plate word near it ("correct plate TST
+      9999", "plat betul TST 9999") or as a correction (_corrects_plate:
+      "should be TST 9999"; own: keys of the reporter's plates, for "TST
+      9999 not TST 4321") -- so "Honda HRV 2019" is no plate. One plate
+      only: "TST 9999 or TST 9998" gives none, and so does an unclear
+      one."""
+    text = (text or "").strip()
+    parsed = parse_template_reply(text)
+    if parsed and parsed.get("vehicle_plate"):
+        value = parsed["vehicle_plate"]
+        key = _plate_key(value)
+        plate_like = any(ch.isalpha() for ch in key) and any(ch.isdigit() for ch in key)
+        return value if plate_like and key not in not_plates else None
+    words = _PLATE_HYPHEN.sub(" ", text)
+    if _OTHER_VEHICLE_SAID.search(words):
+        return None
+    plates: set = set()
+    for span, plate in _plate_shapes(words):
+        if _denied(words, span) or _asked_at(words, span):
+            continue
+        if plate is not None and _plate_key(plate) in not_plates:
+            return None
+        start, end = _clause_bounds(words, span)
+        alone = _just_plate(words[start:end], [(span[0] - start, span[1] - start)])
+        if alone or _near_plate_name(words, span) or _corrects_plate(words, span, own):
+            plates.add(plate)
+    if len(plates) != 1 or None in plates:
+        return None
+    return plates.pop()
+
+
+def plate_after_fix(session, text: str) -> Optional[str]:
+    """plate_typed for this chat's message after "Fix the plate": own, the
+    reporter's plate; not_plates, the third party's on the draft under
+    review (_third_party_plates)."""
+    own = {_plate_key(getattr(session, "vehicle_plate", None))} - {""}
+    return plate_typed(text, own, _third_party_plates(getattr(session, "draft", None)))
+
+
+def plate_only(text: str, plate) -> bool:
+    """Whether a message plate_typed took the plate from says nothing else:
+    the plate with filler and words that give it ("should be", "betul",
+    "correct plate": _OUR_PLATE_FIX), or a lone "Vehicle Plate:" line.
+    Else the message is also words, kept as words (review R2-M3: "TST
+    9999, also the left wing mirror is broken")."""
     text = (text or "").strip()
     parsed = parse_template_reply(text)
     if parsed and parsed.get("vehicle_plate"):
         others = [name for name, value in parsed.items() if value and name not in ("vehicle_plate", "description")]
-        lines = [line for line in text.splitlines() if line.strip()]
-        key = _plate_key(parsed["vehicle_plate"])
-        plate_like = any(ch.isalpha() for ch in key) and any(ch.isdigit() for ch in key)
-        return parsed["vehicle_plate"] if not others and len(lines) == 1 and plate_like else None
+        return not others and len([line for line in text.splitlines() if line.strip()]) == 1
     words = _PLATE_HYPHEN.sub(" ", text)
-    plates = {plate for span, plate in _plate_shapes(words)
-              if not _denied(words, span) and not _asked_at(words, span)}
-    if len(plates) != 1 or None in plates:
-        return None
-    return plates.pop()
+    for (start, end), found in sorted(_plate_shapes(words), reverse=True):
+        if found is not None and _plate_key(found) == _plate_key(plate):
+            words = words[:start] + " " + words[end:]
+    return not _PLATE_FILLER.sub("", _OUR_PLATE_FIX.sub(" ", words)).strip()
 
 
 # Only facts the report prints (2026-11-04): the cover page's requested-by

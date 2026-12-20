@@ -221,16 +221,20 @@ def the_ai() -> None:
           "a draft without one: not in its dump (as before M4)")
 
 
-def cover_rows(report: dict) -> list:
-    """The Excel copy's cover sheet, row by row (values only)."""
+def cover_sheet(report: dict):
+    """The Excel copy's cover sheet."""
     import openpyxl
 
     from app.rendering.xlsx_export import render_xlsx
 
     path = Path(_tmp, "plate-check.xlsx")
     render_xlsx(report, str(path), report_id="unsaved", unverified=False)
-    book = openpyxl.load_workbook(path)
-    return [[cell for cell in row if cell is not None] for row in book.worksheets[0].iter_rows(values_only=True)]
+    return openpyxl.load_workbook(path).worksheets[0]
+
+
+def cover_rows(report: dict) -> list:
+    """The Excel copy's cover sheet, row by row (values only)."""
+    return [[cell for cell in row if cell is not None] for row in cover_sheet(report).iter_rows(values_only=True)]
 
 
 def the_excel() -> None:
@@ -243,6 +247,16 @@ def the_excel() -> None:
     at = next(i for i, row in enumerate(rows) if "Registration No." in row)
     check(rows[at + 1] == [CONFIRMED] and rows[:at + 1] + rows[at + 2:] == plain,
           "a plate check: the line right under the registration number, nothing else changed", rows[at:at + 2])
+    from app.rendering.xlsx_export import PLATE_CHECK_ROW_HEIGHT
+
+    ws = cover_sheet(case(check_={"plate": "TST 4321", "confirmed": True}))
+    cell = next(c for row in ws.iter_rows() for c in row if c.value == CONFIRMED)
+    merged = [str(r) for r in ws.merged_cells.ranges if cell.coordinate in r]
+    lines_fit = PLATE_CHECK_ROW_HEIGHT / 13  # a 10 pt line is ~13 pt tall
+    check(cell.alignment.wrap_text is True and ws.row_dimensions[cell.row].height == PLATE_CHECK_ROW_HEIGHT
+          and merged == [f"E{cell.row}:H{cell.row}"] and lines_fit * 61 >= len(CONFIRMED),
+          "...wrapped in a row tall enough for all of it (review R2-L5: a merged cell never lets text run on)",
+          (cell.alignment.wrap_text, ws.row_dimensions[cell.row].height, merged, len(CONFIRMED)))
 
 
 def main() -> int:

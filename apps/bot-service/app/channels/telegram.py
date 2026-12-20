@@ -140,12 +140,14 @@ from app.conversation.flow import (
     detection_facts,
     detection_notes,
     fix_plate,
+    is_plate_given,
     parse_template_reply,
     pin_caption_details,
+    plate_after_fix,
     plate_check_on,
+    plate_only,
     plate_question_live,
     plate_question_open,
-    plate_typed,
     put_back,
     summarize,
     summarize_detection,
@@ -354,20 +356,30 @@ PLATE_FIX = "Fix the plate"
 # The question, edited in place once answered.
 PLATE_NOTED = "Noted: {plate} is right."
 PLATE_TYPE_IT = "Please type the correct number plate and send it here."
-# A typed Yes while the question is open (review M1: "yes" / "ok" answer
-# the question, never file the report -- CONFIRM_WORDS has them too). The
+# A typed answer while the question is open and the bot's latest (review
+# M1, R2-M1, R2-L2): a Yes ("yes" / "ok" answer the question, never file
+# the report -- CONFIRM_WORDS has them too), or a No (Fix the plate). The
 # message as _said_plainly writes it.
 PLATE_YES_WORDS = frozenset({
     "yes", "y", "ya", "yup", "yep", "ok", "okay", "betul", "correct", "right", "yes right", "yes correct",
     "yes betul", "ya betul", "it's right", "its right", "yes it's right", "yes its right", "that's right",
     "thats right", "yes that's right", "yes thats right",
 })
+PLATE_NO_WORDS = frozenset({
+    "no", "n", "nope", "nah", "salah", "wrong", "tak", "tidak", "bukan", "not right", "no wrong", "no salah",
+    "tak betul", "tidak betul", "it's wrong", "its wrong", "no it's wrong", "no its wrong", "wrong plate",
+    "salah plate", "plate salah", "plat salah", "no it's not", "no its not",
+})
 PLATE_NOTED_TYPED = "Noted: {plate} is right. Tap ✅ Confirm & save when you're ready to file the report."
+# A typed Yes while the question is open but a newer summary or question
+# came after it: which one it answers isn't known -- nothing done.
+PLATE_TAP_IT = "Tap Yes or Fix on the plate question, or tap ✅ Confirm & save."
 # The plate a message after "Fix the plate" gave (flow.plate_typed).
 PLATE_SET = "Plate set to: {plate}"
-# After "Fix the plate", a message without one plate in it: said once,
-# still waiting (review M2); the next such message is read as before.
-PLATE_JUST_PLATE = "Please send just the plate, e.g. ABC 1234."
+# After "Fix the plate": a bare "yes" / "ok" (said once, still waiting);
+# words without a plate (read as words, as always, with this line).
+PLATE_JUST_PLATE = "Please send just the plate, e.g. ABC 1234, or tap ✅ Confirm & save to keep it as it is."
+PLATE_IF_FIX = "(If you meant to fix the plate, send just the plate.)"
 PLATE_STALE = "That question is out of date – nothing was changed."
 # At most this much of the plate given is shown in the question: it is the
 # reporter's own typing (a template line), not checked for length.
@@ -2026,6 +2038,8 @@ async def _send_draft(msg_target, session, user: Linked, summary_text: str) -> N
     """The draft's summary with its buttons (Confirm, a side, a car type).
     Which message it is is kept (session.summary_message): a tap on a
     question edits it in place (_refresh_summary)."""
+    if plate_check_on():
+        session.plate_check.latest = False  # a newer summary than the plate question (M4)
     keyboard = _build_inline_keyboard(session)
     try:
         sent = await msg_target.reply_text(_draft_text(session, user, summary_text), parse_mode="Markdown",
@@ -2093,6 +2107,8 @@ async def _ask_removals(msg_target, session) -> None:
     AI's, and may hold Markdown. A question that can't be sent is logged
     (its error's type only) and counts as answered No: the draft is stored
     either way, and the list stays as it is."""
+    if plate_check_on() and _questions(session):
+        session.plate_check.latest = False  # a newer question than the plate question (M4)
     for index, (kind, key) in enumerate(_questions(session)):
         tap = f"{REMOVE_TAP}{session.removal_round}:{index}:"
         if kind == "off":
@@ -2228,9 +2244,27 @@ async def _ask_plate(msg_target, session, plate) -> None:
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(PLATE_YES, callback_data=tap + "y"),
                                     InlineKeyboardButton(PLATE_FIX, callback_data=tap + "f")]])
     try:
-        await msg_target.reply_text(PLATE_ASK.format(plate=_shown_plate(plate)), reply_markup=markup)
+        sent = await msg_target.reply_text(PLATE_ASK.format(plate=_shown_plate(plate)), reply_markup=markup)
     except Exception as exc:
         logger.warning("The plate question wasn't sent (%s)", type(exc).__name__)
+        return
+    check = session.plate_check
+    check.asked_in = (getattr(sent, "chat_id", None), getattr(sent, "message_id", None))
+    check.latest = True
+
+
+async def _edit_plate_question(update: Update, session, text: str) -> None:
+    """The plate question's message, in place, after a typed answer (review
+    R2-L4): its answer, the buttons gone -- as a tap leaves it. One that
+    can't be edited stays as it was (a tap on it is "Already answered.")."""
+    chat_id, message_id = session.plate_check.asked_in or (None, None)
+    if chat_id is None or message_id is None:
+        return
+    try:
+        await update.message.get_bot().edit_message_text(text, chat_id=chat_id, message_id=message_id,
+                                                         reply_markup=None)
+    except Exception as exc:
+        logger.warning("The plate question wasn't edited (%s)", type(exc).__name__)
 
 
 def _said_plainly(text: str) -> str:
@@ -2243,37 +2277,80 @@ def _said_plainly(text: str) -> str:
 
 async def _plate_text(update: Update, session, text: str, user: Linked) -> bool:
     """A message under review, settings.telegram_plate_check on, before
-    anything else reads it; True when it was the plate question's:
-    * the question open and unanswered (flow.plate_question_open): a bare
-      "yes" / "ok" / "betul" ... (PLATE_YES_WORDS) is its Yes -- the plate
-      confirmed (flow.confirm_plate), said so with how to file; never a
-      Confirm (review M1: CONFIRM_WORDS has "yes" and "ok");
-    * after "Fix the plate" (fix_waiting): a message with one plate in it
-      (flow.plate_typed) is the typed plate -- set at once, also on the
-      draft under review (flow.take_typed_plate), said, then the redraft;
-      a message without one gets PLATE_JUST_PLATE once and the chat keeps
-      waiting; after that, messages are read as before. "confirm" (and
-      the Confirm & save button) still files.
-    False: not the question's -- read as before."""
+    anything else reads it; True when this took it (the plate question's),
+    False when it is read as before -- after the PLATE_IF_FIX line, if any.
+
+    The question open and unanswered (flow.plate_question_open):
+    * a bare "yes" / "ok" / "betul" ... (PLATE_YES_WORDS), the question the
+      bot's latest (PlateCheck.latest: no summary or list question after
+      it): its Yes -- the plate confirmed (flow.confirm_plate), the question
+      edited in place, said so with how to file. Never a Confirm (review
+      M1). Not the latest: PLATE_TAP_IT, nothing else (review R2-M1: it may
+      answer the newer question or the summary -- never a made-up "reporter
+      confirmed");
+    * a bare "no" / "salah" / "wrong" ... (PLATE_NO_WORDS), the latest: its
+      "Fix the plate" (review R2-L2); not the latest: words, as before.
+    After "Fix the plate" (fix_waiting; "confirm" and the Confirm & save
+    button still file):
+    * a message with a plate given as theirs (flow.plate_after_fix): the
+      plate given again -- its Yes, no AI call (review R2-L3); another --
+      set at once, also on the draft under review (flow.take_typed_plate),
+      "Plate set to", and one redraft. A message with more than the plate
+      (flow.plate_only: "TST 9999, also the left wing mirror is broken", a
+      template with a "Workshop:" line) is words too, kept before the
+      plate's pin so the plate typed still wins (review R2-M3);
+    * a bare "yes" / "ok": PLATE_JUST_PLATE, still waiting (once);
+    * any other message: words, as always, with PLATE_IF_FIX (once) -- the
+      next message with a plate is still taken; after it, none."""
     check = session.plate_check
     said = _said_plainly(text)
-    if said in PLATE_YES_WORDS and plate_question_open(session):
-        confirm_plate(session)
-        await update.message.reply_text(PLATE_NOTED_TYPED.format(plate=_shown_plate(check.asked_plate)))
+    if said in PLATE_YES_WORDS | PLATE_NO_WORDS and plate_question_open(session):
+        if not check.latest:
+            if said in PLATE_YES_WORDS:
+                await update.message.reply_text(PLATE_TAP_IT)
+                return True
+            return False
+        if said in PLATE_YES_WORDS:
+            confirm_plate(session)
+            await _edit_plate_question(update, session, PLATE_NOTED.format(plate=_shown_plate(check.asked_plate)))
+            await update.message.reply_text(PLATE_NOTED_TYPED.format(plate=_shown_plate(check.asked_plate)))
+        else:
+            fix_plate(session)
+            await _edit_plate_question(update, session, PLATE_TYPE_IT)
+            await update.message.reply_text(PLATE_TYPE_IT)
         return True
     if not check.fix_waiting or (text.lower() in CONFIRM_WORDS and said not in PLATE_YES_WORDS):
         return False
-    plate = plate_typed(text)
+    plate = plate_after_fix(session, text)
     if plate:
-        take_typed_plate(session, plate)
-        await update.message.reply_text(PLATE_SET.format(plate=_shown_plate(plate)))
+        check.fix_waiting = False
+        words = not plate_only(text, plate)
+        same = is_plate_given(session, plate)
+        if same:
+            confirm_plate(session)
+            await update.message.reply_text(PLATE_NOTED_TYPED.format(plate=_shown_plate(check.asked_plate)))
+            if not words:
+                return True
+        if words:
+            # As any message under review (below in _handle_text), before
+            # the plate's pin: the plate typed wins over these words.
+            reply = correction_workshop(session, text)
+            if reply:
+                await update.message.reply_text(reply)
+            session.pending_edits.append(text)
+        if not same:
+            take_typed_plate(session, plate)
+            await update.message.reply_text(PLATE_SET.format(plate=_shown_plate(plate)))
         await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
         return True
-    if not check.fix_reminded:
-        check.fix_reminded = True
+    if check.fix_reminded:
+        check.fix_waiting = False
+        return False
+    check.fix_reminded = True
+    if said in PLATE_YES_WORDS:
         await update.message.reply_text(PLATE_JUST_PLATE)
         return True
-    check.fix_waiting = False
+    await update.message.reply_text(PLATE_IF_FIX)
     return False
 
 

@@ -616,6 +616,9 @@ class FakeMessage:
         self.outbox.ids.append(1000 + len(self.outbox.ids))
         return SimpleNamespace(message_id=self.outbox.ids[-1], chat_id=CHAT)
 
+    def get_bot(self):
+        return FakeBot(self.outbox)
+
 
 def message_update(outbox: Outbox, **message_kw):
     msg = FakeMessage(outbox, **message_kw)
@@ -3138,10 +3141,12 @@ async def check_switches_off() -> None:
                 "_points_at_fine", "_without_courtesy", "_without_known_part_names",
                 # M4's (flow and the chat's own).
                 "check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live",
-                "plate_question_open", "set_plate_check", "take_typed_plate", "_check_key", "_plate_differs")
-    chat_code = ("check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live",
+                "plate_question_open", "set_plate_check", "take_typed_plate", "_check_key", "_plate_differs",
+                "plate_after_fix", "plate_only", "is_plate_given")
+    chat_code = ("check_plate", "confirm_plate", "fix_plate", "plate_question_live",
                  "plate_question_open", "take_typed_plate", "_ask_plate", "_plate_answer", "_plate_toast", "_plate_tap",
-                 "_shown_plate", "_plate_text", "_said_plainly")
+                 "_shown_plate", "_plate_text", "_said_plainly", "_edit_plate_question", "plate_after_fix",
+                 "plate_only", "is_plate_given")
     with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}), \
             mock.patch.multiple(tg, **{name: never(f"tg.{name}") for name in chat_code}):
         out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
@@ -3330,31 +3335,89 @@ async def plate_check_on() -> None:
     await tap(out, fix)
     reads, sent = len(READS), len(out.sent)
     await text(out, "is it TST 9999?")
-    check(out.sent[sent:] == [tg.PLATE_JUST_PLATE] and len(READS) == reads and session().plate_check.fix_waiting
-          and typed()[0] == "TST 4321",
-          "Fix, then a message without one plate given ('is it TST 9999?'): 'Please send just the plate', still "
-          "waiting, no AI call", out.sent[sent:])
+    check(out.sent[sent] == tg.PLATE_IF_FIX and len(READS) == reads + 1 and "is it TST 9999?" in READS[-1][2]
+          and session().plate_check.fix_waiting and typed()[0] == "TST 4321",
+          "Fix, then a message without a plate given ('is it TST 9999?'): read as words, as always (review R2-M3), "
+          "with '(If you meant to fix the plate, send just the plate.)'", out.sent[sent:])
     await text(out, "TST 9999")
-    check(typed()[0] == "TST 9999" and tg.PLATE_SET.format(plate="TST 9999") in out.sent[sent:],
-          "...then 'TST 9999': taken", typed())
+    check(typed()[0] == "TST 9999" and tg.PLATE_SET.format(plate="TST 9999") in out.sent[sent:]
+          and "is it TST 9999?" in READS[-1][2],
+          "...then 'TST 9999': taken (and the words before still with the AI)", typed())
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
     (_, _, (yes, fix)), = plate_questions(out)
     await tap(out, fix)
     await text(out, "hmm let me check")
     sent = len(out.sent)
     await text(out, "the boot lid is dented")
-    check(not session().plate_check.fix_waiting and typed()[0] == "TST 4321" and tg.PLATE_JUST_PLATE not in out.sent[sent:]
+    check(not session().plate_check.fix_waiting and typed()[0] == "TST 4321" and tg.PLATE_IF_FIX not in out.sent[sent:]
           and not any(said.startswith("Plate set to") for said in out.sent)
-          and "the boot lid is dented" in READS[-1][2] and "hmm let me check" not in READS[-1][2],
-          "...a second message without one: words, read as before (told once only; the first was the answer to "
-          "the question, not words)", (typed(), READS[-1][2]))
+          and "the boot lid is dented" in READS[-1][2] and "hmm let me check" in READS[-1][2],
+          "...a second message without one: words, no line again, the wait over -- and no words lost",
+          (typed(), READS[-1][2]))
+    # Review R2-M3: never a word lost.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    reads, sent = len(READS), len(out.sent)
+    await text(out, "TST 9999, also the left wing mirror is broken")
+    check(typed()[0] == "TST 9999" == session().vehicle_plate and len(READS) == reads + 1
+          and "also the left wing mirror is broken" in READS[-1][2] and READS[-1][1].get("vehicle plate") == "TST 9999"
+          and tg.PLATE_SET.format(plate="TST 9999") in out.sent[sent:],
+          "Fix, then 'TST 9999, also the left wing mirror is broken': the plate set and the words with the AI, in one "
+          "redraft; the plate typed wins", (typed(), READS[-1][2]))
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    await text(out, "Vehicle Plate: TST 9999\nWorkshop: Other Test Workshop")
+    check(typed()[0] == "TST 9999" and "Workshop: Other Test Workshop" in READS[-1][2],
+          "Fix, then a template with the plate and a workshop: the plate set, the rest read as any message is",
+          (typed(), READS[-1][2]))
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    await text(out, "also the left wing mirror is broken")
+    check("Left Wing Mirror" in parts() and out.sent.count(tg.PLATE_IF_FIX) == 1,
+          "Fix, then 'also the left wing mirror is broken': read as words (the mirror added), with the line",
+          parts())
+    await text(out, "TST 9999")
+    check(typed()[0] == "TST 9999" and "Left Wing Mirror" in parts()
+          and "also the left wing mirror is broken" in READS[-1][2],
+          "...then 'TST 9999': taken; the mirror kept, its words still with the AI", (typed(), parts()))
+    # Review R2-L3: the plate given, typed again: its Yes, no AI call.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    reads, sent = len(READS), len(out.sent)
+    await text(out, "TST 4321")
+    check(len(READS) == reads and out.sent[sent:] == [tg.PLATE_NOTED_TYPED.format(plate="TST 4321")]
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": True}
+          and not session().plate_check.fix_waiting,
+          "Fix, then the plate given again ('TST 4321'): its Yes -- confirmed, no AI call", out.sent[sent:])
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    reads = len(READS)
+    await text(out, "tst4321, also the left wing mirror is broken")
+    check(len(READS) == reads + 1 and "left wing mirror" in READS[-1][2] and typed()[0] == "TST 4321"
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": True},
+          "...with words too: confirmed, and the words redrafted", (typed(), session().draft.plate_check))
+    # Review R2-M2: another vehicle's plate is never taken.
+    for words in ("WXY 5678 hit us", "the car that hit me was WXY 5678"):
+        out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+        (_, _, (yes, fix)), = plate_questions(out)
+        await tap(out, fix)
+        sent = len(out.sent)
+        await text(out, words)
+        check(typed()[0] == "TST 4321" == session().vehicle_plate and tg.PLATE_IF_FIX in out.sent[sent:]
+              and not any(said.startswith("Plate set to") for said in out.sent[sent:]) and words in READS[-1][2],
+              f"Fix, then {words!r}: not taken -- read as words, with the line", (typed(), out.sent[sent:sent + 2]))
     filed = filed_count()
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
     (_, _, (yes, fix)), = plate_questions(out)
     await tap(out, fix)
     await text(out, "ok")
     check(filed_count() == filed and out.sent[-1] == tg.PLATE_JUST_PLATE,
-          "Fix, then 'ok': not a Confirm -- 'Please send just the plate'", out.sent[-1])
+          "Fix, then 'ok': not a Confirm -- 'Please send just the plate ... or tap ✅ Confirm & save'", out.sent[-1])
     await text(out, "confirm")
     check(filed_count() == filed + 1 and (last_filed() or {}).get("plate_check") == {"plate": "TST 4321", "confirmed": False},
           "...'confirm' still files (with the check, not confirmed): never blocked", (last_filed() or {}).get("plate_check"))
@@ -3373,17 +3436,31 @@ async def plate_check_on() -> None:
               and READS[-1][1].get("vehicle plate") == "TST 9999",
               f"Fix, then {words!r}, the model giving back the plate it was told: TST 9999 taken -- the redraft "
               "told it, and shows it", (typed(), out.sent[sent:sent + 1]))
+    own = {"tst4321"}
     for words, want in (("TST 9999", "TST 9999"), ("tst9999", "TST 9999"), ("plate TST 9999 pls", "TST 9999"),
                         ("Vehicle Plate: tst 9999", "tst 9999"), ("SAB 1234 A", "SAB 1234 A"),
                         ("the plate is TST 9999 I think", "TST 9999"), ("should be TST 9999", "TST 9999"),
                         ("correct plate TST 9999", "TST 9999"), ("plat betul TST 9999", "TST 9999"),
                         ("tst-9999", "TST 9999"), ("TST 9999 not TST 4321", "TST 9999"),
+                        ("TST 9999, also the left wing mirror is broken", "TST 9999"), ("plate salah, TST 9999", "TST 9999"),
+                        ("Vehicle Plate: TST 9999\nWorkshop: Test Workshop", "TST 9999"),
                         ("TST 9999 or TST 9998", None), ("is it TST 9999?", None), ("not TST 9999", None),
                         ("bukan TST 9999", None), ("Vehicle Plate: -", None), ("Vehicle Plate: tak tahu", None),
-                        ("Vehicle Plate: TST 9999\nWorkshop: Test Workshop", None), ("the boot lid is dented", None),
-                        ("ok", None), ("", None), ("bay 3", None), ("tst 9999 a", None)):
-        check(flow.plate_typed(words) == want, f"after Fix, {words!r} is the typed plate {want!r}",
-              flow.plate_typed(words))
+                        ("the boot lid is dented", None), ("ok", None), ("", None), ("bay 3", None), ("tst 9999 a", None),
+                        *((words, None) for words in NOT_OURS),
+                        ("WXY 5678 hit us", None), ("the car that hit me was WXY 5678", None),
+                        ("third party plate WXY 5678", None), ("nombor plat lori WXY 5678", None),
+                        ("Honda HRV 2019", None), ("Proton X70", None), ("parked at B2", None)):
+        check(flow.plate_typed(words, own) == want, f"after Fix, {words!r} is the typed plate {want!r}",
+              flow.plate_typed(words, own))
+    check(flow.plate_typed("WXY 5678", own, {"wxy5678"}) is None
+          and flow.plate_typed("Vehicle Plate: WXY 5678", own, {"wxy5678"}) is None,
+          "after Fix, the third party's plate (the draft's) is never the typed plate", flow.plate_typed("WXY 5678", own))
+    for words, only in (("TST 9999", True), ("should be TST 9999", True), ("plat betul TST 9999", True),
+                        ("Vehicle Plate: TST 9999", True), ("TST 9999, also the left wing mirror is broken", False),
+                        ("the plate is TST 9999 I think", False), ("Vehicle Plate: TST 9999\nWorkshop: Test Workshop", False)):
+        check(flow.plate_only(words, "TST 9999") is only,
+              f"{words!r}: " + ("the plate only" if only else "words too, kept as words"), flow.plate_only(words, "TST 9999"))
 
     # Stale and forged taps.
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
@@ -3448,6 +3525,67 @@ async def plate_check_on() -> None:
     await text(out, "yes")
     check(filed_count() == filed + 1 and not plate_questions(out),
           "no plate question: a typed 'yes' files, as before", plate_questions(out))
+    # Review R2-L4: a typed Yes edits the question in place, as the tap does.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    asked_id = out.ids[out.sent.index(ask)]
+    await text(out, "yes")
+    check(out.summary_edits[-1:] == [(asked_id, tg.PLATE_NOTED.format(plate="TST 4321"), None)],
+          "a typed 'yes': the question edited in place -- its buttons gone, 'Noted: TST 4321 is right.'",
+          out.summary_edits[-1:])
+
+    # Review R2-M1: a typed yes is the plate's Yes only while the plate
+    # question is the bot's latest -- never one meant for a newer question.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    AI["stubborn"] = True
+    await text(out, "the boot lid is not damaged")
+    check([q[0] for q in questions(out)] == [tg.REMOVE_ASK.format(part="Boot Lid")]
+          and flow.plate_question_open(session()) and not session().plate_check.latest,
+          "the plate question open, then 'the boot lid is not damaged' (a stubborn re-read): 'Take Boot Lid off the "
+          "list?' after it", [q[0] for q in questions(out)])
+    filed, reads, sent, shown = filed_count(), len(READS), len(out.sent), len(out.summary_edits)
+    await text(out, "yes")
+    check(out.sent[sent:] == [tg.PLATE_TAP_IT] and filed_count() == filed and len(READS) == reads
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False} and "Boot Lid" in parts()
+          and len(out.summary_edits) == shown and not session().plate_check.fix_waiting,
+          "...then 'yes': not the plate's Yes (no false 'reporter confirmed'), nothing filed, nothing removed -- 'Tap "
+          "Yes or Fix on the plate question, or tap ✅ Confirm & save.'", out.sent[sent:])
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, yes)
+    check(session().draft.plate_check == {"plate": "TST 4321", "confirmed": True},
+          "...the plate question's own Yes still answers it", session().draft.plate_check)
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    await text(out, "the boot lid is dented")
+    check(not session().plate_check.latest and out.sent.index(ask) < len(out.sent) - 1
+          and out.sent[-1].startswith("👤 Filing as"),
+          "the plate question open, then words: a newer summary after it", out.sent[-1:])
+    for words in ("ok", "betul", "Yes, it's right!"):
+        filed, reads, sent = filed_count(), len(READS), len(out.sent)
+        await text(out, words)
+        check(out.sent[sent:] == [tg.PLATE_TAP_IT] and filed_count() == filed and len(READS) == reads
+              and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False},
+              f"...then {words!r} (meant for the summary?): 'Tap Yes or Fix ...', not confirmed, not filed",
+              out.sent[sent:])
+    reads = len(READS)
+    await text(out, "no")
+    check(len(READS) == reads + 1 and READS[-1][2].endswith("no") and not session().plate_check.fix_waiting
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False},
+          "...then 'no': words, as always (not the plate's Fix: the question is not the latest)", READS[-1][2])
+    await text(out, "confirm")
+    check((last_filed() or {}).get("plate_check") == {"plate": "TST 4321", "confirmed": False},
+          "...Confirm & save: filed, not confirmed", (last_filed() or {}).get("plate_check"))
+
+    # Review R2-L2: a bare no while the question is the latest: its Fix.
+    for words in ("no", "salah", "Wrong!", "tak"):
+        out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+        asked_id = out.ids[out.sent.index(ask)]
+        reads, sent = len(READS), len(out.sent)
+        await text(out, words)
+        check(out.sent[sent:] == [tg.PLATE_TYPE_IT] and len(READS) == reads and session().plate_check.fix_waiting
+              and out.summary_edits[-1:] == [(asked_id, tg.PLATE_TYPE_IT, None)],
+              f"a bare {words!r}, the plate question the latest: its Fix -- the question edited, the plate asked for, "
+              "no AI call", out.sent[sent:])
+    await text(out, "TST 9999")
+    check(typed()[0] == "TST 9999", "...then 'TST 9999': taken", typed())
 
     # L1: "Plate set to" is true even if the redraft after it fails.
     out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
@@ -3489,6 +3627,21 @@ async def plate_check_on() -> None:
           and not plate_questions(out) and session().draft.plate_check is None,
           "...then 'Vehicle Plate: TST 9999', given back too: nothing read off the photos differs -- never flagged on "
           "an echo", (typed(), session().draft.plate_check))
+    out = Outbox()
+    state.reset_session(str(CHAT))
+    AI.update(FRESH_AI, sev={}, facts=True, deaf_plate=True, shows=REAR)
+    READS.clear()
+    await photo(out, caption="rear damage")
+    await photo(out)
+    await photo(out)
+    await text(out, TEMPLATE_REPLY)
+    AI.update(deaf_plate=False, plate="TST 4321")
+    await photo(out, caption="Vehicle Plate: TST 9999")
+    check(READS[-1][1].get("vehicle plate") == "TST 9999" and session().ai_draft["vehicle_info"]["plate_number"]
+          == "TST 4321" and typed()[0] == "TST 9999" and not session().plate_check.reads
+          and session().draft.plate_check is None and not plate_questions(out),
+          "the same, the AI (told TST 9999) giving back the earlier plate given, TST 4321: not counted either "
+          "(review R2-L1) -- nothing asked", (session().plate_check.reads, session().draft.plate_check))
 
     out = await first_draft(facts=True, plate="TST 4321", shows=REAR)
     check(session().plate_check.reads == {"tst4321"} and session().draft.plate_check is None,

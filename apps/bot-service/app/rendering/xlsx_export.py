@@ -104,6 +104,12 @@ class _Sheet:
         self.row += n
 
 
+# The plate check's row on the cover page: three lines of the 10 pt font
+# (the line with its confirmation is ~126 characters in a ~61-character
+# merged cell, E:H).
+PLATE_CHECK_ROW_HEIGHT = 40
+
+
 def _cover_sheet(ws, report: dict, view: dict, org: str, unverified: bool) -> None:
     s = _Sheet(ws)
     _widths(ws, {"A": 2, "B": 4, "C": 24, "D": 3, "E": 24, "F": 18, "G": 3, "H": 16})
@@ -180,9 +186,16 @@ def _cover_sheet(ws, report: dict, view: dict, org: str, unverified: bool) -> No
     s.skip()
 
     section(2, "DETAILS OF VEHICLE")
-    # The staff chat's plate check (TELEGRAM_PLATE_CHECK), under the plate
-    # as in the PDF; none on a case without one (renderer.plate_check_line).
-    line("Registration No.", must(vehicle.get("plate_number"), "vehicle_info.plate_number"), view.get("plate_check"))
+    line("Registration No.", must(vehicle.get("plate_number"), "vehicle_info.plate_number"))
+    if view.get("plate_check"):
+        # The staff chat's plate check (TELEGRAM_PLATE_CHECK), under the
+        # plate as in the PDF; none on a case without one (renderer.
+        # plate_check_line). Wrapped in a row tall enough for all of it: a
+        # merged cell never lets its text run on (review R2-L5).
+        s.put(s.row, 5, view["plate_check"], wrap=True)
+        s.merge(s.row, 5, 8)
+        s.ws.row_dimensions[s.row].height = PLATE_CHECK_ROW_HEIGHT
+        s.row += 1
     both_na = "vehicle_info.make" in na and "vehicle_info.model" in na
     line("Make & Model", NA if both_na else view["make_model"])
     line("Date of registration", vehicle.get("date_of_registration"))
