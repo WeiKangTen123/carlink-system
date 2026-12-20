@@ -76,3 +76,11 @@ uvicorn app.api.main:app --reload
 ```
 
 `GET http://localhost:8000/reports` lists everything filed so far. The WhatsApp webhook is `POST /whatsapp/webhook` — point a Twilio WhatsApp Sandbox at a tunnel to this (e.g. `ngrok http 8000`) to test it.
+
+## Known limits
+
+Decided and documented, not changed (each would change what saved cases print):
+
+- **A car map part's condition never reaches a kit line that stands for it** (c1, `prefill.sync_annex_a`). When a car map part (e.g. the Front Bumper Absorber) has no row of its own, the line from another part's kit ("Front bumper absorber" in the bumper's kit) stands for it, with that part's condition and Repair rule. So the order decides: a bumper on Replace with its absorber on Repair, filed together, charges the kit line at 90.00 less 20% = 72.00; the absorber priced on its own row first charges 0.00 (Repair is disallowed at 100%).
+- **A parking sensor with no end stays "Reverse sensor"** (c3). Only the car map's Front Parking Sensor prints "Front parking sensor". The plain "Parking Sensor" (the AI's only sensor name while `INTAKE_CAR_MAP_NAMES` is off) carries no front or rear, so it keeps today's wording. Past report lines worded "Front parking sensor" (also "Frt", "Fr", "Fore") are now the Front Parking Sensor's history, not the plain sensor's.
+- **The AI never answers "No" to "Reported to police"** (c9). It gives Yes or leaves it Not known; No is only ever a person's answer, chosen in the case wizard or the edit form. An old case's unticked box reads as Not known.

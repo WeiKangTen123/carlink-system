@@ -1,4 +1,7 @@
 import type { ReportData } from "@/lib/api";
+// Relative, not "@/lib/...": scripts/check-small-batch-11.mjs imports this
+// file with Node's type stripping, which has no path aliases.
+import { policeStored } from "../../lib/policeReport";
 
 /** What the edit form (ReportForm.tsx) may change: the Case Record facts
  * the report never prints. Everything else on a case is edited where it is
@@ -49,7 +52,10 @@ export function buildReportPayload(formData: FormData): { payload: ReportEditPay
     }))
     .filter((w) => w.name);
 
-  const reportedToAuthorities = formData.get("reported_to_authorities") === "on";
+  // Yes / No / Not known (c9): the form's select (a page loaded before it
+  // existed sends its old tick box instead). The flat flag older readers
+  // use is set for a Yes only.
+  const reportedToPolice = policeStored(formData.get("reported_to_police") ?? formData.get("reported_to_authorities") === "on");
   const reportNumber = text(formData, "report_number");
 
   const edit: ReportEditPayload = {
@@ -57,13 +63,13 @@ export function buildReportPayload(formData: FormData): { payload: ReportEditPay
     location: text(formData, "location"),
     people_involved,
     witnesses,
-    reported_to_authorities: reportedToAuthorities,
+    reported_to_authorities: reportedToPolice === true,
     // Mirrored into both police_report.report_number (what the PDF template
     // and case page prefer) and the flat authority_reference (older readers
     // such as the Telegram template), so the two can't drift apart.
     authority_reference: reportNumber,
     police_report: {
-      reported_to_police: reportedToAuthorities,
+      reported_to_police: reportedToPolice,
       police_station: text(formData, "police_station"),
       officer_name: text(formData, "officer_name"),
       report_number: reportNumber,

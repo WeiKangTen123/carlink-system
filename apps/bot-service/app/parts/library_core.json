@@ -1,7 +1,7 @@
 {
  "format": 1,
  "version": 0,
- "core": "core:8f1c699ae865",
+ "core": "core:c71ebc72ffec",
  "built_from": {
   "taxonomy": "102 canonical + 45 car map names",
   "car_map": "K1.0",
@@ -5529,8 +5529,8 @@
    "role": "electrical",
    "firm_wording": "Front parking sensor",
    "firm_wording_hatch": "Front parking sensor",
-   "family": "Parking Sensor",
-   "parent_key": "parking-sensor",
+   "family": "Front Parking Sensor",
+   "parent_key": null,
    "zones": {
     "plain": "front_bumper"
    },
@@ -7481,6 +7481,11 @@
    "name": "Wing Mirror",
    "component": "wing-mirror",
    "twin": "wing-mirror-side-undetermined"
+  },
+  {
+   "name": "Front Parking Sensor",
+   "component": "front-parking-sensor",
+   "twin": null
   },
   {
    "name": "Parking Sensor",

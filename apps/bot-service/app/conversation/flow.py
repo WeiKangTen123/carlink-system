@@ -1119,12 +1119,19 @@ def _removal_asks(draft: SecurityIncidentDraft, messages: list[str], listed: lis
     (a real-case test on staging) -- but "don't remove the rear bumper" went
     too. A part the model dropped is still taken out on _said_out's looser
     reading, as before (build_draft)."""
+    return _removal_candidates(draft, messages, listed)[:MAX_REMOVAL_ASKS]
+
+
+def _removal_candidates(draft: SecurityIncidentDraft, messages: list[str], listed: list[str]) -> list[str]:
+    """_removal_asks before the cap: every such part. build_draft asks the
+    first MAX_REMOVAL_ASKS; with more, the chat tells the reporter to send
+    the rest again (session.asks_cut, small batch 11)."""
     asks: list[str] = []
     for item in draft.damage_summary or []:
         key = item_key(item.model_dump())
         if key and key not in asks and _firmly_out_now(key, messages, listed):
             asks.append(key)
-    return asks[:MAX_REMOVAL_ASKS]
+    return asks
 
 
 def _lower_severity(draft: SecurityIncidentDraft) -> None:
@@ -2863,15 +2870,16 @@ _CAR_TALK = re.compile(
 # side, time, plate or insurer correction with no car word ("wrong side,
 # the damage is on the RIGHT side") still keeps the car.
 _CAR_WORD = re.compile(r"\b(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)\b", re.IGNORECASE)
-# Party words: "that's the other party's", "the other driver's", "the
-# opponent's" too (review round 3, R3-M1) -- not "other side" nor a bare
-# "driver" ("it's on the other side", "driver side, not passenger side" are
-# side corrections); "the other driver hit me" falls back to master's
+# Party words: "that's the other party's" or "the other parties'" (small
+# batch 11), "the other driver's", "the opponent's" too (review round 3,
+# R3-M1) -- not "other side" nor a bare "driver" ("it's on the other
+# side", "driver side, not passenger side" are side corrections); "the
+# other driver hit me" falls back to master's
 # behaviour. "TP" only beside a car word ("the TP car", "kereta TP"), or as
 # another party's (_THEIRS: "the TP's", "TP punya"): a bare "tp" is Malay
 # for "tapi" (but), "bukan kiri tp kanan" a side correction.
 _PARTY_WORD = re.compile(
-    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|opponents?|pihak|orang\s+lain"
+    r"\b(?:(?:third|3rd)[\s-]*part(?:y|ies)|(?:other|opposing)\s+(?:part(?:y|ies)|driver)|opponents?|pihak|orang\s+lain"
     r"|tp\s+(?:cars?|vehicles?|kereta|kenderaan)|(?:kereta|kenderaan)\s+tp"
     r"|some(?:one|body)\s+else|mine|ours|punya)\b",
     re.IGNORECASE,
@@ -2883,7 +2891,7 @@ _ELSEWHERE_WORD = re.compile(
 # Another party's, on its own: "that's the TP's", "the opponent's",
 # "pihak ketiga punya" (review round 3, R3-M1) -- not "the driver's side".
 _THEIRS = re.compile(
-    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|tp|opponents?|pihak\s+\w+)"
+    r"\b(?:(?:third|3rd)[\s-]*part(?:y|ies)|(?:other|opposing)\s+(?:part(?:y|ies)|driver)|tp|opponents?|pihak\s+\w+)"
     r"(?:['’]s?(?!\w)|\s+punya\b)",
     re.IGNORECASE,
 )
@@ -3040,6 +3048,9 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
     photos_added = len(photo_paths) > drafted
     asks: list = []
     returns: list = []
+    # Whether the 3-question cap left out a part the words asked about
+    # (small batch 11): the chat then says to send the rest again.
+    asks_cut = False
     tapped = dict(getattr(session, "removed_by_tap", None) or {})
     if session is not None and (edits or photos_added) and getattr(session, "draft", None) is not None:
         # What is new since the draft under review was made (the counts
@@ -3075,17 +3086,22 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
             key for item in (*(draft.damage_summary or []), *(previous.damage_summary or []))
             if (key := item_key(item.model_dump()))
         ))
-        asks = _removal_asks(draft, messages, listed)
+        wanted = _removal_candidates(draft, messages, listed)
+        asks = wanted[:MAX_REMOVAL_ASKS]
+        asks_cut = len(wanted) > len(asks)
         # A part a tap took off stays off (_carry_over_damage): words that
         # seem to put it back make the chat ask "Put ... back on the list?"
         # (_puts_back_now; a Yes: put_back), within the same 3 questions
         # (round 4 H1). One back on the list some other way is no longer
-        # tapped.
+        # tapped. One past the 3 is not asked: asks_cut (small batch 11).
         for key in list(tapped):
             if any(_same_part(key, item_key(item.model_dump()), one_side=True) for item in draft.damage_summary or []):
                 tapped.pop(key)
-            elif len(asks) + len(returns) < MAX_REMOVAL_ASKS and _puts_back_now(key, new_words, listed):
-                returns.append(key)
+            elif _puts_back_now(key, new_words, listed):
+                if len(asks) + len(returns) < MAX_REMOVAL_ASKS:
+                    returns.append(key)
+                else:
+                    asks_cut = True
         # The parts the reporter's damage words took off the list stay off
         # (_carry_over_damage) until words put them back. Only a part those
         # words SAY is out (_said_out: "the bumper is fine", "not damaged"):
@@ -3287,6 +3303,7 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
         # changes nothing (channels/telegram.py).
         session.removal_asks = list(asks)
         session.return_asks = list(returns)
+        session.asks_cut = asks_cut
         session.removal_answers = {}
         session.removal_round = secrets.token_hex(4)
         session.removed_by_tap = tapped

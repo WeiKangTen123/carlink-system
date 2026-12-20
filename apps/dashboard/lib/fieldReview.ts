@@ -86,7 +86,8 @@ export function sectionOfKey(key: string): "cover" | "parties" | null {
 const isBlank = (v: unknown) => v === null || v === undefined || (typeof v === "string" && v.trim() === "");
 
 /** A value in the data by dotted path, as trimmed text. "Reported to
- * police" only counts when ticked: a default false is not a recorded "No". */
+ * police" (lib/policeReport.ts): true (Yes) and a person's "No" are
+ * answers; a default false is Not known, blank -- never a recorded "No". */
 export function valueAt(data: ReportData | null | undefined, key: string): unknown {
   let v: unknown = data;
   for (const part of key.split(".")) v = v && typeof v === "object" ? (v as Record<string, unknown>)[part] : undefined;

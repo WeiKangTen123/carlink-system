@@ -424,6 +424,29 @@ def _line_standing_for(name: str, part_name: str, rows: list[dict], car_map: set
     return no_side
 
 
+# c3 (20 Dec 2026): history.family_of now files a past "Front parking
+# sensor" line under the car map's Front Parking Sensor; before, it was a
+# Parking Sensor line, so a case synced before then may hold that line under
+# its Parking Sensor. Listed with the Front Parking Sensor, that kept row is
+# the front sensor's line (_split_line_kept) -- not a second copy beside it.
+_SPLIT_FROM = {"Front Parking Sensor": "Parking Sensor"}
+
+
+def _split_line_kept(part_name: str, name: str, kept: list[dict], taken: dict) -> dict | None:
+    """For a car map part split from a canonical one (_SPLIT_FROM) and a
+    past line `name` of its own: a live kept row of that wording under the
+    part it was split from, with room left (_has_room) -- else None."""
+    coarse = _SPLIT_FROM.get(part_name)
+    if coarse is None:
+        return None
+    key = line_key(name)
+    for row in kept:
+        if (not row.get("stale") and _part_key(row.get("source_part")) == coarse
+                and line_key(row.get("part_name") or "") == key and _has_room(row, taken)):
+            return row
+    return None
+
+
 def _kit_line_for_unsided(name: str, side: str | None, rows: list[dict], car_map: set, skip_keys: set,
                           taken: dict) -> dict | None:
     """For a car map part whose row `name` has no side (_row_has_no_side):
@@ -1081,6 +1104,18 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                         line = _kit_line_for_unsided(row_part_name, side_of(part["part"]), kept + new_rows, car_map,
                                                      sided_car_map_lines, taken)
                     if line is not None:
+                        # Known limit (c1; small batch 11 documents it, no
+                        # change): the line standing for this part keeps the
+                        # condition and Repair rule of the part whose kit it
+                        # is -- this part's own condition never reaches it.
+                        # A bumper on Replace with its absorber on Repair:
+                        # filed together (or the bumper first), the absorber
+                        # is charged on the bumper kit's line, 90.00 less 20%
+                        # = 72.00; its own row priced first (car_map_holds
+                        # then keeps the kit's line out), Repair is
+                        # disallowed at 100% = 0.00. So the order decides.
+                        # Changing it changes saved cases' amounts: an owner
+                        # decision (bot-service README, "Known limits").
                         taken[id(line)] = taken.get(id(line), 0) + 1
                         covered = True
                 # Or kept under a part no longer damaged: that row, as this
@@ -1104,6 +1139,10 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                                                                        side_of(part["part"])):
                 continue
             if (key, *line_key(row["part_name"])) in dismissed_lines:
+                continue
+            held_before = _split_line_kept(part["part"], row["part_name"], kept, taken)
+            if held_before is not None:
+                taken[id(held_before)] = taken.get(id(held_before), 0) + 1
                 continue
             if ln.get("sided"):
                 # A past case wrote it for one side: this side's own row (a

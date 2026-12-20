@@ -190,7 +190,8 @@ def with_value(data: dict, key: str, value) -> dict:
 
 def is_blank(value) -> bool:
     """Nothing recorded: None, "", blanks, False (a "reported to police"
-    left unticked says nothing), or a section / tyre table of blanks."""
+    left unticked says nothing: Not known, schema.police_answer -- a
+    person's No is the string "No"), or a section / tyre table of blanks."""
     if value is None or value is False:
         return True
     if isinstance(value, str):

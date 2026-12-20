@@ -13,11 +13,11 @@ lookup, etc.) in docs/proposal.md section F is still the target once claims
 volume justifies the added complexity; don't add more claim-specific fields
 here without checking whether that point has arrived.
 """
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator, model_serializer, model_validator
-from pydantic.json_schema import SkipJsonSchema
+from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
 
 from app.reports.taxonomy import OTHER_PART, clean_part_name
 
@@ -487,13 +487,69 @@ class VehicleInfo(BaseModel):
     point_of_impact: Optional[str] = Field(default=None, description="Point of impact e.g. 'Rear centre', 'Front LH quarter'")
 
 
+# "Reported to police" has three answers (owner decision c9, 20 Dec 2026):
+# Yes, No, or Not known -- Not known by default. Stored the way it always
+# was, so every case on file and every new draft saves and reads byte for
+# byte as before: true is Yes, and false -- the default, and what a case
+# holds when nobody said -- is Not known. The code has always read a
+# default false as "nothing recorded", never as a "No" (review.is_blank,
+# the dashboard's lib/fieldReview.ts valueAt and Case record). A person's
+# No is the one new stored value, the string "No". The AI is still asked
+# for a boolean (PoliceReportDetails' schema, extraction's prompt: true
+# when reported), so its answer is Yes or Not known -- never a No nobody
+# gave. Read any stored or sent value with police_answer(); the
+# dashboard's lib/policeReport.ts reads it the same way.
+POLICE_YES = "Yes"
+POLICE_NO = "No"
+POLICE_NOT_KNOWN = "Not known"
+POLICE_ANSWERS = (POLICE_YES, POLICE_NO, POLICE_NOT_KNOWN)
+# What pydantic's bool took as true before ("on", "1", "t"), "ya" too.
+_POLICE_YES_WORDS = frozenset({"yes", "y", "true", "ya", "on", "1", "t"})
+_POLICE_NO_WORDS = frozenset({"no", "n", "tidak"})
+
+
+def police_answer(value) -> str:
+    """A reported_to_police value as one of POLICE_ANSWERS, read tolerantly:
+    true, 1, "Yes", "yes", "y", "true", "on" -> Yes (all the bool before
+    took as true); "No", "no", "n" -> No; false, 0, None, missing, "", "Not
+    known" or anything else -> Not known (a false was never a recorded
+    "No")."""
+    if isinstance(value, bool):
+        return POLICE_YES if value else POLICE_NOT_KNOWN
+    if isinstance(value, int):
+        return POLICE_YES if value == 1 else POLICE_NOT_KNOWN
+    if isinstance(value, str):
+        word = " ".join(value.split()).lower()
+        if word in _POLICE_YES_WORDS:
+            return POLICE_YES
+        if word in _POLICE_NO_WORDS:
+            return POLICE_NO
+    return POLICE_NOT_KNOWN
+
+
+def police_value(value):
+    """The stored form of a reported_to_police value: True (Yes), "No"
+    (No) or False (Not known)."""
+    answer = police_answer(value)
+    return True if answer == POLICE_YES else POLICE_NO if answer == POLICE_NO else False
+
+
 class PoliceReportDetails(BaseModel):
-    reported_to_police: bool = False
+    # The AI's schema stays the boolean it always was (WithJsonSchema): any
+    # change there would change every drafting request, the bot's too.
+    reported_to_police: Annotated[Union[bool, Literal["No"]], WithJsonSchema({"type": "boolean"})] = False
     police_station: Optional[str] = None
     report_number: Optional[str] = None
     officer_name: Optional[str] = None
     date_reported: Optional[str] = None
     reference_number: Optional[str] = None
+
+    @field_validator("reported_to_police", mode="before")
+    @classmethod
+    def _three_answers(cls, value):
+        """Any form a client or an older case sends, stored as True / "No" /
+        False (police_value): never a failed save."""
+        return police_value(value)
 
 
 class InsuranceDetails(BaseModel):

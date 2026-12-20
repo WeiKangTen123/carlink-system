@@ -367,6 +367,14 @@ _FAMILY_RULES: list[tuple[str, str]] = [
     (r"rear door", "Rear Door"),
     (r"side sill|sill panel|rocker panel", "Sill / Rocker Panel"),
     (r"(wing|side) mirror", "Wing Mirror"),
+    # A parking sensor the wording puts at the front (owner decision c3, 20
+    # Dec 2026): the car map's Front Parking Sensor, worded "Front parking
+    # sensor" (taxonomy._CAR_MAP_WORDING), its own family -- a front line
+    # never prices or words an end-less "Parking Sensor" (the firm's
+    # "Reverse sensor", the rear one), and a front sensor finds its own past
+    # lines. Only "front" (or "fr", "frt", "fore") right before "parking
+    # sensor": "Front & rear parking sensors" names no one end and stays below.
+    (r"\b(?:front|frt|fr\.?|fore)[\s-]+parking\s+sensor", "Front Parking Sensor"),
     (r"reverse sensor|parking sensor", "Parking Sensor"),
     (r"reverse camera|reversing camera", "Reversing Camera"),
     (r"number plate", "Rear Number Plate"),

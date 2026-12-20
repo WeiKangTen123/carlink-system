@@ -25,7 +25,9 @@ summarize:
      put nothing back: the read's answer stands, as on master (review M1,
      M2, L1, L3, round 2 R2-M1; one line per phrase). Broad on purpose: "the
      other car hit my right side" puts nothing back too; the side, time,
-     plate and insurer corrections with no car word still keep it;
+     plate and insurer corrections with no car word still keep it; the
+     party words' plural too ("the other parties'", small batch 11), with
+     a timing check on long near-misses;
   4. a car-type tap the carried model's catalogue type would undo (review
      M1): nothing put back;
   5. never invented: not on a first draft, not when the earlier draft had
@@ -201,6 +203,9 @@ def main() -> int:
         "that's the other party's", "that one belongs to the other party",
         "the one in the photo is the other driver's", "that's the TP's",
         "the vehicle you described is the opponent's", "itu pihak ketiga punya",
+        # small batch 11: the plural, as the singular ("parties'")
+        "that's the other parties'", "the one in the photo is the third parties'",
+        "it belongs to the opposing parties'", "that car is the 3rd-parties'", "the other parties hit me",
         # ...TP only as another party's or beside a car word ("tp" is also Malay "tapi")
         "itu TP punya", "that's the TP car", "kereta TP",
         # ...broad on purpose: these fall back to master's behaviour too (the read's answer stands)
@@ -257,6 +262,15 @@ def main() -> int:
     named = flow._names_value(long_words, "HR-V RS")
     took = time.perf_counter() - started
     check(not named and took < 1.0, "60,000 words checked against a value in under a second", f"{took:.3f}s")
+    # small batch 11: the party words' plural (part(?:y|ies)), on long runs
+    # that almost match.
+    for long_words in ("third" + "-" * 200_000 + "x", "other " * 60_000, "third " * 60_000 + "parties",
+                       "3rd" + " " * 200_000 + "partie", "opposing parties" * 20_000):
+        started = time.perf_counter()
+        flow._whose_car(long_words)
+        took = time.perf_counter() - started
+        check(took < 1.0, f"whose car, {len(long_words):,} characters ({long_words[:12]!r}...): under a second",
+              f"{took:.3f}s")
 
     print("\n5. never invented")
     result = redraft([], reread(make="Honda"), vehicle=False, pending_edits=[])

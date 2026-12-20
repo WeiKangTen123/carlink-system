@@ -6,6 +6,7 @@ import type { InsuranceDetails, PersonInvolved, PoliceReportDetails, ReportData,
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { dropNaFor, keysInState, markChecked, partyViews, PARTY_REVIEW_KEYS as K, type FieldView, type ReviewAction } from "@/lib/fieldReview";
+import { POLICE_ANSWERS, policeAnswer, policeStored } from "@/lib/policeReport";
 import type { Review } from "@/lib/review";
 
 type Props = {
@@ -166,19 +167,19 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
 
         <div className="intake-subcard">
           <h3>Police</h3>
-          {views ? (
-            <span className="review-label-row" style={{ justifyContent: "flex-start" }}>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={Boolean(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: e.target.checked })} /> Reported to police
-              </label>
-              <FieldReviewControls view={views[K.reported_to_police]} label="Reported to police" onReview={onReview} />
-            </span>
-          ) : (
-            <label className="checkbox-label">
-              <input type="checkbox" checked={Boolean(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: e.target.checked })} /> Reported to police
-            </label>
-          )}
           <div className="intake-field-grid single">
+            {/* Yes / No / Not known (c9): a default false is Not known. */}
+            <ReviewedField label="Reported to police" view={views?.[K.reported_to_police]} onReview={onReview}>
+              {(p) => (
+                <select {...p} value={policeAnswer(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: policeStored(e.target.value) })}>
+                  {POLICE_ANSWERS.map((answer) => (
+                    <option key={answer} value={answer}>
+                      {answer}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </ReviewedField>
             <ReviewedField label="Station" view={views?.[K.police_station]} onReview={onReview}>
               {(p) => (
                 <input {...p} type="text" placeholder="e.g. Sengkang NPC" value={police.police_station ?? ""} onChange={(e) => setPolice({ police_station: e.target.value })} />

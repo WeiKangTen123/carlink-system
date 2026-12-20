@@ -9,6 +9,7 @@ import type { ComponentQueue } from "./componentQueue";
 import type { SeedRequest, SeedView } from "./seedLibrary";
 import { CATALOGUE_OFF, normalizeCatalogue, type CatalogueJob, type CatalogueRef, type CatalogueState, type CatalogueSuggestion } from "./catalogue";
 import { seg } from "./apiPath";
+import type { PoliceStored } from "./policeReport";
 import {
   confirmedLinesFrom,
   normalizeMyPrice,
@@ -1336,7 +1337,10 @@ export type VehicleInfo = {
 };
 
 export type PoliceReportDetails = {
-  reported_to_police?: boolean;
+  /** Yes / No / Not known, stored as true / "No" / false (a default false
+   * is Not known, never a "No"): read it with lib/policeReport.ts
+   * policeAnswer, never by its truth. */
+  reported_to_police?: PoliceStored | null;
   police_station?: string | null;
   report_number?: string | null;
   officer_name?: string | null;
@@ -1653,7 +1657,8 @@ export type ReportSummary = {
   workshop_assigned?: string | null;
   claim_type?: string | null;
   disassembly_required?: boolean;
-  reported_to_police?: boolean;
+  /** As stored: true / "No" / false (lib/policeReport.ts policeAnswer). */
+  reported_to_police?: PoliceStored | null;
   incident_datetime?: string | null;
   /** Null when the case is Unassigned. */
   owner: Owner | null;
