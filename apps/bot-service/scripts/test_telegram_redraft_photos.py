@@ -290,7 +290,10 @@ Found in a real-case test on the staging bot (2026-12-14):
      its make and model alone only alone in its story; never a plate a
      list or "vs" goes on after, nor one tied to something else by the
      words after it (25 more other-car wordings and 125 in-doubt
-     wordings as written; the trial-2 shape still the reporter's plate);
+     wordings as written; the trial-2 shape still the reporter's plate).
+     Round 4 (F5 parked, the switch off everywhere): a long list of
+     commas before "the insured vehicle", or a long run of spaces after a
+     plate, is read in one pass (well under 1 s);
  29. (F6) TELEGRAM_KEEP_UNNAMED_PARTS on (default off): on a redraft after
      damage words, a part those words don't name stays when the re-read
      drops it -- off, the re-read's list stands, as before. A part the
@@ -438,6 +441,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -3521,6 +3525,38 @@ async def story_cleaned_on() -> None:
         got = clean(story, "TST 1221", not_ours=read, car=car)
         check(got == story.replace("ABC 7530 X", "TST 1221"), f"(round 3) {story!r}: the reporter's plate -- the "
               "car alone in its story, hit by another vehicle", got)
+    # Review of #129 round 4 M2: a long list of commas before "the insured
+    # vehicle" is read in one pass. _OPENINGS tried every split of the
+    # spaces after the commas: 15.7 s for 25 commas, the whole bot stopped
+    # meanwhile (the regex engine holds the interpreter); 40 took hours.
+    parts = ", ".join(["front bumper", "grille", "bonnet", "left headlamp", "right headlamp", "left fender",
+                       "right fender", "windscreen", "radiator", "condenser"] * 4)
+    for story, want in ((f"Upon inspection, damage was noted to the {parts} and rear skirt of the insured vehicle "
+                         "ABC 7530 X.", "as written"),
+                        (f"Upon inspection, {parts}, the insured vehicle ABC 7530 X was struck from behind.",
+                         "TST 1221")):
+        started = time.perf_counter()
+        got = clean(story, "TST 1221", not_ours=read, car=car)
+        took = time.perf_counter() - started
+        check(took < 1.0 and got == (story if want == "as written" else story.replace("ABC 7530 X", want)),
+              f"(review of #129 round 4 M2) a story with {story.count(',')} commas before 'the insured vehicle': "
+              f"{want}, in well under 1 s (took {took:.4f} s)", (took, got[-60:]))
+    # ...and the same kind of slip after the plate: "\s*\)?\s*,?\s*" (here
+    # since round 1) tried every split of a run of spaces three ways, 1.7 s
+    # for 400 spaces and 3 minutes for 2,000; now one way, as on master.
+    story = "The white Honda Vezel ABC 7530 X" + " " * 600 + "was struck from behind by another vehicle."
+    started = time.perf_counter()
+    got = clean(story, "TST 1221", not_ours=read, car=car)
+    took = time.perf_counter() - started
+    check(took < 1.0 and got == story.replace("ABC 7530 X", "TST 1221"),
+          f"(review of #129 round 4 M2) 600 spaces after the plate: the reporter's plate, in well under 1 s (took "
+          f"{took:.4f} s)", (took, got[-60:]))
+    started = time.perf_counter()
+    found = [flow._OPENINGS.fullmatch("a, " * 40 + tail) for tail in ("x (", "the ")]
+    took = time.perf_counter() - started
+    check(took < 0.5 and found[0] is None and found[1] is not None,
+          f"(review of #129 round 4 M2) _OPENINGS on 40 commas: no match / a match, in one pass (took {took:.4f} s)",
+          (took, found))
 
     # _story_for, end to end (review of #129 H1): an earlier draft read the
     # other car's plate ABC 1234 as the car's (session.read_plates); this
