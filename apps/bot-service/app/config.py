@@ -871,10 +871,14 @@ class Settings(BaseSettings):
     # the PDF one neutral line under the registration number ("Plate
     # check: the plate seen in the photos may differ from the plate given.
     # Please verify.", never the plate read), and the bot asks once per
-    # pair "... Is <plate> right?" [Yes, it's right] [Fix the plate]; a Yes
-    # adds "(reporter confirmed the plate given)". Never blocks Confirm &
-    # save. Telegram only (WhatsApp's chat is as before); changes what goes
-    # into the PDF, so it joins the detection profile once on.
+    # plate given "... Is <plate> right?" [Yes, it's right] [Fix the plate]
+    # (a typed "yes" / "ok" / "betul" while it is open is its Yes, never a
+    # Confirm); a Yes adds "(reporter confirmed the plate given)". Never
+    # blocks Confirm & save. The staff chat's quick drafts only: with
+    # TELEGRAM_CHAT_FULL_DETECTION on, M4 does nothing on its readings
+    # (only on a quick draft it falls back to); WhatsApp's chat is as
+    # before. Changes what goes into the PDF (and the Excel copy), so it
+    # joins the detection profile once on.
     telegram_plate_check: str = "off"
     # The car map (plans/2026-11-18-car-knowledge/K1-design.md;
     # intake/car_map.py): which link table the linked parts are built from.

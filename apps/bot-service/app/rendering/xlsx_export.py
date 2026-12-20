@@ -180,7 +180,9 @@ def _cover_sheet(ws, report: dict, view: dict, org: str, unverified: bool) -> No
     s.skip()
 
     section(2, "DETAILS OF VEHICLE")
-    line("Registration No.", must(vehicle.get("plate_number"), "vehicle_info.plate_number"))
+    # The staff chat's plate check (TELEGRAM_PLATE_CHECK), under the plate
+    # as in the PDF; none on a case without one (renderer.plate_check_line).
+    line("Registration No.", must(vehicle.get("plate_number"), "vehicle_info.plate_number"), view.get("plate_check"))
     both_na = "vehicle_info.make" in na and "vehicle_info.model" in na
     line("Make & Model", NA if both_na else view["make_model"])
     line("Date of registration", vehicle.get("date_of_registration"))

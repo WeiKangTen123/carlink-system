@@ -98,9 +98,11 @@ PLATE_CHECK_CONFIRMED = " (reporter confirmed the plate given)"
 
 
 def _plate_key(value) -> str:
-    """A plate's letters and digits, lower case (conversation/flow.
-    _plate_key's rule): "TST 1214" and "tst1214" are one plate."""
-    return "".join(ch for ch in str(value or "").lower() if ch.isascii() and ch.isalnum())
+    """A plate's letters and digits, lower case, O as 0 and I as 1
+    (conversation/flow._check_key's rule): "TST 1214", "tst-1214" and
+    "TST 12I4" are one plate."""
+    key = "".join(ch for ch in str(value or "").lower() if ch.isascii() and ch.isalnum())
+    return key.replace("o", "0").replace("i", "1")
 
 
 def plate_check_line(report: dict) -> str:

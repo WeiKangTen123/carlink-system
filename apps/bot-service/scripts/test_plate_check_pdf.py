@@ -25,7 +25,9 @@ section 31). Checked here:
      the line, with the confirmation; once a person changes the plate on the
      case, the line goes (the check stays on the case, as filed);
   4. the AI's draft never carries one: it is out of the schema the model is
-     given (the schema is as before), and a parse drops one an answer had.
+     given (the schema is as before), and a parse drops one an answer had;
+  5. the Excel copy (rendering/xlsx_export): the same line under the
+     registration number; a case without one exports as before.
 
 A temporary database and storage folder; Chromium's part of a render
 replaced (the HTML kept). Made-up plates only.
@@ -94,6 +96,9 @@ def the_line() -> None:
         ("a plate check on the plate shown", case(check_={"plate": "TST 4321", "confirmed": False}), LINE),
         ("...confirmed", case(check_={"plate": "TST 4321", "confirmed": True}), CONFIRMED),
         ("...its plate written another way", case("tst4321", {"plate": "TST 4321", "confirmed": True}), CONFIRMED),
+        ("...with a hyphen", case("TST-4321", {"plate": "TST 4321", "confirmed": True}), CONFIRMED),
+        ("...O as 0, I as 1 (review L5)", case("WXY 1O34", {"plate": "WXY 1034", "confirmed": False}), LINE),
+        ("...I as 1", case("TST 432I", {"plate": "TST 4321", "confirmed": False}), LINE),
         ("...'confirmed' not True", case(check_={"plate": "TST 4321", "confirmed": "yes"}), LINE),
         ("...no 'confirmed'", case(check_={"plate": "TST 4321"}), LINE),
         ("the plate changed since (a person edited it)", case("WXY 1234", {"plate": "TST 4321", "confirmed": True}),
@@ -216,11 +221,36 @@ def the_ai() -> None:
           "a draft without one: not in its dump (as before M4)")
 
 
+def cover_rows(report: dict) -> list:
+    """The Excel copy's cover sheet, row by row (values only)."""
+    import openpyxl
+
+    from app.rendering.xlsx_export import render_xlsx
+
+    path = Path(_tmp, "plate-check.xlsx")
+    render_xlsx(report, str(path), report_id="unsaved", unverified=False)
+    book = openpyxl.load_workbook(path)
+    return [[cell for cell in row if cell is not None] for row in book.worksheets[0].iter_rows(values_only=True)]
+
+
+def the_excel() -> None:
+    print("5. the Excel copy")
+    plain = cover_rows(case())
+    stale = cover_rows(case("WXY 1234", {"plate": "TST 4321", "confirmed": True}))
+    check(stale == cover_rows(case("WXY 1234")) and not any("Plate check" in str(c) for row in plain for c in row),
+          "no plate check (or one about a plate since changed): no line, the sheet as without one")
+    rows = cover_rows(case(check_={"plate": "TST 4321", "confirmed": True}))
+    at = next(i for i, row in enumerate(rows) if "Registration No." in row)
+    check(rows[at + 1] == [CONFIRMED] and rows[:at + 1] + rows[at + 2:] == plain,
+          "a plate check: the line right under the registration number, nothing else changed", rows[at:at + 2])
+
+
 def main() -> int:
     the_line()
     the_template()
     the_website()
     the_ai()
+    the_excel()
     if FAILS:
         print(f"\n{len(FAILS)} CHECK(S) FAILED")
         return 1

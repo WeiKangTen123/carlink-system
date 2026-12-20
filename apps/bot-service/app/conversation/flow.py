@@ -2559,67 +2559,99 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
 # sentences leave it (_clean_story). M4 says it instead, by code and
 # neutrally: the draft carries a plate check (draft.plate_check), the PDF one
 # line under the registration number (rendering/renderer.plate_check_line),
-# and the chat asks the reporter once (channels/telegram._ask_plate) --
-# never naming the plate read, never blocking Confirm & save. Telegram's
-# staff chat only: it calls check_plate after each light draft; build_draft
-# itself is untouched, so WhatsApp's chat is as before.
+# and the chat asks the reporter once per plate given (channels/telegram.
+# _ask_plate) -- never naming the plate read, never blocking Confirm & save.
+# Telegram's staff chat only: it calls check_plate after each light draft;
+# build_draft itself is untouched, so WhatsApp's chat is as before.
+#
+# Which reads count (review of #128, the coordinator's decision): every
+# plate the AI read for the car, but not
+#  * the plate it was told on that draft, given back (build_draft tells it
+#    the reporter's plate as a known fact once there are messages: the
+#    model echoes it -- what it did on staging);
+#  * a plate that draft took from the reporter's words (the reporter's
+#    plate changed on it, to the plate read).
+# So a reporter who typed the plate the photos show and later gives another
+# is asked once and the PDF has the line; one who fixes a typo to the plate
+# the photos show is not (the plate given is then the plate read).
 
 
 def plate_check_on() -> bool:
     return settings.telegram_plate_check == "on"
 
 
-def _plate_pairs(session, given_key: str) -> set:
-    """The (given, read) pairs of a plate check: the given plate's key with
-    each plate the AI read for the car that was never the reporter's
-    (PlateCheck.reads - PlateCheck.given)."""
-    check = session.plate_check
-    return {(given_key, read) for read in check.reads - check.given - {""}} if given_key else set()
+def _check_key(value) -> str:
+    """A plate as the plate check compares it: _plate_key's letters and
+    digits, lower case, with O as 0 and I as 1 (Malaysian plates have
+    neither letter: a read "WXY 1O34" is WXY 1034; review L5). Only for
+    comparing: the plate shown is never changed."""
+    return _plate_key(value).replace("o", "0").replace("i", "1")
 
 
-def check_plate(session, ai_draft: Optional[dict], before=None) -> Optional[str]:
-    """After a staff Telegram draft (settings.telegram_plate_check on;
-    channels/telegram._light_draft_and_reply), the draft under review being
-    session.draft: records the plate the AI read (ai_draft) and the
-    reporter's plate before this draft (before: the one the AI may have been
-    told) and now, and sets the draft's plate check:
-    {"plate": the plate the draft shows, "confirmed": whether a "Yes, it's
-    right" answered every pair} when the draft shows the reporter's plate
-    (session.vehicle_plate) and a plate the AI read for the car, now or on an
-    earlier draft, differs from it (_plate_key: spacing and case aside) and
-    was never the reporter's (PlateCheck); else None.
+def _plate_differs(session, given_key: str) -> bool:
+    """Whether a plate read for the car (PlateCheck.reads) differs from the
+    plate given (a key)."""
+    return bool(given_key) and bool(session.plate_check.reads - {given_key})
 
-    Returns the plate to ask about -- as the draft shows it -- when a pair
-    has not been asked before: every pair then counts as asked and the
-    question gets a new token (an older question's tap changes nothing). None
-    when there is nothing to ask: no check, or every pair asked once already
-    (on this draft or an earlier one).
 
-    A read that was ever the reporter's plate never counts: on a redraft the
-    AI is told their plate, and gives it back; it can pick a plate from
-    their words; and a plate they corrected is not news to them. A plate
-    the AI read that is another car's (a third party's) counts like any
-    other: the check only asks to verify, it never says which is right."""
-    check = session.plate_check
-    read = ((ai_draft or {}).get("vehicle_info") or {}).get("plate_number")
-    check.reads |= {_plate_key(read)} - {""}
-    check.given |= {_plate_key(before), _plate_key(getattr(session, "vehicle_plate", None))} - {""}
+def set_plate_check(session) -> None:
+    """The draft under review's plate check, by the reads so far: {"plate":
+    the plate the draft shows, "confirmed": whether a "Yes, it's right"
+    answered for it} when the draft shows the reporter's plate
+    (session.vehicle_plate) and a plate read for the car differs from it;
+    else None. Asks nothing."""
     draft = session.draft
     shown = draft.vehicle_info.plate_number if draft.vehicle_info else None
-    given_key = _plate_key(getattr(session, "vehicle_plate", None))
-    pairs = _plate_pairs(session, given_key) if given_key and _plate_key(shown) == given_key else set()
-    if not pairs:
+    given_key = _check_key(getattr(session, "vehicle_plate", None))
+    if not given_key or _check_key(shown) != given_key or not _plate_differs(session, given_key):
         draft.plate_check = None
+        return
+    draft.plate_check = {"plate": shown, "confirmed": given_key in session.plate_check.confirmed}
+
+
+def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = False) -> Optional[str]:
+    """After a staff Telegram draft (settings.telegram_plate_check on;
+    channels/telegram._light_draft_and_reply), the draft under review being
+    session.draft: records the plate the AI read (ai_draft) when it counts
+    -- not the plate it was told given back (told: build_draft told it
+    before, the reporter's plate before this draft), nor the plate this
+    draft took from the reporter's words (their plate changed from before
+    to it) -- and sets the draft's plate check (set_plate_check).
+
+    Returns the plate to ask about -- as the draft shows it -- when the
+    draft has a check and its plate given was never asked about: it then
+    counts as asked, and the question gets a new token (an older
+    question's tap changes nothing). None when there is nothing to ask: no
+    check, or this plate given asked about once already (on this draft or
+    an earlier one, whatever the read: the question never names it).
+
+    A plate the AI read that is another car's (a third party's) counts like
+    any other: the check only asks to verify, it never says which is
+    right."""
+    check = session.plate_check
+    read = _check_key(((ai_draft or {}).get("vehicle_info") or {}).get("plate_number"))
+    was = _check_key(before)
+    given_key = _check_key(getattr(session, "vehicle_plate", None))
+    if given_key != check.asked_for:
+        # The plate given changed (a caption, words): a "Fix the plate"
+        # waiting for one is done.
+        check.fix_waiting = False
+    echo = told and read == was
+    from_words = was != given_key and read == given_key
+    if read and not echo and not from_words:
+        check.reads.add(read)
+    set_plate_check(session)
+    draft = session.draft
+    if draft.plate_check is None or given_key in check.asked:
         return None
-    draft.plate_check = {"plate": shown, "confirmed": pairs <= check.confirmed}
-    if pairs <= check.asked:
-        return None
-    check.asked |= pairs
+    check.asked.add(given_key)
     check.round = secrets.token_hex(4)
     check.asked_for = given_key
+    check.asked_plate = str(draft.plate_check["plate"])
     check.answer = None
     check.fix_waiting = False
-    return shown
+    check.fix_reminded = False
+    return draft.plate_check["plate"]
 
 
 def plate_question_live(session, token: str) -> bool:
@@ -2631,49 +2663,84 @@ def plate_question_live(session, token: str) -> bool:
             or getattr(session, "full_draft_id", None):
         return False
     return bool(check.round) and token == check.round \
-        and _plate_key(getattr(session, "vehicle_plate", None)) == check.asked_for
+        and _check_key(getattr(session, "vehicle_plate", None)) == check.asked_for
+
+
+def plate_question_open(session) -> bool:
+    """Whether the chat's plate question is live and not yet answered: a
+    typed "yes" then answers it (channels/telegram, review M1)."""
+    check = getattr(session, "plate_check", None)
+    return check is not None and plate_question_live(session, check.round) and check.answer is None
 
 
 def confirm_plate(session) -> None:
-    """A "Yes, it's right" to the live plate question (plate_question_live):
-    every pair of the plate asked about is confirmed, and the draft under
-    review says so (its PDF line gets "(reporter confirmed the plate
-    given)"). No AI call; the draft stays as it is otherwise."""
+    """A "Yes, it's right" to the live plate question (plate_question_live),
+    tapped or typed: the plate given it asked about is confirmed, and the
+    draft under review says so (its PDF line gets "(reporter confirmed the
+    plate given)"). No AI call; the draft stays as it is otherwise."""
     check = session.plate_check
     check.answer = "y"
-    check.confirmed |= _plate_pairs(session, check.asked_for)
-    current = getattr(session.draft, "plate_check", None)
-    if isinstance(current, dict) and _plate_key(current.get("plate")) == check.asked_for:
-        pairs = _plate_pairs(session, check.asked_for)
-        session.draft.plate_check = {**current, "confirmed": bool(pairs) and pairs <= check.confirmed}
+    check.confirmed.add(check.asked_for)
+    set_plate_check(session)
 
 
 def fix_plate(session) -> None:
     """A "Fix the plate" to the live plate question: the chat asks for the
-    correct plate, and the reporter's next message, if it is just a plate,
-    is taken as their typed plate (plate_typed)."""
+    correct plate, and the reporter's next message with one plate in it is
+    taken as their typed plate (plate_typed)."""
     check = session.plate_check
     check.answer = "f"
     check.fix_waiting = True
+    check.fix_reminded = False
+
+
+def take_typed_plate(session, plate: str) -> None:
+    """After "Fix the plate": the plate typed (plate_typed) is the
+    reporter's plate, pinned as a "Vehicle Plate:" caption in review is
+    (pin_caption_details), and the draft under review shows it at once --
+    so if the redraft after it fails, Confirm & save still files the plate
+    the chat said was set (review L1) -- with its plate check by it
+    (set_plate_check; nothing asked: the redraft asks, if anything)."""
+    session.vehicle_plate = plate
+    pin_caption_details(session, {"vehicle_plate": plate})
+    draft = session.draft
+    if draft.vehicle_info is None:
+        draft.vehicle_info = VehicleInfo()
+    draft.vehicle_info.plate_number = plate
+    session.plate_check.fix_waiting = False
+    set_plate_check(session)
+
+
+# A hyphen between a plate's letters and its number ("tst-9999"), read as a
+# space after "Fix the plate" (_plate_shapes reads "TST 9999", "tst9999").
+_PLATE_HYPHEN = re.compile(r"(?<=[A-Za-z])-(?=\d)")
 
 
 def plate_typed(text: str) -> Optional[str]:
-    """After "Fix the plate": the plate a message gives as the reporter's
-    typed plate -- a "Vehicle Plate: ..." line and nothing else, as typed;
-    or a message that is just one plate ("TST 9999", "plate tst9999 pls":
-    _plate_shapes, _just_plate), written one way -- else None: any other
-    message is words, read as before (the AI's, and F4's when on)."""
+    """After "Fix the plate" (the bot has just asked for the plate): the
+    plate a message gives as the reporter's typed plate -- a "Vehicle
+    Plate: ..." line and nothing else, as typed, when it has letters and
+    digits (not "-" or "tak tahu"); or the one plate in the message
+    (_plate_shapes, a hyphen as a space: "should be TST 9999", "correct
+    plate TST 9999", "plat betul TST 9999", "tst-9999"), written one way,
+    when it is not denied ("not TST 9999", "bukan TST 9999") nor asked
+    ("is it TST 9999?") and no other plate is given beside it ("TST 9999
+    or TST 9998": none) -- else None: the chat asks once for just the
+    plate (review M2)."""
     text = (text or "").strip()
     parsed = parse_template_reply(text)
     if parsed and parsed.get("vehicle_plate"):
         others = [name for name, value in parsed.items() if value and name not in ("vehicle_plate", "description")]
         lines = [line for line in text.splitlines() if line.strip()]
-        return parsed["vehicle_plate"] if not others and len(lines) == 1 else None
-    found = [(span, plate) for span, plate in _plate_shapes(text)]
-    plates = {plate for _span, plate in found}
-    if len(plates) != 1 or None in plates or not _just_plate(text, [span for span, _plate in found]):
+        key = _plate_key(parsed["vehicle_plate"])
+        plate_like = any(ch.isalpha() for ch in key) and any(ch.isdigit() for ch in key)
+        return parsed["vehicle_plate"] if not others and len(lines) == 1 and plate_like else None
+    words = _PLATE_HYPHEN.sub(" ", text)
+    plates = {plate for span, plate in _plate_shapes(words)
+              if not _denied(words, span) and not _asked_at(words, span)}
+    if len(plates) != 1 or None in plates:
         return None
-    return found[0][1]
+    return plates.pop()
 
 
 # Only facts the report prints (2026-11-04): the cover page's requested-by

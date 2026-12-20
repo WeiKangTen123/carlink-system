@@ -74,27 +74,32 @@ class PublicForm:
 class PlateCheck:
     """settings.telegram_plate_check on (M4): a staff Telegram chat's plate
     check (conversation/flow.check_plate), across its drafts. Plates by key
-    (flow._plate_key: letters and digits, lower case), never shown.
+    (flow._check_key: letters and digits, lower case, O as 0 and I as 1),
+    the plate read never shown.
 
-    reads: the plates the AI read for the car, on any draft of this chat.
-    given: every plate the reporter's plate (Session.vehicle_plate) has
-    held -- typed, given in words, fixed after a question -- the current one
-    too: a read equal to one of them is never a mismatch (it can be the AI
-    echoing the plate it was told, or picking the reporter's own words; and
-    a plate they corrected is theirs to have corrected). asked / confirmed:
-    the (given, read) pairs asked about once, and the ones a "Yes, it's
-    right" answered. The live question: its token (round, in its buttons),
-    the given plate it asked about (asked_for), its answer ("y" Yes, "f"
-    Fix the plate; None: open); fix_waiting: after "Fix the plate", the
-    next message that is just a plate is taken as the typed plate."""
+    reads: the plates the AI read off the photos for the car, on any draft
+    of this chat -- not a read that gave back the plate it was told on
+    that draft, nor one the draft took from the reporter's words (review
+    of #128: those are the reporter's own plate, not the photos').
+    asked / confirmed: the plates given (keys) asked about once, and the
+    ones a "Yes, it's right" answered -- per plate given, not per plate
+    read (review M3: the question never names the read, so a new misread
+    asks nothing new). The live question: its token (round, in its
+    buttons), the plate given it asked about (asked_for, a key; asked_plate,
+    as the question showed it), its answer ("y" Yes, "f" Fix the plate;
+    None: open); fix_waiting: after "Fix the plate", a message with one
+    plate in it is taken as the typed plate (flow.plate_typed);
+    fix_reminded: a message without one was told once to send just the
+    plate."""
     reads: set = field(default_factory=set)
-    given: set = field(default_factory=set)
     asked: set = field(default_factory=set)
     confirmed: set = field(default_factory=set)
     round: str = ""
     asked_for: str = ""
+    asked_plate: str = ""
     answer: Optional[str] = None
     fix_waiting: bool = False
+    fix_reminded: bool = False
 
 
 @dataclass

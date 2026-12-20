@@ -144,10 +144,12 @@ from app.conversation.flow import (
     pin_caption_details,
     plate_check_on,
     plate_question_live,
+    plate_question_open,
     plate_typed,
     put_back,
     summarize,
     summarize_detection,
+    take_typed_plate,
     take_off,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
@@ -352,8 +354,20 @@ PLATE_FIX = "Fix the plate"
 # The question, edited in place once answered.
 PLATE_NOTED = "Noted: {plate} is right."
 PLATE_TYPE_IT = "Please type the correct number plate and send it here."
+# A typed Yes while the question is open (review M1: "yes" / "ok" answer
+# the question, never file the report -- CONFIRM_WORDS has them too). The
+# message as _said_plainly writes it.
+PLATE_YES_WORDS = frozenset({
+    "yes", "y", "ya", "yup", "yep", "ok", "okay", "betul", "correct", "right", "yes right", "yes correct",
+    "yes betul", "ya betul", "it's right", "its right", "yes it's right", "yes its right", "that's right",
+    "thats right", "yes that's right", "yes thats right",
+})
+PLATE_NOTED_TYPED = "Noted: {plate} is right. Tap ✅ Confirm & save when you're ready to file the report."
 # The plate a message after "Fix the plate" gave (flow.plate_typed).
 PLATE_SET = "Plate set to: {plate}"
+# After "Fix the plate", a message without one plate in it: said once,
+# still waiting (review M2); the next such message is read as before.
+PLATE_JUST_PLATE = "Please send just the plate, e.g. ABC 1234."
 PLATE_STALE = "That question is out of date – nothing was changed."
 # At most this much of the plate given is shown in the question: it is the
 # reporter's own typing (a template line), not checked for length.
@@ -1806,23 +1820,12 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     if session.stage == Stage.AWAITING_CONFIRMATION:
+        if plate_check_on() and await _plate_text(update, session, text, user):
+            return  # the plate question's (M4): a typed Yes, or the plate after "Fix the plate"
         if text.lower() in CONFIRM_WORDS:
             if await _ready_to_confirm(session, update.message, update, user):
                 await finalize_report(update, session, chat_id, user)
             return
-        if plate_check_on() and session.plate_check.fix_waiting:
-            # After "Fix the plate" (_plate_tap): a message that is just a
-            # plate (flow.plate_typed) is the typed plate, as a "Vehicle
-            # Plate:" caption in review is (flow.pin_caption_details); any
-            # other message is words, as before.
-            session.plate_check.fix_waiting = False
-            plate = plate_typed(text)
-            if plate:
-                session.vehicle_plate = plate
-                pin_caption_details(session, {"vehicle_plate": plate})
-                await update.message.reply_text(PLATE_SET.format(plate=_shown_plate(plate)))
-                await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
-                return
         # INTAKE_USER_FIELDS on: a "Workshop:" line is applied as typed and
         # said back, or the hint to send one (flow.correction_workshop);
         # off: nothing.
@@ -1949,9 +1952,12 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     held for it (a full reading it fell back from, still running)."""
     msg_target = _reply_target(update)
     actor = user.actor
-    # The reporter's plate as the AI may be told it (the plate check's: a
-    # read equal to it is the plate given back, never a mismatch).
+    # The reporter's plate before this draft, and whether build_draft tells
+    # the AI it (as a known fact: once there are messages) -- the plate
+    # check's: a read equal to the plate it was told is the plate given
+    # back, never counted (flow.check_plate).
     plate_before = session.vehicle_plate
+    plate_told = bool(session.pending_edits)
     claimed = claim and user.unvetted
     if claimed and not limits.ai_running.claim(user.id):
         if msg_target:
@@ -1996,7 +2002,7 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     # settings.telegram_plate_check on (M4): the plate given against the
     # plate the AI read, on the draft (its PDF line) and asked once per pair
     # after the summary (flow.check_plate). Off: nothing, as before.
-    plate_ask = check_plate(session, result.ai_draft, plate_before) if plate_check_on() else None
+    plate_ask = check_plate(session, result.ai_draft, plate_before, plate_told) if plate_check_on() else None
     if msg_target:
         await _send_draft(msg_target, session, user, result.summary_text)
         await _ask_removals(msg_target, session)
@@ -2227,6 +2233,50 @@ async def _ask_plate(msg_target, session, plate) -> None:
         logger.warning("The plate question wasn't sent (%s)", type(exc).__name__)
 
 
+def _said_plainly(text: str) -> str:
+    """A short message as PLATE_YES_WORDS has it: lower case, marks as
+    spaces, one space between words ("Yes, it's right!" -> "yes it's
+    right")."""
+    text = (text or "").lower().replace("’", "'")
+    return " ".join(re.sub(r"[.!,;:]+", " ", text).split())
+
+
+async def _plate_text(update: Update, session, text: str, user: Linked) -> bool:
+    """A message under review, settings.telegram_plate_check on, before
+    anything else reads it; True when it was the plate question's:
+    * the question open and unanswered (flow.plate_question_open): a bare
+      "yes" / "ok" / "betul" ... (PLATE_YES_WORDS) is its Yes -- the plate
+      confirmed (flow.confirm_plate), said so with how to file; never a
+      Confirm (review M1: CONFIRM_WORDS has "yes" and "ok");
+    * after "Fix the plate" (fix_waiting): a message with one plate in it
+      (flow.plate_typed) is the typed plate -- set at once, also on the
+      draft under review (flow.take_typed_plate), said, then the redraft;
+      a message without one gets PLATE_JUST_PLATE once and the chat keeps
+      waiting; after that, messages are read as before. "confirm" (and
+      the Confirm & save button) still files.
+    False: not the question's -- read as before."""
+    check = session.plate_check
+    said = _said_plainly(text)
+    if said in PLATE_YES_WORDS and plate_question_open(session):
+        confirm_plate(session)
+        await update.message.reply_text(PLATE_NOTED_TYPED.format(plate=_shown_plate(check.asked_plate)))
+        return True
+    if not check.fix_waiting or (text.lower() in CONFIRM_WORDS and said not in PLATE_YES_WORDS):
+        return False
+    plate = plate_typed(text)
+    if plate:
+        take_typed_plate(session, plate)
+        await update.message.reply_text(PLATE_SET.format(plate=_shown_plate(plate)))
+        await draft_and_reply(update, session, combined_description(session), redrafting=True, user=user)
+        return True
+    if not check.fix_reminded:
+        check.fix_reminded = True
+        await update.message.reply_text(PLATE_JUST_PLATE)
+        return True
+    check.fix_waiting = False
+    return False
+
+
 # A plate question's tap: PLATE_TAP, its token (8 hex) and the answer.
 _PLATE_DATA = re.compile(re.escape(PLATE_TAP) + r"([0-9a-f]{8}):([yf])")
 
@@ -2270,8 +2320,8 @@ async def _plate_tap(update: Update, session, data: str, user: Linked) -> None:
         return
     if session.plate_check.answer is not None:
         return  # answered already: the toast said so
-    plate = _shown_plate(session.draft.vehicle_info.plate_number if session.draft.vehicle_info
-                         else session.vehicle_plate)
+    # The plate the question asked about, never the draft's (review L3).
+    plate = _shown_plate(session.plate_check.asked_plate)
     if answer == "y":
         confirm_plate(session)
         await _edit_question(query, PLATE_NOTED.format(plate=plate))
