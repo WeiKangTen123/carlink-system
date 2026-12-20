@@ -36,6 +36,7 @@ summarize:
 import os
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 from unittest import mock
@@ -196,10 +197,14 @@ def main() -> int:
         "the car in the photo belongs to the other driver", "not my own car", "not the correct car",
         "kereta tu orang lain punya", "you read the other guy's car", "the details are of the other car",
         "car in the photo is from the third party",
+        # round 3, R3-M1: another party with no car word ("other party", "other driver", "TP", "opponent")
+        "that's the other party's", "that one belongs to the other party",
+        "the one in the photo is the other driver's", "that's the TP's",
+        "the vehicle you described is the opponent's", "itu pihak ketiga punya",
         # ...broad on purpose: these fall back to master's behaviour too (the read's answer stands)
         "the other car hit my right side", "another car hit me from the right",
         "it's the right side of the car, not the left", "wrong side, it's the right side of the car",
-        "it was third party, not own damage",
+        "it was third party, not own damage", "the other driver hit me", "bukan kiri tp kanan",
     ):
         got = vehicle_of(redraft([words], reread()))
         check({k: got[k] for k in empty} == empty, f"{words!r}: nothing put back", got)
@@ -218,7 +223,11 @@ def main() -> int:
         check({k: got[k] for k in empty} == want, f"{label}: only the read's own answer", got)
     for words in ("wrong side, the damage is on the RIGHT side", "make sure the right side is listed",
                   "the time was 16:45 not 08:00", "sebelah kanan, bukan kiri", "the plate is actually TST 9999",
-                  "insurer is Test Insurance", "the damage is on the right side", "the rear bumper is fine"):
+                  "insurer is Test Insurance", "the damage is on the right side", "the rear bumper is fine",
+                  # round 3: side words with "other" or "driver" are no other party
+                  "it's on the other side", "driver side, not passenger side",
+                  "passenger side is fine, it's the driver side", "the driver's side door is dented",
+                  "it's not on the left, it's on the right", "I don't think the bumper is dented"):
         got = vehicle_of(redraft([words], reread()))
         check(got["make"] == "Honda" and got["model"] == "HR-V" and got["color"] == "White",
               f"{words!r} is not about the car: kept", got)
@@ -237,6 +246,13 @@ def main() -> int:
     result = redraft([SIDE_FIX], reread(make="Honda"), vehicle_body_type="SUV")
     check(vehicle_of(result)["model"] == "HR-V" and "Honda HR-V (SUV)" in result.summary_text.splitlines()[0],
           "SUV tapped (the HR-V's own type): kept", result.summary_text.splitlines()[0])
+
+    print("\n   a long message (round 3: _names_value no longer copies the words at every start)")
+    long_words = " ".join(["hr"] * 60_000)
+    started = time.perf_counter()
+    named = flow._names_value(long_words, "HR-V RS")
+    took = time.perf_counter() - started
+    check(not named and took < 1.0, "60,000 words checked against a value in under a second", f"{took:.3f}s")
 
     print("\n5. never invented")
     result = redraft([], reread(make="Honda"), vehicle=False, pending_edits=[])

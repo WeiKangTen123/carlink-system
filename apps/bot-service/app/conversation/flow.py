@@ -2272,11 +2272,26 @@ _CAR_TALK = re.compile(
 # side, time, plate or insurer correction with no car word ("wrong side,
 # the damage is on the RIGHT side") still keeps the car.
 _CAR_WORD = re.compile(r"\b(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)\b", re.IGNORECASE)
+# Party words: "that's the other party's", "the other driver's", "that's
+# the TP's", "the opponent's" too (review round 3, R3-M1) -- not "other
+# side" nor a bare "driver" ("it's on the other side", "driver side, not
+# passenger side" are side corrections). "the other driver hit me" falls
+# back to master's behaviour, and so does Malay "tp" for "tapi" (but):
+# "bukan kiri tp kanan".
 _PARTY_WORD = re.compile(
-    r"\b(?:(?:third|3rd)[\s-]*party|pihak|orang\s+lain|some(?:one|body)\s+else|mine|ours|punya)\b", re.IGNORECASE,
+    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|tp|opponents?|pihak|orang\s+lain"
+    r"|some(?:one|body)\s+else|mine|ours|punya)\b",
+    re.IGNORECASE,
 )
 _ELSEWHERE_WORD = re.compile(
     r"\b(?:not|bukan|wrong|incorrect|salah|silap|other|another|else|lain|same|different|belongs?)\b|n['’]t\b",
+    re.IGNORECASE,
+)
+# Another party's, on its own: "that's the TP's", "the opponent's",
+# "pihak ketiga punya" (review round 3, R3-M1) -- not "the driver's side".
+_THEIRS = re.compile(
+    r"\b(?:(?:third|3rd)[\s-]*party|(?:other|opposing)\s+(?:party|driver)|tp|opponents?|pihak\s+\w+)"
+    r"(?:['’]s?(?!\w)|\s+punya\b)",
     re.IGNORECASE,
 )
 
@@ -2284,9 +2299,10 @@ _ELSEWHERE_WORD = re.compile(
 def _whose_car(message: str) -> bool:
     """Whether a message may say whose car it is (_PARTY_WORD and the rest,
     above): a car word with a party word or a word that denies or points
-    elsewhere, or a party word with such a word."""
+    elsewhere, a party word with such a word, or another party's
+    (_THEIRS: "that's the TP's")."""
     car, party = _CAR_WORD.search(message), _PARTY_WORD.search(message)
-    return bool((car and party) or ((car or party) and _ELSEWHERE_WORD.search(message)))
+    return bool((car and party) or ((car or party) and _ELSEWHERE_WORD.search(message)) or _THEIRS.search(message))
 
 
 # The body types a re-read's word is compared by (review round 2, R2-L1):
@@ -2313,10 +2329,12 @@ def _names_value(words: str, value) -> bool:
     parts = {word for word in re.findall(r"[a-z]+", str(value).lower()) if len(word) >= 3}
     if parts & set(tokens):
         return True
+    # By index, not tokens[start:] (a copy at every start: quadratic on a
+    # long message, review round 3).
     for start in range(len(tokens)):
         joined = ""
-        for token in tokens[start:]:
-            joined += token
+        for at in range(start, len(tokens)):
+            joined += tokens[at]
             if joined == key:
                 return True
             if not key.startswith(joined):
