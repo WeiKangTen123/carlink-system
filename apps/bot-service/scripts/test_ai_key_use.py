@@ -15,6 +15,7 @@ the test if anything builds it, and every outside connection refused. The
 keys are made up; none may appear in a log line or an error.
 """
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -920,6 +921,15 @@ def real_sdk() -> None:
               built._http_options.api_version)
         check(all(logging.getLogger(name).getEffectiveLevel() >= logging.WARNING for name in ("httpx2", "httpcore2")),
               "httpx2 and httpcore2 log at WARNING or above (app.api.main): no line per Gemini request, as under httpx")
+        # The bot's own process (python -m app.main --bot-only) never imports
+        # app.api.main: app/main.py sets the same levels itself.
+        for name in ("httpx2", "httpcore2"):
+            logging.getLogger(name).setLevel(logging.NOTSET)
+        import app.main as bot_entry
+        importlib.reload(bot_entry)
+        check(all(logging.getLogger(name).level == logging.WARNING for name in ("httpx2", "httpcore2")),
+              "...and app/main.py, the bot's entry, sets both to WARNING too",
+              repr([logging.getLevelName(logging.getLogger(n).level) for n in ("httpx2", "httpcore2")]))
 
         print("  what the real SDK raises")
         for name, status, verdict in (("400 API_KEY_INVALID", 400, "invalid"), ("401", 401, "invalid"),
@@ -998,6 +1008,38 @@ def real_sdk() -> None:
               "503 on every model: the usual RuntimeError, two rounds of two requests per model -- our busy retries, "
               "none from the SDK (it retried 503s before)",
               f"{got} {len(SDK_REQUESTS)}")
+
+        print("  the key check (keys.probe_key: models.list on a client of its own)")
+        probe_requests: list = []
+        probe_reply: dict = {}
+
+        def probe_answer(request):
+            probe_requests.append((request.url.path, dict(request.url.params), request.extensions.get("timeout")))
+            return probe_reply["answer"]
+
+        def via_mock(*args, http_options=None, **kwargs):
+            # The probe's own options, with only the mock transport added.
+            return _REAL_GENAI_CLIENT(*args, http_options=http_options.model_copy(
+                update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(probe_answer))}), **kwargs)
+
+        ai_client.genai.Client = via_mock
+        try:
+            probe_reply["answer"] = httpx2.Response(200, json={"models": [{"name": "models/gemini-x"}]})
+            verdict = keys.probe_key(make_key("ProbeOk"))
+            path, params, timeout = probe_requests[0] if probe_requests else (None, {}, None)
+            check(verdict == ("ok", None) and len(probe_requests) == 1 and path == "/v1beta/models"
+                  and params.get("pageSize") == "1",
+                  "a good key: ONE request, GET /v1beta/models?pageSize=1 (the pinned version)", repr(probe_requests))
+            check(isinstance(timeout, dict) and timeout.get("read") == keys.PROBE_TIMEOUT_MS / 1000,
+                  "...with the probe's 10 s timeout", repr(timeout))
+            probe_requests.clear()
+            probe_reply["answer"] = httpx2.Response(429, json=_google_json(
+                429, "RESOURCE_EXHAUSTED", "Quota exceeded for quota metric 'x'."))
+            verdict = keys.probe_key(make_key("ProbeQuota"))
+            check(verdict[0] == "quota" and len(probe_requests) == 1,
+                  "a 429: 'quota' after ONE request (no SDK retry)", f"{verdict} {len(probe_requests)}")
+        finally:
+            ai_client.genai.Client = _REAL_GENAI_CLIENT
 
         print("  a ticked user falls back")
         fresh(W.B)

@@ -30,6 +30,12 @@ API_VERSION = "v1beta"
 # the SDK retries, and no HTTP response has status 0, so it retries none.
 # Checked with a real client on a mock transport (scripts/test_ai_key_use.py,
 # "the real SDK").
+#
+# These options alone don't make a try one request on 3.7.0: its
+# interactions.create also resumes a cut-off answer by itself (automatic
+# continuation, on by default), each extra request untouched by the retry
+# options. call_structured turns that off on every call
+# (structured.continuation_setting; scripts/test_detect_zoom.py checks it).
 _HTTP_OPTIONS = types.HttpOptions(
     api_version=API_VERSION, retry_options=types.HttpRetryOptions(attempts=1, http_status_codes=[0]))
 

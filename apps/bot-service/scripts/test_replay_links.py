@@ -113,7 +113,7 @@ def run_b(rep: int = 1) -> dict:
 
 def test_guard() -> None:
     print("the guard: no Gemini client, no network")
-    for name in ("app.ai.structured", "app.ai.client", "google.genai", "app.ai.keys", "httpx", "requests"):
+    for name in ("app.ai.structured", "app.ai.client", "google.genai", "app.ai.keys", "httpx", "httpx2", "httpcore2", "requests"):
         try:
             __import__(name)
             raise AssertionError(f"{name} should be refused")

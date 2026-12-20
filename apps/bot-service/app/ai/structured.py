@@ -10,6 +10,7 @@ is a crash in the tests, never a call quietly made on the company's key.
 """
 import base64
 import hashlib
+import inspect
 import logging
 import mimetypes
 import re
@@ -263,6 +264,30 @@ def store_setting() -> dict:
     return {"store": False} if getattr(settings, "gemini_store_off", True) else {}
 
 
+def continuation_setting(create: Callable) -> dict:
+    """{"automatic_continuation": False} when this client's
+    interactions.create takes that argument, else {}.
+
+    google-genai 3.7.0 added it, on by default: an answer the server stops
+    at its per-request output limit (status "requires_continuation") is
+    resumed by the SDK itself, request after request, each sending the
+    whole input -- every photo -- again (store=False), with no cap. None of
+    those extra requests takes a rate-limit slot or counts in the shared
+    quota guard or the day allowance; a 429 on one comes back as
+    ContinuationInterruptedError, with no status for refusal() to read; and
+    the tokens are summed over them. Off, a try is one request, as on
+    2.22.0: the cut-off answer doesn't parse and the try fails as "schema".
+    A keyword of create(), not a field of the request JSON. 2.22.0 refuses
+    it (TypeError), and the tests' fakes don't name it: neither is given it,
+    so this code also runs on an image that still has 2.22.0 (a benchmark
+    copied into an older container)."""
+    try:
+        takes = "automatic_continuation" in inspect.signature(create).parameters
+    except (TypeError, ValueError):
+        takes = False
+    return {"automatic_continuation": False} if takes else {}
+
+
 def tools_try(extra: dict, timeout: float, system_instruction: str, tools_note: str | None = None) -> tuple[float, str]:
     """(timeout, system instruction) of one try, given its request_settings
     (contract 8 D1). A try carrying tools gets settings.gemini_read_tools_
@@ -492,9 +517,10 @@ def call_structured(
                 tries += 1
                 this_timeout = try_timeout if deadline is None else max(1.0, min(try_timeout, deadline - started))
                 try:
+                    create = client.interactions.create
                     interaction = _create_within(
                         this_timeout + DEADLINE_MARGIN,
-                        client.interactions.create,
+                        create,
                         model=model_id,
                         system_instruction=system,
                         input=input_parts,
@@ -514,6 +540,9 @@ def call_structured(
                         # any other error and the chain moves on.
                         **extra,
                         **store_setting(),
+                        # One request per try: the SDK's own continuation
+                        # off (3.7.0+), whose extra requests no guard sees.
+                        **continuation_setting(create),
                     )
                     result = _parse_answer(parse, interaction)
                     # Which model actually answered. The fallbacks return
@@ -642,8 +671,10 @@ def _answer_text(interaction) -> str | None:
     inside the run, so text either side of a thought comes back joined
     ("Let me look." + the JSON) and no longer parses. Worked out here from
     the steps, so an SDK upgrade can't change which text is read. An
-    interaction with no steps, or none with text (the tests' fakes), gives
-    the SDK's own output_text, as before."""
+    interaction with no steps, or no text item in them (the tests' fakes),
+    gives the SDK's own output_text, as before; text items that are all
+    empty give "", as 2.22.0 did (3.x could still find text past a thought
+    there)."""
     parts: list[str] = []
     collecting = False
     for step in reversed(_steps(interaction)):
@@ -666,8 +697,7 @@ def _answer_text(interaction) -> str | None:
                 break
         if stop:
             break
-    text = "".join(reversed(parts))
-    return text if text else _get(interaction, "output_text")
+    return "".join(reversed(parts)) if parts else _get(interaction, "output_text")
 
 
 def _code_ran(interaction) -> bool:

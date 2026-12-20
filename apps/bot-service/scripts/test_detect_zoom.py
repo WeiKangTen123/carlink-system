@@ -369,6 +369,13 @@ def answer_text() -> None:
         ("an image between texts: ends the run", [out("A"), image, out("B")], "B"),
         ("code after the answer: the answer", [out("A"), {"type": "code_execution_call"}], "A"),
         ("nothing before the request is read", [out("old"), {"type": "user_input"}, out("A")], "A"),
+        # Text items found, all empty: 2.22.0 gave "" (the try fails as
+        # "schema"), never the SDK's own output_text, which on 3.x can be the
+        # JSON past the thought.
+        ("an empty last text past a thought: '' as 2.22.0, not the SDK's output_text",
+         [out('{"a": 1}'), {"type": "thought"}, out("")], ""),
+        ("an empty last text past an output with no content: ''",
+         [out('{"a": 1}'), {"type": "model_output"}, out("")], ""),
     )
     for label, steps, want in cases:
         got = structured._answer_text({"steps": steps, "output_text": "the SDK's"})
@@ -379,6 +386,42 @@ def answer_text() -> None:
           "steps with no text: the SDK's output_text (None), as 2.22.0 gave none")
 
 
+def _cut_off(model: str, hop: int) -> httpx2.Response:
+    """The server stopping an answer at its per-request output limit: on the
+    first request, status "requires_continuation" with a continuation_token
+    and half the JSON; on a request carrying that token, the rest."""
+    if hop == 1:
+        return httpx2.Response(200, json={
+            "id": "int-cut-1", "status": "requires_continuation", "continuation_token": "tok-1", "model": model,
+            "usage": {"total_input_tokens": 100, "total_output_tokens": 5},
+            "steps": [{"type": "model_output", "content": [{"type": "text", "text": '{"ok": '}]}]})
+    return httpx2.Response(200, json={
+        "id": f"int-cut-{hop}", "status": "completed", "model": model,
+        "usage": {"total_input_tokens": 100, "total_output_tokens": 5},
+        "steps": [{"type": "model_output", "content": [{"type": "text", "text": json.dumps(model) + "}"}]}]})
+
+
+def continuation() -> None:
+    """structured.continuation_setting: automatic_continuation=False only for
+    a create() that names it (google-genai 3.7.0); never for one that doesn't
+    (2.22.0 refuses it with a TypeError; the tests' fakes)."""
+    def sdk_37(*, request=None, timeout=None, automatic_continuation=None, **body):
+        return None
+
+    def sdk_222(*, request=None, timeout=None, **body):
+        return None
+
+    check(structured.continuation_setting(sdk_37) == {"automatic_continuation": False},
+          "a create() that takes automatic_continuation: it is sent False")
+    check(structured.continuation_setting(sdk_222) == {} and structured.continuation_setting(lambda **kw: None) == {},
+          "a create() without it (2.22.0, a fake taking **kwargs): nothing added, the call as before")
+    check(structured.continuation_setting(object()) == {}, "something with no signature: nothing added, no error")
+    real = _REAL_GENAI_CLIENT(api_key=fake_google_key("SyContinuationTestKeyxxxxxxxxxxxxxx"),
+                              http_options=ai_client._HTTP_OPTIONS).interactions.create
+    check(structured.continuation_setting(real) == {"automatic_continuation": False},
+          "the installed SDK's interactions.create takes it (google-genai 3.7.0)")
+
+
 def real_sdk() -> None:
     saved = (ai_client.genai.Client, ai_client._HTTP_OPTIONS)
 
@@ -387,6 +430,8 @@ def real_sdk() -> None:
         BODIES.append(body)
         if body.get("model") == "model-think":
             return _thought_between(body["model"])
+        if body.get("model") == "model-cut":
+            return _cut_off(body["model"], 2 if body.get("continuation_token") else 1)
         return _sdk_answer(body.get("model", ""))
 
     ai_client.genai.Client = _REAL_GENAI_CLIENT
@@ -426,6 +471,29 @@ def real_sdk() -> None:
         items, _ = attempts.drain()
         check(got == {"ok": "model-think"} and [a["outcome"] for a in items] == ["ok"],
               "...and call_structured takes it on the first try (not 'schema')", repr((got, items)))
+
+        # An answer cut off at the server's per-request output limit
+        # ("requires_continuation"). The SDK's own default resumes it with a
+        # second request -- the whole input again (store=False) -- that no
+        # rate-limit slot or quota guard sees.
+        BODIES.clear()
+        interaction = ai_client.get_client(structured.resolve_keys(AiActor.cli())[0]).interactions.create(
+            model="model-cut", input=[{"type": "text", "text": "x"}], timeout=5.0, store=False)
+        check(len(BODIES) == 2 and BODIES[1].get("continuation_token") == "tok-1" and BODIES[1].get("input"),
+              "the SDK left to itself: a 2nd request, carrying the token and the input again", repr(BODIES))
+        BODIES.clear()
+        attempts = runs.Attempts()
+        with runs.collecting(attempts):
+            got = call(models=("model-cut", "model-a"))
+        items, _ = attempts.drain()
+        check([b.get("model") for b in BODIES] == ["model-cut", "model-a"],
+              "call_structured: ONE request to the model that was cut off (automatic_continuation=False), then the next",
+              repr([(b.get("model"), b.get("continuation_token")) for b in BODIES]))
+        check(got == {"ok": "model-a"} and [a["outcome"] for a in items] == ["schema", "ok"],
+              "...the cut-off answer doesn't parse: a 'schema' try, as on google-genai 2.22.0", repr((got, items)))
+        check(items and items[0].get("prompt_tokens") == 100, "...its tokens are that one request's", repr(items[:1]))
+        check(all("automatic_continuation" not in b for b in BODIES),
+              "automatic_continuation is an argument of create(), never in the request JSON")
     finally:
         ai_client.genai.Client, ai_client._HTTP_OPTIONS = saved
         ai_client.reset_client_cache()
@@ -875,6 +943,7 @@ def main() -> int:
         ("(A) per-model tools: which try carries them", tools_per_model),
         ("(A) an answer with code-execution steps (fakes)", code_answers),
         ("the answer's text: google-genai 2.22.0's output_text rule", answer_text),
+        ("one request per try: the SDK's automatic continuation off", continuation),
         ("(A) the same through the real SDK on a mock transport", real_sdk),
         ("(A) the tools' timeout and the zoom hint", timeout_and_hint),
         ("(C) the sort's damage box", sort_box),

@@ -92,7 +92,7 @@ for _path in (str(BOT_DIR), str(SCRIPTS_DIR)):
 # and the HTTP libraries. A name or anything under it (replay_links.py's).
 BLOCKED_MODULES = (
     "google.genai", "google.generativeai", "google.ai", "app.ai.client", "app.ai.structured", "app.ai.keys",
-    "httpx", "requests", "urllib3", "aiohttp", "grpc", "websockets",
+    "httpx", "httpx2", "httpcore2", "requests", "urllib3", "aiohttp", "grpc", "websockets",
 )
 
 
