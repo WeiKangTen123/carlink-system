@@ -118,9 +118,8 @@ import app.ai.structured as structured  # noqa: E402
 # scripts/test_busy_retry.py); here only the count matters.
 structured.OVERLOADED_RETRY_SECONDS = 0.0
 structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
-import httpx  # noqa: E402
+import httpx2  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from google.genai import types as genai_types  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from app.ai import client as ai_client  # noqa: E402
@@ -785,14 +784,16 @@ def quota_recovery() -> None:
 
 
 # ------------------------------------------------------- the real SDK
-# google-genai 2.22.0's client.interactions raises its own error family
+# google-genai's client.interactions raises its own error family
 # (BadRequestError, RateLimitError... with .status_code), not
-# google.genai.errors.APIError, and retried 429/5xx once by itself. The
-# fakes above raise the other family; this drives the REAL genai.Client --
-# built by the app's own get_client, with its own retry options -- over an
-# httpx MockTransport answering in Google's shapes.
+# google.genai.errors.APIError, and 2.22.0 retried 429/5xx once by itself.
+# The fakes above raise the other family; this drives the REAL genai.Client
+# -- built by the app's own get_client, with its own http options (retries,
+# API version) -- over an httpx2 MockTransport (httpx2: the SDK's HTTP
+# client since 3.0, as in production) answering in Google's shapes.
 SDK_REQUESTS: list[tuple[str, str]] = []  # (key, model) of every HTTP request
-SDK_ANSWER: dict[str, object] = {}  # key -> fn(model, n) -> httpx.Response; n counts this key's requests
+SDK_PATHS: list[str] = []  # the URL path of every HTTP request
+SDK_ANSWER: dict[str, object] = {}  # key -> fn(model, n) -> httpx2.Response; n counts this key's requests
 _sdk_lock = threading.Lock()
 
 
@@ -804,12 +805,12 @@ def _google_json(code: int, status: str, message: str, details=None) -> dict:
 
 
 def sdk_ok(model, n=0):
-    return httpx.Response(200, json={"id": "int-1", "status": "completed", "model": model, "steps": [
+    return httpx2.Response(200, json={"id": "int-1", "status": "completed", "model": model, "steps": [
         {"type": "model_output", "content": [{"type": "text", "text": json.dumps({"ok": True})}]}]})
 
 
 def sdk_error(code, status, message, details=None, headers=None):
-    return lambda model, n=0: httpx.Response(code, json=_google_json(code, status, message, details), headers=headers)
+    return lambda model, n=0: httpx2.Response(code, json=_google_json(code, status, message, details), headers=headers)
 
 
 def sdk_quota(per: str, limit: int, delay: str):
@@ -850,20 +851,20 @@ def _sdk_shapes():
     }
 
 
-def _sdk_handler(request: httpx.Request) -> httpx.Response:
+def _sdk_handler(request: httpx2.Request) -> httpx2.Response:
     key = request.headers.get("x-goog-api-key", "")
     model = json.loads(request.content or b"{}").get("model", "")
     with _sdk_lock:
         n = sum(1 for k, _ in SDK_REQUESTS if k == key)
         SDK_REQUESTS.append((key, model))
+        SDK_PATHS.append(request.url.path)
     return SDK_ANSWER.get(key, sdk_ok)(model, n)
 
 
 def sdk_raise(shape) -> Exception:
     """The exception the real client raises for one of Google's answers."""
-    client = _REAL_GENAI_CLIENT(api_key=make_key("ShapeProbe"), http_options=genai_types.HttpOptions(
-        retry_options=ai_client._HTTP_OPTIONS.retry_options,
-        httpx_client=httpx.Client(transport=httpx.MockTransport(lambda req: shape("gemini-x")))))
+    client = _REAL_GENAI_CLIENT(api_key=make_key("ShapeProbe"), http_options=ai_client._HTTP_OPTIONS.model_copy(update={
+        "httpx_client": httpx2.Client(transport=httpx2.MockTransport(lambda req: shape("gemini-x")))}))
     try:
         client.interactions.create(model="gemini-x", input=[{"type": "text", "text": "x"}], timeout=5)
     except Exception as exc:
@@ -876,14 +877,17 @@ def real_sdk() -> None:
     shapes = _sdk_shapes()
     saved = (ai_client.genai.Client, ai_client._HTTP_OPTIONS, structured.get_client)
     ai_client.genai.Client = _REAL_GENAI_CLIENT
-    ai_client._HTTP_OPTIONS = genai_types.HttpOptions(
-        retry_options=saved[1].retry_options, httpx_client=httpx.Client(transport=httpx.MockTransport(_sdk_handler)))
+    # Production's options (ai_client._HTTP_OPTIONS: retries, API version)
+    # with the mock transport added.
+    ai_client._HTTP_OPTIONS = saved[1].model_copy(
+        update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(_sdk_handler))})
     ai_client.reset_client_cache()
     structured.get_client = ai_client.get_client
 
     def fresh(*rows):
         reset_fakes()
         SDK_REQUESTS.clear()
+        SDK_PATHS.clear()
         SDK_ANSWER.clear()
         for user_id in rows:
             set_row(user_id, status="ok", last_error=None, last_checked_at=None)
@@ -899,6 +903,24 @@ def real_sdk() -> None:
         return got, time.monotonic() - started
 
     try:
+        print("  production's client options (google-genai 3)")
+        # Built with nothing injected, exactly as get_client builds one; no
+        # request is made. _api_client is the SDK's own (private) half.
+        built = _REAL_GENAI_CLIENT(api_key=make_key("OptionsProbe"), http_options=saved[1])._api_client
+        check(built._http_options.api_version == "v1beta" == ai_client.API_VERSION,
+              "the Gemini API version is pinned to v1beta (3.0's default is v1)", built._http_options.api_version)
+        check(isinstance(built._httpx_client, httpx2.Client),
+              "...and its HTTP client is httpx2, the transport the mock below stands in for", type(built._httpx_client).__name__)
+        os.environ["GOOGLE_GENAI_API_VERSION"] = "v1"
+        try:
+            built = _REAL_GENAI_CLIENT(api_key=make_key("OptionsProbe"), http_options=saved[1])._api_client
+        finally:
+            os.environ.pop("GOOGLE_GENAI_API_VERSION", None)
+        check(built._http_options.api_version == "v1beta", "...whatever GOOGLE_GENAI_API_VERSION says",
+              built._http_options.api_version)
+        check(all(logging.getLogger(name).getEffectiveLevel() >= logging.WARNING for name in ("httpx2", "httpcore2")),
+              "httpx2 and httpcore2 log at WARNING or above (app.api.main): no line per Gemini request, as under httpx")
+
         print("  what the real SDK raises")
         for name, status, verdict in (("400 API_KEY_INVALID", 400, "invalid"), ("401", 401, "invalid"),
                                       ("403 CONSUMER_SUSPENDED", 403, "invalid"), ("403 API_KEY_SERVICE_BLOCKED", 403, "invalid"),
@@ -916,6 +938,7 @@ def real_sdk() -> None:
         fresh(W.A)
         got, _ = outcome(lambda: call(a))
         check(got == {"ok": True} and SDK_REQUESTS == [(W.A_KEY, "model-a")], "success: her key, one request", repr(SDK_REQUESTS))
+        check(SDK_PATHS == ["/v1beta/interactions"], "...to /v1beta/interactions, as on google-genai 2.22.0", repr(SDK_PATHS))
         check(ai_client._clients and len(SDK_REQUESTS) == 1, "...through the app's own get_client")
 
         for name, code in (("400 API_KEY_INVALID", "ai_key_invalid"), ("401", "ai_key_invalid"),

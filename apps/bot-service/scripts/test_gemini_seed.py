@@ -32,7 +32,7 @@ Checked:
      values as before (not in them); on, a new id whose values gain only
      gemini_seed, after INCLUDED's; a number and "photos" are two profiles.
   7. the real SDK on a mock transport carries generation_config.seed in the
-     request JSON (google-genai 2.22.0, as production).
+     request JSON (the google-genai version pinned in requirements.txt, as production).
 
 Offline: a fake client and a mock transport answer; every outside connection
 is refused. The key is made up (scripts/fake_secrets.py).
@@ -107,8 +107,7 @@ _REAL_GENAI_CLIENT = _genai.Client
 _genai.Client = _NoGoogle
 
 import app.ai.structured as structured  # noqa: E402
-import httpx  # noqa: E402
-from google.genai import types as genai_types  # noqa: E402
+import httpx2  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from app import config  # noqa: E402
@@ -458,20 +457,20 @@ RAW: list[bytes] = []
 _sdk_lock = threading.Lock()
 
 
-def _handler(request: httpx.Request) -> httpx.Response:
+def _handler(request: httpx2.Request) -> httpx2.Response:
     body = json.loads(request.content or b"{}")
     with _sdk_lock:
         BODIES.append(body)
         RAW.append(bytes(request.content))
-    return httpx.Response(200, json={"id": "int-1", "status": "completed", "model": body.get("model", ""), "steps": [
+    return httpx2.Response(200, json={"id": "int-1", "status": "completed", "model": body.get("model", ""), "steps": [
         {"type": "model_output", "content": [{"type": "text", "text": json.dumps({"ok": True})}]}]})
 
 
 def real_sdk() -> None:
     saved = (ai_client.genai.Client, ai_client._HTTP_OPTIONS)
     ai_client.genai.Client = _REAL_GENAI_CLIENT
-    ai_client._HTTP_OPTIONS = genai_types.HttpOptions(
-        retry_options=saved[1].retry_options, httpx_client=httpx.Client(transport=httpx.MockTransport(_handler)))
+    ai_client._HTTP_OPTIONS = saved[1].model_copy(
+        update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(_handler))})
     ai_client.reset_client_cache()
     structured.get_client = ai_client.get_client
     image = photo("sdk.jpg", "purple")

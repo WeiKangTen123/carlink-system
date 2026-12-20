@@ -7,19 +7,31 @@ from google.genai import types
 if TYPE_CHECKING:
     from app.ai.keys import AiKey
 
+# The Gemini API version every call goes to: v1beta, as before google-genai
+# 3.0, whose default became v1. On v1 Google serves no -latest aliases and
+# not every -preview model -- the reading chain starts with
+# gemini-3-flash-preview (config.gemini_model_chain) -- so the new default
+# could quietly hand reads to the next model. Pinned here, it wins over the
+# SDK's default and over GOOGLE_GENAI_API_VERSION: the upgrade changes no URL.
+# keys.probe_key's own client uses it too.
+API_VERSION = "v1beta"
+
 # No retries inside the SDK: call_structured does its own (one wait of at most
 # 30s on a 429, then the next model). The SDK's loop sleeps for whatever
 # Retry-After the server sends. On 2026-10-22 a model whose daily quota was
 # spent sent ~70,000s, and the call slept ~19 hours instead of failing over.
 #
-# attempts=0 alone isn't enough for client.interactions in google-genai
+# attempts=0 alone wasn't enough for client.interactions in google-genai
 # 2.22.0: the client turns 0 into 1 ("one attempt" for its own calls), and
-# the interactions client reads attempts as a count of RETRIES -- so every
+# the interactions client read attempts as a count of RETRIES -- so every
 # 408/409/429/5xx went out twice, a daily-quota 429 included, without the
-# rate limiter knowing. http_status_codes names the codes the SDK retries;
-# no HTTP response has status 0, so it retries none. Checked with a real
-# client on a mock transport (scripts/test_ai_key_use.py, "the real SDK").
-_HTTP_OPTIONS = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1, http_status_codes=[0]))
+# rate limiter knowing. 3.0 reads it as attempts (retries = attempts - 1, so
+# 1 is none); http_status_codes stays as the second lock: it names the codes
+# the SDK retries, and no HTTP response has status 0, so it retries none.
+# Checked with a real client on a mock transport (scripts/test_ai_key_use.py,
+# "the real SDK").
+_HTTP_OPTIONS = types.HttpOptions(
+    api_version=API_VERSION, retry_options=types.HttpRetryOptions(attempts=1, http_status_codes=[0]))
 
 # One cached client per key, by its fingerprint (ai/keys.AiKey) -- never by
 # the key itself. Building a client per call would be wasteful; with

@@ -15,6 +15,10 @@ logging.basicConfig(level=logging.INFO)
 # Warnings and errors still come through.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# The same for httpx2, the Gemini SDK's HTTP client since google-genai 3.0:
+# its request lines stay out of the log, as they were under httpx.
+logging.getLogger("httpx2").setLevel(logging.WARNING)
+logging.getLogger("httpcore2").setLevel(logging.WARNING)
 
 
 def start_api_server() -> None:

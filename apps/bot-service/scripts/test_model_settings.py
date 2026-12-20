@@ -72,8 +72,7 @@ _REAL_GENAI_CLIENT = _genai.Client
 _genai.Client = _NoGoogle
 
 import app.ai.structured as structured  # noqa: E402
-import httpx  # noqa: E402
-from google.genai import types as genai_types  # noqa: E402
+import httpx2  # noqa: E402
 from PIL import Image  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
@@ -336,8 +335,8 @@ _sdk_lock = threading.Lock()
 REFUSE_LEVEL = {"model": None, "level": None}
 
 
-def _ok(model: str) -> httpx.Response:
-    return httpx.Response(200, json={
+def _ok(model: str) -> httpx2.Response:
+    return httpx2.Response(200, json={
         "id": "int-1", "status": "completed", "model": model,
         "usage": {"total_input_tokens": 100, "total_output_tokens": 20, "total_thought_tokens": 7},
         "steps": [
@@ -346,14 +345,14 @@ def _ok(model: str) -> httpx.Response:
         ]})
 
 
-def _handler(request: httpx.Request) -> httpx.Response:
+def _handler(request: httpx2.Request) -> httpx2.Response:
     body = json.loads(request.content or b"{}")
     with _sdk_lock:
         BODIES.append(body)
         RAW.append(bytes(request.content))
     model = body.get("model", "")
     if model == REFUSE_LEVEL["model"] and (body.get("generation_config") or {}).get("thinking_level") == REFUSE_LEVEL["level"]:
-        return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message":
+        return httpx2.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message":
                                                    "Thinking level MINIMAL is not supported by this model."}})
     return _ok(model)
 
@@ -372,8 +371,8 @@ def images_of(body: dict) -> list[dict]:
 def real_sdk() -> None:
     saved = (ai_client.genai.Client, ai_client._HTTP_OPTIONS)
     ai_client.genai.Client = _REAL_GENAI_CLIENT
-    ai_client._HTTP_OPTIONS = genai_types.HttpOptions(
-        retry_options=saved[1].retry_options, httpx_client=httpx.Client(transport=httpx.MockTransport(_handler)))
+    ai_client._HTTP_OPTIONS = saved[1].model_copy(
+        update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(_handler))})
     ai_client.reset_client_cache()
     structured.get_client = ai_client.get_client
     image = photo("sdk.jpg", "blue")

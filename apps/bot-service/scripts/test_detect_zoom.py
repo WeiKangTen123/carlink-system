@@ -79,8 +79,7 @@ class _NoGoogle:
 _genai.Client = _NoGoogle
 
 import app.ai.structured as structured  # noqa: E402
-import httpx  # noqa: E402
-from google.genai import types as genai_types  # noqa: E402
+import httpx2  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
@@ -316,12 +315,12 @@ def code_answers() -> None:
 BODIES: list[dict] = []
 
 
-def _sdk_answer(model: str) -> httpx.Response:
+def _sdk_answer(model: str) -> httpx2.Response:
     """A response shaped as the Interactions API returns a code-execution
     run (google-genai 2.22.0's step types): a thought, the model's words,
     the code and its result, an image the code made, then the JSON."""
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n not really").decode("ascii")
-    return httpx.Response(200, json={
+    return httpx2.Response(200, json={
         "id": "int-zoom", "status": "completed", "model": model,
         "usage": {"total_input_tokens": 4000, "total_output_tokens": 300, "total_thought_tokens": 50,
                   "total_tool_use_tokens": 1200},
@@ -337,17 +336,62 @@ def _sdk_answer(model: str) -> httpx.Response:
         ]})
 
 
+def _thought_between(model: str) -> httpx2.Response:
+    """No code run: the model's words, a thought, then the JSON. google-genai
+    3.x's output_text joins the two texts across the thought; 2.22.0's, which
+    every gate so far was measured on, is the JSON alone."""
+    return httpx2.Response(200, json={
+        "id": "int-think", "status": "completed", "model": model,
+        "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "Let me look."}]},
+            {"type": "thought", "signature": "c2ln"},
+            {"type": "model_output", "content": [{"type": "text", "text": json.dumps({"ok": model})}]},
+        ]})
+
+
+def answer_text() -> None:
+    """structured._answer_text: google-genai 2.22.0's output_text rule over
+    the steps, whatever the installed SDK's own rule is."""
+    def out(*texts):
+        return {"type": "model_output", "content": [{"type": "text", "text": t} for t in texts]}
+
+    image = {"type": "model_output", "content": [{"type": "image", "data": "x", "mime_type": "image/png"}]}
+    cases = (
+        ("one output: its text", [out("A")], "A"),
+        ("a thought between two outputs: the last text only (3.x joins them)", [out("A"), {"type": "thought"}, out("B")], "B"),
+        ("a thought before the answer: skipped", [{"type": "thought"}, out("A")], "A"),
+        ("two outputs in a row: joined, as 2.22.0 did", [out("A"), out("B")], "AB"),
+        ("two text items of one output: joined", [out("A", "B")], "AB"),
+        ("an output with no content inside the run: ends it (3.x skips it)",
+         [out("A"), {"type": "model_output"}, out("B")], "B"),
+        ("an output with no content after the answer: passed over", [out("A"), {"type": "model_output"}], "A"),
+        ("an image after the text: passed over", [out("A"), image], "A"),
+        ("an image between texts: ends the run", [out("A"), image, out("B")], "B"),
+        ("code after the answer: the answer", [out("A"), {"type": "code_execution_call"}], "A"),
+        ("nothing before the request is read", [out("old"), {"type": "user_input"}, out("A")], "A"),
+    )
+    for label, steps, want in cases:
+        got = structured._answer_text({"steps": steps, "output_text": "the SDK's"})
+        check(got == want, label, repr(got))
+    check(structured._answer_text(SimpleNamespace(output_text="fake's")) == "fake's",
+          "no steps (a fake): the SDK's own output_text")
+    check(structured._answer_text({"steps": [{"type": "thought"}], "output_text": None}) is None,
+          "steps with no text: the SDK's output_text (None), as 2.22.0 gave none")
+
+
 def real_sdk() -> None:
     saved = (ai_client.genai.Client, ai_client._HTTP_OPTIONS)
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content or b"{}")
         BODIES.append(body)
+        if body.get("model") == "model-think":
+            return _thought_between(body["model"])
         return _sdk_answer(body.get("model", ""))
 
     ai_client.genai.Client = _REAL_GENAI_CLIENT
-    ai_client._HTTP_OPTIONS = genai_types.HttpOptions(
-        retry_options=saved[1].retry_options, httpx_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    ai_client._HTTP_OPTIONS = saved[1].model_copy(
+        update={"httpx_client": httpx2.Client(transport=httpx2.MockTransport(handler))})
     ai_client.reset_client_cache()
     structured.get_client = ai_client.get_client
     try:
@@ -369,6 +413,19 @@ def real_sdk() -> None:
         BODIES.clear()
         call(models=("model-a",))
         check(BODIES and "tools" not in BODIES[0], "a model not named: its request has no tools")
+
+        # A thought between the model's words and its JSON, no code run.
+        interaction = ai_client.get_client(structured.resolve_keys(AiActor.cli())[0]).interactions.create(
+            model="model-think", input=[{"type": "text", "text": "x"}], timeout=5.0)
+        check(structured._answer_text(interaction) == json.dumps({"ok": "model-think"}),
+              "a thought between two texts: the answer read is the JSON alone, as on google-genai 2.22.0",
+              f"ours {structured._answer_text(interaction)!r}, the SDK's output_text {interaction.output_text!r}")
+        attempts = runs.Attempts()
+        with runs.collecting(attempts):
+            got = call(models=("model-think",))
+        items, _ = attempts.drain()
+        check(got == {"ok": "model-think"} and [a["outcome"] for a in items] == ["ok"],
+              "...and call_structured takes it on the first try (not 'schema')", repr((got, items)))
     finally:
         ai_client.genai.Client, ai_client._HTTP_OPTIONS = saved
         ai_client.reset_client_cache()
@@ -817,6 +874,7 @@ def main() -> int:
         ("(A) per-model tools: the setting", tools_parsing),
         ("(A) per-model tools: which try carries them", tools_per_model),
         ("(A) an answer with code-execution steps (fakes)", code_answers),
+        ("the answer's text: google-genai 2.22.0's output_text rule", answer_text),
         ("(A) the same through the real SDK on a mock transport", real_sdk),
         ("(A) the tools' timeout and the zoom hint", timeout_and_hint),
         ("(C) the sort's damage box", sort_box),
