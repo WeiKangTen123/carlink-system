@@ -133,6 +133,7 @@ from app.conversation.flow import (
     MAX_SUGGESTION_NAMES,
     build_draft,
     build_template_prompt,
+    caption_answers_fix,
     check_plate,
     combined_description,
     confirm_plate,
@@ -1394,6 +1395,11 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             if parsed.get("requested_by"): session.requested_by = parsed["requested_by"]
             if parsed.get("claim_type"): session.claim_type = parsed["claim_type"]
             if parsed.get("vehicle_plate"): session.vehicle_plate = parsed["vehicle_plate"]
+            if parsed.get("vehicle_plate") and plate_check_on():
+                # After "Fix the plate", a "Vehicle Plate:" caption is its
+                # answer, as a typed plate is (flow.caption_answers_fix:
+                # review of #129 L3).
+                caption_answers_fix(session, parsed["vehicle_plate"])
             if parsed.get("insurer_name"): session.insurer_name = parsed["insurer_name"]
             if parsed.get("workshop_name"): session.workshop_name = parsed["workshop_name"]
             if parsed.get("damaged_side"): session.damaged_side = parsed["damaged_side"]
@@ -2295,7 +2301,9 @@ async def _plate_text(update: Update, session, text: str, user: Linked) -> bool:
     * a message with a plate given as theirs (flow.plate_after_fix): the
       plate given again -- its Yes, no AI call (review R2-L3); another --
       set at once, also on the draft under review (flow.take_typed_plate),
-      "Plate set to", and one redraft. A message with more than the plate
+      "Plate set to", and one redraft -- the plate typed counts as
+      confirmed: no question for it after the redraft (trial 20 Dec
+      2026). A message with more than the plate
       (flow.plate_only: "TST 9999, also the left wing mirror is broken", a
       template with a "Workshop:" line) is words too, kept before the
       plate's pin so the plate typed still wins (review R2-M3);
