@@ -71,6 +71,33 @@ class PublicForm:
 
 
 @dataclass
+class PlateCheck:
+    """settings.telegram_plate_check on (M4): a staff Telegram chat's plate
+    check (conversation/flow.check_plate), across its drafts. Plates by key
+    (flow._plate_key: letters and digits, lower case), never shown.
+
+    reads: the plates the AI read for the car, on any draft of this chat.
+    given: every plate the reporter's plate (Session.vehicle_plate) has
+    held -- typed, given in words, fixed after a question -- the current one
+    too: a read equal to one of them is never a mismatch (it can be the AI
+    echoing the plate it was told, or picking the reporter's own words; and
+    a plate they corrected is theirs to have corrected). asked / confirmed:
+    the (given, read) pairs asked about once, and the ones a "Yes, it's
+    right" answered. The live question: its token (round, in its buttons),
+    the given plate it asked about (asked_for), its answer ("y" Yes, "f"
+    Fix the plate; None: open); fix_waiting: after "Fix the plate", the
+    next message that is just a plate is taken as the typed plate."""
+    reads: set = field(default_factory=set)
+    given: set = field(default_factory=set)
+    asked: set = field(default_factory=set)
+    confirmed: set = field(default_factory=set)
+    round: str = ""
+    asked_for: str = ""
+    answer: Optional[str] = None
+    fix_waiting: bool = False
+
+
+@dataclass
 class Session:
     stage: Stage = Stage.AWAITING_PHOTOS
     photo_paths: list[str] = field(default_factory=list)
@@ -174,6 +201,10 @@ class Session:
     # reporter's plate in their place (flow._story_for).
     replaced_plates: set = field(default_factory=set)
     read_plates: set = field(default_factory=set)
+    # Telegram (staff), settings.telegram_plate_check on (M4): the plate
+    # given against the plate the AI read (PlateCheck, flow.check_plate).
+    # Unused while it is off.
+    plate_check: PlateCheck = field(default_factory=PlateCheck)
     # Telegram (staff), settings.telegram_chat_full_detection on: the
     # website draft behind this chat's report (its id is the case's), which
     # the website's pipeline reads (intake/telegram_bridge.py "chat-owned

@@ -305,6 +305,12 @@
 
     <tr class="sec"><td class="n">2</td><td colspan="6">DETAILS OF VEHICLE</td></tr>
     {{ row('Registration No.', v.plate_number, na='vehicle_info.plate_number' in NA_KEYS) }}
+    {#- The staff chat's plate check (TELEGRAM_PLATE_CHECK, renderer.plate_check_line):
+        one neutral line under the number, never the plate read; nothing at all
+        when there is none, so every other case prints byte for byte as before. -#}
+    {%- if view.plate_check %}
+      <tr><td class="n"></td><td class="lbl"></td><td class="c"></td><td class="val" colspan="4">{{ view.plate_check }}</td></tr>
+    {%- endif %}
     {{ row('Make & Model', view.make_model, na=('vehicle_info.make' in NA_KEYS and 'vehicle_info.model' in NA_KEYS)) }}
     {{ row('Date of registration', v.date_of_registration) }}
     {{ row('Engine No.', v.engine_number) }}

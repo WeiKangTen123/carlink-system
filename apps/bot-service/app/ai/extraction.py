@@ -794,8 +794,12 @@ def _parse_draft(raw_output: str) -> SecurityIncidentDraft:
     draft = _sanitize_damage_summary(draft)
     draft = _backfill_damage_summary(draft)
     draft = _firm_condition(draft)
-    # Never the model's: only apply_firm_words writes the AI's own words.
+    # Never the model's: only apply_firm_words writes the AI's own words,
+    # and only the staff chat's plate check its plate check (TELEGRAM_
+    # PLATE_CHECK; out of the schema the model is given, so never in an
+    # answer: this only makes sure).
     draft.ai_words = None
+    draft.plate_check = None
     # INTAKE_FIRM_WORDS (default off: the reading as before, byte for
     # byte). On: the static check and transmission in the firm's words by
     # meaning ("6-Speed Automatic" -> "Automatic"), a finding ("Resprayed")

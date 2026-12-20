@@ -254,6 +254,10 @@ INCLUDED_WHEN_ON = {
     # into the PDF from the bot's AI answer.
     "telegram_plate_from_words": "off",
     "telegram_story_clean": "off",
+    # The plate given against the plate the AI read (conversation/flow.
+    # check_plate, M4): a neutral line in the PDF and one question in the
+    # chat when they differ -- what goes into the PDF from the AI's answer.
+    "telegram_plate_check": "off",
     # The zone-only suggestions' scope (intake/zones.scope_suggestions):
     # "impact" offers only the zone suggestions in the reading's impact
     # area. Off ("all"): every zone suggestion, as before.

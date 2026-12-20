@@ -278,10 +278,42 @@ Found in a real-case test on the staging bot (2026-12-14):
      list; "not damaged" removals, the
      Yes/No questions, their taps and Undo; a side swapped by words; a
      reporter's level;
- 30. all three switches off (the default): build_draft as before -- the
+ 30. all four switches off (the default): build_draft as before -- the
      plate as the AI's value leaves it, the story byte for byte as the AI
      wrote it, the re-read's list -- and none of F4-F6's code runs; each
-     switch joins the detection profile only once on.
+     switch joins the detection profile only once on. M4 off: a plate read
+     that differs from the typed one asks nothing, the draft and the filed
+     case carry no plate check, a "pl:" tap does nothing, and none of M4's
+     code runs.
+
+Owner decision M4 (20 Dec 2026):
+
+ 31. (M4) TELEGRAM_PLATE_CHECK on (default off): the plate the reporter
+     gave against the plate the AI read for the car (flow.check_plate).
+     The same plate, spacing and case aside: nothing. Different: one
+     neutral question after the summary -- "The number plate in your
+     photos looks different from the one you gave (TST 4321). Is TST 4321
+     right?" [✅ Yes, it's right] [Fix the plate], buttons a short token
+     and the answer, the plate read never shown -- and the draft carries a
+     plate check, filed with the case and printed as one line under the
+     registration number in the PDF ("Plate check: ... Please verify.",
+     never the plate read). Asked once per (given, read) pair: later
+     redrafts (words, photos) with the same pair ask nothing; a new read
+     asks again, with a new token. Yes: "Noted: ...", the PDF line adds
+     "(reporter confirmed the plate given)", no AI call; a second tap
+     "Already answered."; a tap on an older question, on a plate since
+     changed, after the save or forged: "That question is out of date",
+     nothing changed. Fix the plate: "Please type the correct number
+     plate ...", the next message that is just a plate ("wxy1234",
+     "Vehicle Plate: TST 9999") is the typed plate, pinned as a "Vehicle
+     Plate:" caption is -- matching the read: no check; another plate: a
+     new pair, asked again -- and any other message is words, as before.
+     A read that was ever the reporter's plate never counts: the AI
+     giving back the plate it was told after "plate salah, TST 9999" (F4
+     on), or picking the plate out of their words. The third party's plate
+     read as the car's: the same neutral question. F5 on or off: one line
+     in the PDF (the story isn't printed there). Never blocks Confirm &
+     save.
 
 Known and decided, left as they are:
   * second review L4: a part a new photo shows that the read gives no photo
@@ -372,7 +404,8 @@ os.environ["TELEGRAM_BOT_TOKEN"] = fake_telegram_token("123456789", "fake-token-
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEGRAM_FULL_DETECTION", "CARLINK_STACK",
-             "TELEGRAM_KEEP_UNNAMED_PARTS"):
+             "TELEGRAM_KEEP_UNNAMED_PARTS", "TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN",
+             "TELEGRAM_PLATE_CHECK"):
     os.environ.pop(_var, None)
 
 from PIL import Image  # noqa: E402
@@ -688,6 +721,24 @@ def parts() -> list[str]:
 def fake_render_pdf(data, photo_paths, output_path, report_id=None, unverified=None, slot_wait=None):
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_bytes(b"%PDF-1.4 fake report\n%%EOF\n")
+
+
+# The HTML of each PDF html_render_pdf made, in order.
+PDF_HTML: list = []
+
+
+def html_render_pdf(data, photo_paths, output_path, report_id=None, unverified=None, slot_wait=None):
+    """tg.render_pdf as it is (renderer.render_pdf: the real template and
+    report_view), only Chromium's part replaced: the HTML kept in PDF_HTML,
+    a fake PDF file written. No photos (the appendix is not what is checked)."""
+    from app.rendering import renderer
+
+    def keep(html, path, slot_wait=None):
+        PDF_HTML.append(html)
+        fake_render_pdf(data, [], path)
+
+    with mock.patch.object(renderer, "html_to_pdf", keep):
+        renderer.render_pdf(data, [], output_path, report_id=report_id, unverified=unverified, slot_wait=slot_wait)
 
 
 def last_filed() -> dict | None:
@@ -2316,9 +2367,9 @@ async def check_photos_alone_carry_over() -> None:
           session().draft.severity_level)
 
 
-# The chat's switches for F4-F6 (14 Dec 2026 real-case test), each default
-# off: switches() sets the ones given, the others off.
-SWITCHES = ("telegram_plate_from_words", "telegram_story_clean", "telegram_keep_unnamed_parts")
+# The chat's switches for F4-F6 (14 Dec 2026 real-case test) and M4 (20 Dec
+# 2026), each default off: switches() sets the ones given, the others off.
+SWITCHES = ("telegram_plate_from_words", "telegram_story_clean", "telegram_keep_unnamed_parts", "telegram_plate_check")
 
 
 def switches(**on):
@@ -3035,15 +3086,15 @@ async def check_keep_unnamed_parts() -> None:
 
 
 async def check_switches_off() -> None:
-    print("30. TELEGRAM_PLATE_FROM_WORDS, TELEGRAM_STORY_CLEAN, TELEGRAM_KEEP_UNNAMED_PARTS off (the default): "
-          "build_draft as before -- none of F4-F6's code runs")
+    print("30. TELEGRAM_PLATE_FROM_WORDS, TELEGRAM_STORY_CLEAN, TELEGRAM_KEEP_UNNAMED_PARTS, TELEGRAM_PLATE_CHECK off "
+          "(the default): build_draft and the chat as before -- none of F4-F6's or M4's code runs")
     from app import config
     from app.ai import profile
 
     check(all(getattr(config.Settings(), name) == "off" == getattr(flow.settings, name) for name in SWITCHES)
           and all(getattr(config.Settings(**{name: " ON "}), name) == "on" for name in SWITCHES)
           and all(getattr(config.Settings(**{name: ""}), name) == "off" for name in SWITCHES),
-          "the three switches: off by default, 'on' / 'off' read as the other switches are")
+          "the four switches: off by default, 'on' / 'off' read as the other switches are")
     check(all(profile.INCLUDED_WHEN_ON.get(name) == "off" and name not in profile.values()
               and profile.values(config.Settings(**{name: "on"})).get(name) == "on" for name in SWITCHES),
           "...each in the detection profile only once on (off: the id as before)")
@@ -3058,8 +3109,13 @@ async def check_switches_off() -> None:
     new_code = ("_plate_from_words", "_plate_spans", "_corrects_plate", "_just_plate", "_denied_in_chat",
                 "_bare_plate_ok", "_said_as_others", "_third_party_plates", "_story_for", "_clean_story",
                 "_cut_clauses", "_stands_for_ours", "_drop_vins", "_keep_unnamed_parts", "_named_any",
-                "_points_at_fine", "_without_courtesy", "_without_known_part_names")
-    with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}):
+                "_points_at_fine", "_without_courtesy", "_without_known_part_names",
+                # M4's (flow and the chat's own).
+                "check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live", "_plate_pairs")
+    chat_code = ("check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live", "_ask_plate",
+                 "_plate_answer", "_plate_toast", "_plate_tap", "_shown_plate")
+    with switches(), mock.patch.multiple(flow, **{name: never(name) for name in new_code}), \
+            mock.patch.multiple(tg, **{name: never(f"tg.{name}") for name in chat_code}):
         out = await first_draft(facts=True, deaf_plate=True, shows=REAR)
         await text(out, "plate salah, TST 9999")
         check(typed()[0] == "TST 4321" and "vehicle_plate" not in session().typed_pins,
@@ -3087,7 +3143,248 @@ async def check_switches_off() -> None:
         await text(out, "the boot lid dent is deep")
         check(parts() == ["Boot Lid", "Rear Bumper"], "damage words, the re-read dropping a part: its list, as before",
               parts())
-    check(ran == [], "...and none of F4-F6's code ran", ran)
+        # M4 off: the read WXY 1234 against the typed TST 4321.
+        out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+        await text(out, "the boot lid is dented")
+        sent = list(out.sent)
+        await tap(out, "pl:0123abcd:y")
+        check(not plate_questions(out) and session().draft.plate_check is None
+              and "plate_check" not in session().draft.model_dump() and out.sent == sent and not out.edits
+              and session().plate_check == state.PlateCheck(),
+              "M4 off: a plate read that differs from the typed one asks nothing, the draft has no plate check, a "
+              "'pl:' tap does nothing", (out.sent[len(sent):], session().draft.plate_check))
+        await text(out, "confirm")
+        check("plate_check" not in (last_filed() or {}), "...and the filed case has none", last_filed())
+    check(ran == [], "...and none of F4-F6's or M4's code ran", ran)
+
+
+# --- M4: the plate given against the plate the AI read -------------------------
+
+PLATE_ASKED = "The number plate in your photos"
+
+
+def plate_questions(out: Outbox, since: int = 0) -> list[tuple[str, list[str], list[str]]]:
+    """The plate questions sent after the first `since` messages: (text,
+    button labels, button data)."""
+    return questions(out, since, ask=PLATE_ASKED)
+
+
+async def check_plate_check() -> None:
+    print("31. (M4) TELEGRAM_PLATE_CHECK on: the plate given against the plate the AI read -- one neutral line in "
+          "the PDF, one question in the chat")
+    with switches(telegram_plate_check="on"), mock.patch.object(tg, "render_pdf", html_render_pdf):
+        await plate_check_on()
+
+
+async def plate_check_on() -> None:
+    from app.rendering import renderer
+
+    line, confirmed = renderer.PLATE_CHECK_LINE, renderer.PLATE_CHECK_CONFIRMED
+    ask = tg.PLATE_ASK.format(plate="TST 4321")
+
+    # The same plate, spacing and case aside: nothing.
+    for read in ("TST 4321", "tst4321", "TST4321", "Tst-4321"):
+        out = await first_draft(facts=True, plate=read, shows=REAR)
+        await text(out, "the boot lid is dented")
+        check(session().ai_draft["vehicle_info"]["plate_number"] == read and not plate_questions(out)
+              and session().draft.plate_check is None and "plate_check" not in session().draft.model_dump(),
+              f"the read {read!r}, the typed TST 4321: the same plate -- no question, no plate check",
+              (plate_questions(out), session().draft.plate_check))
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    check("plate_check" not in (last_filed() or {}) and len(PDF_HTML) == 1 and "Plate check" not in PDF_HTML[0],
+          "...filed and printed without one", (last_filed() or {}).get("plate_check"))
+
+    # Different: one question after the summary, the check on the draft.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    asked = plate_questions(out)
+    check(len(asked) == 1 and asked[0][0] == ask and asked[0][1] == [tg.PLATE_YES, tg.PLATE_FIX]
+          and all(re.fullmatch(r"pl:[0-9a-f]{8}:[yf]", data) and len(data.encode()) <= 64 for data in asked[0][2])
+          and [data[-1] for data in asked[0][2]] == ["y", "f"],
+          "the read WXY 1234, the typed TST 4321: one question -- 'Is TST 4321 right?' [Yes, it's right] [Fix the "
+          "plate] -- its buttons a short token and the answer", asked)
+    check(out.sent.index(ask) > out.sent.index(last_summary(out)) and not any("WXY" in said for said in out.sent),
+          "...after the summary; the plate read is never shown in the chat", out.sent)
+    check(session().draft.plate_check == {"plate": "TST 4321", "confirmed": False} and typed()[0] == "TST 4321",
+          "...the draft carries the plate check, its plate still the typed one", session().draft.plate_check)
+    sent = len(out.markups)
+    await text(out, "the boot lid is dented")
+    await photo(out)
+    check(not plate_questions(out, sent) and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False}
+          and len(READS) == 3,
+          "the same pair on later redrafts (words, a photo): not asked again; the check stays", plate_questions(out, sent))
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    filed = last_filed() or {}
+    html = PDF_HTML[-1] if PDF_HTML else ""
+    check(filed.get("plate_check") == {"plate": "TST 4321", "confirmed": False}
+          and (filed.get("vehicle_info") or {}).get("plate_number") == "TST 4321",
+          "...Confirm & save: filed with the plate check", filed.get("plate_check"))
+    check(html.count("Plate check:") == 1 and line in html and confirmed.strip() not in html and "WXY" not in html
+          and "wxy" not in html.lower(),
+          "...its PDF (the one the chat's Get PDF sends): the one neutral line, never the plate read", len(html))
+    check(renderer.plate_check_line(filed) == line, "...the same line from the case as filed (the website's renders)",
+          renderer.plate_check_line(filed))
+
+    # Yes: confirmed, no AI call; a second tap does nothing.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    reads = len(READS)
+    await tap(out, yes)
+    check(out.edits[-1] == (tg.PLATE_NOTED.format(plate="TST 4321"), None) and len(READS) == reads
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": True},
+          "Yes: the question becomes 'Noted: TST 4321 is right.', the check confirmed, no AI call",
+          (out.edits[-1:], session().draft.plate_check))
+    edits_before = len(out.edits)
+    await tap(out, yes)
+    await tap(out, fix)
+    check(out.toasts[-2:] == [tg.REMOVE_ANSWERED] * 2 and len(out.edits) == edits_before
+          and not session().plate_check.fix_waiting and session().draft.plate_check["confirmed"] is True,
+          "...a second tap, Yes or Fix: 'Already answered.', nothing changes", out.toasts)
+    sent = len(out.markups)
+    await text(out, "the boot lid is dented")
+    check(not plate_questions(out, sent) and session().draft.plate_check == {"plate": "TST 4321", "confirmed": True},
+          "...a redraft (the same pair): still confirmed, not asked again", session().draft.plate_check)
+    PDF_HTML.clear()
+    await text(out, "confirm")
+    html = PDF_HTML[-1] if PDF_HTML else ""
+    check((last_filed() or {}).get("plate_check") == {"plate": "TST 4321", "confirmed": True}
+          and html.count("Plate check:") == 1 and line + confirmed in html,
+          "...filed confirmed; the PDF line adds '(reporter confirmed the plate given)'",
+          (last_filed() or {}).get("plate_check"))
+    await tap(out, yes)
+    check(out.sent[-1] == tg.PLATE_STALE, "a tap on the question after the report was saved: out of date", out.sent[-1])
+
+    # Fix the plate: the next message that is just a plate is the typed plate.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    check(out.edits[-1] == (tg.PLATE_TYPE_IT, None) and session().plate_check.fix_waiting,
+          "Fix the plate: the question asks for the correct plate", out.edits[-1:])
+    sent = len(out.markups)
+    await text(out, "wxy1234")
+    check(tg.PLATE_SET.format(plate="WXY 1234") in out.sent and typed()[0] == "WXY 1234"
+          and session().vehicle_plate == "WXY 1234" and "vehicle_plate" in session().typed_pins
+          and session().draft.plate_check is None and not plate_questions(out, sent),
+          "...'wxy1234': taken as the typed plate (pinned, as a 'Vehicle Plate:' caption is); the redraft shows it, "
+          "the read's own plate: no check, nothing asked", (typed(), session().draft.plate_check))
+    await tap(out, yes)
+    check(out.sent[-1] == tg.PLATE_STALE and session().draft.plate_check is None,
+          "...the old question's Yes (the plate since changed): out of date, nothing changed", out.sent[-1])
+    await text(out, "confirm")
+    check(filed_typed()[0] == "WXY 1234" and "plate_check" not in (last_filed() or {}),
+          "...filed with WXY 1234 and no plate check", last_filed())
+
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, first), = plate_questions(out)
+    await tap(out, first[1])
+    sent = len(out.markups)
+    await text(out, "Vehicle Plate: TST 9999")
+    asked = plate_questions(out, sent)
+    check(typed()[0] == "TST 9999" and len(asked) == 1 and asked[0][0] == tg.PLATE_ASK.format(plate="TST 9999")
+          and asked[0][2] != first and session().draft.plate_check == {"plate": "TST 9999", "confirmed": False},
+          "Fix, then 'Vehicle Plate: TST 9999' (still not the read): a new pair, asked once more, a new token",
+          (typed(), asked))
+    await tap(out, first[0])
+    check(out.sent[-1] == tg.PLATE_STALE and session().draft.plate_check["confirmed"] is False,
+          "...a tap on the older question: out of date, nothing changed", out.sent[-1])
+    await tap(out, asked[0][2][0])
+    check(session().draft.plate_check == {"plate": "TST 9999", "confirmed": True},
+          "...the newer question's Yes confirms TST 9999", session().draft.plate_check)
+
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, (yes, fix)), = plate_questions(out)
+    await tap(out, fix)
+    await text(out, "the boot lid is dented")
+    check(not session().plate_check.fix_waiting and typed()[0] == "TST 4321"
+          and not any(said.startswith("Plate set to") for said in out.sent)
+          and "the boot lid is dented" in READS[-1][2],
+          "Fix, then words that aren't just a plate: words, read as before (nothing taken as the plate)",
+          (typed(), READS[-1][2]))
+    for words, want in (("TST 9999", "TST 9999"), ("tst9999", "TST 9999"), ("plate TST 9999 pls", "TST 9999"),
+                        ("Vehicle Plate: tst 9999", "tst 9999"), ("SAB 1234 A", "SAB 1234 A"),
+                        ("the plate is TST 9999 I think", None), ("TST 9999 or TST 9998", None),
+                        ("Vehicle Plate: TST 9999\nWorkshop: Test Workshop", None), ("the boot lid is dented", None),
+                        ("ok", None), ("", None), ("bay 3", None), ("tst 9999 a", None)):
+        check(flow.plate_typed(words) == want, f"after Fix, {words!r} is the typed plate {want!r}",
+              flow.plate_typed(words))
+
+    # Stale and forged taps.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    for data in ("pl:deadbeef:y", "pl:" + plate_questions(out)[0][2][0].split(":")[1] + ":x", "pl:"):
+        await tap(out, data)
+        check(out.sent[-1] == tg.PLATE_STALE and session().draft.plate_check["confirmed"] is False
+              and session().plate_check.answer is None,
+              f"a forged tap {data!r}: out of date, nothing changed", out.sent[-1])
+
+    # A new read: a new pair, asked again; the earlier Yes doesn't cover it.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR)
+    (_, _, first), = plate_questions(out)
+    await tap(out, first[0])
+    AI["plate"] = "WXY 5678"
+    sent = len(out.markups)
+    await text(out, "the boot lid is dented")
+    asked = plate_questions(out, sent)
+    check(len(asked) == 1 and asked[0][0] == ask and asked[0][2] != first
+          and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False},
+          "Yes, then a read giving another plate (WXY 5678): a new pair, asked again; not confirmed until answered",
+          (asked, session().draft.plate_check))
+    await tap(out, first[0])
+    check(out.sent[-1] == tg.PLATE_STALE, "...the first question's tap: out of date", out.sent[-1])
+
+    # A read that was ever the reporter's plate never counts.
+    with switches(telegram_plate_check="on", telegram_plate_from_words="on"):
+        out = await first_draft(facts=True, plate="TST 4321", shows=REAR)
+        AI.update(plate=None, deaf_plate=True)
+        await text(out, "plate salah, TST 9999")
+        check(typed()[0] == "TST 9999" and session().ai_draft["vehicle_info"]["plate_number"] == "TST 4321"
+              and not plate_questions(out) and session().draft.plate_check is None,
+              "F4 on, 'plate salah, TST 9999', the AI giving back TST 4321 it was told: the plate they corrected, "
+              "not a mismatch", (typed(), session().draft.plate_check))
+    out = await first_draft(facts=True, plate="TST 4321", shows=REAR)
+    AI["plate"] = None
+    await text(out, "the plate is actually TST 9999")
+    check(typed()[0] == "TST 9999" and session().ai_draft["vehicle_info"]["plate_number"] == "TST 9999"
+          and not plate_questions(out) and session().draft.plate_check is None,
+          "the AI picking the plate out of the reporter's words: not a mismatch", (typed(), session().draft.plate_check))
+
+    # The third party's plate read as the car's: the same neutral question.
+    out = await first_draft(facts=True, plate="WXY 5678", third="WXY 5678", shows=REAR)
+    asked = plate_questions(out)
+    check(len(asked) == 1 and asked[0][0] == ask
+          and not re.search(r"third|fraud|wrong|WXY", " ".join(out.sent[-1:]), re.IGNORECASE),
+          "the read is the third party's plate too: one neutral question, nothing else said", asked)
+
+    # No plate typed: the draft shows the AI's -- nothing to check.
+    out = await first_draft(facts=True, plate="WXY 1234", shows=REAR,
+                            template=TEMPLATE_REPLY.replace("Vehicle Plate: TST 4321\n", ""))
+    check(typed()[0] == "WXY 1234" and not plate_questions(out) and session().draft.plate_check is None,
+          "no plate typed (the draft shows the plate read): nothing asked, no check", typed())
+
+    # A question that can't be sent: the draft and its check stand.
+    out = Outbox()
+    out.fail_prefix = PLATE_ASKED
+    state.reset_session(str(CHAT))
+    AI.update(FRESH_AI, sev={}, facts=True, plate="WXY 1234", shows=REAR)
+    for _ in range(3):
+        await photo(out)
+    await text(out, TEMPLATE_REPLY)
+    check(session().draft is not None and session().draft.plate_check == {"plate": "TST 4321", "confirmed": False}
+          and last_summary(out), "a question that can't be sent: the draft is shown and keeps its check",
+          session().draft.plate_check)
+
+    # F5 on or off: one plate line in the PDF.
+    for f5 in ("on", "off"):
+        with switches(telegram_plate_check="on", telegram_story_clean=f5):
+            out = await first_draft(facts=True, plate="WXY 1234", story=STORY, shows=REAR)
+            PDF_HTML.clear()
+            await text(out, "confirm")
+            html = PDF_HTML[-1] if PDF_HTML else ""
+            check(html.count("Plate check:") == 1 and html.count("Please verify") == 1 and "WXY" not in html
+                  and (last_filed() or {}).get("description") == (CLEAN_STORY if f5 == "on" else STORY),
+                  f"F5 {f5}: one plate line in the PDF, never the plate read (the story is filed "
+                  + ("cleaned" if f5 == "on" else "as the AI wrote it") + ", not printed)",
+                  (html.count("Plate check:"), (last_filed() or {}).get("description")))
 
 
 def make_person() -> None:
@@ -3136,6 +3433,7 @@ async def run_all() -> None:
         await check_story_cleaned()
         await check_keep_unnamed_parts()
         await check_switches_off()
+        await check_plate_check()
 
 
 def main() -> int:

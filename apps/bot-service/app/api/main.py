@@ -1149,6 +1149,9 @@ def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current
     # has none, whatever the body says -- made-up ones would show on the
     # case page and count in the AI-accuracy record.
     data["second_look"] = None
+    # The staff chat's plate check (TELEGRAM_PLATE_CHECK) is the bot's own,
+    # never a browser's: a case typed in by hand has none.
+    data.pop("plate_check", None)
     data["report_id"] = limits.checked_our_ref(user, data.get("report_id"), None)
     limits.require_disk_space()
     report_id = gen_id()
@@ -1282,6 +1285,10 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
         sent.pop("checked", None)
         sent.pop("template_fields", None)
         sent.pop("second_look", None)
+        # The staff chat's plate check (TELEGRAM_PLATE_CHECK): the bot's,
+        # kept as filed; its PDF line goes by itself once the plate is
+        # changed (renderer.plate_check_line).
+        sent.pop("plate_check", None)
         # Step 4A: ticks ride on a draft's items until filing; a filed
         # case's fittings are Annex A lines (PUT .../fittings, scrubbed
         # there) -- never stored on its items unchecked (review-4a L3).

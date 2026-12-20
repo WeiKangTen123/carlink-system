@@ -160,6 +160,10 @@ EXPECTED_PROD_NEW_ENV = {
     # before (section 30 of the same script checks the defaults).
     "TELEGRAM_PLATE_FROM_WORDS": "off",
     "TELEGRAM_STORY_CLEAN": "off",
+    # The plate given against the plate the AI read (flow.check_plate, M4),
+    # off = no check, as before (section 30 of the same script checks the
+    # default against config.py).
+    "TELEGRAM_PLATE_CHECK": "off",
     # The zone-only suggestions' scope (app/config.py intake_zone_suggest_scope;
     # app/intake/zone_scope.py), blank = "all" = every zone suggestion as
     # before (scripts/test_zone_suggest_scope.py checks the default against
@@ -445,7 +449,7 @@ def staging_stack() -> None:
           and all(st["services"][svc]["environment"].get("TELEGRAM_KEEP_UNNAMED_PARTS") == "off"
                   for svc in ("api", "telegram-bot")),
           "the chat's keep-unnamed-parts switch: off in staging's template and its render (on for the trial)")
-    for name in ("TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN"):
+    for name in ("TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN", "TELEGRAM_PLATE_CHECK"):
         check(env.get(name) == "off"
               and all(st["services"][svc]["environment"].get(name) == "off" for svc in ("api", "telegram-bot")),
               f"the chat's {name} switch: off in staging's template and its render (on for the trial)")

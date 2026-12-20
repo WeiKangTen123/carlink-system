@@ -627,6 +627,9 @@ def save_draft(report_id: str, body: IntakeDataRequest, user: CurrentUser, *, re
         # suggestions: left out before validating, so an old tab's copy
         # can't fail the save either.
         data = SecurityIncidentDraft.model_validate({k: v for k, v in incoming.items() if k != "second_look"}).model_dump()
+        # The staff chat's plate check (TELEGRAM_PLATE_CHECK) is the light
+        # chat's own and never a draft's here: a browser's copy is dropped.
+        data.pop("plate_check", None)
         data["sign_off"] = SignOffInfo().model_dump()
         # Step 3B: only a learned component this save may carry stays on a
         # damage item (parts/components.check_keys).
@@ -994,6 +997,8 @@ def _finalize_claimed(db, report_id: str, body: "FinalizeRequest", user: Current
         v = draft.vehicle_info
         v.body_type = body_type_for(v.make, v.model, v.body_type)
     data = draft.model_dump()
+    # As on autosave: no plate check (TELEGRAM_PLATE_CHECK) from a browser.
+    data.pop("plate_check", None)
     # Step 3B: as on autosave, only the learned components this filing may
     # carry stay on its damage items.
     if learned_components.keys_on(data):

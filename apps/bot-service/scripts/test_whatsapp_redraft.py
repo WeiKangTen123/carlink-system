@@ -27,7 +27,12 @@ no captions. Checked here, from the third review's WhatsApp probe:
   7. (F4, 14 Dec 2026) "plate salah, TST 9999" with a read that never picks
      the plate out of the words: with TELEGRAM_PLATE_FROM_WORDS on, TST 9999
      at once, and filed (flow._plate_from_words, shared with Telegram); off
-     (the default), the typed plate, as before.
+     (the default), the typed plate, as before;
+  8. (M4, 20 Dec 2026) the plate read off a photo (AIR 0001) differing from
+     the typed TST 4321: with TELEGRAM_PLATE_CHECK on, WhatsApp's chat is
+     as with it off -- the same replies, no question about the plate, no
+     plate check on the draft or the filed case (flow.check_plate runs in
+     Telegram's staff chat only).
 
 AI readiness, the signed-in user, the media download and the PDF are
 patched; a temporary database and storage folder; no Twilio, no network.
@@ -55,7 +60,7 @@ os.environ["GEMINI_API_KEY"] = "fake-company-key"
 os.environ["PUBLIC_BASE_URL"] = "https://carlink.test/"
 os.environ["MIN_FREE_DISK_GB"] = "0"
 for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_BOT_TOKEN", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
-             "CARLINK_STACK", "INTAKE_USER_FIELDS"):
+             "CARLINK_STACK", "INTAKE_USER_FIELDS", "TELEGRAM_PLATE_CHECK"):
     os.environ.pop(_var, None)
 
 from PIL import Image  # noqa: E402
@@ -281,6 +286,27 @@ async def run_all() -> None:
                 await send("confirm")
                 check((last_filed().get("vehicle_info") or {}).get("plate_number") == want, f"{switch}: ...and filed",
                       last_filed().get("vehicle_info"))
+
+        print("6. (M4) the plate read differing from the typed one: TELEGRAM_PLATE_CHECK off, then on -- the same")
+        replies: dict = {}
+        for switch in ("off", "on"):
+            with mock.patch.object(flow.settings, "telegram_plate_check", switch):
+                state.reset_session(CHAT)
+                AI.clear()
+                AI.update(shows={1: ["Front Bumper"], 2: ["Bonnet"]})
+                READS.clear()
+                said = [await send(media=2), await send(TEMPLATE), await send("the bonnet is dented too")]
+                check(draft().vehicle_info.plate_number == "TST 4321"
+                      and state.find_session(CHAT).ai_draft["vehicle_info"]["plate_number"] == "AIR 0001"
+                      and draft().plate_check is None and "plate_check" not in draft().model_dump()
+                      and not any("number plate in your photos" in reply for reply in said),
+                      f"{switch}: the read AIR 0001, the typed TST 4321: no question, no plate check", said)
+                said.append(await send("confirm"))
+                check("plate_check" not in last_filed(), f"{switch}: ...and none filed", last_filed().get("plate_check"))
+                # The same but for the new case's id in its link.
+                replies[switch] = [re.sub(r"/reports/[0-9a-f]+", "/reports/<id>", reply) for reply in said]
+        check(replies["on"] == replies["off"], "...every reply the same with the switch on as off (the case's id aside)",
+              (replies["off"], replies["on"]))
 
 
 def make_person() -> None:

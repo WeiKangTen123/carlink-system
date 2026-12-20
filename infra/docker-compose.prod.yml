@@ -110,6 +110,12 @@ x-bot-service: &bot-service
     # trial first, production only after it passes.
     - TELEGRAM_PLATE_FROM_WORDS=${TELEGRAM_PLATE_FROM_WORDS:-off}
     - TELEGRAM_STORY_CLEAN=${TELEGRAM_STORY_CLEAN:-off}
+    # The plate the reporter gave against the plate the AI read off the
+    # photos (app/conversation/flow.check_plate, M4): off | on. Default
+    # config.py's off = no check, as before; on, a neutral line in the PDF
+    # and one question in the chat. Staging's trial (with F5) first,
+    # production only after it passes.
+    - TELEGRAM_PLATE_CHECK=${TELEGRAM_PLATE_CHECK:-off}
     - INTAKE_LINKS=${INTAKE_LINKS:-off}
     - INTAKE_LINK_CHECK=${INTAKE_LINK_CHECK:-off}
     - INTAKE_LINKS_CATALOGUE=${INTAKE_LINKS_CATALOGUE:-false}
