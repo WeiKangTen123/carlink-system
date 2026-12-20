@@ -50,6 +50,8 @@ KEY_METRICS = (
     "sug_n", "sug_real", "sug_wrong", "sug_box_fill", "sug_any_box_fill", "sug_reason_fill", "list_box_fill", "list_reason_fill",
     "sug_checked_rate", "chk_real_kept_rate", "chk_wrong_no_rate", "dec_calls", "dec_s", "check_calls", "recheck_s",
     "n_503",
+    # Answers Google cut off part-way (google-genai 3.7.0, continuation off).
+    "n_cut_off",
     # Contract 10: the linked parts, the recall they add, the linked check.
     "link_shown", "link_real", "link_wrong_side", "link_extra", "link_wrong", "link_wrong_per_real", "link_strip_wrong",
     "link_hidden_shown", "lz_found", "lzl_found", "lz_recall", "lzl_recall", "lz_inside_found", "lzl_inside_found",
@@ -82,7 +84,7 @@ LOWER_IS_BETTER = {
     "look_extra", "look_wrong_side", "look_calls", "look_s", "fair_extra", "contradicted",
     "side_wrong_inferred", "remarks_disagree", "annex_price_abs_diff", "tok_in", "total_s",
     *(f"zone_{zone}_extra" for zone in bench.ZONES),
-    "sug_wrong", "dec_s", "recheck_s", "n_503",
+    "sug_wrong", "dec_s", "recheck_s", "n_503", "n_cut_off",
     "link_wrong_side", "link_extra", "link_wrong", "link_wrong_per_real", "link_strip_wrong", "lchk_calls", "lchk_s",
     "sort_unusable", "sort_unsorted", "lcv_unanswered", "lcv_real_no", "lcv_wrong_seen", "lcv_wrong_likely",
 }

@@ -877,7 +877,11 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
     schema; None for a try never sent (its model's day used up, the staging
     lane's share), which sent nothing to hash. seed: the generation_config
     seed the try sent (GEMINI_SEED), kept as "seed"; None (none sent, the
-    switch off): no key, the entry as before."""
+    switch off): no key, the entry as before. "cut_off": True on a try whose
+    answer Google stopped part-way (status "requires_continuation", not
+    resumed: continuation_setting), beside its outcome -- still "schema"
+    when the part doesn't parse -- so the run log and the benchmark can
+    count cut-off answers; absent otherwise."""
     try:
         attempt = {
             "model": model_id,
@@ -891,6 +895,8 @@ def _note_attempt(key, model_id: str, outcome: str, waited, started: float, inte
             attempt["spent_until"] = allowance.iso(spent_until)
         if busy:
             attempt["busy"] = True
+        if interaction is not None and _get(interaction, "status") == "requires_continuation":
+            attempt["cut_off"] = True
         # Why the shared quota guard's staging lane didn't send it.
         if lane_stop:
             attempt["lane_stop"] = lane_stop

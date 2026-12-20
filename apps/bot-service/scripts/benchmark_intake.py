@@ -1331,6 +1331,10 @@ def run_metrics(run: dict) -> dict:
         # the files that count them.
         if any("n_503" in s for s in accounting.values()):
             m["n_503"] = sum(s.get("n_503", 0) for s in accounting.values())
+        # Answers Google cut off part-way (structured._note_attempt's
+        # "cut_off"), in the files that count them.
+        if any("n_cut_off" in s for s in accounting.values()):
+            m["n_cut_off"] = sum(s.get("n_cut_off", 0) for s in accounting.values())
         # Tokens per kind of call, when the SDK reported them.
         for purpose, short in _SHORT_PURPOSES.items():
             stage = accounting.get(purpose) or {}
@@ -1596,7 +1600,7 @@ def _add_tokens(into: dict, source: dict) -> None:
 
 def _empty_stage() -> dict:
     return {"calls": 0, "failed_calls": 0, "seconds": 0.0, "attempts": 0, "outcomes": {},
-            "slot_wait_s": 0.0, "n_429": 0, "wait_429_s": 0.0, "n_503": 0, "by_model": {}}
+            "slot_wait_s": 0.0, "n_429": 0, "wait_429_s": 0.0, "n_503": 0, "n_cut_off": 0, "by_model": {}}
 
 
 def _empty_model() -> dict:
@@ -1622,11 +1626,16 @@ def accounting_summary(calls: list[dict], attempts: list[dict]) -> dict:
         s["wait_429_s"] += a["wait_429_s"]
         s["n_429"] += 1 if a["outcome"] == "429" else 0
         s["n_503"] += 1 if a.get("busy") else 0
+        # An answer cut off part-way, its outcome unchanged ("schema" when
+        # it didn't parse): counted apart.
+        s["n_cut_off"] += 1 if a.get("cut_off") else 0
         m = s["by_model"].setdefault(a["model"], _empty_model())
         m["attempts"] += 1
         m["answered"] += 1 if a["outcome"] == "ok" else 0
         if a.get("busy"):
             m["n_503"] = m.get("n_503", 0) + 1
+        if a.get("cut_off"):
+            m["n_cut_off"] = m.get("n_cut_off", 0) + 1
         m["seconds"] += a["seconds"]
         m["outcomes"][a["outcome"]] = m["outcomes"].get(a["outcome"], 0) + 1
         _add_tokens(s, a)
@@ -1639,7 +1648,7 @@ def merge_accounting(summaries: list[dict]) -> dict:
     for summary in summaries:
         for purpose, s in summary.items():
             t = out.setdefault(purpose, _empty_stage())
-            for k in ("calls", "failed_calls", "attempts", "n_429", "n_503"):
+            for k in ("calls", "failed_calls", "attempts", "n_429", "n_503", "n_cut_off"):
                 t[k] += s.get(k, 0)
             for k in ("seconds", "slot_wait_s", "wait_429_s"):
                 t[k] = round(t[k] + s.get(k, 0.0), 1)
@@ -1655,6 +1664,8 @@ def merge_accounting(summaries: list[dict]) -> dict:
                     tm["outcomes"][outcome] = tm["outcomes"].get(outcome, 0) + n
                 if ms.get("n_503"):
                     tm["n_503"] = tm.get("n_503", 0) + ms["n_503"]
+                if ms.get("n_cut_off"):
+                    tm["n_cut_off"] = tm.get("n_cut_off", 0) + ms["n_cut_off"]
                 _add_tokens(tm, ms)
     return out
 
@@ -1787,6 +1798,8 @@ def _note(attempt: dict) -> None:
         }
         if attempt.get("busy"):
             kept["busy"] = True
+        if attempt.get("cut_off"):
+            kept["cut_off"] = True
         _add_tokens(kept, attempt)
         ACCOUNTING.add_attempt(kept)
         call = getattr(_tls, "call", None)

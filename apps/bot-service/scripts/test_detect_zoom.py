@@ -492,6 +492,9 @@ def real_sdk() -> None:
         check(got == {"ok": "model-a"} and [a["outcome"] for a in items] == ["schema", "ok"],
               "...the cut-off answer doesn't parse: a 'schema' try, as on google-genai 2.22.0", repr((got, items)))
         check(items and items[0].get("prompt_tokens") == 100, "...its tokens are that one request's", repr(items[:1]))
+        check(len(items) == 2 and items[0].get("cut_off") is True and "cut_off" not in items[1],
+              "...the run log marks that try cut_off (its outcome still 'schema'); the whole answer: no mark",
+              repr(items))
         check(all("automatic_continuation" not in b for b in BODIES),
               "automatic_continuation is an argument of create(), never in the request JSON")
     finally:

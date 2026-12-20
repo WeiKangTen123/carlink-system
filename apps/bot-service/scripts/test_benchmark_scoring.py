@@ -1427,6 +1427,24 @@ def test_c9_metrics() -> None:
         "gemini-decision-1": {"answered": 2, "attempts": 4, "n_429": 0, "n_503": 2},
         "lite-a": {"answered": 2, "attempts": 4, "n_429": 2, "n_503": 0}}
     ok("a busy try (503) counted apart, per kind of call and model; the calls per model over every kind of call")
+    # An answer Google cut off part-way (structured._note_attempt's cut_off).
+    assert (s["decision"]["n_cut_off"], s["check"]["n_cut_off"], m["n_cut_off"]) == (0, 0, 0), (s, m)
+    assert not any("cut_off" in a for a in bi.ACCOUNTING.attempts), bi.ACCOUNTING.attempts
+    bi.ACCOUNTING.clear()
+    counted(purpose="draft", script=[{"model": "lite-a", "outcome": "schema", "cut_off": True, "waited_s": 0, "ms": 4000,
+                                      "prompt_tokens": 100},
+                                     {"model": "lite-b", "outcome": "ok", "waited_s": 0, "ms": 3000}])
+    cut = bi.ACCOUNTING.summary()
+    assert (cut["draft"]["n_cut_off"], cut["draft"]["outcomes"], cut["draft"]["attempts"]) == (
+        1, {"schema": 1, "ok": 1}, 2), cut
+    assert cut["draft"]["by_model"]["lite-a"]["n_cut_off"] == 1 and "n_cut_off" not in cut["draft"]["by_model"]["lite-b"], cut
+    assert bi.run_metrics({"parts": parts, "vehicle": {}, "accounting": cut})["n_cut_off"] == 1
+    cut_merged = bi.merge_accounting([cut, cut])["draft"]
+    assert (cut_merged["n_cut_off"], cut_merged["by_model"]["lite-a"]["n_cut_off"], cut_merged["outcomes"]["schema"]) == (
+        2, 2, 2), cut_merged
+    assert "n_cut_off" not in old, old
+    ok("an answer cut off part-way (cut_off): counted apart, per kind of call and model, its outcome still 'schema'; "
+       "none: 0; a file from before: no count")
 
     runs = [dict(run, case="CASE A", rep=1, accounting=s), dict(run, case="CASE A", rep=2, accounting=s)]
     summary = bi.summarize(runs)
