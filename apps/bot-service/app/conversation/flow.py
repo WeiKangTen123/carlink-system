@@ -23,6 +23,7 @@ from app.reports.schema import (
     VehicleInfo,
 )
 from app.reports.taxonomy import (
+    BODY_TYPES,
     CANONICAL_DAMAGE_TYPES,
     CANONICAL_PARTS,
     CANONICAL_SEVERITIES,
@@ -2247,32 +2248,51 @@ def _story_for(draft: SecurityIncidentDraft, ai_draft: dict, description: str, s
 _CAR_FACTS = ("make", "model", "year", "color")  # make before model: a model goes with its make
 # The facts a re-read gives that, given differently, make it another car.
 _CAR_READ = (*_CAR_FACTS, "body_type")
-_VEHICLE = r"(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)"
-_OTHER_PARTY = r"(?:third[\s-]+party|other\s+(?:party|driver)|pihak\s+(?:ketiga|lain))"
-# Words about the car itself (PR #127 review M1/M2, round 1): then nothing
-# of the earlier read is put back. Not "make" alone ("make sure"), nor "the
-# other car" (the other vehicle in the accident).
+# Words about the car's facts (PR #127 review round 1, M1/M2): then nothing
+# of the earlier read is put back. Not "make" alone ("make sure").
 _CAR_TALK = re.compile(
     # a fact's own words, Malay "-nya" too: "the model is wrong", "warnanya salah"
     r"\b(?:models?|variants?|varian|colou?rs?|warna|years?|tahun|brands?|jenama|manufacturer|buatan)(?:nya)?\b"
     # "make" as the car's: "wrong make", "the make", "make salah", "make and model"
     r"|\b(?:wrong|the|car|vehicle|its|a)\s+make\b|\bmake\s*(?:is|was|should|salah|wrong|&|and|/)"
     # its type, a car-type tap's own words too ("vehicle body type is Sedan")
-    r"|\b(?:body|car|vehicle)\s+type\b|\bjenis\s+" + _VEHICLE
-    + r"|\b(?:sedan|hatchback|suv|mpv|van|pickup|pick-up|coupe|wagon)s?\b"
-    # its details: "the car details are wrong", "maklumat kereta"
-    r"|\b" + _VEHICLE + r"(?:['’]s)?\s+(?:details?|info\w*|particulars)\b|\bmaklumat\s+" + _VEHICLE
-    # not this car: "wrong car", "this isn't my car", "bukan kenderaan saya",
-    # "salah kenderaan", "kereta lain", "the car is wrong", "not mine"
-    + r"|\b(?:wrong|incorrect|different|salah|silap|bukan|not|isn['’]?t|wasn['’]?t)\s+"
-    r"(?:(?:a|an|the|my|our|this|that|your|me|saya|kami)\s+){0,2}" + _VEHICLE + r"\b"
-    r"|\b" + _VEHICLE + r"\s+(?:(?:is|was|ni|ini|itu|tu|saya|kami)\s+){0,2}(?:salah|silap|lain|bukan|wrong|incorrect)\b"
-    r"|\b(?:not|isn['’]?t|wasn['’]?t)\s+(?:mine|ours)\b|\bbukan\s+(?:saya|kami|kita|aku)\s+punya\b"
-    # someone else's: "the third party's vehicle", "itu kereta pihak ketiga"
-    r"|\b" + _OTHER_PARTY + r"(?:['’]s)?\s+" + _VEHICLE + r"\b"
-    r"|\b" + _VEHICLE + r"\b(?:\W+\w+){0,5}?\W+" + _OTHER_PARTY + r"\b",
+    r"|\b(?:body|car|vehicle)\s+type\b|\bjenis\s+(?:kereta|kenderaan)\b"
+    r"|\b(?:sedan|hatchback|suv|mpv|van|pickup|pick-up|coupe|wagon)s?\b"
+    # its details: "maklumat kereta"
+    r"|\b(?:details?|particulars|maklumat)\b",
     re.IGNORECASE,
 )
+# Whose car it is (review round 2, R2-M1: a phrase list always missed some
+# way of saying "that's not my car"). A message with a car word or a party
+# word and a word that denies or points elsewhere -- "it's not the same
+# car", "that's the 3rd party car", "kereta orang lain", "this is someone
+# else's car", "kereta yang salah", "not mine" -- puts nothing back. Broad
+# on purpose: "the other car hit my right side" and "the right side of the
+# car, not the left" put nothing back too (master's behaviour), while a
+# side, time, plate or insurer correction with no car word ("wrong side,
+# the damage is on the RIGHT side") still keeps the car.
+_CAR_WORD = re.compile(r"\b(?:cars?|vehicles?|kereta(?:nya)?|kenderaan(?:nya)?|motokar)\b", re.IGNORECASE)
+_PARTY_WORD = re.compile(
+    r"\b(?:(?:third|3rd)[\s-]*party|pihak|orang\s+lain|some(?:one|body)\s+else|mine|ours|punya)\b", re.IGNORECASE,
+)
+_ELSEWHERE_WORD = re.compile(
+    r"\b(?:not|bukan|wrong|incorrect|salah|silap|other|another|else|lain|same|different|belongs?)\b|n['’]t\b",
+    re.IGNORECASE,
+)
+
+
+def _whose_car(message: str) -> bool:
+    """Whether a message may say whose car it is (_PARTY_WORD and the rest,
+    above): a car word with a party word or a word that denies or points
+    elsewhere, or a party word with such a word."""
+    car, party = _CAR_WORD.search(message), _PARTY_WORD.search(message)
+    return bool((car and party) or ((car or party) and _ELSEWHERE_WORD.search(message)))
+
+
+# The body types a re-read's word is compared by (review round 2, R2-L1):
+# the AI's own word ("Crossover") isn't the stored one ("SUV", the
+# catalogue's or a tap's), and "Other" names no type.
+_KNOWN_BODIES = {_key for _key in (re.sub(r"[^a-z0-9]", "", body.lower()) for body in BODY_TYPES) if _key != "other"}
 
 
 def _car_key(value) -> str:
@@ -2309,13 +2329,15 @@ def _carry_over_vehicle(draft: SecurityIncidentDraft, previous: SecurityIncident
     """On a redraft, the car's make, model, year and colour that the draft
     under review had (previous: the earlier reads', kept from draft to
     draft) and the new read left empty are put back -- none of them when:
-      * the new read gives one of them, or the body type, differently (by
-        letters and digits): it may be another car (review L2);
-      * the reporter's words this round (messages) are about the car at
-        all (_CAR_TALK: a fact's words, its type, its details, not this car,
-        someone else's car), or name a value the earlier read gave, or
-        part of one (_names_value) -- in doubt, the read's answer stands
-        (review M1, M2, L1, L3);
+      * the new read gives one of them, or one of the standard body types
+        (_KNOWN_BODIES), differently (by letters and digits): it may be
+        another car (review L2, R2-L1);
+      * a message of the reporter's this round (messages) is about the
+        car's facts (_CAR_TALK: a fact's words, its type, its details), may
+        say whose car it is (_whose_car: "not the same car", "kereta orang
+        lain", "the other car ..."), or names a value the earlier read
+        gave, or part of one (_names_value) -- in doubt, the read's answer
+        stands (review M1, M2, L1, L3, R2-M1);
       * the model put back would be of another type than the one the
         reporter tapped (typed_body: the catalogue's type for it,
         taxonomy.body_type_for, would replace theirs: review M1).
@@ -2329,11 +2351,13 @@ def _carry_over_vehicle(draft: SecurityIncidentDraft, previous: SecurityIncident
     now = draft.vehicle_info
     for name in _CAR_READ:
         new, old = getattr(now, name, None), getattr(before, name)
+        if name == "body_type" and _car_key(new) not in _KNOWN_BODIES:
+            continue
         if new and old and _car_key(new) != _car_key(old):
             return
     for message in messages:
-        if _CAR_TALK.search(message or "") or any(_names_value(message, getattr(before, name))
-                                                   for name in _CAR_FACTS):
+        if _CAR_TALK.search(message or "") or _whose_car(message or "") \
+                or any(_names_value(message, getattr(before, name)) for name in _CAR_FACTS):
             return
     if typed_body and before.model and not getattr(now, "model", None):
         listed = body_type_for(getattr(now, "make", None) or before.make, before.model)

@@ -20,10 +20,12 @@ summarize:
      another car (a make, model, colour or body type given differently)
      takes nothing from the earlier one (PR #127 review L2);
   3. words this round about the car at all -- a fact's words, its type, its
-     details, not this car, someone else's car, an earlier value or a word
-     of it named -- put nothing back: the read's answer stands, as on
-     master (review M1, M2, L1, L3; one line per phrase), while words about
-     the side, the time or the other car still keep it;
+     details, an earlier value or a word of it named, or a car or party
+     word with a word that denies or points elsewhere (whose car it is) --
+     put nothing back: the read's answer stands, as on master (review M1,
+     M2, L1, L3, round 2 R2-M1; one line per phrase). Broad on purpose: "the
+     other car hit my right side" puts nothing back too; the side, time,
+     plate and insurer corrections with no car word still keep it;
   4. a car-type tap the carried model's catalogue type would undo (review
      M1): nothing put back;
   5. never invented: not on a first draft, not when the earlier draft had
@@ -160,6 +162,10 @@ def main() -> int:
     got = vehicle_of(redraft([SIDE_FIX], reread(make="Honda", body_type="Sedan")))
     check(got["model"] is None and got["color"] is None and got["body_type"] == "Sedan",
           "a different body type read: nothing put back (L2)", got)
+    for word in ("Crossover", "compact SUV", "Other"):
+        got = vehicle_of(redraft([SIDE_FIX], reread(make="Honda", body_type=word)))
+        check(got["model"] == "HR-V" and got["color"] == "White" and got["body_type"] == "SUV",
+              f"the read's own body-type word {word!r} (not a standard type) is no other car: kept (R2-L1)", got)
     result = redraft([SIDE_FIX], reread(model="HR-V"))
     check(vehicle_of(result)["make"] == "Honda", "the same model, the make left out: the make kept",
           vehicle_of(result))
@@ -184,6 +190,16 @@ def main() -> int:
         "make salah", "maklumat kereta salah", "the car is not ours", "keretanya salah",
         # review M1: the car's type
         "vehicle body type is Sedan", "it's a sedan, not an SUV", "jenis kereta salah",
+        # round 2, R2-M1: whose car it is (a car or party word, and a word that denies or points elsewhere)
+        "it's not the same car", "that's the other car", "this is another car", "that's the 3rd party car",
+        "kereta orang lain", "this is someone else's car", "kereta yang salah",
+        "the car in the photo belongs to the other driver", "not my own car", "not the correct car",
+        "kereta tu orang lain punya", "you read the other guy's car", "the details are of the other car",
+        "car in the photo is from the third party",
+        # ...broad on purpose: these fall back to master's behaviour too (the read's answer stands)
+        "the other car hit my right side", "another car hit me from the right",
+        "it's the right side of the car, not the left", "wrong side, it's the right side of the car",
+        "it was third party, not own damage",
     ):
         got = vehicle_of(redraft([words], reread()))
         check({k: got[k] for k in empty} == empty, f"{words!r}: nothing put back", got)
@@ -200,9 +216,9 @@ def main() -> int:
         got = vehicle_of(redraft([words], answer, vehicle=before))
         want = {k: (answer("", []).vehicle_info.model_dump().get(k)) for k in empty}
         check({k: got[k] for k in empty} == want, f"{label}: only the read's own answer", got)
-    for words in ("make sure the right side is listed", "the other car hit my right side",
-                  "it's the right side of the car, not the left", "it was third party, not own damage",
-                  "the time was 16:45 not 08:00", "another car hit me from the right", "sebelah kanan, bukan kiri"):
+    for words in ("wrong side, the damage is on the RIGHT side", "make sure the right side is listed",
+                  "the time was 16:45 not 08:00", "sebelah kanan, bukan kiri", "the plate is actually TST 9999",
+                  "insurer is Test Insurance", "the damage is on the right side", "the rear bumper is fine"):
         got = vehicle_of(redraft([words], reread()))
         check(got["make"] == "Honda" and got["model"] == "HR-V" and got["color"] == "White",
               f"{words!r} is not about the car: kept", got)
