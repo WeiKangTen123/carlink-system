@@ -2,56 +2,65 @@
 storage, no AI call, no Chromium (the PDF render is a stand-in that keeps
 the HTML), no Telegram.
 
-c3. A FRONT parking sensor prints "Front parking sensor"; a rear one, and
-one with no end, keep "Reverse sensor" (the firm's word):
+c3. A parking sensor at the FRONT prints "Front parking sensor". The AI
+names it only "Parking Sensor" (from the front too), and the firm's word
+for that is "Reverse sensor". Behind settings.annex_sensor_end (off by
+default; prefill.sensor_end), Annex A only -- the damage item, detection
+and the price book's families are as before:
 
-  1. a past line's family by its wording (history.family_of): "front" (or
-     "frt", "fr", "fr.", "fore") right before "parking sensor" is the car
-     map's Front Parking Sensor; "Reverse sensor", "Parking sensor", "Rear
-     parking sensor", "Front & rear parking sensors" and "Parking sensor
-     front" stay the Parking Sensor's; "Front bumper parking sensor" stays
-     the Front Bumper's (the earlier rule); a long near-miss is checked
-     in under a second;
-  2. the names as printed: Parking Sensor and Rear Parking Sensor
-     "Reverse sensor", Front Parking Sensor "Front parking sensor"
-     (taxonomy, prefill.row_name);
-  3. Annex A from a made-up price book with both lines: the end-less
-     Parking Sensor gets only "Reverse sensor" (before: a "Front parking
-     sensor" row beside it, a second sensor charged); the Front Parking
-     Sensor gets "Front parking sensor" at its past price (before: an
-     unpriced row); both listed: one row each; the Rear Parking Sensor
-     "Reverse sensor";
-  4. a case synced before this change (its Parking Sensor holding the
-     "Front parking sensor" row the old rules gave it): synced again it is
-     unchanged; listed with the Front Parking Sensor, that row stands for
-     the front sensor -- no second copy (prefill._split_line_kept);
-  5. the PDF and the Excel copy print the Annex A wording; the chat
-     summary and the dashboard name the part "Front Parking Sensor".
+  1. a past line's end by its wording (prefill.front_sensor_line):
+     "front" (or "frt", "fr", "fr.", "fore") first, right before "parking
+     sensor", and no rear word anywhere (review L1); the families
+     (history.family_of) and the sorter's note hints are master's (M1);
+     long near-misses in well under a second;
+  2. the switch off: Annex A exactly as before -- a plain Parking Sensor on
+     a front case still gets its model's "Front parking sensor" at its
+     past price (review H1);
+  3. the switch on, the end from the case's other listed parts: front
+     only -> "Front parking sensor" at the front lines' price (the make's
+     when the model has none; unpriced when no case has one); rear only ->
+     "Reverse sensor" without the front line; both ends, or none -> as
+     before; doors and dismissed parts don't count;
+  4. the tie-breaker when the parts don't say: a point of impact a person
+     ticked, naming one end; an AI guess, an N/A or both ends don't count;
+  5. a case synced before (review H2, the review's own setup; switch off
+     and on): its kept "Front parking sensor" -- priced, or unpriced and
+     rebuilt -- stays the one sensor row, never a "Reverse sensor" beside
+     it, also when the case's parts are at the rear (the kept row's end
+     first; a person's "Reverse sensor" on a front case the same way);
+     renamed to the car map's Front Parking Sensor (names on), the
+     old row moves under it -- one row, not two (review L2);
+  6. the PDF and the Excel copy print the Annex A wording; the damage item
+     and the chat summary keep "Parking Sensor".
 
 c9. "Reported to police" is Yes / No / Not known, Not known the default.
-Stored in the case's JSON (no schema change): true is Yes, the string "No"
-is No, false (and anything else) is Not known -- so an old case's true
-still reads Yes and its false (an unticked box, never printed) Not known:
+reported_to_police stays the bool it always was, meaning Yes (false is Not
+known); a person's No is false plus said_no: true, code only (review M2):
 
-  6. schema.police_answer / police_value read old and new values
-     tolerantly; PoliceReportDetails takes each and stores true / "No" /
-     false; the default is false (Not known);
-  7. the AI is asked exactly as before (the drafting schema's node is a
-     plain boolean, default false); its true is Yes, its false or no
-     answer Not known -- the AI never says No (a person's answer only);
-  8. the API: POST, PUT and GET /reports and the case list give each
-     state back as stored; an old case (true / false) reads as before;
-  9. the Review step: No is a person's answer ("you"), Not known blank;
- 10. the PDF, the Excel copy and the chat summary are the same for all
+  7. schema.police_answer / police_answer_of / police_fields and
+     PoliceReportDetails read old and new values tolerantly; said_no is in
+     a dump only for a No; code from before it (a rollback) reads a No as
+     Not known, never Yes;
+  8. the AI is asked exactly as before (no said_no in any schema it sees;
+     reported_to_police a plain boolean, default false);
+  9. the API: POST, PUT and GET /reports and the case list; a save of the
+     station alone keeps a No; old cases read as before and an answer
+     other than No stores no said_no;
+ 10. the Review step: No is a person's answer ("you"), Not known blank;
+     the accuracy counts never take a No as an AI field filled (review
+     L3); the chat's light corrections never turn a person's No into the
+     AI's Yes;
+ 11. the PDF, the Excel copy and the chat summary are the same for all
      three (none of them prints it, as before).
 
 R5-L1 (the corrections cap note) is test_telegram_redraft_photos.py
 section 33; the plural "parties'" is test_redraft_keeps_vehicle.py
-section 3.
+section 3; item 6 (the family rules in one pass) is
+test_family_rules_linear.py.
 
 c1 (documented, not changed):
 
- 11. the README's "Known limits" names it, and the code still does what it
+ 12. the README's "Known limits" names it, and the code still does what it
      says: a bumper on Replace with its absorber on Repair -- filed
      together, the absorber charged on the bumper kit's line at 72.00; its
      own row priced first, 0.00.
@@ -63,7 +72,6 @@ Makes, models, references, plates and names are made up.
 import hashlib
 import json
 import os
-import re
 import sys
 import tempfile
 import time
@@ -81,14 +89,18 @@ os.environ.setdefault("GEMINI_API_KEY", "fake")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
 
 import app.api.main as main_api  # noqa: E402
+from app.ai.extraction import _response_schema  # noqa: E402
 from app.api.main import app  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.conversation import flow  # noqa: E402
-from app.parts import history, prefill  # noqa: E402
-from app.parts.history import canonical_part, family_of, normalise_item  # noqa: E402
+from app.intake import sorter_hints, telegram_bridge  # noqa: E402
+from app.parts import prefill  # noqa: E402
+from app.parts.history import family_of, normalise_item  # noqa: E402
 from app.rendering import renderer, xlsx_export  # noqa: E402
-from app.reports import review  # noqa: E402
+from app.reports import accuracy, review  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
 from app.reports.models import PastAnnexLine, Report  # noqa: E402
 from app.reports.schema import (  # noqa: E402
@@ -98,14 +110,16 @@ from app.reports.schema import (  # noqa: E402
     PoliceReportDetails,
     SecurityIncidentDraft,
     police_answer,
-    police_value,
+    police_answer_of,
+    police_fields,
 )
-from app.reports.taxonomy import firm_part_name  # noqa: E402
 from auth_helpers import sign_in  # noqa: E402
 
 FAILS: list[str] = []
-MAKE = "Zentoro"
-SENSA, FRONTA, TARSA = "Sensa", "Fronta", "Tarsa"
+MAKE, OTHER_MAKE = "Zentoro", "Solano"
+SENSA, FRONTA, FRONTB, FRONTC, TARSA, PLAIN = "Sensa", "Fronta", "Frontb", "Frontc", "Tarsa", "Plano"
+FB, RB, PS = "Front Bumper", "Rear Bumper", "Parking Sensor"
+IMPACT = "vehicle_info.point_of_impact"
 
 
 def check(cond: bool, label: str, detail=None) -> None:
@@ -116,15 +130,19 @@ def check(cond: bool, label: str, detail=None) -> None:
         print(f"    FAIL {label}" + (f"\n         {detail!r}" if detail is not None else ""))
 
 
+def switch(value: str):
+    return mock.patch.object(settings, "annex_sensor_end", value)
+
+
 # ---- c3 -------------------------------------------------------------------------
 
-def add_book(model: str, lines: tuple, refs: tuple) -> None:
+def add_book(model: str, lines: tuple, refs: tuple, make: str = MAKE) -> None:
     db = SessionLocal()
     try:
         for ref in refs:
             for itm, cond, qty, est in lines:
-                db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=MAKE, model=model,
-                                     make_model_raw=f"{MAKE} {model}", item=itm, item_key=normalise_item(itm),
+                db.add(PastAnnexLine(case_ref=ref, source_file="", plate="", make=make, model=model,
+                                     make_model_raw=f"{make} {model}", item=itm, item_key=normalise_item(itm),
                                      family=family_of(itm), condition=cond, qty=qty, section="list",
                                      workshop_est=est * qty, adjusted_cost=round(est * qty * 0.8, 2),
                                      origin="import", confirmed=True))
@@ -138,13 +156,17 @@ def item(part: str, condition: str = "Cracked", remarks: str = "") -> dict:
             **({"remarks": remarks} if remarks else {})}
 
 
-def sync(model: str, parts: list, rows: list | None = None) -> list[dict]:
-    """Annex A as the case page syncs it, from `rows` already on the case."""
+def sync(model: str, parts: list, rows: list | None = None, extra: dict | None = None, make: str = MAKE) -> list[dict]:
+    """Annex A as the case page syncs it (every sync: a damage edit, Fill
+    prices, filing, fittings), from `rows` already on the case."""
+    data = {"vehicle_info": {"make": make, "model": model},
+            "damage_summary": [item(p) if isinstance(p, str) else dict(p) for p in parts],
+            "annex_a": {"items": [dict(r) for r in rows or []]}}
+    for key, value in (extra or {}).items():
+        data[key] = {**data[key], **value} if isinstance(data.get(key), dict) else value
     db = SessionLocal()
     try:
-        out = prefill.sync_annex_a(db, {"vehicle_info": {"make": MAKE, "model": model},
-                                        "damage_summary": [item(p) if isinstance(p, str) else dict(p) for p in parts],
-                                        "annex_a": {"items": [dict(r) for r in rows or []]}}, price_book=True)
+        out = prefill.sync_annex_a(db, data, price_book=True)
     finally:
         db.close()
     return [dict(r) for r in out["annex_a"]["items"]]
@@ -156,95 +178,192 @@ def lines(rows: list[dict]) -> list[tuple]:
             if not r.get("stale")]
 
 
-def check_sensor_families() -> None:
-    print("1. a past line's family by its wording")
-    for wording, family in (
-        ("Front parking sensor", "Front Parking Sensor"), ("FRONT PARKING SENSOR", "Front Parking Sensor"),
-        ("Frt parking sensor", "Front Parking Sensor"), ("Fr parking sensor", "Front Parking Sensor"),
-        ("Fr. parking sensor", "Front Parking Sensor"), ("Front-parking sensor", "Front Parking Sensor"),
-        ("Fore parking sensor", "Front Parking Sensor"), ("Front parking sensor (centre)", "Front Parking Sensor"),
-        ("Reverse sensor", "Parking Sensor"), ("Parking sensor", "Parking Sensor"),
-        ("Rear parking sensor", "Parking Sensor"), ("Front & rear parking sensors", "Parking Sensor"),
-        ("Parking sensor front", "Parking Sensor"), ("Frontier parking sensor", "Parking Sensor"),
-        ("Front bumper parking sensor", "Front Bumper"),
+def both(model: str, parts: list, rows: list | None = None, extra: dict | None = None, make: str = MAKE):
+    """lines() with the switch off, then on."""
+    with switch("off"):
+        off = lines(sync(model, parts, rows, extra, make))
+    with switch("on"):
+        on = lines(sync(model, parts, rows, extra, make))
+    return off, on
+
+
+def timed(fn, *args) -> tuple[object, float]:
+    started = time.perf_counter()
+    out = fn(*args)
+    return out, time.perf_counter() - started
+
+
+def check_sensor_lines() -> None:
+    print("1. a past line's end by its wording; families and sorter hints as before")
+    for wording in ("Front parking sensor", "FRONT PARKING SENSOR", "Frt parking sensor", "Fr parking sensor",
+                    "Fr. parking sensor", "Front-parking sensor", "Fore parking sensor", "  Front parking sensor (centre)",
+                    "Front parking sensor bracket", "front   parking  sensors"):
+        check(prefill.front_sensor_line(wording), f"{wording!r}: a front sensor line")
+    for wording in ("Reverse sensor", "Parking sensor", "Rear parking sensor", "Front & rear parking sensors",
+                    "Rear & front parking sensors", "RR/FR parking sensor", "Front parking sensor & rear parking sensor",
+                    "Front parking sensor (rr)", "Parking sensor front", "Frontier parking sensor",
+                    "Infra parking sensor", "", None):
+        check(not prefill.front_sensor_line(wording), f"{wording!r}: not a front sensor line (no one end, or rear)")
+    for wording, family in (("Front parking sensor", "Parking Sensor"), ("Reverse sensor", "Parking Sensor"),
+                            ("Front & rear parking sensors", "Parking Sensor"),
+                            ("Front bumper parking sensor", "Front Bumper")):
+        check(family_of(wording) == family, f"family_of({wording!r}): {family}, as before (no family split)",
+              family_of(wording))
+    # The sorter's hints from a note (review M1): what master gave.
+    for note, area, want in (
+        ("Front parking sensor pushed in", None, [("Parking Sensor", "Parking Sensor")]),
+        ("Front parking sensor pushed in", "front_left", [("Parking Sensor", "Parking Sensor")]),
+        ("Fr parking sensor missing", "", [("Parking Sensor", "Parking Sensor")]),
+        ("Front bumper cracked, front parking sensor pushed in", "left",
+         [("Front Bumper", "Front Bumper"), ("Parking Sensor", "Parking Sensor")]),
+        ("Reverse sensor hanging", "rear", [("Parking Sensor", "Parking Sensor")]),
     ):
-        check(family_of(wording) == family, f"{wording!r}: {family}", family_of(wording))
-    check(canonical_part("Front parking sensor") == "Front Parking Sensor"
-          and canonical_part("Parking Sensor") == "Parking Sensor"
-          and canonical_part("Front Parking Sensor") == "Front Parking Sensor",
-          "as a damaged part's free text: 'Front parking sensor' is the Front Parking Sensor",
-          canonical_part("Front parking sensor"))
-    # The new rule on its own (other rules' "front\b.*" scans are older,
-    # and slow on such text; a past line's wording is short).
-    rule = re.compile(next(p for p, f in history._FAMILY_RULES if f == "Front Parking Sensor"))
+        got = sorter_hints.note_parts(note, area)
+        check(got == want, f"sorter hint for {note!r} ({area!r}): {want}, as before", got)
     for words in ("front " * 60_000 + "parking", "front" + "-" * 200_000 + "parking sensr",
-                  "fr." * 60_000 + " parking", "fore " * 40_000 + "parking  sensr",
-                  "front parking " * 30_000 + "sensr"):
-        started = time.perf_counter()
-        found = rule.search(words)
-        took = time.perf_counter() - started
-        check(found is None and took < 1.0, f"the new rule, {len(words):,} characters ({words[:10]!r}...): "
-              "no match, under a second", f"{took:.3f}s")
+                  "fr." * 60_000 + " parking", " " * 200_000 + "fore parking sensr",
+                  "front parking sensor" + " sensor" * 40_000 + " rearx"):
+        _, took = timed(prefill.front_sensor_line, words)
+        check(took < 1.0, f"{len(words):,} characters ({words[:10]!r}...): read in under a second", f"{took:.3f}s")
+    found, took = timed(prefill.front_sensor_line, "front parking sensor" + " sensor" * 40_000 + " rear")
+    check(found is False and took < 1.0, "...and a rear word at the very end still counts", (found, f"{took:.3f}s"))
 
 
-def check_sensor_names() -> None:
-    print("2. the names as printed")
-    for part, wording in (("Parking Sensor", "Reverse sensor"), ("Rear Parking Sensor", "Reverse sensor"),
-                          ("Front Parking Sensor", "Front parking sensor")):
-        check(firm_part_name(part) == wording and prefill.row_name(None, part, {}) == wording,
-              f"{part}: {wording!r}", (firm_part_name(part), prefill.row_name(None, part, {})))
+BOOK_A = (("Front bumper", "Torn", 1, 420.0), ("Rear bumper", "Torn", 1, 400.0),
+          ("Front parking sensor", "Cracked", 1, 240.0), ("Reverse sensor", "Cut/faulty", 1, 250.0))
+BOOK_FRONT = (("Front bumper", "Torn", 1, 420.0), ("Front parking sensor", "Cracked", 1, 240.0))
 
 
-SENSOR_BOOK = (("Front bumper", "Torn", 1, 420.0), ("Front parking sensor", "Cracked", 1, 240.0),
-               ("Reverse sensor", "Cut/faulty", 1, 250.0))
-
-
-def check_sensor_rows() -> None:
-    print("3. Annex A from a price book with a front and a rear sensor line")
-    add_book(FRONTA, SENSOR_BOOK, ("CL 98101", "CL 98102"))
+def books() -> None:
+    add_book(FRONTA, BOOK_A, ("CL 98101", "CL 98102"))
     add_book(SENSA, (("Rear bumper", "Torn", 1, 400.0), ("Reverse sensor", "Cut/faulty", 1, 250.0)),
              ("CL 98201", "CL 98202"))
-    got = lines(sync(FRONTA, ["Parking Sensor"]))
-    check(got == [("Reverse sensor", "Parking Sensor", 250.0)],
-          "a Parking Sensor (no end): only 'Reverse sensor' -- no front sensor line beside it", got)
-    got = lines(sync(FRONTA, ["Front Parking Sensor"]))
-    check(got == [("Front parking sensor", "Front Parking Sensor", 240.0)],
-          "a Front Parking Sensor: 'Front parking sensor' at its past price", got)
-    for order in (["Parking Sensor", "Front Parking Sensor"], ["Front Parking Sensor", "Parking Sensor"]):
-        got = lines(sync(FRONTA, order))
-        check(sorted(got) == [("Front parking sensor", "Front Parking Sensor", 240.0),
-                              ("Reverse sensor", "Parking Sensor", 250.0)],
-              f"both listed ({order[0]} first): one row each", got)
-    got = lines(sync(FRONTA, ["Front Bumper", "Front Parking Sensor"]))
-    check(got == [("Front bumper", "Front Bumper", 420.0), ("Front parking sensor", "Front Parking Sensor", 240.0)],
-          "with the front bumper: the bumper's line and the sensor's", got)
-    got = lines(sync(SENSA, ["Parking Sensor"]))
-    check(got == [("Reverse sensor", "Parking Sensor", 250.0)], "a book with only rear sensors: as before", got)
-    got = [w for w, _, _ in lines(sync(SENSA, ["Rear Parking Sensor"]))]
-    check(got == ["Reverse sensor"], "a Rear Parking Sensor: 'Reverse sensor'", got)
+    add_book(FRONTB, BOOK_FRONT, ("CL 98111", "CL 98112"))  # the review's H2 model: front lines only
+    add_book(FRONTC, BOOK_FRONT, ("CL 98121",))  # one past case: unpriced lines
+    add_book(PLAIN, (("Front bumper", "Torn", 1, 420.0), ("Rear bumper", "Torn", 1, 400.0)),
+             ("CL 98131", "CL 98132"), make=OTHER_MAKE)  # a make no case had a sensor for
 
 
-def saved_rows() -> list[dict]:
-    """The Parking Sensor's rows as the rules before 20 Dec 2026 made them:
-    the front line was its family's too."""
-    rows = sync(FRONTA, ["Parking Sensor"])
-    front = dict(rows[0])
-    front.update(part_name="Front parking sensor", workshop_est=240.0, line_id="sb11-front-old", main=False)
-    return [front] + rows
+def check_switch_off() -> None:
+    print("2. the switch off: Annex A as before")
+    check(settings.annex_sensor_end == "off", "the default is off")
+    with switch("off"):
+        got = lines(sync(FRONTB, [FB, PS]))
+        check(got == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)],
+              "a front case, its model's front line only: 'Front parking sensor' at 240.00, as before (review H1)",
+              got)
+        got = lines(sync(FRONTA, [FB, PS]))
+        check(got == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0), ("Reverse sensor", PS, 250.0)],
+              "a model with both lines: both, as before", got)
+        got = lines(sync(PLAIN, [FB, PS], make=OTHER_MAKE))
+        check(got == [("Front bumper", FB, 420.0), ("Reverse sensor", PS, 0.0)],
+              "no sensor history: an unpriced 'Reverse sensor', as before", got)
+
+
+def check_switch_on() -> None:
+    print("3. the switch on: the end from the case's other listed parts")
+    front = [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)]
+    off, on = both(FRONTA, [FB, PS])
+    check(on == front, "front only: 'Front parking sensor' at the front line's price, no 'Reverse sensor'", on)
+    off, on = both(FRONTA, [RB, PS])
+    check(on == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)],
+          "rear only: 'Reverse sensor', no front line beside it", on)
+    off, on = both(FRONTA, [FB, RB, PS])
+    check(on == off and ("Reverse sensor", PS, 250.0) in on, "both ends: as before", (off, on))
+    off, on = both(FRONTA, [PS])
+    check(on == off, "no other part: as before", (off, on))
+    off, on = both(FRONTA, ["Left Front Door", PS])
+    check(on == off, "a door is at neither end: as before", (off, on))
+    off, on = both(FRONTA, [FB, "Left Front Door", PS])
+    check([x for x in on if x[1] == PS] == [("Front parking sensor", PS, 240.0)], "a front bumper and a door: front", on)
+    off, on = both(FRONTA, [FB, RB, PS], extra={"dismissed_parts": [RB]})
+    check(on == front, "a dismissed part doesn't count: front", on)
+    off, on = both(SENSA, [FB, PS])
+    check(on == front, "front, the model's sensor line a rear one: priced from the make's front line", on)
+    off, on = both(PLAIN, [FB, PS], make=OTHER_MAKE)
+    check(on == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 0.0)],
+          "front, no front sensor line in any case: an unpriced 'Front parking sensor'", on)
+    off, on = both(PLAIN, [RB, PS], make=OTHER_MAKE)
+    check(on == off == [("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 0.0)], "rear, none: 'Reverse sensor'", on)
+    check(prefill.sensor_end({"damage_summary": [item(FB), item(PS)]}) == "front"
+          and prefill.sensor_end({"damage_summary": [item(RB), item(PS)]}) == "rear"
+          and prefill.sensor_end({"damage_summary": [item(PS)]}) is None, "prefill.sensor_end: front / rear / None")
+
+
+def check_tie_breakers() -> None:
+    print("4. the tie-breaker: a point of impact a person ticked")
+    mark = {"by": "Sam Staff", "at": "2026-12-20T09:00:00Z"}
+    front = [("Front bumper", FB, 420.0), ("Rear bumper", RB, 400.0), ("Front parking sensor", PS, 240.0)]
+    rear = [("Front bumper", FB, 420.0), ("Rear bumper", RB, 400.0), ("Reverse sensor", PS, 250.0)]
+    for impact, marked, want, label in (
+        ("Front LH quarter", mark, front, "ticked, 'Front LH quarter': front"),
+        ("Rear centre", mark, rear, "ticked, 'Rear centre': rear"),
+        ("Front LH quarter", None, None, "the AI's guess, not ticked: as before"),
+        ("Front LH quarter", {**mark, "na": True}, None, "marked N/A: as before"),
+        ("Front and rear", mark, None, "naming both ends: as before"),
+        ("Left side", mark, None, "naming no end: as before"),
+    ):
+        extra = {"vehicle_info": {"point_of_impact": impact}, **({"checked": {IMPACT: marked}} if marked else {})}
+        off, on = both(FRONTA, [FB, RB, PS], extra=extra)
+        check(on == (want if want is not None else off), f"both ends listed, {label}", on)
+    extra = {"vehicle_info": {"point_of_impact": "Rear centre"}, "checked": {IMPACT: mark}}
+    off, on = both(FRONTA, [FB, PS], extra=extra)
+    check(on == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)],
+          "only when the parts don't say: a front case stays front", on)
 
 
 def check_saved_cases() -> None:
-    print("4. a case synced before this change")
-    saved = saved_rows()
+    print("5. a case synced before (review H2), switch off and on")
+    with switch("off"):
+        saved = sync(FRONTB, [FB, PS])
     before = lines(saved)
-    check(before == [("Front parking sensor", "Parking Sensor", 240.0), ("Reverse sensor", "Parking Sensor", 250.0)],
-          "(the case as the old rules left it)", before)
-    got = lines(sync(FRONTA, ["Parking Sensor"], saved))
-    check(got == before, "synced again: unchanged (a kept row is never touched)", got)
-    got = lines(sync(FRONTA, ["Parking Sensor", "Front Parking Sensor"], saved))
-    check(got == before, "the Front Parking Sensor added: the kept front line stands for it -- not printed twice", got)
-    got = lines(sync(FRONTA, ["Front Parking Sensor", "Parking Sensor"], saved))
-    check(got == before, "...listed first: the same", got)
+    check(before == [("Front bumper", FB, 420.0), ("Front parking sensor", PS, 240.0)],
+          "(the review's case: synced on master, its model with front lines only)", before)
+    off, on = both(FRONTB, [FB, PS], saved)
+    check(off == before and on == before, "synced again: unchanged, no 'Reverse sensor' beside it", (off, on))
+    off, on = both(FRONTB, [RB, PS], saved)
+    check(("Front parking sensor", PS, 240.0) in on and not any(w == "Reverse sensor" for w, _, _ in on + off),
+          "its parts now at the rear: the kept front row stays the sensor's one row (its end first)", (off, on))
+    typed = [{"part_name": "Reverse sensor", "source_part": PS, "qty": 1.0, "workshop_est": 260.0,
+              "discount_pct": 20.0, "is_net_item": False, "condition": "Cracked", "origin": "typed",
+              "price_source": "typed", "prefilled": False, "line_id": "sb11-typed-rear"}]
+    off, on = both(FRONTA, [FB, PS], typed)
+    check(("Reverse sensor", PS, 260.0) in on and not any(w == "Front parking sensor" for w, _, _ in on),
+          "a person's own 'Reverse sensor' on a front case: kept, no front line priced beside it (on)", (off, on))
+    for wording, end in (("Front parking sensor", "front"), ("Reverse sensor", "rear"), ("Rear parking sensor", "rear"),
+                         ("Parking sensor holder", None), ("Rear & front parking sensors", None),
+                         ("Parking sensor", None)):
+        check(prefill._named_sensor_end(wording) == end, f"a kept row's end, {wording!r}: {end}",
+              prefill._named_sensor_end(wording))
+    with switch("off"):
+        unpriced = sync(FRONTC, [FB, PS])
+    before = lines(unpriced)
+    check(before == [("Front bumper", FB, 0.0), ("Front parking sensor", PS, 0.0)],
+          "(one past case: unpriced rows, rebuilt on every sync)", before)
+    off, on = both(FRONTC, [FB, PS], unpriced)
+    check(off == before and on == before, "rebuilt: the same wording, off and on", (off, on))
+    # The car map's Front Parking Sensor in its place (names on, staging):
+    # the old row moves under it -- one row (review L2).
+    with mock.patch.object(settings, "intake_car_map_names", True):
+        for value in ("off", "on"):
+            with switch(value):
+                rows = sync(FRONTB, [FB, "Front Parking Sensor"], saved)
+            sensor = [r for r in rows if r["part_name"] == "Front parking sensor"]
+            check(lines(rows) == [("Front bumper", FB, 420.0), ("Front parking sensor", "Front Parking Sensor", 240.0)]
+                  and len(sensor) == 1, f"switch {value}: renamed to the Front Parking Sensor, the old row moves "
+                  "under it -- one row, no stale copy",
+                  [(r["part_name"], r.get("source_part"), r.get("stale")) for r in rows])
+
+
+def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
+    draft = SecurityIncidentDraft(description="Reversed into a post at the car park.",
+                                  vehicle_info={"make": MAKE, "model": FRONTA, "plate_number": "TST 1234"},
+                                  damage_summary=[item(p) for p in parts])
+    data = draft.model_dump()
+    data["annex_a"] = {"items": rows}
+    if police is not None:
+        data["police_report"] = {**(data.get("police_report") or {}), **police_fields(police)}
+    return data
 
 
 def fake_pdf_html(data: dict) -> str:
@@ -266,101 +385,131 @@ def xlsx_cells(data: dict) -> list[tuple]:
             for cell in row if cell.value is not None]
 
 
-def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
-    draft = SecurityIncidentDraft(description="Reversed into a post at the car park.",
-                                  vehicle_info={"make": MAKE, "model": FRONTA, "plate_number": "TST 1234"},
-                                  damage_summary=[item(p) for p in parts])
-    data = draft.model_dump()
-    data["annex_a"] = {"items": rows}
-    if police is not None:
-        data["police_report"] = {**(data.get("police_report") or {}), "reported_to_police": police}
-    return data
-
-
 def check_sensor_printed() -> None:
-    print("5. the PDF, the Excel copy and the chat summary")
-    rows = sync(FRONTA, ["Front Parking Sensor"])
-    data = case_data(["Front Parking Sensor"], rows)
+    print("6. the PDF, the Excel copy and the chat summary")
+    with switch("on"):
+        rows = sync(FRONTA, [FB, PS])
+    data = case_data([FB, PS], rows)
     html = fake_pdf_html(data)
     check("Front parking sensor" in html and "Reverse sensor" not in html,
           "the PDF's Annex A: 'Front parking sensor', no 'Reverse sensor'", html.count("Front parking sensor"))
     cells = [v for _, _, v in xlsx_cells(data)]
     check("Front parking sensor" in cells and "Reverse sensor" not in cells,
           "the Excel copy's Annex A: 'Front parking sensor'", [v for v in cells if "sensor" in str(v).lower()])
-    rows = sync(FRONTA, ["Parking Sensor"])
-    data = case_data(["Parking Sensor"], rows)
-    html = fake_pdf_html(data)
-    check("Reverse sensor" in html and "Front parking sensor" not in html,
-          "a Parking Sensor's PDF: 'Reverse sensor' only", html.count("Reverse sensor"))
-    summary = flow.summarize(SecurityIncidentDraft(description="Hit a pole.",
-                                                   damage_summary=[item("Front Parking Sensor")]))
-    check("Front Parking Sensor" in summary, "the chat summary names the Front Parking Sensor", summary)
+    check([it["part"] for it in data["damage_summary"]] == [FB, PS], "the damage item keeps its name, Parking Sensor")
+    summary = flow.summarize(SecurityIncidentDraft(description="Hit a pole.", damage_summary=[item(FB), item(PS)]))
+    check("Parking Sensor" in summary and "Front Parking Sensor" not in summary,
+          "the chat summary names the Parking Sensor, as before", summary)
 
 
 # ---- c9 -------------------------------------------------------------------------
 
 def check_police_reading() -> None:
-    print("6. 'Reported to police': old and new values read tolerantly")
-    for value, answer, stored in (
-        (True, POLICE_YES, True), (False, POLICE_NOT_KNOWN, False), (None, POLICE_NOT_KNOWN, False),
-        ("Yes", POLICE_YES, True), ("yes", POLICE_YES, True), (" YES ", POLICE_YES, True), ("ya", POLICE_YES, True),
-        ("true", POLICE_YES, True), ("No", POLICE_NO, "No"), ("no", POLICE_NO, "No"), (" NO ", POLICE_NO, "No"),
-        ("tidak", POLICE_NO, "No"), ("Not known", POLICE_NOT_KNOWN, False), ("", POLICE_NOT_KNOWN, False),
-        ("maybe", POLICE_NOT_KNOWN, False), (1, POLICE_YES, True), ("on", POLICE_YES, True), ("1", POLICE_YES, True),
-        (0, POLICE_NOT_KNOWN, False), (2, POLICE_NOT_KNOWN, False), ("off", POLICE_NOT_KNOWN, False),
-        ([], POLICE_NOT_KNOWN, False), ({}, POLICE_NOT_KNOWN, False),
+    print("7. 'Reported to police': old and new values read tolerantly")
+    for value, answer in (
+        (True, POLICE_YES), (False, POLICE_NOT_KNOWN), (None, POLICE_NOT_KNOWN), ("Yes", POLICE_YES),
+        (" YES ", POLICE_YES), ("ya", POLICE_YES), ("true", POLICE_YES), ("on", POLICE_YES), ("1", POLICE_YES),
+        (1, POLICE_YES), ("No", POLICE_NO), (" no ", POLICE_NO), ("tidak", POLICE_NO), ("Not known", POLICE_NOT_KNOWN),
+        ("", POLICE_NOT_KNOWN), ("maybe", POLICE_NOT_KNOWN), (0, POLICE_NOT_KNOWN), (2, POLICE_NOT_KNOWN),
+        ([], POLICE_NOT_KNOWN), ({}, POLICE_NOT_KNOWN),
     ):
-        got = (police_answer(value), police_value(value), PoliceReportDetails(reported_to_police=value)
-               .reported_to_police)
-        check(got == (answer, stored, stored), f"{value!r}: {answer}, stored {stored!r}", got)
-    check(PoliceReportDetails().reported_to_police is False and police_answer(PoliceReportDetails()
-          .reported_to_police) == POLICE_NOT_KNOWN, "the default: false, Not known")
-    check(police_answer(PoliceReportDetails(reported_to_police="No").model_dump()["reported_to_police"]) == POLICE_NO
-          and PoliceReportDetails.model_validate_json('{"reported_to_police": "No"}').reported_to_police == "No",
-          "No survives a dump and a JSON read")
+        check(police_answer(value) == answer, f"police_answer({value!r}): {answer}", police_answer(value))
+    for police, answer, stored in (
+        ({"reported_to_police": True}, POLICE_YES, {"reported_to_police": True}),
+        ({"reported_to_police": False}, POLICE_NOT_KNOWN, {"reported_to_police": False}),
+        ({"reported_to_police": False, "said_no": True}, POLICE_NO, {"reported_to_police": False, "said_no": True}),
+        ({"said_no": True}, POLICE_NO, {"reported_to_police": False, "said_no": True}),
+        ({"reported_to_police": True, "said_no": True}, POLICE_YES, {"reported_to_police": True}),
+        ({"reported_to_police": False, "said_no": False}, POLICE_NOT_KNOWN, {"reported_to_police": False}),
+        ({"reported_to_police": "No"}, POLICE_NO, {"reported_to_police": False, "said_no": True}),
+        ({"reported_to_police": "Yes", "said_no": True}, POLICE_YES, {"reported_to_police": True}),
+        ({"reported_to_police": "Not known", "said_no": True}, POLICE_NOT_KNOWN, {"reported_to_police": False}),
+        ({"reported_to_police": None}, POLICE_NOT_KNOWN, {"reported_to_police": False}),
+    ):
+        model = PoliceReportDetails.model_validate(police)
+        dumped = {k: v for k, v in model.model_dump().items() if k in ("reported_to_police", "said_no")}
+        check(police_answer_of(police) == answer and police_answer_of(model) == answer and dumped == stored,
+              f"{police!r}: {answer}, stored {stored!r}", (police_answer_of(police), dumped))
+    for answer, fields in ((POLICE_YES, {"reported_to_police": True}),
+                           (POLICE_NO, {"reported_to_police": False, "said_no": True}),
+                           (POLICE_NOT_KNOWN, {"reported_to_police": False}),
+                           ("no", {"reported_to_police": False, "said_no": True})):
+        check(police_fields(answer) == fields, f"police_fields({answer!r}): {fields}", police_fields(answer))
+    check("said_no" not in PoliceReportDetails().model_dump()
+          and PoliceReportDetails().model_dump() == PoliceReportDetails.model_validate({"police_station": None}).model_dump(),
+          "the default: false, Not known, no said_no")
+    check(PoliceReportDetails.model_validate_json('{"reported_to_police": false, "said_no": true}').said_no is True
+          and police_answer_of(json.loads(PoliceReportDetails(said_no=True).model_dump_json())) == POLICE_NO,
+          "a No survives a dump and a JSON read")
+
+    class PoliceBefore(BaseModel):
+        """PoliceReportDetails as it was before c9 (a rollback)."""
+        reported_to_police: bool = False
+        police_station: str | None = None
+
+    stored = PoliceReportDetails.model_validate({"reported_to_police": "No"}).model_dump()
+    check(PoliceBefore.model_validate(stored).reported_to_police is False and bool(stored["reported_to_police"]) is False,
+          "rolled back: the code before reads a stored No as false (Not known), never Yes (review M2)", stored)
 
 
 def check_police_ai() -> None:
-    print("7. the AI is asked as before; its answer read as Yes or Not known")
+    print("8. the AI is asked as before")
     node = PoliceReportDetails.model_json_schema()["properties"]["reported_to_police"]
     check(node == {"default": False, "title": "Reported To Police", "type": "boolean"},
           "the schema's node: a plain boolean, default false (as before)", node)
-    draft_schema = json.dumps(SecurityIncidentDraft.model_json_schema(), sort_keys=True)
-    check('"No"' not in draft_schema and "Not known" not in draft_schema,
-          "the drafting schema offers the AI no 'No' and no 'Not known'")
+    schemas = [SecurityIncidentDraft.model_json_schema(), PoliceReportDetails.model_json_schema(),
+               _response_schema(True), _response_schema(False), _response_schema(None)]
+    check(not any("said_no" in json.dumps(x) for x in schemas) and not any('"No"' in json.dumps(x) for x in schemas),
+          "no said_no, no 'No' in any schema the AI sees")
     for said, answer in (({"reported_to_police": True, "police_station": "Test Station"}, POLICE_YES),
                          ({"reported_to_police": False}, POLICE_NOT_KNOWN), ({}, POLICE_NOT_KNOWN), (None, None)):
         raw = {"description": "Hit a pole."}
         if said is not None:
             raw["police_report"] = said
         draft = SecurityIncidentDraft.model_validate_json(json.dumps(raw))
-        value = draft.police_report.reported_to_police if draft.police_report else None
         want = answer if answer is not None else POLICE_NOT_KNOWN
-        check(police_answer(value) == want, f"the AI's {said!r}: {want}", value)
+        police = draft.model_dump().get("police_report") or {}
+        check(police_answer_of(police) == want and "said_no" not in police,
+              f"the AI's {said!r}: {want}, no said_no", police)
 
 
-def put_report(client: TestClient, rid: str, police) -> dict:
-    r = client.put(f"/reports/{rid}", json={"draft": {"description": "Hit a pole.",
-                                                      "police_report": {"reported_to_police": police}}})
-    return r
+def put_report(client: TestClient, rid: str, police: dict):
+    return client.put(f"/reports/{rid}", json={"draft": {"description": "Hit a pole.", "police_report": police}})
+
+
+def stored_police(rid: str) -> dict:
+    db = SessionLocal()
+    try:
+        return dict((db.get(Report, rid).data or {}).get("police_report") or {})
+    finally:
+        db.close()
 
 
 def check_police_api(staff: TestClient) -> None:
-    print("8. the API keeps each state as stored")
+    print("9. the API keeps each answer")
     with mock.patch.object(main_api, "render_pdf", lambda *a, **k: None):
         made = staff.post("/reports", json={"draft": {"description": "Hit a pole while parking.",
                                                       "vehicle_info": {"plate_number": "TST 1234"}}})
         check(made.status_code == 200, "POST /reports: saved", made.text[:200])
         rid = made.json().get("id")
-        got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]["reported_to_police"]
-        check(got is False and police_answer(got) == POLICE_NOT_KNOWN, "a new case: false, Not known", got)
-        for sent, stored in (("No", "No"), (True, True), (False, False), ("Yes", True), ("Not known", False)):
+        got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]
+        check(police_answer_of(got) == POLICE_NOT_KNOWN and "said_no" not in got, "a new case: Not known, no said_no",
+              got)
+        for sent, answer in (
+            ({"reported_to_police": "No"}, POLICE_NO), ({"reported_to_police": True, "said_no": False}, POLICE_YES),
+            ({"reported_to_police": False, "said_no": True}, POLICE_NO), ({"police_station": "Test Station"}, POLICE_NO),
+            ({"reported_to_police": False, "said_no": False}, POLICE_NOT_KNOWN),
+            ({"reported_to_police": False, "said_no": True}, POLICE_NO), ({"reported_to_police": True}, POLICE_YES),
+            ({"reported_to_police": False}, POLICE_NOT_KNOWN),
+        ):
             r = put_report(staff, rid, sent)
-            got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]["reported_to_police"]
+            got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]
             listed = next((x for x in staff.get("/reports").json() if x["id"] == rid), {}).get("reported_to_police")
-            check(r.status_code == 200 and got == stored and listed == stored,
-                  f"PUT {sent!r}: stored {stored!r}, GET and the case list give it back", (r.status_code, got, listed))
-    # Cases saved before: their true and false, as stored, read as before.
+            raw = stored_police(rid)
+            check(r.status_code == 200 and police_answer_of(got) == answer and police_answer_of(raw) == answer
+                  and listed is (answer == POLICE_YES) and (("said_no" in raw) == (answer == POLICE_NO)),
+                  f"PUT {sent!r}: {answer} (GET, stored, the list's bool; said_no only for a No)",
+                  (r.status_code, got, raw, listed))
     db = SessionLocal()
     try:
         for rid, value in (("sb11oldyes0001", True), ("sb11oldno00001", False)):
@@ -371,45 +520,63 @@ def check_police_api(staff: TestClient) -> None:
     finally:
         db.close()
     for rid, value, answer in (("sb11oldyes0001", True, POLICE_YES), ("sb11oldno00001", False, POLICE_NOT_KNOWN)):
-        got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]["reported_to_police"]
-        check(got is value and police_answer(got) == answer, f"an old case's {value!r}: as stored, {answer}", got)
+        got = staff.get(f"/reports/{rid}").json()["data"]["police_report"]
+        check(got.get("reported_to_police") is value and police_answer_of(got) == answer and "said_no" not in got,
+              f"an old case's {value!r}: as stored, {answer}", got)
 
 
 def check_police_review() -> None:
-    print("9. the Review step")
+    print("10. the Review step, the accuracy counts and the chat's corrections")
     key = "police_report.reported_to_police"
-    for value, ai, state in (("No", {}, "you"), (True, {}, "you"), (False, {}, None),
-                             (True, {"police_report": {"reported_to_police": True}}, "check")):
-        data = {"description": "x", "police_report": {"reported_to_police": value}}
-        got = review.review_state(data, ai, None, False)["fields"][key]["state"]
-        blank = review.review_state({"description": "x", "police_report": {"reported_to_police": None}}, ai, None,
-                                    False)["fields"][key]["state"]
-        want = state if state is not None else blank
-        check(got == want, f"{value!r} (AI draft {ai or '{}'}): {want}", got)
-    check(review.is_blank(False) and not review.is_blank("No") and not review.is_blank(True),
-          "Not known is blank; No and Yes are answers")
+    blank = review.review_state({"description": "x", "police_report": {"reported_to_police": False}}, {}, None,
+                                False)["fields"][key]["state"]
+    for police, ai, state in (({"reported_to_police": False, "said_no": True}, {}, "you"),
+                              ({"reported_to_police": True}, {}, "you"),
+                              ({"reported_to_police": False}, {}, blank),
+                              ({"reported_to_police": True}, {"police_report": {"reported_to_police": True}}, "check")):
+        got = review.review_state({"description": "x", "police_report": police}, ai, None, False)["fields"][key]["state"]
+        check(got == state, f"{police!r} (AI draft {ai or '{}'}): {state}", got)
+    check(blank != "you", "Not known is blank", blank)
+    no = {"description": "x", "police_report": {"reported_to_police": False, "said_no": True}}
+    fields = accuracy._fields({"description": "x", "police_report": {"reported_to_police": False}}, no)
+    check(key not in fields["by_key"], "the accuracy counts: a person's No is no AI field filled (review L3)",
+          fields["by_key"].get(key))
+    fields = accuracy._fields({"description": "x", "police_report": {"reported_to_police": False}},
+                              {"description": "x", "police_report": {"reported_to_police": True}})
+    check(fields["by_key"].get(key) == "filled", "...a person's Yes is, as before", fields["by_key"].get(key))
+    ai_yes = {"police_report": {"reported_to_police": True}, "damage_summary": []}
+    base = {"police_report": {"reported_to_police": False}, "damage_summary": []}
+    person_no = {"police_report": {"reported_to_police": False, "said_no": True}, "damage_summary": []}
+    words = "it was reported to the police"
+    out, _ = telegram_bridge.corrected(person_no, base, ai_yes, {}, words=words)
+    check(police_answer_of(out["police_report"]) == POLICE_NO,
+          "the chat's correction: the AI's Yes never replaces a person's No made since", out["police_report"])
+    out, _ = telegram_bridge.corrected(base, base, ai_yes, {}, words=words)
+    check(police_answer_of(out["police_report"]) == POLICE_YES, "...nobody's answer: the AI's Yes, as before",
+          out["police_report"])
+    out, _ = telegram_bridge.corrected(person_no, person_no, ai_yes, {}, words=words)
+    check(out["police_report"] == {"reported_to_police": True},
+          "...a No from before the chat's draft: the reporter's words make it Yes, said_no gone", out["police_report"])
 
 
 def check_police_printed() -> None:
-    print("10. the PDF, the Excel copy and the chat summary: the same for all three")
-    rows = sync(TARSA, ["Front Bumper"])
-    htmls = {value: fake_pdf_html(case_data(["Front Bumper"], rows, police=value)) for value in (True, "No", False)}
+    print("11. the PDF, the Excel copy and the chat summary: the same for all three")
+    rows = sync(TARSA, [FB])
+    answers = (POLICE_YES, POLICE_NO, POLICE_NOT_KNOWN)
+    htmls = {a: fake_pdf_html(case_data([FB], rows, police=a)) for a in answers}
     check(len(set(htmls.values())) == 1, "the PDF's HTML: identical (it never prints the answer)",
           {k: hashlib.sha256(v.encode()).hexdigest()[:12] for k, v in htmls.items()})
-    cells = {value: xlsx_cells(case_data(["Front Bumper"], rows, police=value)) for value in (True, "No", False)}
-    check(cells[True] == cells["No"] == cells[False], "the Excel copy's cells: identical")
-    summaries = set()
-    for value in (True, "No", False):
-        draft = SecurityIncidentDraft(description="Hit a pole.", damage_summary=[item("Front Bumper")],
-                                      police_report={"reported_to_police": value})
-        summaries.add(flow.summarize(draft))
+    cells = {a: xlsx_cells(case_data([FB], rows, police=a)) for a in answers}
+    check(cells[POLICE_YES] == cells[POLICE_NO] == cells[POLICE_NOT_KNOWN], "the Excel copy's cells: identical")
+    summaries = {flow.summarize(SecurityIncidentDraft(description="Hit a pole.", damage_summary=[item(FB)],
+                                                      police_report=police_fields(a))) for a in answers}
     check(len(summaries) == 1, "the chat summary: identical", summaries)
 
 
 # ---- c1 (documented) --------------------------------------------------------------
 
 def check_c1_documented() -> None:
-    print("11. c1: documented in the README, and the code still does what it says")
+    print("12. c1: documented in the README, and the code still does what it says")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     check("## Known limits" in readme and "72.00" in readme and "0.00" in readme,
           "the README's 'Known limits' names the order-dependent charge")
@@ -434,9 +601,11 @@ def check_c1_documented() -> None:
 
 def main() -> int:
     init_db()
-    check_sensor_families()
-    check_sensor_names()
-    check_sensor_rows()
+    books()
+    check_sensor_lines()
+    check_switch_off()
+    check_switch_on()
+    check_tie_breakers()
     check_saved_cases()
     check_sensor_printed()
     check_police_reading()

@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { confirmFields, type CheckedEntry, type CheckedSet, type CurrentUser, type ReportData, type ReportDetail } from "./api";
 import type { CoverForm, CoverFormKey } from "./coverForm";
+import { POLICE_NO, POLICE_YES, policeSectionAnswer } from "./policeReport";
 import { blankState, isMustHave, localState, type FieldReview, type FieldRule, type Review, type ReviewCounts, type ReviewState } from "./review";
 
 /** The ten tyre boxes are one review key. */
@@ -85,10 +86,16 @@ export function sectionOfKey(key: string): "cover" | "parties" | null {
 
 const isBlank = (v: unknown) => v === null || v === undefined || (typeof v === "string" && v.trim() === "");
 
+const POLICE_KEY = "police_report.reported_to_police";
+
 /** A value in the data by dotted path, as trimmed text. "Reported to
- * police" (lib/policeReport.ts): true (Yes) and a person's "No" are
- * answers; a default false is Not known, blank -- never a recorded "No". */
+ * police" (lib/policeReport.ts, c9): a Yes is true and a person's No is
+ * "No"; a default false is Not known, blank -- not a recorded "No". */
 export function valueAt(data: ReportData | null | undefined, key: string): unknown {
+  if (key === POLICE_KEY) {
+    const answer = policeSectionAnswer(data?.police_report);
+    return answer === POLICE_YES ? true : answer === POLICE_NO ? POLICE_NO : null;
+  }
   let v: unknown = data;
   for (const part of key.split(".")) v = v && typeof v === "object" ? (v as Record<string, unknown>)[part] : undefined;
   if (typeof v === "boolean") return v ? true : null;

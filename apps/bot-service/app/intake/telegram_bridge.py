@@ -1350,7 +1350,14 @@ def corrected(current: dict, base: dict, new: dict, ids: dict[str, str], *, word
             touched = _value_named(value, words) or (topic and _value_named(sub.replace("_", " "), words))
             if cur.get(sub) == old.get(sub) and _filled(value) and value != cur.get(sub) and touched and (
                     not _filled(cur.get(sub)) or previous is None or value != prev_section.get(sub)):
+                if key == "police_report" and sub == "reported_to_police" and cur.get("said_no") != old.get("said_no"):
+                    # A person's "No" since (c9: false with said_no, schema.
+                    # PoliceReportDetails) is theirs: the AI's answer never
+                    # replaces it, as a changed value never is.
+                    continue
                 merged[sub] = copy.deepcopy(value)
+                if key == "police_report" and sub == "reported_to_police" and value is True:
+                    merged.pop("said_no", None)  # a Yes is no longer a No
         out[key] = merged
     asked = _section(new, "cover_page").get("requested_by")
     cur_asked = _section(current, "cover_page").get("requested_by")

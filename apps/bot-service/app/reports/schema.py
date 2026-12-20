@@ -13,11 +13,11 @@ lookup, etc.) in docs/proposal.md section F is still the target once claims
 volume justifies the added complexity; don't add more claim-specific fields
 here without checking whether that point has arrived.
 """
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator, model_serializer, model_validator
-from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
+from pydantic.json_schema import SkipJsonSchema
 
 from app.reports.taxonomy import OTHER_PART, clean_part_name
 
@@ -488,17 +488,19 @@ class VehicleInfo(BaseModel):
 
 
 # "Reported to police" has three answers (owner decision c9, 20 Dec 2026):
-# Yes, No, or Not known -- Not known by default. Stored the way it always
-# was, so every case on file and every new draft saves and reads byte for
-# byte as before: true is Yes, and false -- the default, and what a case
-# holds when nobody said -- is Not known. The code has always read a
-# default false as "nothing recorded", never as a "No" (review.is_blank,
-# the dashboard's lib/fieldReview.ts valueAt and Case record). A person's
-# No is the one new stored value, the string "No". The AI is still asked
-# for a boolean (PoliceReportDetails' schema, extraction's prompt: true
-# when reported), so its answer is Yes or Not known -- never a No nobody
-# gave. Read any stored or sent value with police_answer(); the
-# dashboard's lib/policeReport.ts reads it the same way.
+# Yes, No, or Not known -- Not known by default. reported_to_police stays
+# the bool it always was, meaning Yes: true is Yes, and false -- the
+# default, and what a case holds when nobody said -- is Not known, as the
+# code has always read it (review.is_blank, the dashboard's Case record).
+# A person's No is false plus said_no: true, a field of the code's only
+# (never in the AI's schema) and left out of a dump unless set -- so every
+# case on file and every draft without a No saves byte for byte as
+# before, and code from before it (a rollback) reads a No as Not known,
+# never as Yes (review M2). The AI is still asked for the same boolean
+# (extraction's prompt: true when reported), so its answer is Yes or Not
+# known -- never a No nobody gave. Read a police_report with
+# police_answer_of(); the dashboard's lib/policeReport.ts reads it the
+# same way.
 POLICE_YES = "Yes"
 POLICE_NO = "No"
 POLICE_NOT_KNOWN = "Not known"
@@ -509,11 +511,10 @@ _POLICE_NO_WORDS = frozenset({"no", "n", "tidak"})
 
 
 def police_answer(value) -> str:
-    """A reported_to_police value as one of POLICE_ANSWERS, read tolerantly:
-    true, 1, "Yes", "yes", "y", "true", "on" -> Yes (all the bool before
-    took as true); "No", "no", "n" -> No; false, 0, None, missing, "", "Not
-    known" or anything else -> Not known (a false was never a recorded
-    "No")."""
+    """One sent value as one of POLICE_ANSWERS, read tolerantly: true, 1,
+    "Yes", "yes", "y", "true", "on" -> Yes (all the bool before took as
+    true); "No", "no", "n" -> No; false, 0, None, missing, "", "Not known"
+    or anything else -> Not known (a false was never a recorded "No")."""
     if isinstance(value, bool):
         return POLICE_YES if value else POLICE_NOT_KNOWN
     if isinstance(value, int):
@@ -527,29 +528,62 @@ def police_answer(value) -> str:
     return POLICE_NOT_KNOWN
 
 
-def police_value(value):
-    """The stored form of a reported_to_police value: True (Yes), "No"
-    (No) or False (Not known)."""
+def police_answer_of(police) -> str:
+    """A police_report (dict or PoliceReportDetails) as one of
+    POLICE_ANSWERS: Yes when reported_to_police says so (it wins over a
+    said_no left beside it); a word sent there ("No", "Not known") is the
+    answer itself; else No when said_no is true, else Not known."""
+    if isinstance(police, BaseModel):
+        police = police.model_dump()
+    police = police if isinstance(police, dict) else {}
+    value = police.get("reported_to_police")
     answer = police_answer(value)
-    return True if answer == POLICE_YES else POLICE_NO if answer == POLICE_NO else False
+    if answer == POLICE_YES or isinstance(value, str):
+        return answer
+    return POLICE_NO if police.get("said_no") is True else POLICE_NOT_KNOWN
+
+
+def police_fields(answer) -> dict:
+    """The stored fields for an answer (or any value police_answer reads):
+    Yes {reported_to_police: True}, No {False, said_no: True}, Not known
+    {False} -- said_no left out, so a dump has none."""
+    answer = answer if answer in POLICE_ANSWERS else police_answer(answer)
+    if answer == POLICE_YES:
+        return {"reported_to_police": True}
+    if answer == POLICE_NO:
+        return {"reported_to_police": False, "said_no": True}
+    return {"reported_to_police": False}
 
 
 class PoliceReportDetails(BaseModel):
-    # The AI's schema stays the boolean it always was (WithJsonSchema): any
-    # change there would change every drafting request, the bot's too.
-    reported_to_police: Annotated[Union[bool, Literal["No"]], WithJsonSchema({"type": "boolean"})] = False
+    reported_to_police: bool = False
     police_station: Optional[str] = None
     report_number: Optional[str] = None
     officer_name: Optional[str] = None
     date_reported: Optional[str] = None
     reference_number: Optional[str] = None
+    # A person's "No" (c9, above): code only -- never in the AI's schema, so
+    # every drafting request is as before -- and out of a dump while None.
+    said_no: SkipJsonSchema[Optional[bool]] = None
 
-    @field_validator("reported_to_police", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _three_answers(cls, value):
-        """Any form a client or an older case sends, stored as True / "No" /
-        False (police_value): never a failed save."""
-        return police_value(value)
+    def _three_answers(cls, values):
+        """Whatever a client or an older case sends -- a bool, "Yes", "No",
+        "Not known", said_no -- stored as police_fields says: never a
+        failed save. Sent without either field, nothing changes (a save of
+        the station alone keeps a stored No)."""
+        if not isinstance(values, dict) or ("reported_to_police" not in values and "said_no" not in values):
+            return values
+        values = dict(values)
+        answer = police_answer_of(values)
+        values["reported_to_police"] = answer == POLICE_YES
+        values["said_no"] = True if answer == POLICE_NO else None
+        return values
+
+    @model_serializer(mode="wrap")
+    def _without_unset_said_no(self, handler):
+        return _without_defaults(handler(self), {"said_no": None})
 
 
 class InsuranceDetails(BaseModel):

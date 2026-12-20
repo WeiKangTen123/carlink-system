@@ -116,6 +116,11 @@ x-bot-service: &bot-service
     # and one question in the chat. Staging's trial (with F5) first,
     # production only after it passes.
     - TELEGRAM_PLATE_CHECK=${TELEGRAM_PLATE_CHECK:-off}
+    # A plain parking sensor's Annex A wording and price lines from the
+    # case's listed parts (app/parts/prefill.sensor_end, c3): off | on.
+    # Default config.py's off = Annex A as before; staging's trial first,
+    # production only after it passes.
+    - ANNEX_SENSOR_END=${ANNEX_SENSOR_END:-off}
     - INTAKE_LINKS=${INTAKE_LINKS:-off}
     - INTAKE_LINK_CHECK=${INTAKE_LINK_CHECK:-off}
     - INTAKE_LINKS_CATALOGUE=${INTAKE_LINKS_CATALOGUE:-false}

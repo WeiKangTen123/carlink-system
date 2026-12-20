@@ -3,12 +3,14 @@
  * Small fixes batch 11, the dashboard's part:
  *
  *   c9  "Reported to police" is Yes / No / Not known, Not known by default
- *       (lib/policeReport.ts). Stored as it always was -- true is Yes, false
- *       (the default) Not known -- plus the string "No" for a person's No,
- *       so every case on file reads as before. The case wizard's Parties
- *       step and the edit form offer a select instead of a tick box; the
- *       Case record shows Yes or No, and "Not recorded" for Not known as
- *       before. The API's side: apps/bot-service/scripts/test_small_batch_11.py.
+ *       (lib/policeReport.ts). reported_to_police stays the boolean it
+ *       always was, meaning Yes (false, the default, is Not known); a
+ *       person's No is false plus said_no: true, which code from before it
+ *       reads as Not known -- never as Yes (a rollback is safe). The case
+ *       wizard's Parties step and the edit form offer a select instead of a
+ *       tick box; the Case record shows Yes or No, and "Not recorded" for
+ *       Not known as before. The API's side:
+ *       apps/bot-service/scripts/test_small_batch_11.py.
  *
  *   node apps/dashboard/scripts/check-small-batch-11.mjs
  *
@@ -71,13 +73,31 @@ check("policeAnswer reads old and new values tolerantly (as the API's schema.pol
   for (const [value, want] of cases) assert.equal(P.policeAnswer(value), want, JSON.stringify(value));
 });
 
-check("policeStored: Yes -> true, No -> \"No\", Not known -> false", () => {
-  assert.equal(P.policeStored("Yes"), true);
-  assert.equal(P.policeStored("No"), "No");
-  assert.equal(P.policeStored("Not known"), false);
-  assert.equal(P.policeStored(true), true, "an old true stays true");
-  assert.equal(P.policeStored(false), false, "an old false stays false");
-  assert.equal(P.policeStored(null), false);
+check("policeSectionAnswer reads a stored section: true Yes, said_no No, else Not known", () => {
+  const cases = [
+    [{ reported_to_police: true }, "Yes"], [{ reported_to_police: false }, "Not known"], [{}, "Not known"],
+    [null, "Not known"], [undefined, "Not known"],
+    [{ reported_to_police: false, said_no: true }, "No"], [{ said_no: true }, "No"],
+    [{ reported_to_police: true, said_no: true }, "Yes"], [{ reported_to_police: false, said_no: false }, "Not known"],
+    [{ reported_to_police: "No" }, "No"], [{ reported_to_police: "Not known", said_no: true }, "Not known"],
+    [{ reported_to_police: false, said_no: "yes" }, "Not known"],
+  ];
+  for (const [police, want] of cases) assert.equal(P.policeSectionAnswer(police), want, JSON.stringify(police));
+});
+
+check("policeFields: Yes {true, false}, No {false, true}, Not known {false, false}", () => {
+  assert.deepEqual(P.policeFields("Yes"), { reported_to_police: true, said_no: false });
+  assert.deepEqual(P.policeFields("No"), { reported_to_police: false, said_no: true });
+  assert.deepEqual(P.policeFields("Not known"), { reported_to_police: false, said_no: false });
+  assert.deepEqual(P.policeFields(true), { reported_to_police: true, said_no: false }, "an old true: Yes");
+  assert.deepEqual(P.policeFields(false), { reported_to_police: false, said_no: false }, "an old false: Not known");
+  assert.deepEqual(P.policeFields(null), { reported_to_police: false, said_no: false });
+});
+
+check("a stored No read the way code from before c9 reads it (a truth test): Not known, never Yes", () => {
+  const stored = { police_report: { ...P.policeFields("No") } };
+  assert.equal(Boolean(stored.police_report.reported_to_police), false);
+  assert.equal(typeof stored.police_report.reported_to_police, "boolean");
 });
 
 check("casePoliceAnswer: the Case record's answer, as before for every old case", () => {
@@ -87,7 +107,9 @@ check("casePoliceAnswer: the Case record's answer, as before for every old case"
   assert.equal(P.casePoliceAnswer({ police_report: { reported_to_police: false }, reported_to_authorities: true }),
     "Yes", "the older flat flag still says Yes");
   assert.equal(P.casePoliceAnswer({ reported_to_authorities: true }), "Yes");
-  assert.equal(P.casePoliceAnswer({ police_report: { reported_to_police: "No" } }), "No");
+  assert.equal(P.casePoliceAnswer({ police_report: { reported_to_police: false, said_no: true } }), "No");
+  assert.equal(P.casePoliceAnswer({ police_report: { reported_to_police: false, said_no: true }, reported_to_authorities: true }),
+    "No", "a person's No stands over the flat flag");
   assert.equal(P.casePoliceAnswer({}), "Not known");
   assert.equal(P.casePoliceAnswer(null), "Not known");
 });
@@ -100,11 +122,12 @@ function form(fields) {
   return fd;
 }
 
-check("the edit form sends each answer as stored; the flat flag only for a Yes", () => {
-  for (const [said, stored] of [["Yes", true], ["No", "No"], ["Not known", false]]) {
+check("the edit form sends both fields for each answer; the flat flag only for a Yes", () => {
+  for (const [said, yes, no] of [["Yes", true, false], ["No", false, true], ["Not known", false, false]]) {
     const { payload } = F.buildReportPayload(form({ description: "Hit a pole.", reported_to_police: said }));
-    assert.equal(payload.police_report.reported_to_police, stored, said);
-    assert.equal(payload.reported_to_authorities, stored === true, `${said}: the flat flag`);
+    assert.equal(payload.police_report.reported_to_police, yes, said);
+    assert.equal(payload.police_report.said_no, no, `${said}: said_no`);
+    assert.equal(payload.reported_to_authorities, yes, `${said}: the flat flag`);
   }
 });
 
@@ -119,7 +142,7 @@ check("a page loaded before the change (the old tick box) still saves as before"
 
 // ---- the source -----------------------------------------------------------------------------------
 
-check("no stored value is tested for truth (a \"No\" would read as Yes)", () => {
+check("every reader goes through lib/policeReport.ts (a No is said_no, not the bool)", () => {
   for (const rel of ["../lib/intake.ts", "../components/CaseRecordDrawer.tsx", "../app/reports/form-payload.ts",
                      "../components/intake/PartiesStep.tsx", "../app/reports/ReportForm.tsx"]) {
     const src = code(rel);
@@ -127,12 +150,16 @@ check("no stored value is tested for truth (a \"No\" would read as Yes)", () => 
     assert.doesNotMatch(src, /checked=\{[^}]*reported_to_police/, rel);
     assert.doesNotMatch(src, /reported_to_police\s*\|\|/, rel);
   }
+  const review = code("../lib/fieldReview.ts");
+  assert.match(review, /if \(key === POLICE_KEY\) \{\s*const answer = policeSectionAnswer\(data\?\.police_report\);/,
+    "the Review step's value: a No is \"No\" (\"you\"), Not known blank");
 });
 
 check("the wizard's Parties step and the edit form offer the three answers", () => {
   const parties = code("../components/intake/PartiesStep.tsx");
-  assert.match(parties, /value=\{policeAnswer\(police\.reported_to_police\)\}/);
-  assert.match(parties, /policeStored\(e\.target\.value\)/);
+  assert.match(parties, /value=\{policeSectionAnswer\(police\)\}/);
+  assert.match(parties, /setPoliceAnswer\(e\.target\.value as PoliceAnswer\)/);
+  assert.match(parties, /police_report: \{ \.\.\.\(d\.police_report \|\| \{\}\), \.\.\.policeFields\(answer\) \}/);
   assert.match(parties, /POLICE_ANSWERS\.map/);
   const edit = code("../app/reports/ReportForm.tsx");
   assert.match(edit, /name="reported_to_police"/);
@@ -142,11 +169,11 @@ check("the wizard's Parties step and the edit form offer the three answers", () 
 
 // lib/intake.ts reaches next/navigation through its imports, so Node can't
 // load it here: its save step is checked by its source.
-check("the wizard's save keeps each answer as stored; the flat flag only for a Yes", () => {
+check("the wizard's save sends both fields for the answer; the flat flag only for a Yes", () => {
   const intake = code("../lib/intake.ts");
-  assert.match(intake, /const reported = policeStored\(police\.reported_to_police\);/);
-  assert.match(intake, /reported_to_authorities: reported === true,/);
-  assert.match(intake, /police_report: \{ \.\.\.police, reported_to_police: reported \}/);
+  assert.match(intake, /const answer = policeSectionAnswer\(police\);/);
+  assert.match(intake, /reported_to_authorities: answer === POLICE_YES,/);
+  assert.match(intake, /police_report: \{ \.\.\.police, \.\.\.policeFields\(answer\) \}/);
 });
 
 check("the Case record: Yes or No, \"Not recorded\" for Not known (as before)", () => {
@@ -155,9 +182,10 @@ check("the Case record: Yes or No, \"Not recorded\" for Not known (as before)", 
   assert.match(drawer, /policeSaid === POLICE_NOT_KNOWN \? null : policeSaid/);
 });
 
-check("the API types say what is stored", () => {
+check("the API types say what is stored: the bool as before, and said_no", () => {
   const api = code("../lib/api.ts");
-  assert.match(api, /reported_to_police\?: PoliceStored \| null/);
+  assert.match(api, /export type PoliceReportDetails = \{\s*reported_to_police\?: boolean;\s*said_no\?: boolean \| null;/);
+  assert.doesNotMatch(api, /PoliceStored/);
 });
 
 if (failed) {

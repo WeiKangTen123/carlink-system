@@ -6,7 +6,7 @@ import type { InsuranceDetails, PersonInvolved, PoliceReportDetails, ReportData,
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { dropNaFor, keysInState, markChecked, partyViews, PARTY_REVIEW_KEYS as K, type FieldView, type ReviewAction } from "@/lib/fieldReview";
-import { POLICE_ANSWERS, policeAnswer, policeStored } from "@/lib/policeReport";
+import { POLICE_ANSWERS, POLICE_NOT_KNOWN, policeFields, policeSectionAnswer, type PoliceAnswer } from "@/lib/policeReport";
 import type { Review } from "@/lib/review";
 
 type Props = {
@@ -87,6 +87,14 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
   };
   const setPolice = (patch: Partial<PoliceReportDetails>) =>
     onChange((d) => filled({ ...d, police_report: { ...(d.police_report || {}), ...patch } }, "police_report.", patch));
+  // Yes / No / Not known (c9): both fields, so a changed answer clears the
+  // other; a Yes or a No is an answer (any N/A mark on it goes).
+  const setPoliceAnswer = (answer: PoliceAnswer) =>
+    onChange((d) =>
+      filled({ ...d, police_report: { ...(d.police_report || {}), ...policeFields(answer) } }, "police_report.", {
+        reported_to_police: answer !== POLICE_NOT_KNOWN,
+      }),
+    );
   const setInsurance = (patch: Partial<InsuranceDetails>) =>
     onChange((d) => filled({ ...d, insurance_details: { ...(d.insurance_details || {}), ...patch } }, "insurance_details.", patch));
   const aiKeys = keysInState(views, "ai");
@@ -171,7 +179,7 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
             {/* Yes / No / Not known (c9): a default false is Not known. */}
             <ReviewedField label="Reported to police" view={views?.[K.reported_to_police]} onReview={onReview}>
               {(p) => (
-                <select {...p} value={policeAnswer(police.reported_to_police)} onChange={(e) => setPolice({ reported_to_police: policeStored(e.target.value) })}>
+                <select {...p} value={policeSectionAnswer(police)} onChange={(e) => setPoliceAnswer(e.target.value as PoliceAnswer)}>
                   {POLICE_ANSWERS.map((answer) => (
                     <option key={answer} value={answer}>
                       {answer}

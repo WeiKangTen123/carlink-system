@@ -32,6 +32,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.parts.chain_rules import compile_rule
 from app.reports.models import PastAnnexLine, PastLabourLine, Report
 
 # Conditions that mean "renewed on refit" or "kept", not "damaged".
@@ -367,14 +368,6 @@ _FAMILY_RULES: list[tuple[str, str]] = [
     (r"rear door", "Rear Door"),
     (r"side sill|sill panel|rocker panel", "Sill / Rocker Panel"),
     (r"(wing|side) mirror", "Wing Mirror"),
-    # A parking sensor the wording puts at the front (owner decision c3, 20
-    # Dec 2026): the car map's Front Parking Sensor, worded "Front parking
-    # sensor" (taxonomy._CAR_MAP_WORDING), its own family -- a front line
-    # never prices or words an end-less "Parking Sensor" (the firm's
-    # "Reverse sensor", the rear one), and a front sensor finds its own past
-    # lines. Only "front" (or "fr", "frt", "fore") right before "parking
-    # sensor": "Front & rear parking sensors" names no one end and stays below.
-    (r"\b(?:front|frt|fr\.?|fore)[\s-]+parking\s+sensor", "Front Parking Sensor"),
     (r"reverse sensor|parking sensor", "Parking Sensor"),
     (r"reverse camera|reversing camera", "Reversing Camera"),
     (r"number plate", "Rear Number Plate"),
@@ -405,6 +398,13 @@ _FAMILY_RULES: list[tuple[str, str]] = [
     (r"roof", "Roof"),
 ]
 
+# The rules as family_of searches them (chain_rules.compile_rule): one
+# with ".*" in one pass, the same answers as re.search. Telegram words reach
+# these rules (intake/sorter_hints, conversation/flow._named_any), and
+# re.search took about 5 s per part on 4,000 characters of "front arch ..."
+# -- the whole bot stalled meanwhile (item 6, small batch 11).
+_COMPILED_RULES = [(compile_rule(pattern), family) for pattern, family in _FAMILY_RULES]
+
 # Families whose canonical names carry a side (taxonomy.CANONICAL_PARTS).
 _SIDED = {
     "Tail Lamp", "Headlamp", "Fog Lamp", "Rear Bumper Reflector", "Boot Lid Lamp", "Boot Side Trim",
@@ -425,8 +425,8 @@ END_FALLBACK = _END_FALLBACK
 @lru_cache(maxsize=4096)
 def family_of(item: str) -> str | None:
     text = item.lower()
-    for pattern, family in _FAMILY_RULES:
-        if re.search(pattern, text):
+    for rule, family in _COMPILED_RULES:
+        if rule.search(text):
             return family
     return None
 
@@ -1072,6 +1072,7 @@ def suggest(
     unsided: bool = False,
     body_type: str | None = None,
     held: bool = False,
+    keep_line=None,
 ) -> dict:
     """Annex A lines past cases wrote for these damaged parts.
 
@@ -1095,11 +1096,16 @@ def suggest(
     left out because they are already in this Annex A, in the same form --
     so prefill can tell which line is the part's own from the whole kit
     (review-sb1 P2). Off, the answer is as it always was.
+    keep_line(wording) -> bool: only the past lines it keeps, before the
+    scope is chosen (prefill._sensor_lines: a plain parking sensor at a
+    known end, c3). None: every line, as always.
     """
     lines = past_lines(db)
     if exclude_ref:
         lines = [ln for ln in lines if ln.case_ref != exclude_ref]
     lines = lines_for_car(lines, make, model, body_type)
+    if keep_line is not None:
+        lines = [ln for ln in lines if keep_line(ln.item or "")]
     scope_label, pool = "all imported cases", lines
     by_model = [ln for ln in lines if _same(ln.make, make) and _same_model(ln.model, model)]
     by_make = [ln for ln in lines if _same(ln.make, make)]
