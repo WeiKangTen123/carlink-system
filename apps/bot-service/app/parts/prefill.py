@@ -868,6 +868,16 @@ _SENSOR_SUB_PART = re.compile(
     r"nuts?|tapes?|cushions?|spacers?|washers?|pads?|cables?)\b",
     re.I,
 )
+# Work on the sensor, not the sensor itself ("Parking sensor calibration",
+# "Paint parking sensor", "Labour - fit parking sensor"): a kept row of it
+# never stands for the sensor's own row (review R5-L1).
+_SENSOR_SERVICE = re.compile(
+    r"\b(?:calibrat(?:e|ed|es|ing|ion)|re-?program(?:me|med|ming)?|program(?:me|med|ming)?|coding|"
+    r"initiali[sz](?:e|ed|ing|ation)|reset|set-?up|align(?:ed|ing|ment)?|aiming|paint(?:ed|ing|work)?|"
+    r"re-?spray(?:ed|ing)?|spray(?:ed|ing)?|labou?r|install(?:ed|ing|ation)?|fit|fitting|refit|remove|removal|"
+    r"diagnos(?:e|is|tic|tics)|scan(?:ned|ning)?|test(?:ed|ing)?|check(?:ed|ing)?)\b",
+    re.I,
+)
 # The end a person's point of impact names ("Front LH quarter", "Rear
 # centre"); both or neither: none.
 _IMPACT_FRONT = re.compile(r"\bfront\b", re.I)
@@ -936,6 +946,19 @@ def sensor_end(data: dict, damaged: list[dict] | None = None) -> str | None:
         if front != rear:
             return "front" if front else "rear"
     return None
+
+
+def _sensor_own_row(row: dict) -> bool:
+    """A kept row under the plain sensor (source_part) that stands for the
+    sensor itself: not a fitting, a sub-part (_SENSOR_SUB_PART) or work on
+    it (_SENSOR_SERVICE). Any wording else -- a person's "PDC sensor", a
+    plain "Parking sensor" (review R4-L1); not "Parking sensor
+    calibration" or "Paint parking sensor" (review R5-L1). By wording, not
+    the row's `main` mark: rows saved before it have none."""
+    name = str(row.get("part_name") or "")
+    return (bool(row.get("source_part")) and _part_key(row["source_part"]) == PLAIN_SENSOR
+            and not is_fitting_row(row) and not _SENSOR_SUB_PART.search(name)
+            and not _SENSOR_SERVICE.search(name))
 
 
 def _sensor_row(row: dict) -> bool:
@@ -1234,10 +1257,12 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
         # own kept rows' (a row already printed is the sensor's line; review
         # H2) -- is worded as that end's sensor (worded_as) and priced from
         # that end's past lines only (keep_line).
-        # Its own kept row is any but a sub-part: a kept sub-part alone (a
-        # priced "Parking sensor bracket") is not the sensor's row, and the
-        # sensor's own is made beside it (review R3-M1); a person's "PDC
-        # sensor" or a plain "Parking sensor" is (review R4-L1).
+        # Its own kept row is any but a sub-part or work on it
+        # (_sensor_own_row): a kept sub-part alone (a priced "Parking sensor
+        # bracket") or a "Parking sensor calibration" is not the sensor's
+        # row, and the sensor's own is made beside it (review R3-M1,
+        # R5-L1); a person's "PDC sensor" or a plain "Parking sensor" is
+        # (review R4-L1).
         worded_as, keep_line, main_line = part["part"], None, None
         if sensors_on and key == PLAIN_SENSOR:
             end = case_sensor_end or _kept_sensor_end(own)
@@ -1245,8 +1270,7 @@ def sync_annex_a(db: Session, data: dict, price_book: bool, user_id: str | None 
                 keep_line, main_line = _sensor_lines(end), _sensor_main_lines(end)
                 if end == "front":
                     worded_as = FRONT_SENSOR
-                has_own_row = any(r.get("source_part") and not is_fitting_row(r)
-                                  and not _SENSOR_SUB_PART.search(r.get("part_name") or "") for r in own)
+                has_own_row = any(_sensor_own_row(r) for r in own)
         # Kept lines that stand for this part's side (or no side): suggest()
         # strips LH/RH when it leaves out lines already in the table, so a
         # kept "Tail lamp LH" must not hide the lines for Right Tail Lamp.

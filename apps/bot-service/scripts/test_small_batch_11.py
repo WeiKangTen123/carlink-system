@@ -42,7 +42,9 @@ and the price book's families are as before:
      row -- the make's front line, else unpriced -- with it, on every
      sync (review R3-M1); a kept row of the sensor's that is no sub-part
      ("Parking sensor", a person's "PDC sensor") stands for it, and a
-     sensor row a person unticked stays out (review R4-L1);
+     sensor row a person unticked stays out (review R4-L1); work on the
+     sensor ("Parking sensor calibration", "Paint parking sensor") never
+     does (review R5-L1);
   6. the PDF and the Excel copy print the Annex A wording; the damage item
      and the chat summary keep "Parking Sensor".
 
@@ -609,6 +611,57 @@ def check_kept_sensor_rows() -> None:
     got = [sorted(x for x in lines(rows) if x[1] == PS) for rows in (first, second)]
     check(got == [[("Front parking sensor", PS, 0.0), ("Parking sensor bracket", PS, 15.0)]] * 2,
           "...not unticked: there, syncs 1 and 2 (review R3-M1, unchanged)", got)
+    check_sensor_work_rows()
+
+
+def check_sensor_work_rows() -> None:
+    """Review R5-L1: work on the sensor kept under it never stands for the
+    sensor itself."""
+    for wording, own in (("Parking sensor", True), ("PDC sensor", True), ("Front parking sensor", True),
+                         ("Reverse sensor", True), ("Parking sensor calibration", False),
+                         ("Paint parking sensor", False), ("Parking sensor - painting", False),
+                         ("Labour: fit parking sensor", False), ("Parking sensor coding", False),
+                         ("Parking sensor bracket", False)):
+        row = {"part_name": wording, "source_part": PS, "workshop_est": 80.0, "condition": ""}
+        check(prefill._sensor_own_row(row) is own, f"a kept {wording!r} under the sensor: the sensor's own row {own}")
+    check(not prefill._sensor_own_row({"part_name": "Parking sensor", "source_part": FB})
+          and not prefill._sensor_own_row({"part_name": "Parking sensor", "source_part": None})
+          and not prefill._sensor_own_row({"part_name": "Parking sensor", "source_part": PS, "kind": "fitting"}),
+          "...only a row of the sensor's, never a fitting or a hand line")
+    for words in ("calibrat " * 60_000, "paint" + " " * 200_000 + "x", "re-" * 80_000 + "spra"):
+        _, took = timed(prefill._sensor_own_row, {"part_name": words, "source_part": PS})
+        check(took < 1.0, f"{len(words):,} characters ({words[:10]!r}...): read in under a second", f"{took:.3f}s")
+
+    def kept(wording: str, est: float, line_id: str, main: bool = False) -> dict:
+        return {"part_name": wording, "source_part": PS, "qty": 1.0, "workshop_est": est, "discount_pct": 20.0,
+                "is_net_item": False, "condition": "Cut/faulty" if main else "", "origin": "history",
+                "prefilled": True, "suggested_from": "2 past cases (Vexor Vrear)", "line_id": line_id,
+                **({"main": True} if main else {})}
+
+    for work in (kept("Parking sensor calibration", 80.0, "sb11-cal"), kept("Paint parking sensor", 60.0, "sb11-paint")):
+        # Priced while the case was a rear one: "Reverse sensor 250" (its
+        # main row) and the work on it; now a front case, and no front
+        # sensor line in the make's cases.
+        rows = [kept("Reverse sensor", 250.0, "sb11-rev", main=True), work]
+        work_line = (work["part_name"], PS, work["workshop_est"])
+        with switch("on"):
+            first = sync(VREAR, [FB, PS], rows, make=VEXOR)
+            second = sync(VREAR, [FB, PS], first, make=VEXOR)
+            third = sync(VREAR, [FB, PS], second, make=VEXOR)
+        want = sorted([work_line, ("Front parking sensor", PS, 0.0), ("Parking sensor bracket", PS, 15.0)])
+        got = [sorted(x for x in lines(r) if x[1] == PS) for r in (first, second, third)]
+        check(got == [want] * 3 and all(stale_rows(r) == [("Reverse sensor", PS, 250.0)] for r in (first, second, third)),
+              f"a kept {work['part_name']!r} on a front case: 'Reverse sensor' flagged, 'Front parking sensor' offered, "
+              "syncs 1, 2 and 3 (on)", (got, [stale_rows(r) for r in (first, second, third)]))
+        removed = [r for r in first if r["part_name"] != "Reverse sensor"]
+        with switch("on"):
+            after = sync(VREAR, [FB, PS], removed, make=VEXOR)
+        check(sorted(x for x in lines(after) if x[1] == PS) == want and not stale_rows(after),
+              "...the flagged 'Reverse sensor' removed: the sensor still has its row", lines(after))
+        with switch("off"):
+            off = sorted(x for x in lines(sync(VREAR, [FB, PS], rows, make=VEXOR)) if x[1] == PS)
+        check(off == sorted([("Reverse sensor", PS, 250.0), work_line, ("Parking sensor bracket", PS, 15.0)]),
+              "...switch off: as master", off)
 
 
 def case_data(parts: list[str], rows: list[dict], police=None) -> dict:
