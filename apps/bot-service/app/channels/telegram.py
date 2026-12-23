@@ -2045,7 +2045,10 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
                             words_plate=words_plate) if plate_check_on() else None
     if msg_target:
         if plate_set:
-            await msg_target.reply_text(PLATE_SET.format(plate=_shown_plate(plate_set)))
+            # Quietly (review of #139 R2-L1): a failed send costs only this
+            # line, never the summary and plate question below.
+            await _send_quietly(msg_target, PLATE_SET.format(plate=_shown_plate(plate_set)),
+                                about="the plate set from words")
         await _send_draft(msg_target, session, user, result.summary_text)
         await _ask_removals(msg_target, session)
         if plate_ask:

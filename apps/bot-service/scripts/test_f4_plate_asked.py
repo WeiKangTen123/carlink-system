@@ -91,6 +91,7 @@ for _var in ("GEMINI_API_KEYS", "GOOGLE_API_KEY", "TELEGRAM_PDF_IN_CHAT", "TELEG
     os.environ.pop(_var, None)
 
 from PIL import Image  # noqa: E402
+from telegram.error import NetworkError  # noqa: E402
 
 import app.channels.telegram as tg  # noqa: E402
 import app.conversation.flow as flow  # noqa: E402
@@ -565,7 +566,7 @@ async def check_off(golden: dict) -> None:
 
 
 async def check_on(golden: dict) -> None:
-    print("2-12. F4 on: a plate the reporter's typed words give, after the plate question, counts as asked")
+    print("2-13. F4 on: a plate the reporter's typed words give, after the plate question, counts as asked")
     today = await transcripts("on")
     master = golden["on"]
     confirmed = renderer.PLATE_CHECK_LINE + renderer.PLATE_CHECK_CONFIRMED
@@ -755,6 +756,24 @@ async def check_on(golden: dict) -> None:
           "the question open, 'sorry, plate salah, should be TST 4304': 'Plate set to: TST 4304', no question; a "
           "typed 'yes' then files (as after the Fix path's line; master's 'yes' answered its second question)",
           ([m[0][:40] for m in words["sent"]], [m[0][:40] for m in yes["sent"]]))
+
+    # 13. Review round 2 (R2-L1): the "Plate set to" line failing to send (a
+    # network error, both tries) costs only that line: the summary and the
+    # rest of the chat go out as when it is sent, and the case files the same.
+    real_reply = FakeMessage.reply_text
+
+    async def flaky_reply(self, text, **kw):
+        if text.startswith("Plate set to: "):
+            raise NetworkError("fake Telegram: not sent")
+        return await real_reply(self, text, **kw)
+
+    with mock.patch.object(FakeMessage, "reply_text", flaky_reply), switches("on"):
+        lost = await run_chat("open_words_then_yes")
+    (lost_words,) = [s for s in lost["steps"] if s["step"][0] == "words"]
+    check(not any(m[0].startswith("Plate set to: ") for m in lost_words["sent"]) and lost_words["sent"]
+          and _without_plate_set(lost) == _without_plate_set(chat) and lost["filed"] == chat["filed"],
+          "the 'Plate set to' line not sent (a network error, twice): the summary and the rest of the chat as when "
+          "it is sent; filed the same", [m[0][:40] for m in lost_words["sent"]])
 
 
 def make_person() -> None:
