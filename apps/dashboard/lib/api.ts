@@ -182,6 +182,12 @@ export async function apiFetch(input: string, init: RequestInit = {}, opts: ApiF
   return res;
 }
 
+/** What apiFetch does with a signed-out answer, for a request it did not
+ * send itself (the photo upload's XMLHttpRequest, lib/intake.ts). */
+export async function noteSignedOut(res: Response): Promise<void> {
+  if (res.status === 401 || res.status === 403) await handleSignInProblem(res, {});
+}
+
 async function handleSignInProblem(res: Response, opts: ApiFetchOptions): Promise<void> {
   let reason: "signed_out" | "password_change_required" | null = null;
   if (res.status === 401) {

@@ -13,6 +13,7 @@ import {
   AI_OFF_CODES,
   API_BASE_URL,
   apiFetch,
+  noteSignedOut,
   refusalMessage,
   type CasePermissions,
   type DamageSummaryItem,
@@ -28,6 +29,7 @@ import type { ComponentsMap } from "./addComponent";
 import type { AiRead } from "./coverForm";
 import { POLICE_YES, policeFields, policeSectionAnswer } from "./policeReport";
 import type { Review } from "./review";
+import { UPLOAD_ANSWER_MS, UPLOAD_STALL_MS, UploadWatch, uploadCapMs, type WatchVerdict } from "./uploadPacing";
 
 /** "finalizing": File case was pressed and the server is turning the draft
  * into a case (round 3, B1a). It normally lasts a second or two; a draft
@@ -212,9 +214,21 @@ const PERMANENT_STATUSES = new Set([400, 404, 409, 413, 415, 422]);
 // is 507, not_allowed 403).
 const PERMANENT_CODES = new Set<string>([...AI_OFF_CODES, "draft_limit", "case_limit", "disk_full", "not_allowed"]);
 
-/** No answer, or an answer that says "try again later". */
+/** IntakeRequestError codes of a photo upload the page gave up
+ * (uploadIntakePhoto): nothing sent for UPLOAD_STALL_MS, or still sending
+ * after uploadCapMs (lib/uploadPacing.ts). Never the API's own codes. */
+const UPLOAD_STALLED = "upload_stalled";
+const UPLOAD_TOO_SLOW = "upload_too_slow";
+
+/** No answer, or an answer that says "try again later". Not a photo that
+ * went too slowly to finish (UPLOAD_TOO_SLOW): sending it again by itself
+ * would only spend more mobile data; the person may press Retry. */
 export function isTransientFailure(e: unknown): boolean {
-  return e instanceof IntakeRequestError && (e.status === null || TRANSIENT_STATUSES.has(e.status));
+  return (
+    e instanceof IntakeRequestError &&
+    e.code !== UPLOAD_TOO_SLOW &&
+    (e.status === null || TRANSIENT_STATUSES.has(e.status))
+  );
 }
 
 /** The server refused the request itself; retrying it won't change that. */
@@ -226,6 +240,8 @@ export function isPermanentFailure(e: unknown): boolean {
 /** A few words for a failed upload's tile; the full message goes in its tooltip. */
 export function uploadFailureReason(e: unknown): string {
   if (!(e instanceof IntakeRequestError)) return "Upload failed";
+  if (e.code === UPLOAD_STALLED) return "Connection stalled";
+  if (e.code === UPLOAD_TOO_SLOW) return "Connection too slow";
   if (e.timedOut) return "Timed out";
   if (e.code === "disk_full") return "Server full";
   if (e.code === "not_allowed") return "Not allowed";
@@ -305,6 +321,11 @@ async function call<T>(path: string, init: RequestInit = {}, opts: { timeoutMs?:
   } finally {
     clearTimeout(timer);
   }
+  return readAnswer<T>(res);
+}
+
+/** The JSON of an answer, or the IntakeRequestError a refusal is. */
+async function readAnswer<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let detail: unknown;
     let code: string | null = null;
@@ -352,21 +373,99 @@ export async function fetchAiAllowed(): Promise<boolean | null> {
  * (see isTransientFailure): three retries after the first try. */
 export const UPLOAD_RETRY_DELAYS_MS = [2000, 5000, 12000];
 
-/** Per-request upload timeout: two minutes, stretched for big files so a
- * 25MB photo on a slow phone connection (~64 KB/s) isn't cut off midway. */
-function uploadTimeoutMs(bytes: number): number {
-  return Math.max(120_000, Math.round(bytes / 64));
+function givenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestError {
+  switch (verdict) {
+    case "stalled":
+      return new IntakeRequestError(`Nothing sent for ${UPLOAD_STALL_MS / 1000}s: the connection stalled`, null, {
+        timedOut: true,
+        code: UPLOAD_STALLED,
+      });
+    case "no_answer":
+      return new IntakeRequestError(`Sent, but no answer from the server after ${UPLOAD_ANSWER_MS / 1000}s`, null, {
+        timedOut: true,
+      });
+    case "too_slow":
+      return new IntakeRequestError(
+        `Still sending after ${Math.round(uploadCapMs(bytes) / 60_000)} min: the connection is too slow for this photo. ` +
+          "Retry on a better connection (Wi-Fi)",
+        null,
+        { timedOut: true, code: UPLOAD_TOO_SLOW }
+      );
+    default:
+      return new IntakeRequestError("The upload was stopped", null);
+  }
 }
 
+/** An XMLHttpRequest's answer as a fetch Response, so it is read the way
+ * every other call's is (readAnswer, the sign-in check). */
+function responseOf(xhr: XMLHttpRequest): Response {
+  const headers = new Headers();
+  for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
+    const at = line.indexOf(":");
+    if (at <= 0) continue;
+    try {
+      headers.append(line.slice(0, at).trim(), line.slice(at + 1).trim());
+    } catch {
+      // a header the Headers class won't take: not one read here
+    }
+  }
+  // These statuses carry no body (the Response constructor refuses one).
+  const body = [204, 205, 304].includes(xhr.status) ? null : xhr.responseText;
+  return new Response(body, { status: xhr.status, statusText: xhr.statusText, headers });
+}
+
+/** POST /intake/{id}/photos: one photo, sent exactly as it is (the file's
+ * own bytes, in the same multipart form as before; never resized or
+ * re-encoded, so what is stored and what the AI later reads are unchanged).
+ *
+ * XMLHttpRequest rather than fetch, because only it tells how many bytes
+ * have gone. A try is given up when it stops moving, not after a flat two
+ * minutes (lib/uploadPacing.ts UploadWatch), and onProgress gets the bytes
+ * sent so far, and how many are new, for the progress bar (QA-G12-10). */
 export function uploadIntakePhoto(
   id: string,
   file: File,
-  position: number
+  position: number,
+  opts: { onProgress?: (sent: number, moved: number) => void } = {}
 ): Promise<{ photo?: IntakePhoto; duplicate_of?: string }> {
   const form = new FormData();
   form.append("file", file, file.name);
   form.append("position", String(position));
-  return call(`/${id}/photos`, { method: "POST", body: form }, { timeoutMs: uploadTimeoutMs(file.size) });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const watch = new UploadWatch(file.size, Date.now());
+    let verdict: WatchVerdict | null = null;
+    const timer = setInterval(() => {
+      verdict = watch.check(Date.now());
+      if (verdict) xhr.abort();
+    }, 1000);
+    xhr.upload.onprogress = (e) => {
+      const moved = watch.progress(Date.now(), e.loaded);
+      if (moved > 0) opts.onProgress?.(e.loaded, moved);
+    };
+    xhr.upload.onload = () => watch.allSent(Date.now());
+    xhr.onload = () => {
+      clearInterval(timer);
+      const res = responseOf(xhr);
+      // As apiFetch does: a signed-out answer tells SessionGuard.
+      noteSignedOut(res)
+        .then(() => readAnswer<{ photo?: IntakePhoto; duplicate_of?: string }>(res))
+        .then(resolve, reject);
+    };
+    xhr.onerror = () => {
+      clearInterval(timer);
+      reject(new IntakeRequestError("Couldn't reach the server. Check the connection", null));
+    };
+    xhr.onabort = () => {
+      clearInterval(timer);
+      reject(givenUp(verdict, file.size));
+    };
+    xhr.open("POST", `${API_BASE_URL}/intake/${id}/photos`);
+    // As apiFetch's credentials "include" (local dev serves the API from
+    // another port; in production it is same-origin either way).
+    xhr.withCredentials = true;
+    xhr.send(form);
+  });
 }
 
 export const updateIntakePhoto = (id: string, photoId: string, patch: { kind?: PhotoKind; excluded?: boolean }) =>

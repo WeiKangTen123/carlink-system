@@ -13,6 +13,7 @@ import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
+import { LinkMeter, uploadSlots } from "@/lib/uploadPacing";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -55,9 +56,9 @@ const STEPS: { n: Step; label: string }[] = [
   { n: 4, label: "Parties" },
 ];
 
-// Three at a time keeps a 70-photo case moving without one slow phone
-// connection starving the rest; the server does thumbnail work per upload.
-const UPLOAD_CONCURRENCY = 3;
+// Repaint the bytes-sent progress at most this often (the browser reports
+// it many times a second, and each repaint renders the wizard).
+const PROGRESS_PAINT_MS = 500;
 // A server's Retry-After can ask for a longer wait before an automatic
 // upload retry than UPLOAD_RETRY_DELAYS_MS, up to this.
 const MAX_RETRY_AFTER_MS = 60_000;
@@ -163,6 +164,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // see stale snapshots. `uploads` is just the rendered copy.
   const uploadsRef = useRef<UploadItem[]>([]);
   const activeRef = useRef(0);
+  // The upload link's measured speed, which sets how many go up at once.
+  const [linkMeter] = useState(() => new LinkMeter());
+  const progressPaintRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftIdRef = useRef<string | null>(initialDraftId);
   const creatingRef = useRef<Promise<string> | null>(null);
   const stageRef = useRef<IntakeStage | null>(null);
@@ -404,6 +408,16 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     syncUploads();
   }
 
+  /** Bytes sent of an upload's current try: kept now, painted soon. */
+  function noteSent(key: string, sent: number) {
+    uploadsRef.current = uploadsRef.current.map((u) => (u.key === key && u.status === "uploading" ? { ...u, sent } : u));
+    if (progressPaintRef.current) return;
+    progressPaintRef.current = setTimeout(() => {
+      progressPaintRef.current = null;
+      syncUploads();
+    }, PROGRESS_PAINT_MS);
+  }
+
   function noteChanged(photoId: string) {
     const at = Date.now();
     setChangedAt((prev) => new Map(prev).set(photoId, at));
@@ -412,12 +426,20 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   function pump() {
     const id = draftIdRef.current;
     if (!id) return;
-    while (activeRef.current < UPLOAD_CONCURRENCY) {
+    // How many go up at once: three keeps a 70-photo case moving (the server
+    // does thumbnail work per upload); one at a time once the link is
+    // measured too slow for the next photo (lib/uploadPacing.ts, QA-G12-10).
+    for (;;) {
       const next = uploadsRef.current.find((u) => u.status === "queued");
-      if (!next) break;
+      if (!next || activeRef.current >= uploadSlots(linkMeter.bytesPerSec(Date.now()), next.size)) break;
       activeRef.current += 1;
-      patchUpload(next.key, { status: "uploading" });
-      uploadIntakePhoto(id, next.file, next.position)
+      patchUpload(next.key, { status: "uploading", sent: 0 });
+      uploadIntakePhoto(id, next.file, next.position, {
+        onProgress: (sent, moved) => {
+          linkMeter.add(Date.now(), moved);
+          noteSent(next.key, sent);
+        },
+      })
         .then((res) => {
           // On a retry, "duplicate" almost always means the earlier try that
           // timed out did land after all -- it's this photo, not a repeat.

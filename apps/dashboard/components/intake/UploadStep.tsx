@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, FolderOpen, ImagePlus, Lightbulb, Loader2, PencilLine, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
 import { fileUrl } from "@/lib/api";
 import { formatBytes, UPLOAD_RETRY_DELAYS_MS, type IntakePhoto, type IntakeStage } from "@/lib/intake";
+import { uploadTotals } from "@/lib/uploadPacing";
 import { uploadTip } from "@/lib/uploadTip";
 
 /** retrying: a transient failure, waiting out its backoff before the next try. */
@@ -18,6 +19,8 @@ export type UploadItem = {
   status: UploadStatus;
   /** Automatic retries used so far (transient failures only). */
   attempts: number;
+  /** Bytes sent of the current try, while uploading (each try starts at 0). */
+  sent?: number;
   /** The full message, shown in the tile's tooltip. */
   error?: string;
   /** A few words shown on the tile itself. */
@@ -121,15 +124,17 @@ export function UploadStep({
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
 
-  const counted = uploads.filter((u) => u.status !== "rejected");
-  const finished = counted.filter((u) => u.status === "done" || u.status === "duplicate").length;
+  // The bar moves with the bytes sent, not only with finished photos: one
+  // phone-camera photo on a slow link takes about a minute (QA-G12-10).
+  const totals = uploadTotals(uploads);
+  const finished = totals.finished;
   const inFlight = uploads.filter((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying");
   const failed = uploads.filter((u) => u.status === "failed");
   const retryable = failed.filter((u) => !u.permanent);
   const refused = failed.length - retryable.length;
   const duplicates = uploads.filter((u) => u.status === "duplicate").length;
   const rejected = uploads.filter((u) => u.status === "rejected");
-  const pct = counted.length ? Math.round((100 * finished) / counted.length) : 0;
+  const pct = totals.pct;
   const unsorted = photos.filter((p) => !p.kind).length;
   const running = stage === "sorting" || stage === "reading";
 
@@ -217,11 +222,11 @@ export function UploadStep({
         <span>{uploadTip(userFields)}</span>
       </div>
 
-      {counted.length > 0 && (
+      {totals.count > 0 && (
         <div className="intake-upload-status">
           <div className="intake-progress-row">
             <span>
-              {inFlight.length > 0 ? "Uploading" : "Uploaded"} {finished} / {counted.length}
+              {inFlight.length > 0 ? "Uploading" : "Uploaded"} {finished} / {totals.count}
             </span>
             <div className="intake-progress">
               <div className="intake-progress-fill" style={{ width: `${pct}%` }} />
@@ -229,6 +234,11 @@ export function UploadStep({
             <span className="intake-muted">{pct}%</span>
           </div>
           <div className="intake-upload-notes">
+            {inFlight.length > 0 && (
+              <span className="intake-muted">
+                {formatBytes(totals.sentBytes)} of {formatBytes(totals.totalBytes)} sent
+              </span>
+            )}
             {retryable.length > 0 && (
               <span className="intake-chip danger">
                 {retryable.length} failed ·
@@ -327,6 +337,9 @@ export function UploadStep({
                 <>
                   <Loader2 className={u.status === "uploading" ? "spin" : ""} style={{ width: 18, height: 18, color: "var(--text-muted)" }} />
                   <span className="intake-tile-name">{u.name}</span>
+                  {u.status === "uploading" && u.size > 0 && (
+                    <span className="intake-tile-name">{Math.floor((100 * Math.min(u.size, u.sent ?? 0)) / u.size)}%</span>
+                  )}
                 </>
               )}
             </div>
