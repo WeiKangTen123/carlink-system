@@ -33,7 +33,10 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent if "__file__" in globals() else Path("/app")
+# Piped in (python - < measure_render.py), __file__ is "<stdin>": the working
+# folder is then the app's (docker exec starts in the image's WORKDIR, /app).
+_HERE = Path(globals().get("__file__") or "<stdin>")
+ROOT = _HERE.resolve().parent.parent if _HERE.is_file() else Path.cwd()
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
