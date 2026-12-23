@@ -257,7 +257,16 @@ class Stack:
                 self._api.kill()
             self._api_out.close()
         if not self.keep:
-            shutil.rmtree(self.tmp, ignore_errors=True)
+            # This process opened the database too (seeding): let go of it, or
+            # Windows keeps smoke.db locked and the folder stays behind.
+            db = sys.modules.get("app.reports.db")
+            if db is not None:
+                db.engine.dispose()
+            for _ in range(10):
+                shutil.rmtree(self.tmp, ignore_errors=True)
+                if not self.tmp.exists():
+                    break
+                time.sleep(0.5)
 
     def __enter__(self) -> "Stack":
         return self.start()
