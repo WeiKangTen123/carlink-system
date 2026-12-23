@@ -27,6 +27,15 @@ changes the copy given; a damaged live file is replaced instead; a copy
 with its -wal beside it is restored with it; a failed smoke is exit 2; a
 failed database step still starts the containers; staging --snapshot and a
 staging restore from it.
+
+restore_test.sh runs end to end too (section 3b, QA Q6), with a fake docker
+(fake_docker_restore.py: volumes are folders, containers this machine's
+Python) and the app's real init_db: a good copy passes with its count
+checked against .last_backup; a wrong count and a damaged copy fail; the
+live volume's files stay byte for byte the same, the live api is only
+exec'd into to read with mode=ro, never stopped or restarted, every
+container has no network, and the throwaway volume is removed. Two gaps
+are checked as such (QA-G10-1, QA-G10-2).
 """
 import hashlib
 import json
@@ -389,6 +398,251 @@ def newest_pick() -> None:
     shutil.rmtree(folder, ignore_errors=True)
 
 
+# ================================================================== restore_test.sh, end to end (QA Q6)
+
+FAKE_DOCKER_RESTORE = Path(__file__).resolve().parent / "fake_docker_restore.py"
+GAPS: list[str] = []
+# restore_test.sh's mounts are "<host path>:<container path>[:ro]"; on Git
+# for Windows the host path (pwd, /tmp/...) is turned into one Python can
+# open (cygpath -m), as SHIMS["python3"] does for its arguments.
+FAKE_DOCKER_SHIM = r'''#!/bin/bash
+args=()
+for a in "$@"; do
+    if [[ "$a" == /*:/* ]] && command -v cygpath >/dev/null 2>&1; then
+        src=${a%%:/*}
+        if [ -e "$src" ]; then a="$(cygpath -m "$src")${a#"$src"}"; fi
+    fi
+    args+=("$a")
+done
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
+exec "$MOCK_PY" "$MOCK_FAKE_DOCKER" "${args[@]}"
+'''
+
+
+def known_gap(gap_present, gap_id: str, label: str, detail: str = "") -> None:
+    """A gap QA wrote down (results Q6), not fixed here: passes while it is
+    as found, FAILS once it is gone -- then make it a check()."""
+    if gap_present:
+        PASSED[0] += 1
+        GAPS.append(f"{gap_id}: {label}")
+        print(f"    gap  {gap_id}: {label} (known; QA results Q6)")
+    else:
+        FAILURES.append(f"{gap_id} looks fixed: {label}")
+        print(f"    FAIL {gap_id} looks fixed: {label} -- make this a check()" + (f"\n         {detail[-800:]}" if detail else ""))
+
+
+def carlink_db(path: Path, reports: int) -> None:
+    """A database with the app's own schema (its init_db, the app's lock as
+    CI installs it) and made-up cases."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="restore-test-app-"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CARLINK_", "MOCK_", "BACKUP_"))}
+    env.update(DATABASE_URL=f"sqlite:///{path.as_posix()}", STORAGE_DIR=str(scratch / "storage"),
+               SECRETS_DIR=str(scratch / "secrets"), RUN_BACKGROUND_CLEANUP="false", TELEGRAM_BOT_TOKEN="",
+               GEMINI_API_KEY="")
+    r = subprocess.run([sys.executable, "-c", "from app.reports.db import init_db; init_db()"],
+                       cwd=REPO / "apps" / "bot-service", env=env, capture_output=True, text=True, timeout=300)
+    shutil.rmtree(scratch, ignore_errors=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"init_db for the test database failed: {r.stderr[-800:]}")
+    con = sqlite3.connect(path)
+    insert_reports(con, [f"qa{i:010d}" for i in range(reports)])
+    con.commit()
+    con.close()
+
+
+def insert_reports(con, ids: list[str]) -> None:
+    """Made-up cases: every NOT NULL column the ORM fills by default,
+    filled here by its type."""
+    fill = {"id": None, "status": "Draft", "data": "{}", "photo_paths": "[]"}
+    for _cid, name, kind, notnull, default, pk in con.execute("pragma table_info(reports)"):
+        if name not in fill and notnull and default is None and not pk:
+            kind = (kind or "").upper()
+            fill[name] = (0 if "INT" in kind or "BOOL" in kind else "2026-12-01 00:00:00" if "DATE" in kind
+                          else "{}" if "JSON" in kind else "")
+    columns, marks = ", ".join(fill), ", ".join("?" for _ in fill)
+    con.executemany(f"insert into reports ({columns}) values ({marks})",
+                    [tuple(rid if k == "id" else v for k, v in fill.items()) for rid in ids])
+
+
+def online_copy(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    s, d = sqlite3.connect(src), sqlite3.connect(dst)
+    s.backup(d)
+    d.close()
+    s.close()
+
+
+def tree_hashes(folder: Path) -> dict[str, str]:
+    return {p.relative_to(folder).as_posix(): sha(p) for p in folder.rglob("*") if p.is_file()}
+
+
+class RestoreTestWorld:
+    """restore_test.sh from a copy of this checkout (its REPO is the copy's
+    root: it mounts <repo>/apps/bot-service/app into the init_db
+    container), a live volume folder with a real Carlink database, and the
+    fake docker (fake_docker_restore.py)."""
+
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="restore-test-e2e-"))
+        self.repo = self.tmp / "repo"
+        (self.repo / "infra").mkdir(parents=True)
+        self.script = self.repo / "infra" / "restore_test.sh"
+        text = (REPO / "infra" / "restore_test.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.script.write_text(text, encoding="utf-8", newline="\n")
+        shutil.copytree(REPO / "apps" / "bot-service" / "app", self.repo / "apps" / "bot-service" / "app",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        shims = {"id": BACKUP_SHIMS["id"], "python3": SHIMS["python3"],
+                 "docker": FAKE_DOCKER_SHIM}
+        for name, body in shims.items():
+            p = self.bin / name
+            p.write_text(body, encoding="utf-8", newline="\n")
+            p.chmod(0o755)
+        self.live = self.tmp / "infra_bot_data"
+        self.vols = self.tmp / "volumes"
+        self.vols.mkdir()
+        self.backups = self.tmp / "backups"
+        self.log = self.tmp / "docker.log"
+        carlink_db(self.live / "carlink.db", 5)
+
+    def bash_path(self, p: Path) -> str:
+        """The path as restore_test.sh's `readlink -f` prints it."""
+        r = subprocess.run([BASH, "-c", 'readlink -f "$1"', "x", p.as_posix()], capture_output=True, text=True)
+        return r.stdout.strip()
+
+    def record(self, copy: Path, reports: int) -> None:
+        """backup.sh's .last_backup in the live volume, naming this copy."""
+        (self.live / ".last_backup").write_text(json.dumps({
+            "at": "2026-12-22T19:30:00Z", "reports": reports, "local_path": self.bash_path(copy),
+            "uploaded": False, "bucket": None}), encoding="utf-8")
+
+    def run(self, *args) -> tuple[int, str]:
+        self.log.write_text("", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BACKUP_", "MOCK_", "CARLINK_", "SUDO_"))}
+        env.update({"SHIMS": str(self.bin), "MOCK_LOG": str(self.log), "MOCK_PY": Path(sys.executable).as_posix(),
+                    "MOCK_FAKE_DOCKER": FAKE_DOCKER_RESTORE.as_posix(), "MOCK_VOLS": self.vols.as_posix(),
+                    "MOCK_LIVE_VOL": self.live.as_posix()})
+        snippet = ('s="$SHIMS"; command -v cygpath >/dev/null 2>&1 && s=$(cygpath -u "$s"); '
+                   'export PATH="$s:$PATH"; exec bash "$0" "$@"')
+        r = subprocess.run([BASH, "-c", snippet, str(self.script), *args], env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=600)
+        return r.returncode, r.stdout + r.stderr
+
+    def calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+
+def posix(p: Path) -> str:
+    return p.as_posix()
+
+
+def restore_test_e2e() -> None:
+    print("\n3b. restore_test.sh end to end (fake docker): it never touches the live database, volume or containers")
+    w = RestoreTestWorld()
+    # The live api holds the database open, as in production: WAL mode, a
+    # write not yet checkpointed, so its -wal and -shm are there.
+    holder = sqlite3.connect(w.live / "carlink.db")
+    holder.execute("pragma journal_mode=wal")
+    insert_reports(holder, ["qa-live-api"])
+    holder.commit()
+
+    def live_state() -> dict:
+        """The live volume's files, by content; the -shm (SQLite's shared
+        index, whose read marks every reader may move) by name only."""
+        return {k: (v if not k.endswith("-shm") else "present") for k, v in tree_hashes(w.live).items()}
+
+    try:
+        copy = w.backups / "carlink-nightly-20261222-193000.db"
+        online_copy(w.live / "carlink.db", copy)
+        w.record(copy, 6)
+        live_before, copy_before = live_state(), sha(copy)
+        code, out = w.run(posix(copy))
+        calls = w.calls()
+        check(code == 0 and "restore-test: PASS" in out and "reports = 6, as backup.sh recorded" in out,
+              "a good copy, the one .last_backup names: PASS, its case count checked against the record", out)
+        check(live_state() == live_before and len(live_before) == 4,
+              "the live volume: the database, its -wal and the record byte for byte as before, no file added", out)
+        check(sha(copy) == copy_before, "the copy under test unchanged")
+        check(not any(w.vols.iterdir()), "the throwaway volume removed", str(list(w.vols.iterdir())))
+        touched = [c for c in calls if re.search(r"\b(stop|start|restart|kill|rm|pause|update|cp)\b", c)
+                   and "carlink_api" in c]
+        check(not touched, "never stops, starts, restarts or removes the live api container", "\n".join(touched))
+        execs = [c for c in calls if c.startswith("docker exec")]
+        check(len(execs) == 1 and execs[0].endswith("python - /app/storage/carlink.db ro"),
+              "into the live api only once: python reading the live database with mode=ro", "\n".join(execs))
+        runs = [c for c in calls if c.startswith("docker run")]
+        check(runs and all("--network none" in c for c in runs), "every container it starts has no network",
+              "\n".join(runs))
+        check(not any(w.live.as_posix() in c or "infra_bot_data:" in c for c in runs),
+              "no container mounts the live volume", "\n".join(runs))
+        check(all("volume rm" not in c or "carlink_restore_test_" in c for c in calls),
+              "the only volume it removes is its own throwaway one", "\n".join(calls))
+
+        w.record(copy, 7)
+        live_before = live_state()
+        code, out = w.run(posix(copy))
+        check(code == 1 and "FAIL: reports in the copy: 6, but backup.sh recorded 7" in out,
+              "the copy's case count differs from backup.sh's record: FAIL (exit 1)", out)
+        check(live_state() == live_before, "... the live volume still byte for byte as before")
+
+        w.record(copy, 6)
+        live_before = live_state()
+        damaged = w.backups / "carlink-nightly-20261221-193000.db"
+        blob = bytearray(copy.read_bytes())
+        blob[len(blob) // 2:len(blob) // 2 + 4096] = b"\x00" * 4096
+        damaged.write_bytes(bytes(blob))
+        code, out = w.run(posix(damaged))
+        check(code != 0 and "PASS" not in out, "a damaged copy: not a PASS (exit non-zero)", out)
+        check(not any(w.vols.iterdir()) and live_state() == live_before,
+              "... the throwaway volume removed, the live volume as before")
+
+        # QA-G10-1 (a gap, written down by QA): PASS needs only "integrity ok"
+        # and init_db working; the case count is checked only for the copy
+        # .last_backup names. An empty file, or a SQLite file that is not
+        # Carlink's, is then a PASS -- init_db builds an empty schema on it.
+        w.record(copy, 6)
+        empty = w.backups / "carlink-nightly-20261220-193000.db"
+        empty.write_bytes(b"")
+        code, out = w.run(posix(empty))
+        known_gap(code == 0 and "restore-test: PASS" in out, "QA-G10-1",
+                  "restore_test.sh gives PASS for an EMPTY (0-byte) copy that .last_backup doesn't name", out)
+        other = w.backups / "carlink-nightly-20261219-193000.db"
+        con = sqlite3.connect(other)
+        con.execute("create table notes (id integer primary key, text text)")
+        con.commit()
+        con.close()
+        code, out = w.run(posix(other))
+        known_gap(code == 0 and "restore-test: PASS" in out, "QA-G10-1",
+                  "... and for a SQLite file with no reports table (not a Carlink database)", out)
+    finally:
+        holder.close()
+        shutil.rmtree(w.tmp, ignore_errors=True)
+
+    # QA-G10-2: with no argument it tests the newest copy by the time in its
+    # name -- and the week's first nightly has a weekly twin of the same
+    # time, which sorts after it: the twin is picked, and the count check
+    # against .last_backup (which names the nightly) is skipped.
+    folder = Path(tempfile.mkdtemp(prefix="twin-"))
+    try:
+        for where, name in (("nightly", "carlink-nightly-20261221-193000.db"),
+                            ("weekly", "carlink-weekly-20261221-193000.db")):
+            (folder / "v2" / where).mkdir(parents=True, exist_ok=True)
+            (folder / "v2" / where / name).write_bytes(b"x")
+        text = (REPO / "infra" / "restore_test.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+        m = re.search(r"    FILE=\$\(find \"\$LOCAL_DIR\".*?\n    \[ -z \"\$FILE\" \] \|\| FILE=\"\$LOCAL_DIR/\$FILE\"\n", text, re.S)
+        check(m is not None, "restore_test.sh: its newest-copy selector found")
+        if m:
+            snippet = f'set -euo pipefail\nLOCAL_DIR="$1"\n{m.group(0)}printf "%s" "$FILE"\n'
+            r = subprocess.run([BASH, "-c", snippet, "x", folder.as_posix()], capture_output=True, text=True)
+            known_gap(r.stdout.endswith("/v2/weekly/carlink-weekly-20261221-193000.db"), "QA-G10-2",
+                      "on the week's first nightly, the default pick is its weekly twin: the record check is skipped "
+                      "(give the nightly's path to restore_test.sh)", r.stdout + r.stderr)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 # ================================================================== restore.sh
 
 def restore_world() -> World:
@@ -660,7 +914,7 @@ def restore_guard(w: World) -> None:
 
 
 def main() -> int:
-    for section in (backup_kinds, backup_retention, old_backup_over_new_pools, newest_pick):
+    for section in (backup_kinds, backup_retention, old_backup_over_new_pools, newest_pick, restore_test_e2e):
         try:
             section()
         except Exception as exc:
@@ -675,7 +929,9 @@ def main() -> int:
             import traceback
             traceback.print_exc()
             FAILURES.append(f"{section.__name__} crashed: {type(exc).__name__}: {exc}")
-    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
+    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed, {len(GAPS)} known gap(s)")
+    for g in GAPS:
+        print(f"  GAP  {g}")
     for f in FAILURES:
         print(f"  FAIL {f}")
     return 1 if FAILURES else 0
