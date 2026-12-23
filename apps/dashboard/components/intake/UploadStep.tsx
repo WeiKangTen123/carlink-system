@@ -1,14 +1,16 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, FolderOpen, ImagePlus, Lightbulb, Loader2, PencilLine, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FolderOpen, ImagePlus, Lightbulb, Loader2, Pause, PencilLine, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
 import { fileUrl } from "@/lib/api";
 import { formatBytes, UPLOAD_RETRY_DELAYS_MS, type IntakePhoto, type IntakeStage } from "@/lib/intake";
 import { uploadTotals } from "@/lib/uploadPacing";
 import { uploadTip } from "@/lib/uploadTip";
 
-/** retrying: a transient failure, waiting out its backoff before the next try. */
-export type UploadStatus = "queued" | "uploading" | "retrying" | "done" | "duplicate" | "failed" | "rejected";
+/** retrying: a transient failure, waiting out its backoff before the next try.
+ * paused: the link is too slow for this photo right now; kept, not sent yet,
+ * tried again by itself (lib/uploadPacing.ts). */
+export type UploadStatus = "queued" | "uploading" | "retrying" | "paused" | "done" | "duplicate" | "failed" | "rejected";
 
 export type UploadItem = {
   key: string;
@@ -78,6 +80,8 @@ type Props = {
   onFiles: (files: File[]) => void;
   /** Retries every failed upload that may still work (not the refused ones). */
   onRetryFailed: () => void;
+  /** Paused photos (the link too slow for them) go again now. */
+  onResume: () => void;
   onRetryUpload: (key: string) => void;
   /** Drops a failed or waiting upload from the queue. */
   onRemoveUpload: (key: string) => void;
@@ -111,6 +115,7 @@ export function UploadStep({
   busy,
   onFiles,
   onRetryFailed,
+  onResume,
   onRetryUpload,
   onRemoveUpload,
   onDismissRejected,
@@ -131,6 +136,7 @@ export function UploadStep({
   const totals = uploadTotals(uploads);
   const finished = totals.finished;
   const inFlight = uploads.filter((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying");
+  const paused = uploads.filter((u) => u.status === "paused");
   const failed = uploads.filter((u) => u.status === "failed");
   const retryable = failed.filter((u) => !u.permanent);
   const refused = failed.length - retryable.length;
@@ -170,7 +176,7 @@ export function UploadStep({
   } else {
     primary = { label: "Start AI processing", action: onStart, icon: <Sparkles style={{ width: 15, height: 15 }} /> };
   }
-  const canStart = !busy && inFlight.length === 0 && (photos.length > 0 || notes.trim().length > 0);
+  const canStart = !busy && inFlight.length === 0 && paused.length === 0 && (photos.length > 0 || notes.trim().length > 0);
 
   return (
     <section className="card intake-panel">
@@ -228,7 +234,7 @@ export function UploadStep({
         <div className="intake-upload-status">
           <div className="intake-progress-row">
             <span>
-              {inFlight.length > 0 ? "Uploading" : "Uploaded"} {finished} / {totals.count}
+              {inFlight.length > 0 || paused.length > 0 ? "Uploading" : "Uploaded"} {finished} / {totals.count}
             </span>
             <div className="intake-progress">
               <div className="intake-progress-fill" style={{ width: `${pct}%` }} />
@@ -241,6 +247,14 @@ export function UploadStep({
                 {totals.waiting > 0 && totals.sending === 0 && inFlight.length === totals.waiting
                   ? "All sent · waiting for the server…"
                   : `${totals.sentBytes > 0 ? formatBytes(totals.sentBytes) : "0 KB"} of ${formatBytes(totals.totalBytes)} sent`}
+              </span>
+            )}
+            {paused.length > 0 && (
+              <span className="intake-chip warn">
+                {paused.length} paused ·
+                <button type="button" className="intake-link" onClick={onResume}>
+                  Resume
+                </button>
               </span>
             )}
             {retryable.length > 0 && (
@@ -285,7 +299,7 @@ export function UploadStep({
         </div>
       )}
 
-      {(photos.length > 0 || inFlight.length > 0 || failed.length > 0) && (
+      {(photos.length > 0 || inFlight.length > 0 || paused.length > 0 || failed.length > 0) && (
         <div className="intake-tile-grid">
           {photos.map((p) => (
             <div key={p.id} className="intake-tile" title={p.name}>
@@ -303,17 +317,19 @@ export function UploadStep({
               </button>
             </div>
           ))}
-          {[...inFlight, ...failed].map((u) => (
+          {[...inFlight, ...paused, ...failed].map((u) => (
             <div
               key={u.key}
               className={`intake-tile pending ${u.status} ${u.permanent ? "permanent" : ""}`}
               title={u.error ? `${u.name}: ${u.error}` : u.name}
             >
-              {u.status === "failed" || u.status === "retrying" ? (
+              {u.status === "failed" || u.status === "retrying" || u.status === "paused" ? (
                 <>
                   <span className="intake-tile-reason">
                     {u.status === "failed" ? (
                       <AlertTriangle style={{ width: 11, height: 11, flexShrink: 0 }} />
+                    ) : u.status === "paused" ? (
+                      <Pause style={{ width: 11, height: 11, flexShrink: 0 }} />
                     ) : (
                       <RotateCcw style={{ width: 11, height: 11, flexShrink: 0 }} />
                     )}
@@ -367,7 +383,9 @@ export function UploadStep({
         <span className="intake-muted">
           {inFlight.length > 0
             ? "Waiting for uploads to finish…"
-            : photos.length === 0
+            : paused.length > 0
+              ? "Some photos are paused: the connection is too slow for them. They are sent by themselves when it is better, or press Resume."
+              : photos.length === 0
               ? "Add photos to start. Your draft saves automatically."
               : aiOff
                 ? "AI is off for your account, so you'll fill in the cover page yourself."

@@ -13,11 +13,15 @@
  *     as a whole (every photo together) has averaged, over at least 3 min,
  *     too little for the photo (a 4 MB photo: under 4 KB/s). Sharing the
  *     link never makes a photo "too slow" (review M1);
- *   - after a too-slow photo the queue holds: the photos still waiting are
- *     marked failed but retryable, no data is spent on them (review M2);
- *   - one photo sending at a time once the link is measured too slow for the
- *     next photo (over 20 s alone), the next starting when the last byte of
- *     the current one has gone (review L5); else three as before;
+ *   - a too-slow photo, and the waiting photos the link can't carry either,
+ *     pause: kept, no data spent on them, still counted as not uploaded for
+ *     the leave warning; smaller photos go on; paused photos are tried
+ *     again by themselves, one first, the rest once it is in (review M2,
+ *     R2-M1, R2-L2);
+ *   - one photo sending at a time until the link is measured, and while it
+ *     is too slow for the next photo (over 20 s alone), the next starting
+ *     when the last byte of the current one has gone (review L5, R2-L1);
+ *     else three as before;
  *   - the progress bar moves with the bytes sent, and says when it is
  *     waiting for the server (review L6).
  * The photo itself is sent exactly as before (no resizing or re-encoding).
@@ -209,20 +213,49 @@ await pacing("a frozen tab that wakes up judges nothing at its first check (revi
   assert.equal(answer.check(401_000), "no_answer");
 });
 
+await pacing("a throttled background tab (a check a minute, bytes flowing) still judges too slow (review R2-L4)", () => {
+  const w = new U.UploadWatch(PHONE_PHOTO, 0);
+  let verdict = null;
+  for (let t = 1_000; t <= 10 * 60_000 && !verdict; t += 1_000) {
+    w.progress(t, (t / 1000) * 2 * KB); // 2 KB/s, the progress landing all along
+    const v = t % 60_000 === 0 ? w.check(t) : null;
+    if (v) verdict = { v, t };
+  }
+  assert.ok(verdict, "never judged");
+  assert.equal(verdict.v, "too_slow");
+  assert.ok(verdict.t <= 5 * 60_000, `judged at ${verdict.t / 1000} s`);
+  assert.ok(Math.abs(w.tooSlowRate - 2 * KB) < 50, `the link's rate kept (${Math.round(w.tooSlowRate)} B/s)`);
+});
+
+await pacing("a photo nearly sent is let finish though the average falls under the floor (review R2-L1)", () => {
+  // 10 KB/s for 5 min, then 1 KB/s: the average falls under 4 KB/s at about
+  // 924 s, with 337 KB of the photo left (under 3 min at that average).
+  const w = new U.UploadWatch(PHONE_PHOTO, 0);
+  const sentBy = (t) => Math.min(PHONE_PHOTO, (Math.min(t, 300_000) / 1000) * 10 * KB + (Math.max(0, t - 300_000) / 1000) * KB);
+  let t = 0;
+  for (; sentBy(t) < PHONE_PHOTO; ) {
+    t += 1000;
+    w.progress(t, sentBy(t));
+    assert.equal(w.check(t), null, `stopped at ${t / 1000} s with ${Math.round(sentBy(t) / KB)} KB sent`);
+  }
+  assert.ok(t > 1_200_000, `arrived at ${t / 1000} s`);
+});
+
 // ---- how many at once ---------------------------------------------------------------------------
 
-await pacing("three at once until the link is measured; one sending at a time when the next photo is slow on it", () => {
-  assert.equal(U.uploadSlots(null, PHONE_PHOTO), 3, "unknown speed: as before");
-  assert.equal(U.uploadSlots(0, PHONE_PHOTO), 3);
+await pacing("one at a time until the link is measured; then one sending at a time when the next photo is slow on it, else three", () => {
+  assert.equal(U.uploadSlots(null, PHONE_PHOTO), 1, "unknown speed: one, until measured (R2-L1)");
+  assert.equal(U.uploadSlots(0, NORMAL_PHOTO), 1);
   assert.equal(U.uploadSlots(SLOW_4G_UP, PHONE_PHOTO), 1, "4.1 MB alone on Slow 4G: about 49 s");
   assert.equal(U.uploadSlots(SLOW_4G_UP, NORMAL_PHOTO), 3, "0.45 MB on Slow 4G: about 5 s, three as before");
   assert.equal(U.uploadSlots(2_000_000, 25 * 1024 * 1024), 3, "a 25 MB photo on a 16 Mbit/s link: 13 s");
   assert.equal(U.uploadSlots(100_000, 2_000_000), 3, "exactly 20 s is not slow");
   assert.equal(U.uploadSlots(100_000, 2_000_001), 1);
   const q = (active, sending, rate, bytes = PHONE_PHOTO) => U.mayStartUpload({ active, sending, linkBytesPerSec: rate, nextBytes: bytes });
-  // Fast or unknown: as before, up to 3 in flight.
-  assert.deepEqual([q(0, 0, null), q(2, 2, null), q(3, 3, null), q(3, 0, null)], [true, true, false, false]);
-  assert.deepEqual([q(2, 1, 10e6), q(3, 1, 10e6)], [true, false]);
+  // Unknown: one sending (the wizard pumps again once it is measured).
+  assert.deepEqual([q(0, 0, null), q(1, 1, null), q(1, 0, null), q(3, 0, null)], [true, false, true, false]);
+  // Fast: as before, up to 3 in flight.
+  assert.deepEqual([q(0, 0, 10e6), q(2, 2, 10e6), q(3, 3, 10e6), q(2, 1, 10e6), q(3, 1, 10e6)], [true, true, false, true, false]);
   // Slow: one sending; the next may start while the current awaits its answer (L5).
   assert.deepEqual([q(1, 1, SLOW_4G_UP), q(1, 0, SLOW_4G_UP), q(2, 0, SLOW_4G_UP), q(3, 0, SLOW_4G_UP)], [false, true, true, false]);
 });
@@ -268,6 +301,13 @@ await pacing("the link's average: over a spell of sending of at least 3 min; a s
   assert.equal(m.averageBytesPerSec(500_000), null, "Retry: forgotten");
 });
 
+await pacing("paused photos count as not uploaded: the leave warning and Save & exit stay on (review R2-M1)", () => {
+  for (const s of ["queued", "uploading", "retrying", "paused"]) assert.equal(U.isUnsent(s), true, s);
+  for (const s of ["done", "duplicate", "failed", "rejected"]) assert.equal(U.isUnsent(s), false, s);
+  assert.equal(U.AUTO_RESUME_MS, 5 * 60_000);
+  assert.equal(U.AUTO_RESUME_GAP_MS, 60_000);
+});
+
 // ---- the progress bar ---------------------------------------------------------------------------
 
 await pacing("the bar counts bytes: finished photos whole, the current try's bytes, nothing for a retry", () => {
@@ -298,50 +338,85 @@ await pacing("the bar counts bytes: finished photos whole, the current try's byt
 
 // ---- the queue on a slow shared link: a simulation ---------------------------------------------
 //
-// The wizard's queue (components/intake/IntakeWizard.tsx pump) with the
-// real rule for starting a photo (mayStartUpload), the real watch fed with
-// the link's total (UploadWatch, LinkMeter), checks every second, and the
-// real error mapping (uploadGivenUp, isTransientFailure, isTooSlow):
-// transient failures retried after 2, 5 and 12 s, at most 3 retries; a
-// too-slow photo holds the queue (the waiting photos fail, retryable). The
-// link's upload speed is shared evenly by the photos sending; the answer
-// comes back a round trip plus a moment after the last byte.
+// The wizard's queue (components/intake/IntakeWizard.tsx pump, pauseAt,
+// holdQueue, resumePaused) with the real rule for starting a photo
+// (mayStartUpload, linkTooSlowFor), the real watch fed with the link's total
+// (UploadWatch, LinkMeter), checks every second, and the real error mapping
+// (uploadGivenUp, isTransientFailure, isTooSlow): transient failures retried
+// after 2, 5 and 12 s, at most 3 retries; a too-slow photo pauses, with the
+// waiting photos the link can't carry; paused photos are tried again by
+// themselves AUTO_RESUME_MS after a pause (once, until a photo is in): one
+// first, the rest once it is in. The link's upload speed (a number, or a
+// function of the time) is shared evenly by the photos sending; the answer
+// comes back a round trip plus a moment after the last byte. No button is
+// ever pressed.
 
 const RETRY_DELAYS = [2000, 5000, 12000];
 const ANSWER_MS = 1200; // Slow 4G's 562.5 ms each way, plus the server's work
 const STEP = 100;
 
-function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_000 }) {
+function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 4 * 60 * 60_000 }) {
+  const rateAt = typeof rate === "function" ? rate : () => rate;
   const items = sizes.map((size) => ({ size, status: "queued", attempts: 0, sent: 0, try: null, retryAt: 0 }));
   const meter = pacingNew ? new U.LinkMeter() : null;
   const masterTimeout = (bytes) => Math.max(120_000, Math.round(bytes / 64)); // master's lib/intake.ts
   const sending = new Set();
   let active = 0;
-  let paused = false;
   let sentTotal = 0;
+  let measured = false;
+  let pausedRate = null;
+  let resumeAt = null;
+  let timedUsed = false;
+  let probe = null;
+  let probes = 0;
+  let tooSlow = 0;
+  let firstTooSlowAt = null;
 
-  function pump(t) {
-    if (paused) {
-      for (const u of items) if (u.status === "queued") u.status = "paused";
-      return;
+  function pauseAt(r, t) {
+    const was = pausedRate;
+    pausedRate = was === null ? r : Math.min(was, r);
+    if (was === null && !timedUsed && resumeAt === null) resumeAt = t + U.AUTO_RESUME_MS;
+  }
+  function hold() {
+    if (pausedRate === null) return;
+    for (const u of items) if (u.status === "queued" && U.linkTooSlowFor(pausedRate, u.size)) u.status = "paused";
+  }
+  function resume(mode, t) {
+    const paused = items.filter((u) => u.status === "paused");
+    if (mode === "probe" && (!paused.length || probe)) return;
+    resumeAt = null;
+    pausedRate = null;
+    meter.restartAverage();
+    if (mode === "all") timedUsed = false;
+    probe = mode === "probe" ? paused[0] : null;
+    if (mode === "probe") probes += 1;
+    for (const u of mode === "probe" ? paused.slice(0, 1) : paused) {
+      u.status = "queued";
+      u.attempts = 0;
     }
+    pump(t);
+  }
+  function start(u, t) {
+    active += 1;
+    sending.add(u);
+    u.status = "uploading";
+    u.sent = 0;
+    u.try = { started: t, sentAt: null, watch: pacingNew ? new U.UploadWatch(u.size, t, meter.total) : null };
+  }
+  function pump(t) {
     for (;;) {
+      if (pacingNew) {
+        const avg = meter.averageBytesPerSec(t);
+        if (avg !== null && items.some((u) => u.status === "queued" && U.linkTooSlowFor(avg, u.size))) pauseAt(avg, t);
+        hold();
+      }
       const next = items.find((u) => u.status === "queued");
       if (!next) break;
       const ok = pacingNew
         ? U.mayStartUpload({ active, sending: sending.size, linkBytesPerSec: meter.bytesPerSec(t), nextBytes: next.size })
         : active < 3;
       if (!ok) break;
-      if (pacingNew && U.linkTooSlowFor(meter.averageBytesPerSec(t), next.size)) {
-        paused = true;
-        for (const u of items) if (u.status === "queued") u.status = "paused";
-        return;
-      }
-      active += 1;
-      sending.add(next);
-      next.status = "uploading";
-      next.sent = 0;
-      next.try = { started: t, sentAt: null, watch: pacingNew ? new U.UploadWatch(next.size, t, meter.total) : null };
+      start(next, t);
     }
   }
   function finish(u, err, t) {
@@ -350,14 +425,22 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
     if (!err) {
       u.status = "done";
       u.doneAt = t;
+      if (pacingNew && probe === u) resume("all", t);
+    } else if (pacingNew && I.isTooSlow(err)) {
+      tooSlow += 1;
+      firstTooSlowAt ??= t;
+      if (probe === u) probe = null;
+      u.status = "paused";
+      u.reason = I.uploadFailureReason(err);
+      pauseAt(err.linkBytesPerSec ?? 0, t);
     } else {
       const transient = pacingNew ? I.isTransientFailure(err) : true; // master: every time-out was retried
-      if (pacingNew && I.isTooSlow(err)) paused = true;
       if (transient && u.attempts < RETRY_DELAYS.length) {
         u.status = "retrying";
         u.retryAt = t + RETRY_DELAYS[u.attempts];
         u.attempts += 1;
       } else {
+        if (probe === u) probe = null;
         u.status = "failed";
         u.reason = pacingNew ? I.uploadFailureReason(err) : "Timed out";
       }
@@ -366,13 +449,15 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
   }
 
   let t = 0;
+  let mostAtOnce = 0;
   pump(t);
-  const over = () => items.every((u) => ["done", "failed", "paused"].includes(u.status));
+  const over = () => resumeAt === null && items.every((u) => ["done", "failed", "paused"].includes(u.status));
   while (t < limitMs && !over()) {
     const linkUp = !(dead && t >= dead[0] && t < dead[1]);
     t += STEP;
     const flowing = items.filter((u) => u.status === "uploading" && u.try.sentAt === null);
-    const share = linkUp && flowing.length ? (rate * STEP) / 1000 / flowing.length : 0;
+    mostAtOnce = Math.max(mostAtOnce, flowing.length);
+    const share = linkUp && flowing.length ? (rateAt(t) * STEP) / 1000 / flowing.length : 0;
     for (const u of flowing) {
       const moved = Math.min(share, u.size - u.sent);
       u.sent += moved;
@@ -390,6 +475,10 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
         }
       }
     }
+    if (pacingNew && !measured && meter.bytesPerSec(t) !== null) {
+      measured = true; // the speed just measured: the wizard pumps again (R2-L1)
+      pump(t);
+    }
     for (const u of items.filter((x) => x.status === "uploading")) {
       if (u.try.sentAt !== null && t - u.try.sentAt >= ANSWER_MS) {
         finish(u, null, t);
@@ -398,7 +487,7 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
       if (pacingNew) {
         if ((t - u.try.started) % 1000 !== 0) continue; // the page checks every second
         const verdict = u.try.watch.check(t, meter.total);
-        if (verdict) finish(u, I.uploadGivenUp(verdict, u.size), t);
+        if (verdict) finish(u, I.uploadGivenUp(verdict, u.size, u.try.watch.tooSlowRate), t);
       } else if (t - u.try.started > masterTimeout(u.size)) {
         finish(u, "timeout", t);
       }
@@ -407,9 +496,15 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
       u.status = "queued";
       pump(t);
     }
+    if (pacingNew && resumeAt !== null && t >= resumeAt) {
+      resumeAt = null;
+      timedUsed = true;
+      resume("probe", t);
+    }
   }
   const done = items.filter((u) => u.status === "done");
   return {
+    n: items.length,
     done: done.length,
     failed: items.filter((u) => u.status === "failed").length,
     paused: items.filter((u) => u.status === "paused").length,
@@ -418,11 +513,17 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_0
     lastDoneS: done.length ? Math.max(...done.map((u) => u.doneAt)) / 1000 : null,
     arrivedS: done.map((u) => u.doneAt / 1000).sort((a, b) => a - b),
     sentMB: sentTotal / 1e6,
+    tooSlow,
+    probes,
+    firstTooSlowS: firstTooSlowAt === null ? null : firstTooSlowAt / 1000,
+    mostAtOnce,
     retries: items.reduce((a, u) => a + u.attempts, 0),
   };
 }
 
-const said = (r) => `${r.done}/6 arrived, ${r.failed} failed, ${r.paused} held, ${r.retries} retries, ${r.sentMB.toFixed(2)} MB sent, ${r.lastDoneS ?? r.endS} s`;
+const said = (r) =>
+  `${r.done}/${r.n} arrived, ${r.failed} failed, ${r.paused} paused, ${r.retries} retries, ${r.tooSlow} too slow, ${r.probes} tries by itself, ` +
+  `${r.sentMB.toFixed(2)} MB sent, ${r.lastDoneS ?? r.endS} s`;
 const PHONE_SET = Array.from({ length: 6 }, () => PHONE_PHOTO);
 const SMALL_PHOTO = 300_000;
 const MIXED_SET = [SMALL_PHOTO, SMALL_PHOTO, SMALL_PHOTO, PHONE_PHOTO, PHONE_PHOTO, PHONE_PHOTO];
@@ -445,16 +546,27 @@ await pacing("simulated now: all 6 phone photos arrive on Slow 4G within 8 minut
   const ideal = (6 * PHONE_PHOTO) / SLOW_4G_UP;
   assert.ok(r.lastDoneS < ideal * 1.05, `within 5% of the link's own ${Math.round(ideal)} s (${r.lastDoneS} s)`);
   assert.ok(Math.abs(r.sentMB - NEEDED_MB) < 0.01, `${r.sentMB.toFixed(2)} MB sent: each photo once`);
-  return said(r);
+  assert.equal(r.mostAtOnce, 1, "one at a time: each arrives in turn");
+  return `${said(r)}; arrived at ${r.arrivedS.join(", ")} s`;
 });
 
-await pacing("simulated now: the 40 normal photos are no slower than master's three at a time", () => {
-  const before = simulate({ sizes: MAIN_SET, rate: SLOW_4G_UP, pacingNew: false });
-  const after = simulate({ sizes: MAIN_SET, rate: SLOW_4G_UP, pacingNew: true });
-  assert.equal(before.done, 40);
-  assert.equal(after.done, 40);
-  assert.ok(after.lastDoneS <= before.lastDoneS * 1.02, `${after.lastDoneS} s now, ${before.lastDoneS} s before`);
-  return `40/40 in ${after.lastDoneS} s now, ${before.lastDoneS} s before`;
+await pacing("simulated now: fast links finish as on master (Slow 4G 40 x 0.45 MB; 300 KB/s and 1 MB/s)", () => {
+  const lines = [];
+  for (const [label, sizes, rate] of [
+    ["Slow 4G, 40 x 0.45 MB", MAIN_SET, SLOW_4G_UP],
+    ["300 KB/s, 40 x 0.45 MB", MAIN_SET, 300 * KB],
+    ["1 MB/s, 40 x 0.45 MB", MAIN_SET, 1024 * KB],
+    ["1 MB/s, 20 x 4.13 MB", Array.from({ length: 20 }, () => PHONE_PHOTO), 1024 * KB],
+    ["1 MB/s, 6 x 25 MB", Array.from({ length: 6 }, () => 25 * 1024 * 1024), 1024 * KB],
+  ]) {
+    const before = simulate({ sizes, rate, pacingNew: false });
+    const after = simulate({ sizes, rate, pacingNew: true });
+    assert.equal(before.done, sizes.length, `${label}: master ${before.done}`);
+    assert.equal(after.done, sizes.length, `${label}: now ${after.done}`);
+    assert.ok(after.lastDoneS <= before.lastDoneS * 1.02, `${label}: ${after.lastDoneS} s now, ${before.lastDoneS} s before`);
+    lines.push(`${label}: ${after.lastDoneS} s now, ${before.lastDoneS} s master`);
+  }
+  return lines.join("; ");
 });
 
 for (const kbps of [6, 10, 12]) {
@@ -470,29 +582,61 @@ for (const kbps of [6, 10, 12]) {
 }
 
 for (const kbps of [2, 3]) {
-  await pacing(`simulated now: a ${kbps} KB/s link (under the floor) -- stops early, holds the queue, spends less than master (review M2)`, () => {
+  await pacing(`simulated now: a ${kbps} KB/s link (under the floor) -- told at 3 min, photos paused, one try by itself, less data than master (review M2, R2-M1)`, () => {
     const before = simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: false });
     const r = simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: true });
     assert.equal(r.done, 0);
-    assert.equal(r.retries, 0, "too slow: not sent again by itself");
-    assert.equal(r.failed + r.paused, 6);
-    assert.ok(r.paused >= 3, `${r.paused} photos held, never started`);
-    assert.deepEqual(r.reasons, ["Connection too slow"]);
+    assert.equal(r.retries, 0, "too slow: not sent again at once");
+    assert.equal(r.paused, 6, "all kept, paused (not failed): the leave warning stays on");
+    assert.equal(r.failed, 0);
+    assert.equal(r.firstTooSlowS, U.UPLOAD_JUDGE_MS / 1000, `told after ${r.firstTooSlowS} s`);
+    assert.equal(r.probes, 1, "one timed try by itself, then it waits for a better connection");
+    assert.equal(r.mostAtOnce, 1);
     assert.ok(r.sentMB <= before.sentMB, `${r.sentMB.toFixed(2)} MB sent now, ${before.sentMB.toFixed(2)} MB by master`);
-    assert.ok(r.endS <= U.UPLOAD_JUDGE_MS / 1000 + 5, `told after ${r.endS} s`);
     return `${said(r)}; master: ${said(before)}`;
   });
 }
 
-await pacing("simulated now: 3 small then 3 phone photos on 3 KB/s -- the small ones arrive, the link's average holds the rest unsent (review M2)", () => {
+await pacing("simulated now: 3 small then 3 phone photos on 3 KB/s -- the small ones arrive, the phone ones pause unsent (review M2, R2-L2)", () => {
   const before = simulate({ sizes: MIXED_SET, rate: 3 * KB, pacingNew: false });
   const r = simulate({ sizes: MIXED_SET, rate: 3 * KB, pacingNew: true });
   assert.equal(r.done, 3, "the three small photos can make it on 3 KB/s");
-  assert.equal(r.paused, 3, "the phone photos are held, not started");
+  assert.equal(r.paused, 3, "the phone photos wait, paused");
   assert.equal(r.failed, 0);
-  assert.ok(Math.abs(r.sentMB - (3 * SMALL_PHOTO) / 1e6) < 0.01, `${r.sentMB.toFixed(2)} MB: nothing spent on the held ones`);
-  assert.ok(r.sentMB <= before.sentMB);
+  assert.equal(r.probes, 1);
+  assert.ok(r.sentMB <= before.sentMB, `${r.sentMB.toFixed(2)} MB now, ${before.sentMB.toFixed(2)} MB master`);
   return `${said(r)}; master: ${said(before)}`;
+});
+
+await pacing("simulated now: a phone photo then 2 small ones on 3 KB/s -- the phone photo pauses, the small ones still go (review R2-L2)", () => {
+  const r = simulate({ sizes: [PHONE_PHOTO, SMALL_PHOTO, SMALL_PHOTO], rate: 3 * KB, pacingNew: true });
+  assert.equal(r.done, 2, "both small photos arrive");
+  assert.equal(r.paused, 1);
+  assert.equal(r.failed, 0);
+  return said(r);
+});
+
+await pacing("simulated now: Slow 4G with a 3.5 min dip to 2 KB/s, then back -- every photo arrives, no button pressed (review R2-M1)", () => {
+  for (const n of [6, 12]) {
+    const dip = (t) => (t > 100_000 && t <= 310_000 ? 2 * KB : SLOW_4G_UP);
+    const r = simulate({ sizes: Array.from({ length: n }, () => PHONE_PHOTO), rate: dip, pacingNew: true });
+    assert.ok(r.tooSlow >= 1, `${n} photos: the photo started in the dip is stopped (${r.tooSlow})`);
+    assert.equal(r.done, n, `${n} photos: ${r.done} arrived (${said(r)})`);
+    assert.ok(r.probes >= 1, "tried again by itself");
+    assert.ok(r.lastDoneS < 20 * 60, `all in by ${r.lastDoneS} s`);
+  }
+  return said(simulate({ sizes: Array.from({ length: 12 }, () => PHONE_PHOTO), rate: (t) => (t > 100_000 && t <= 310_000 ? 2 * KB : SLOW_4G_UP), pacingNew: true })).replace("/6", "/12");
+});
+
+await pacing("simulated now: 5 KB/s for 12 min, then 1.5 KB/s -- the first photo still arrives; little data spent on the rest (review R2-L1)", () => {
+  const worse = (t) => (t <= 12 * 60_000 ? 5 * KB : 1.5 * KB);
+  const r = simulate({ sizes: PHONE_SET, rate: worse, pacingNew: true });
+  assert.equal(r.done, 1, `${r.done} arrived`);
+  assert.equal(r.mostAtOnce, 1, "never three sharing the link");
+  const wasted = r.sentMB - (r.done * PHONE_PHOTO) / 1e6;
+  assert.ok(wasted < 1, `${wasted.toFixed(2)} MB spent on photos that did not arrive`);
+  assert.equal(r.paused, 5);
+  return said(r);
 });
 
 await pacing("simulated now: a 70 s dead spell mid-way -- the stalled try is sent again and every photo arrives", () => {
@@ -662,6 +806,7 @@ await pacing("upload: no connection, stalled and too slow give the right words, 
   assert.equal(I.isTooSlow(r.e), true);
   assert.equal(I.isTransientFailure(r.e), false, "not sent again by itself");
   assert.equal(I.isPermanentFailure(r.e), false, "the person may still press Retry");
+  assert.ok(Math.abs(r.e.linkBytesPerSec - 2 * KB) < 50, `the rate it was judged at goes with it (${Math.round(r.e.linkBytesPerSec)} B/s)`);
   assert.ok(n < 400 * KB, `stopped after ${Math.round(n / KB)} KB, not most of the photo`);
   assert.equal(intervals.size, 0);
 });
@@ -743,7 +888,7 @@ await check("no flat time box left on the photo upload; signed out still tells S
   assert.match(code("../lib/api.ts"), /export async function noteSignedOut\(res: Response\)[\s\S]*?handleSignInProblem\(res, \{\}\)/);
 });
 
-await check("the wizard: the shared rule and meter, a too-slow photo holds the queue, Retry lifts it", () => {
+await check("the wizard: the shared rule and meter, and a fast link opens to 3 once measured", () => {
   const wizard = code("../components/intake/IntakeWizard.tsx");
   assert.doesNotMatch(wizard, /UPLOAD_CONCURRENCY/);
   assert.match(wizard, /!mayStartUpload\(\{\s*active: activeRef\.current,\s*sending: sendingRef\.current\.size,\s*linkBytesPerSec: linkMeter\.bytesPerSec\(Date\.now\(\)\),\s*nextBytes: next\.size,\s*\}\)/);
@@ -751,24 +896,62 @@ await check("the wizard: the shared rule and meter, a too-slow photo holds the q
   // L5: a photo stops counting as sending once its last byte has gone.
   assert.match(wizard, /onSent: \(\) => \{\s*sendingRef\.current\.delete\(next\.key\);[\s\S]*?pump\(\);\s*\},/);
   assert.match(wizard, /activeRef\.current -= 1;\s*sendingRef\.current\.delete\(next\.key\);\s*pump\(\);/);
-  // M2: paused after a too-slow photo; the waiting ones fail, retryable.
-  assert.match(wizard, /if \(isTooSlow\(e\)\) pausedRef\.current = true;/);
-  assert.match(wizard, /if \(pausedRef\.current\) \{\s*holdQueue\(\);\s*return;\s*\}/);
-  assert.match(wizard, /u\.status === "queued" \? \{ \.\.\.u, status: "failed", permanent: false, reason: PAUSED_REASON, error: PAUSED_MESSAGE \} : u/);
-  assert.match(wizard, /if \(linkTooSlowFor\(linkMeter\.averageBytesPerSec\(Date\.now\(\)\), next\.size\)\) \{\s*pausedRef\.current = true;\s*holdQueue\(\);\s*return;\s*\}/);
-  assert.equal((wizard.match(/pausedRef\.current = false;(?: \/\/[^\n]*)?\s*linkMeter\.restartAverage\(\);/g) || []).length, 2, "lifted by Retry / Retry all and by adding photos");
+  // R2-L1: one at a time until measured, then the queue looks again.
+  assert.match(wizard, /if \(!measuredRef\.current && linkMeter\.bytesPerSec\(Date\.now\(\)\) !== null\) \{\s*measuredRef\.current = true;\s*pump\(\);\s*\}/);
   assert.match(wizard, /patchUpload\(next\.key, \{ status: "uploading", sent: 0, waiting: false \}\)/);
   assert.match(wizard, /if \(progressPaintRef\.current\) return;/);
 });
 
-await check("the upload step: bytes, waiting for the server, and the line measure_speed.py reads", () => {
+await check("the wizard: too slow pauses the photos the link can't carry; paused ones keep the leave warning and Save & exit off (review M2, R2-M1, R2-L2)", () => {
+  const wizard = code("../components/intake/IntakeWizard.tsx");
+  // A too-slow photo is paused, at the rate its try measured.
+  assert.match(wizard, /if \(isTooSlow\(e\)\) \{[\s\S]*?patchUpload\(next\.key, \{ status: "paused", error, reason \}\);\s*pauseAt\(e instanceof IntakeRequestError && e\.linkBytesPerSec !== null \? e\.linkBytesPerSec : 0\);/);
+  // The link's average too low for a waiting photo: pause at it; then hold.
+  assert.match(wizard, /const avg = linkMeter\.averageBytesPerSec\(Date\.now\(\)\);\s*if \(avg !== null && uploadsRef\.current\.some\(\(u\) => u\.status === "queued" && linkTooSlowFor\(avg, u\.size\)\)\) pauseAt\(avg\);\s*holdQueue\(\);/);
+  // Only the photos the link can't carry pause; they are kept, not failed.
+  assert.match(wizard, /const held = \(u: UploadItem\) => rate !== null && u\.status === "queued" && linkTooSlowFor\(rate, u\.size\);/);
+  assert.match(wizard, /held\(u\) \? \{ \.\.\.u, status: "paused", reason: PAUSED_REASON, error: PAUSED_MESSAGE \} : u/);
+  assert.doesNotMatch(wizard, /status: "failed", permanent: false, reason: PAUSED_REASON/);
+  // Paused photos are not uploaded yet: the leave warning stays on and Save & exit stays off.
+  assert.match(wizard, /const uploading = uploads\.some\(\(u\) => isUnsent\(u\.status\)\);\s*const unsafeToLeave = uploading \|\| dirty;\s*useLeaveGuard\(unsafeToLeave,/);
+  assert.match(wizard, /onClick=\{saveAndExit\} disabled=\{Boolean\(busy\) \|\| uploading \|\| filing\}/);
+  assert.match(wizard, /const pending = uploadsRef\.current\.filter\(\(u\) => isUnsent\(u\.status\)\)\.length;/);
+});
+
+await check("the wizard: paused photos are tried again by themselves -- online, a new connection, the tab shown, 5 min after a pause -- one first (review R2-M1)", () => {
+  const wizard = code("../components/intake/IntakeWizard.tsx");
+  assert.match(wizard, /window\.addEventListener\("online", wake\);/);
+  assert.match(wizard, /document\.addEventListener\("visibilitychange", shown\);/);
+  assert.match(wizard, /conn\?\.addEventListener\("change", changed\);/);
+  assert.match(wizard, /if \(connectionKind\(\) !== connAtPauseRef\.current\) wake\(\);/);
+  assert.match(wizard, /if \(Date\.now\(\) - pausedAtRef\.current >= AUTO_RESUME_GAP_MS\) resumeRef\.current\("probe"\);/);
+  assert.match(wizard, /resumeTimerRef\.current = setTimeout\(\(\) => \{\s*resumeTimerRef\.current = null;\s*timedResumeUsedRef\.current = true;\s*resumeRef\.current\("probe"\);\s*\}, AUTO_RESUME_MS\);/);
+  assert.match(wizard, /if \(timedResumeUsedRef\.current \|\| resumeTimerRef\.current\) return;/);
+  // One photo first; the rest once it is in.
+  assert.match(wizard, /if \(mode === "probe" && \(!paused\.length \|\| probeKeyRef\.current\)\) return;/);
+  assert.match(wizard, /const back = new Set\(\(mode === "probe" \? paused\.slice\(0, 1\) : paused\)\.map\(\(u\) => u\.key\)\);/);
+  assert.match(wizard, /if \(probeKeyRef\.current === next\.key\) resumePaused\("all"\);/);
+  // Each try starts from a fresh average.
+  assert.match(wizard, /pausedRateRef\.current = null;\s*linkMeter\.restartAverage\(\);/);
+  assert.match(wizard, /resumeRef\.current = resumePaused;/);
+  // Resume, Retry, Retry all and new photos send them now.
+  assert.match(wizard, /onResume=\{\(\) => resumePaused\("all"\)\}/);
+  assert.match(wizard, /\(\(u\.status === "failed" && !u\.permanent\) \|\| u\.status === "paused"\)/);
+  assert.match(wizard, /resumePaused\("all"\);\s*pump\(\);/);
+});
+
+await check("the upload step: bytes, waiting for the server, paused photos, and the line measure_speed.py reads", () => {
   const step = code("../components/intake/UploadStep.tsx");
   assert.match(step, /const totals = uploadTotals\(uploads\);/);
   assert.match(step, /const pct = totals\.pct;/);
   assert.match(step, /\$\{totals\.sentBytes > 0 \? formatBytes\(totals\.sentBytes\) : "0 KB"\} of \$\{formatBytes\(totals\.totalBytes\)\} sent/);
   assert.match(step, /"All sent · waiting for the server…"/);
   assert.match(step, /u\.waiting && <span className="intake-tile-name">Sent · saving…<\/span>/);
-  assert.match(step, /\{inFlight\.length > 0 \? "Uploading" : "Uploaded"\} \{finished\} \/ \{totals\.count\}/);
+  assert.match(step, /\{inFlight\.length > 0 \|\| paused\.length > 0 \? "Uploading" : "Uploaded"\} \{finished\} \/ \{totals\.count\}/);
+  // R2-L3: "N paused · Resume", not "failed".
+  assert.match(step, /\{paused\.length\} paused ·\s*<button type="button" className="intake-link" onClick=\{onResume\}>\s*Resume\s*<\/button>/);
+  assert.match(step, /\[\.\.\.inFlight, \.\.\.paused, \.\.\.failed\]\.map/);
+  assert.match(step, /const canStart = !busy && inFlight\.length === 0 && paused\.length === 0 &&/);
 });
 
 if (failed) {

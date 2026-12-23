@@ -197,11 +197,14 @@ export class IntakeRequestError extends Error {
   readonly timedOut: boolean;
   /** How long the server asked us to wait (Retry-After), in ms. */
   readonly retryAfterMs: number | null;
+  /** A photo upload stopped as too slow: the link's average then (bytes a
+   * second), which photos may still go at (review R2-L2). */
+  readonly linkBytesPerSec: number | null;
 
   constructor(
     message: string,
     status: number | null,
-    opts: { timedOut?: boolean; retryAfterMs?: number | null; code?: string | null } = {}
+    opts: { timedOut?: boolean; retryAfterMs?: number | null; code?: string | null; linkBytesPerSec?: number | null } = {}
   ) {
     super(message);
     this.name = "IntakeRequestError";
@@ -209,6 +212,7 @@ export class IntakeRequestError extends Error {
     this.code = opts.code ?? null;
     this.timedOut = Boolean(opts.timedOut);
     this.retryAfterMs = opts.retryAfterMs ?? null;
+    this.linkBytesPerSec = opts.linkBytesPerSec ?? null;
   }
 }
 
@@ -229,7 +233,8 @@ const UPLOAD_STALLED = "upload_stalled";
 const UPLOAD_TOO_SLOW = "upload_too_slow";
 
 /** The upload was stopped because the link is too slow for the photo: the
- * wizard then holds the rest of its queue (review M2). */
+ * wizard then pauses it, and the waiting photos the link can't carry either
+ * (review M2, R2-M1). */
 export function isTooSlow(e: unknown): boolean {
   return e instanceof IntakeRequestError && e.code === UPLOAD_TOO_SLOW;
 }
@@ -389,7 +394,7 @@ export const UPLOAD_RETRY_DELAYS_MS = [2000, 5000, 12000];
 
 /** The error a photo upload the page gave up is (uploadIntakePhoto): its
  * tile's words come from uploadFailureReason. */
-export function uploadGivenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestError {
+export function uploadGivenUp(verdict: WatchVerdict | null, bytes: number, linkBytesPerSec: number | null = null): IntakeRequestError {
   switch (verdict) {
     case "stalled":
       return new IntakeRequestError(`Nothing sent for ${UPLOAD_STALL_MS / 1000}s: the connection stalled`, null, {
@@ -405,7 +410,7 @@ export function uploadGivenUp(verdict: WatchVerdict | null, bytes: number): Inta
         `The connection is too slow for this photo (under ${UPLOAD_FLOOR_BYTES_PER_S / 1024} KB/s on average; ` +
           `it would take over ${Math.round(uploadCapMs(bytes) / 60_000)} min). Retry on a better connection (Wi-Fi)`,
         null,
-        { timedOut: true, code: UPLOAD_TOO_SLOW }
+        { timedOut: true, code: UPLOAD_TOO_SLOW, linkBytesPerSec }
       );
     default:
       return new IntakeRequestError("The upload was stopped", null);
@@ -497,7 +502,7 @@ export function uploadIntakePhoto(
     };
     xhr.onabort = () => {
       stop();
-      reject(uploadGivenUp(verdict, file.size));
+      reject(uploadGivenUp(verdict, file.size, watch.tooSlowRate));
     };
     try {
       xhr.open("POST", `${API_BASE_URL}/intake/${id}/photos`);

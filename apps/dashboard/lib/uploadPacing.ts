@@ -42,8 +42,9 @@ export const UPLOAD_JUDGE_MS = 3 * 60_000;
 /** Checks run about every second. A gap longer than this between two means
  * the tab was frozen or throttled (a phone's screen locked, another app in
  * front): the first check after it judges nothing, so progress the browser
- * queued meanwhile lands first, and the gap is left out of the link's
- * average (the phone may have sent nothing while asleep). */
+ * queued meanwhile lands first. If no progress landed during the gap (a
+ * frozen tab), the gap is also left out of the link's average; a throttled
+ * tab whose bytes kept flowing keeps it in (review R2-L4). */
 export const UPLOAD_WAKE_GAP_MS = 5_000;
 
 /** Why a try was given up: no byte for UPLOAD_STALL_MS ("stalled"), no
@@ -68,6 +69,8 @@ export class UploadWatch {
   private frozenMs = 0;
   private loaded = 0;
   private sentAt: number | null = null;
+  /** The link's average (bytes a second) when the try was judged too slow. */
+  tooSlowRate: number | null = null;
 
   constructor(bytes: number, now: number, linkTotal: number | null = null) {
     this.bytes = bytes;
@@ -95,11 +98,12 @@ export class UploadWatch {
 
   /** Null while the try may go on, else why it should be given up. */
   check(now: number, linkTotal: number | null = null): WatchVerdict | null {
-    const gap = now - this.lastCheckAt;
+    const previous = this.lastCheckAt;
+    const gap = now - previous;
     this.lastCheckAt = now;
     if (gap > UPLOAD_WAKE_GAP_MS && !this.skippedCheck) {
       this.skippedCheck = true; // just woken: judge at the next check (review L2)
-      this.frozenMs += gap;
+      if (this.lastMoveAt <= previous) this.frozenMs += gap;
       return null;
     }
     this.skippedCheck = false;
@@ -108,9 +112,16 @@ export class UploadWatch {
     const ran = now - this.startedAt - this.frozenMs;
     if (ran >= UPLOAD_JUDGE_MS) {
       const sent = this.linkAtStart !== null && linkTotal !== null ? linkTotal - this.linkAtStart : this.loaded;
+      const perMs = sent / ran;
       // At the link's average so far, this photo alone would take longer
-      // than its cap: for a 4 MB photo, under UPLOAD_FLOOR_BYTES_PER_S.
-      if ((sent / ran) * uploadCapMs(this.bytes) < this.bytes) return "too_slow";
+      // than its cap (for a 4 MB photo, under UPLOAD_FLOOR_BYTES_PER_S), and
+      // the rest of it would not arrive within UPLOAD_JUDGE_MS even so: a
+      // photo nearly sent is let finish (review R2-L1).
+      const restMs = perMs > 0 ? (this.bytes - this.loaded) / perMs : Infinity;
+      if (perMs * uploadCapMs(this.bytes) < this.bytes && restMs > UPLOAD_JUDGE_MS) {
+        this.tooSlowRate = perMs * 1000;
+        return "too_slow";
+      }
     }
     return null;
   }
@@ -128,10 +139,13 @@ export const UPLOAD_SLOTS_SLOW = 1;
 export const SLOW_PHOTO_MS = 20_000;
 
 /** How many photos may be sending at once before the next one, of
- * nextBytes, starts. The link's speed unknown (nothing measured yet): as
- * before, 3. */
+ * nextBytes, starts. The link's speed unknown (nothing measured yet, the
+ * first 3 s of a page's uploads): 1, so a link that is slow, or turns slow,
+ * is never shared by photos started together (review R2-L1); the wizard
+ * looks again as soon as the speed is measured, and a fast link then takes
+ * 3 as before. */
 export function uploadSlots(linkBytesPerSec: number | null, nextBytes: number): number {
-  if (!linkBytesPerSec || linkBytesPerSec <= 0) return UPLOAD_SLOTS_FAST;
+  if (!linkBytesPerSec || linkBytesPerSec <= 0) return UPLOAD_SLOTS_SLOW;
   return (nextBytes / linkBytesPerSec) * 1000 > SLOW_PHOTO_MS ? UPLOAD_SLOTS_SLOW : UPLOAD_SLOTS_FAST;
 }
 
@@ -145,6 +159,23 @@ export function mayStartUpload(q: { active: number; sending: number; linkBytesPe
   if (q.active >= UPLOAD_SLOTS_FAST) return false;
   return q.sending < uploadSlots(q.linkBytesPerSec, q.nextBytes);
 }
+
+/** Upload statuses of photos not yet in: the page must not be left, and
+ * the case not processed, while any photo is in one (paused included:
+ * review R2-M1). */
+const UNSENT = new Set(["queued", "uploading", "retrying", "paused"]);
+export function isUnsent(status: string): boolean {
+  return UNSENT.has(status);
+}
+
+/** Paused photos (the link too slow for them) are tried again by
+ * themselves: one photo first, the rest once it is in. When: the browser
+ * goes online, the connection type changes, the tab is shown again (each
+ * not within AUTO_RESUME_GAP_MS of the pause), and once AUTO_RESUME_MS after
+ * a pause (review R2-M1). At under 4 KB/s each such try costs at most about
+ * 3 min of the link (under 0.7 MB). */
+export const AUTO_RESUME_MS = 5 * 60_000;
+export const AUTO_RESUME_GAP_MS = 60_000;
 
 /** Whether the link's average (LinkMeter.averageBytesPerSec) is too slow for
  * a photo of nextBytes: what UploadWatch would give up as "too slow" (for a 4
@@ -232,7 +263,8 @@ export class LinkMeter {
  * bytes of its current try, at most all but one until the server has
  * answered (the browser counts the form's own bytes too, review L6); one
  * waiting to retry, none (it starts again). waiting: photos fully sent whose
- * answer is awaited; sending: photos still sending. */
+ * answer is awaited; sending: photos still sending. A paused photo counts
+ * in `count`, with no bytes. */
 export function uploadTotals(items: { status: string; size: number; sent?: number; waiting?: boolean }[]): {
   finished: number;
   count: number;
