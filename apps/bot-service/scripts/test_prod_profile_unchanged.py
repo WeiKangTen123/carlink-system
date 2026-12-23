@@ -9,8 +9,8 @@ made-up cases only, no AI call.
      app.ai.profile --json` (the server's infra/.env is git-ignored and was
      not read) -- parses as the server's .env lines do and makes the
      detection profile id production gave after its last switch change
-     (PRODUCTION_ID: 12f2cc41edcb, read on 23 Dec 2026, release
-     24abbe1bd829 = v2026.12.20.1), so the list is production's detection
+     (PRODUCTION_ID: f4820b3b0b5b, read on 23 Dec 2026, release
+     0deeee46ba6b = v2026.12.23.1), so the list is production's detection
      set; PRODUCTION_RELEASE is a commit of this tree's history;
   2. the routes end to end under PRODUCTION, under the code defaults
      (DEFAULTS), with every switch production's compose can pass turned
@@ -33,11 +33,13 @@ made-up cases only, no AI call.
      proof carries over.)
 
 UPDATING, at the next intended change of production's switches (the next
-ones expected: F4 TELEGRAM_PLATE_FROM_WORDS=on, c3 ANNEX_SENSOR_END=on, E7
-INTAKE_SIDE_GEOMETRY=vote), in the pull request or the deploy record that
+ones expected: c3 ANNEX_SENSOR_END=on, waiting for the owner's say-so; E7
+INTAKE_SIDE_GEOMETRY=vote failed its real-case check on 23 Dec 2026 and
+stays off; F4 went on in v2026.12.23.1), in the pull request or the deploy
+record that
 turns them on -- never by reading the server's .env:
   a. Change PRODUCTION's lines to what production's infra/.env will say
-     (add F4's and E7's lines; c3's ANNEX_SENSOR_END is not a profile
+     (add the new switch's line; c3's ANNEX_SENSOR_END is not a profile
      switch -- app/ai/profile.EXCLUDED -- so it never moves the id, but add
      its line too: the scenarios then run with what production runs).
   b. Run this test: section 1 prints the id PRODUCTION now makes. After the
@@ -107,15 +109,16 @@ import test_c10_integration as t  # noqa: E402
 ROOT = t.ROOT
 SCRIPT = HERE / "test_prod_profile_unchanged.py"
 # The commit the goldens are taken on: the release production runs
-# (PRODUCTION_RELEASE's commit, tag v2026.12.20.1). UPDATING c.
-PINNED = "24abbe1"
+# (PRODUCTION_RELEASE's commit, tag v2026.12.23.1). UPDATING c.
+PINNED = "0deeee4"
 
 # Production's switches, written as its infra/.env writes them: from the
 # deploy notes (contract 9 and 10 on 16-18 Nov, R1 and the user fields on
 # 26 Nov, the photo store on 24 Nov, firm words and the L1 rule switches on
-# 6 Dec, the fixed seed on 19 Dec, the zone rule, F6 and M4 on 20 Dec 2026),
-# checked against production's own `python -m app.ai.profile --json` (23 Dec
-# 2026: id 12f2cc41edcb, release 24abbe1bd829, lane prod) -- never read from
+# 6 Dec, the fixed seed on 19 Dec, the zone rule, F6 and M4 on 20 Dec, F4 on
+# 23 Dec 2026), checked against production's own `python -m app.ai.profile
+# --json` (23 Dec 2026: id f4820b3b0b5b, release 0deeee46ba6b, lane prod) --
+# never read from
 # the server's .env. Only switches that change what the AI is asked or what
 # becomes of its answer, and no key, token or address. INTAKE_CHECK_MODE=off
 # is still in production's .env; a setting the app no longer has is ignored
@@ -149,14 +152,18 @@ PRODUCTION = {
     # v2026.12.20.1, 20 Dec 21:32 MYT: M4, the plate check (the bot's path
     # only).
     "TELEGRAM_PLATE_CHECK": "on",
+    # v2026.12.23.1, 23 Dec 2026: F4, the plate from the reporter's typed
+    # words (the bot's path only; re-trial PASS 6/6 on staging).
+    "TELEGRAM_PLATE_FROM_WORDS": "on",
 }
 # The id production's `python -m app.ai.profile --json` gave after its last
-# switch change (M4 on, 20 Dec 2026), read on 23 Dec 2026, and the release
+# switch change (F4 on, 23 Dec 2026), read on 23 Dec 2026, and the release
 # it ran (its CARLINK_RELEASE: the commit's first 12 hex; tag
-# v2026.12.20.1). The 6 Dec set (without the four lines above) was
+# v2026.12.23.1). Before F4 (M4 on, 20 Dec, release 24abbe1bd829) it was
+# 12f2cc41edcb; the 6 Dec set (without the last five lines above) was
 # e1a0385a9c65. UPDATING b.
-PRODUCTION_ID = "12f2cc41edcb"
-PRODUCTION_RELEASE = "24abbe1bd829"
+PRODUCTION_ID = "f4820b3b0b5b"
+PRODUCTION_RELEASE = "0deeee46ba6b"
 PRODUCTION_READ_ON = "23 Dec 2026"
 
 # Every switch infra/docker-compose.prod.yml passes that changes what the
@@ -405,19 +412,19 @@ def golden_env(root: Path) -> dict:
     return clean_env(C10_TEST_ROOT=str(root))
 
 
-# The scenarios on PINNED's tree (24abbe1, production's release), hashed
+# The scenarios on PINNED's tree (0deeee4, production's release), hashed
 # (goldens.digest): taken with --golden on 23 Dec 2026, which prints them
-# only when this tree and PINNED agree (master 2fe68d9 and 24abbe1 agreed
-# on all four). "defaults" is the hash 40b57df gave, unchanged: no default
-# moved between the two pins. production, all_on and fallback moved with
-# PRODUCTION's four new lines (the seed in every reading request, the zone
-# rule's scope); 40b57df has none of those settings, so it can't be their
-# pin.
+# only when this tree and PINNED agree (they agreed on all four).
+# "defaults" is unchanged since 40b57df: no default moved. production,
+# all_on and fallback moved with PRODUCTION's F4 line (ALL_ON builds on
+# PRODUCTION), which moves the profile id every run stamps. Before F4 the
+# pin was 24abbe1 (v2026.12.20.1); the 23 Dec 2026 F4 run on 24abbe1's
+# tree gave these same hashes.
 GOLDEN = {
-    "production": "051162138585f39edc74f1768db91a336dbe96f860db02752431f4d533fdd2ee",
+    "production": "bfdea6176a4c628913613a35b3af1b4ca041495b32a11eef9630ff2de00dcd61",
     "defaults": "8ddfd19ddf4d460712b8963975bc45982e46c5d0a4e1b62e7a1b23b8b0c5121f",
-    "all_on": "e85e828d76225c5625ffc1a8d8be1108c0796cd673bd9c852db6e0df4bb12304",
-    "fallback": "956280bf23d6b044a8597299cc4b3591677c840abc8a6b2a1b4a023dd1c15054",
+    "all_on": "04b02659637ac6f77697609b5877bbab13e81c429e356e3bbd77ac51eb65766f",
+    "fallback": "3a9e37eeadd6972d1f3699b55f65a54c55fbad36f141c24877bfae7287764bcc",
 }
 
 
