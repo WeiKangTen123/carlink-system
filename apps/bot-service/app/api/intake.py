@@ -385,6 +385,14 @@ def upload_intake_photo(
 
     Plain `def`: FastAPI runs it in its threadpool, which keeps the hashing
     and thumbnail/preview generation off the event loop.
+
+    An account without staff access (limits._unvetted) is held to the
+    hourly photo budget the case form and the Telegram bot use
+    (limits.PHOTOS_PER_HOUR, one count per account across all three; 429
+    rate_limited): counted before anything is written, given back for a
+    photo not kept (refused, failed, or a duplicate). Before, this route
+    took any number an hour, up to 5 drafts x MAX_DRAFT_BYTES of the
+    shared disk (system check S-M2).
     """
     ext = Path(file.filename or "").suffix.lower() or ".jpg"
     if ext not in ALLOWED_PHOTO_EXTENSIONS:
@@ -395,6 +403,7 @@ def upload_intake_photo(
     limits.require_disk_space()
 
     db = SessionLocal()
+    counted = kept = False
     try:
         _load_draft(db, report_id, mutating=True)
         if db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).count() >= MAX_PHOTOS_PER_CASE:
@@ -402,6 +411,9 @@ def upload_intake_photo(
         used = db.query(func.coalesce(func.sum(IntakePhoto.size_bytes), 0)).filter(IntakePhoto.report_id == report_id).scalar()
         if used >= MAX_DRAFT_BYTES:
             raise HTTPException(status_code=409, detail="This intake has reached its storage limit.")
+        # After the checks above (nothing counted for a 409), before a byte
+        # is written; whoever uploads is charged, not the draft's owner.
+        counted = limits.charge_photo_uploads(user, 1)
 
         photo_id = gen_id()
         dest = intake_dir(report_id) / f"{photo_id}{ext}"
@@ -521,10 +533,15 @@ def upload_intake_photo(
                 .first()
             )
             return {"duplicate_of": duplicate.id if duplicate else None}
+        kept = True
         # "note" only for a photo made smaller (owner, 29 Nov): the browser
         # may show it; nothing else changes.
         return {"photo": serialize_photo(photo, ""), **({"note": PHOTO_RESIZED} if shrunk is not None else {})}
     finally:
+        # A photo not kept -- refused (400/413/503), a duplicate, an error --
+        # goes back to the hourly count, as on the case form.
+        if counted and not kept:
+            limits.photo_uploads.refund(user.id)
         db.close()
 
 
