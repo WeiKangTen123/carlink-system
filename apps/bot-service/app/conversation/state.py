@@ -86,8 +86,9 @@ class PlateCheck:
     asked / confirmed: the plates given (keys) asked about once, and the
     ones a "Yes, it's right" answered (a plate typed in answer to "Fix the
     plate" is both: trial 20 Dec 2026; with F4 on, so is a plate the
-    reporter's words give after the question: trial 23 Dec 2026,
-    flow._words_gave_plate) -- per plate given, not per plate
+    reporter's typed words give after the question about a plate the
+    photos differed from: trial 23 Dec 2026, flow._words_answer) -- per
+    plate given, not per plate
     read (review M3: the question never names the read, so a new misread
     asks nothing new). The live question: its token (round, in its
     buttons), the plate given it asked about (asked_for, a key; asked_plate,
@@ -156,6 +157,11 @@ class Session:
     # Which of pending_edits are such a caption's fields put into the words
     # (flow.pin_caption_details): not words about the damage.
     labelled_edits: set = field(default_factory=set)
+    # Telegram (staff), settings.telegram_plate_from_words on (F4): which of
+    # pending_edits are a caption taken as words (a photo's without template
+    # labels, an image file's) -- never the reporter's typed plate for the
+    # plate check (flow.words_plate_taken, review of #139 L1).
+    caption_edits: set = field(default_factory=set)
     # Telegram (channels/telegram.py): set while a Confirm is being saved, so
     # a second tap saves nothing; and when the chat was last active, so a
     # draft left for over a day expires instead of being confirmed after the

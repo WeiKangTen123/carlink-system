@@ -155,6 +155,7 @@ from app.conversation.flow import (
     summarize_detection,
     take_typed_plate,
     take_off,
+    words_plate_taken,
 )
 from app.conversation.state import Stage, find_session, get_session, reset_session
 from app.intake.photos import is_readable_image, photo_label
@@ -1427,6 +1428,10 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             # values, on the first draft too (second review L6, decided:
             # d43619c).
             session.pending_edits.append(caption)
+            if settings.telegram_plate_from_words == "on":
+                # F4: a caption is never the reporter's typed plate for the
+                # plate check (flow.words_plate_taken, review of #139 L1).
+                session.caption_edits.add(len(session.pending_edits) - 1)
 
     _stop_album_ack(session)
     if getattr(update.message, "media_group_id", None) or _chat_full_review(session):
@@ -1782,6 +1787,11 @@ async def _add_document(update: Update, session, chat_id: str, user: Linked, doc
     caption = (update.message.caption or "").strip()
     if caption:
         session.pending_edits.append(caption)
+        if settings.telegram_plate_from_words == "on":
+            # F4: an image file's caption, words as it is, is never the
+            # reporter's typed plate for the plate check (flow.
+            # words_plate_taken, review of #139 L1).
+            session.caption_edits.add(len(session.pending_edits) - 1)
     return shrunk is not None
 
 
@@ -2022,11 +2032,20 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     session.stage = Stage.AWAITING_CONFIRMATION
     session.album_redraft_owed = False
     session.summary_message = {"new": list(getattr(result, "new_from_photos", None) or [])}
+    # settings.telegram_plate_from_words on (F4): the plate the reporter's
+    # typed words just gave, said before the new draft as after "Fix the
+    # plate" (flow.words_plate_taken, review of #139 L2). Off: None.
+    words_plate = getattr(result, "words_plate", None)
+    plate_set = (words_plate_taken(session, plate_before, words_plate)
+                 if settings.telegram_plate_from_words == "on" else None)
     # settings.telegram_plate_check on (M4): the plate given against the
     # plate the AI read, on the draft (its PDF line) and asked once per pair
     # after the summary (flow.check_plate). Off: nothing, as before.
-    plate_ask = check_plate(session, result.ai_draft, plate_before, plate_told) if plate_check_on() else None
+    plate_ask = check_plate(session, result.ai_draft, plate_before, plate_told,
+                            words_plate=words_plate) if plate_check_on() else None
     if msg_target:
+        if plate_set:
+            await msg_target.reply_text(PLATE_SET.format(plate=_shown_plate(plate_set)))
         await _send_draft(msg_target, session, user, result.summary_text)
         await _ask_removals(msg_target, session)
         if plate_ask:

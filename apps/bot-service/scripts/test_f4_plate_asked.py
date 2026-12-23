@@ -7,10 +7,15 @@ made TST 4231 the plate, and the redraft asked "... Is TST 4231 right?"
 AGAIN: M4 asks once per plate given, the words had given a new one, and the
 photos still differed. A plate typed after "Fix the plate" is never asked
 about again (flow.take_typed_plate, trial 20 Dec 2026). Now, with F4 on, a
-plate the reporter's words give on a redraft, once the chat has asked its
-plate question, is their answer the same way (flow.check_plate,
-flow._words_gave_plate): asked and confirmed -- no second question; the
-draft's plate check and the PDF's neutral "Please verify" line stay.
+plate the reporter's own typed words give by F4's rules on a redraft, after
+the chat asked about their plate and the photos differed from it, is their
+answer the same way (flow.check_plate, flow._words_answer): asked and
+confirmed -- no second question; the draft's plate check and the PDF's
+neutral "Please verify" line stay. The chat says "Plate set to: <plate>"
+with the new draft, as after "Fix the plate" (flow.words_plate_taken).
+Review of #139: a plate only the AI picked out of the words (M1), a
+caption's plate (L1), and a move away from a plate the photos agreed with
+(L3) are asked about, as on master.
 
 Checked here through the real handlers, draft_and_reply, build_draft and
 check_plate, with a fake Gemini and fake Telegram (no AI call, no Telegram):
@@ -37,7 +42,19 @@ check_plate, with a fake Gemini and fake Telegram (no AI call, no Telegram):
   8. each case filed with the plate check master files for that plate once
      its second question is answered Yes: {plate, confirmed: True}, the PDF
      line "(reporter confirmed the plate given)"; an old question's buttons
-     tapped later: "That question is out of date", nothing changed.
+     tapped later: "That question is out of date", nothing changed;
+  9. (review of #139 M1) F4 on, the AI taking a plate from words F4 itself
+     turns down -- "WXY 5678 plate" after a lorry story, "check plate WXY
+     5678" -- asked about and filed unconfirmed, exactly as master;
+ 10. (L1) a photo captioned just "WXY 5678", an image file captioned
+     "Vehicle Plate: TST 5235": asked about, exactly as master;
+ 11. (L3) "Fix the plate" set to the photos' plate, then words with another
+     plate; words back to the photos' plate, then a new photo read
+     differently: asked about, as master (only "Plate set to" added);
+ 12. (L2) F4 on, every plate F4 takes from typed words: "Plate set to:
+     <plate>" (the Fix path's line, word for word) just before the new
+     draft; none for captions or a plate only the AI picked; a typed "yes"
+     after it files, as after the Fix path's line.
 
 Offline: fake Telegram updates and downloads, a temporary database and
 storage folder. Made-up TST plates only.
@@ -105,10 +122,14 @@ def check(cond: bool, label: str, detail=None) -> None:
 # redraft: "told" gives back the plate build_draft told it as a known fact
 # (what the model did on staging), "photos" reads the photos' plate every
 # time, "words" picks the plate out of "the plate is actually ..." in the
-# words (else as "told").
+# words (else as "told"), "newest" takes the newest plate in the words as
+# the car's, whatever is said about it (else as "told": review of #139 M1).
 AI = {"photo_plate": "WXY 1234", "read": "told"}
 READS: list = []
 REAR = ("Boot Lid", "Rear Bumper")
+# The session's captions noted for F4 (state.Session.caption_edits) after
+# each step: none with F4 off. Not in the transcript (master has no field).
+CAPTION_NOTES: list = []
 
 
 def fake_gemini(description, photo_paths, known_facts=None, **_kw):
@@ -118,6 +139,9 @@ def fake_gemini(description, photo_paths, known_facts=None, **_kw):
     if AI["read"] == "words":
         said = re.findall(r"plate is actually ([A-Z]{3} \d{4})", description)
         plate = said[-1] if said else told or plate
+    elif AI["read"] == "newest" and told:
+        said = re.findall(r"\b([A-Z]{3} \d{4})\b", description)
+        plate = said[-1] if said else told
     elif AI["read"] == "told" and told:
         plate = told
     items = [DamageSummaryItem(part=part, damage_type="Dent", severity="Moderate", photo_reference=f"P{n + 1:02d}",
@@ -160,12 +184,13 @@ class FakeBot:
 
 
 class FakeMessage:
-    def __init__(self, outbox: Outbox, text=None, photo=False, caption=None):
+    def __init__(self, outbox: Outbox, text=None, photo=False, caption=None, document=False):
         self.outbox = outbox
         self.text = text
         self.caption = caption
         self.photo = [FakePhoto()] if photo else []
-        self.document = None
+        self.document = SimpleNamespace(mime_type="image/jpeg", file_name="rear.jpg", file_size=1000,
+                                        get_file=FakePhoto().get_file) if document else None
         self.media_group_id = None
         self.forward_origin = None
 
@@ -209,6 +234,11 @@ def message_update(outbox: Outbox, **message_kw):
 
 async def send_photo(out: Outbox, caption: str | None = None) -> None:
     await tg.handle_photo(message_update(out, photo=True, caption=caption), None)
+
+
+async def send_file(out: Outbox, caption: str | None = None) -> None:
+    """An image sent as a FILE (a document), with a caption or None."""
+    await tg.handle_document(message_update(out, document=True, caption=caption), None)
 
 
 async def send_text(out: Outbox, words: str) -> None:
@@ -256,11 +286,14 @@ def template(plate: str, story: str) -> str:
 # taken: F4's _bare_plate_ok), T2 none.
 HIT = "Hit from behind by another car while stopped at a traffic light."
 POLE = "Reversed into a pole at the car park."
+LORRY = "A lorry hit our boot lid while we were parked."
 
 # A chat: (its plate typed, story, the fake's settings, steps). A step:
 #   ("text", words)         -- a message; ("words", words) is one whose
 #                              plate F4 takes (the words give the plate);
 #   ("photo", caption)      -- one photo, with a caption or None;
+#   ("file", caption)       -- one image sent as a file, with a caption;
+#   ("ai", settings)        -- the fake AI's settings from here on;
 #   ("tap", n, answer)      -- the n-th plate question's "y" or "f" button
 #                              (0: the first; -1: the latest);
 #   ("yes_if_asked",)       -- Yes on a plate question the step before sent,
@@ -306,6 +339,30 @@ CHATS = {
     # The AI picking the plate out of the words itself.
     "ai_reads_words": ("TST 1238", POLE, {"read": "words"}, [
         ("tap", 0, "y"), ("words", "the plate is actually TST 4238"), ("yes_if_asked",), ("confirm",)]),
+    # Review of #139 M1: the AI taking a plate from words F4 turns down -- a
+    # bare plate after a lorry story (trial prep M1), "check plate ..." (no
+    # correction) -- left unanswered, Confirm.
+    "ai_only_after_lorry": ("TST 1301", LORRY, {"read": "newest"}, [
+        ("tap", 0, "y"), ("text", "WXY 5678 plate"), ("confirm",)]),
+    "ai_only_check_plate": ("TST 1302", POLE, {"read": "newest"}, [
+        ("tap", 0, "y"), ("text", "check plate WXY 5678"), ("confirm",)]),
+    # L1: captions taken as words -- a photo's plain plate, an image file's
+    # "Vehicle Plate:" line.
+    "photo_caption_plate": ("TST 1305", POLE, {}, [
+        ("tap", 0, "y"), ("photo", "WXY 5678"), ("confirm",)]),
+    "file_caption_plate": ("TST 1310", POLE, {}, [
+        ("tap", 0, "y"), ("file", "Vehicle Plate: TST 5235"), ("confirm",)]),
+    # L3: Fix set the photos' plate, then words move away from it.
+    "fix_to_photos_then_words": ("TST 1303", POLE, {}, [
+        ("tap", 0, "f"), ("text", "WXY 1234"), ("words", "sorry, plate salah, should be TST 4303"),
+        ("confirm",)]),
+    # Words back to the photos' plate, then a new photo read differently.
+    "words_to_photos_then_misread": ("TST 1306", POLE, {}, [
+        ("tap", 0, "y"), ("words", "sorry, plate salah, should be WXY 1234"),
+        ("ai", {"photo_plate": "WXY 1284", "read": "photos"}), ("photo", None), ("confirm",)]),
+    # L2: the question open, words with a plate, then a typed "yes".
+    "open_words_then_yes": ("TST 1304", POLE, {}, [
+        ("words", "sorry, plate salah, should be TST 4304"), ("text", "yes"), ("confirm",)]),
 }
 
 
@@ -373,6 +430,8 @@ async def run_chat(name: str) -> dict:
         sent, edits, summary_edits, toasts, reads = (len(out.markups), len(out.edits), len(out.summary_edits),
                                                      len(out.toasts), len(READS))
         await run()
+        if session() is not None:
+            CAPTION_NOTES.append(set(getattr(session(), "caption_edits", None) or ()))
         new = [[said, _buttons(markup)] for said, markup in out.markups[sent:]]
         asked.extend(plate_questions(new))
         record.append(tokens.text({
@@ -393,6 +452,11 @@ async def run_chat(name: str) -> dict:
             await step(list(item), lambda words=item[1]: send_text(out, words))
         elif kind == "photo":
             await step(list(item), lambda caption=item[1]: send_photo(out, caption))
+        elif kind == "file":
+            await step(list(item), lambda caption=item[1]: send_file(out, caption))
+        elif kind == "ai":
+            AI.update(item[1])
+            record.append({"step": list(item), "skipped": True})
         elif kind == "tap":
             data = asked[item[1]][0 if item[2] == "y" else 1]
             await step(list(item), lambda data=data: send_tap(out, data))
@@ -434,19 +498,58 @@ def _questions_in(steps: list) -> int:
 
 def _first_words(name: str) -> int:
     """The index (in a chat's record) of its first step whose words give a
-    plate: master and this branch differ only from there, F4 on."""
-    return 1 + next(i for i, item in enumerate(CHATS[name][3]) if item[0] == "words")
+    plate: master and this branch differ only from there, F4 on (the whole
+    chat when none does)."""
+    steps = CHATS[name][3]
+    return 1 + next((i for i, item in enumerate(steps) if item[0] == "words"), len(steps))
+
+
+def _plate_changes(chat: dict) -> list:
+    """A chat's steps whose words gave the reporter a new plate."""
+    found, last = [], None
+    for step in chat["steps"]:
+        now = step.get("state")
+        if now is None:
+            continue
+        if step["step"][0] == "words" and now["vehicle_plate"] != last:
+            found.append(step)
+        last = now["vehicle_plate"]
+    return found
+
+
+def _without_ids(steps: list) -> list:
+    """Steps without Telegram's message ids (the question's asked_in, a
+    summary edit's id): one more message sent moves every later id."""
+    def plain(step):
+        if step.get("skipped"):
+            return step
+        state_ = step["state"] and {k: v for k, v in step["state"].items() if k != "asked_in"}
+        return {**step, "state": state_, "summary_edits": [edit[1:] for edit in step["summary_edits"]]}
+    return [plain(step) for step in steps]
+
+
+def _without_plate_set(chat: dict) -> list:
+    """A chat's steps without the "Plate set to" line the steps whose words
+    give a plate now have (review of #139 L2), and without message ids (the
+    line moves them): master's, if nothing else changed."""
+    return _without_ids([{**s, "sent": [m for m in s["sent"] if not m[0].startswith("Plate set to: ")]}
+                         if s["step"][0] == "words" else s for s in chat["steps"]])
 
 
 async def check_off(golden: dict) -> None:
     print("1. F4 off (production): every chat as master 2fe68d9 had it, byte for byte; the new code never runs")
     ran: list = []
 
-    def never(*_args, **_kw):
-        ran.append("_words_gave_plate")
-        raise AssertionError("_words_gave_plate ran with F4 off")
+    def never(name):
+        def run(*_args, **_kw):
+            ran.append(name)
+            raise AssertionError(f"{name} ran with F4 off")
+        return run
 
-    with mock.patch.object(flow, "_words_gave_plate", never):
+    CAPTION_NOTES.clear()
+    with mock.patch.object(flow, "words_plate_taken", never("words_plate_taken")), \
+            mock.patch.object(flow, "_words_answer", never("_words_answer")), \
+            mock.patch.object(tg, "words_plate_taken", never("tg.words_plate_taken")):
         today = await transcripts("off")
     for name in CHATS:
         same = today[name] == golden["off"][name]
@@ -457,11 +560,12 @@ async def check_off(golden: dict) -> None:
             detail = (at, mine[at] if at < len(mine) else None, theirs[at] if at < len(theirs) else None,
                       today[name]["filed"], golden["off"][name]["filed"])
         check(same, f"{name}: the same messages, buttons, edits, AI input, plate check and filing as master", detail)
-    check(ran == [], "...and the new code (flow._words_gave_plate) never ran", ran)
+    check(ran == [] and CAPTION_NOTES and all(notes == set() for notes in CAPTION_NOTES),
+          "...and the new code (words_plate_taken, _words_answer, the captions noted) never ran", ran)
 
 
 async def check_on(golden: dict) -> None:
-    print("2-8. F4 on: a plate the reporter's words give, after the plate question, counts as asked")
+    print("2-12. F4 on: a plate the reporter's typed words give, after the plate question, counts as asked")
     today = await transcripts("on")
     master = golden["on"]
     confirmed = renderer.PLATE_CHECK_LINE + renderer.PLATE_CHECK_CONFIRMED
@@ -473,8 +577,28 @@ async def check_on(golden: dict) -> None:
               next(((i, a, b) for i, (a, b) in enumerate(zip(chat["steps"][:cut], then["steps"][:cut])) if a != b),
                    None))
         check(chat["filed"] == then["filed"] and len(chat["filed"]) == 1,
-              f"{name}: filed with the plate check master files once its second question is answered Yes",
-              (chat["filed"], then["filed"]))
+              f"{name}: filed with the plate check master files (its extra question, if the chat answers it, "
+              "answered Yes)", (chat["filed"], then["filed"]))
+        changed = _plate_changes(chat)
+        said = [[m[0] for m in s["sent"]] for s in changed]
+        check(changed and all(
+            texts.count(tg.PLATE_SET.format(plate=s["state"]["vehicle_plate"])) == 1
+            and texts.index(tg.PLATE_SET.format(plate=s["state"]["vehicle_plate"])) + 1
+            == next(i for i, t in enumerate(texts) if t.startswith("👤 Filing as"))
+            and texts[0].startswith("✍️ Updating the draft") for s, texts in zip(changed, said))
+              if any(item[0] == "words" for item in CHATS[name][3]) else not changed,
+              f"{name}: each plate F4 takes from typed words says 'Plate set to: <plate>' (the Fix path's line) "
+              "just before the new draft (review of #139 L2)", said)
+        check(all(sum(m[0].startswith("Plate set to: ") for m in s.get("sent") or [])
+                  == sum(m[0].startswith("Plate set to: ") for m in t.get("sent") or [])
+                  for s, t in zip(chat["steps"], then["steps"]) if s["step"][0] != "words"),
+              f"{name}: no other step says 'Plate set to' unless master did (the Fix path's own)")
+    # Review of #139: master's chat, step for step, but for the line.
+    for name in ("ai_only_after_lorry", "ai_only_check_plate", "photo_caption_plate", "file_caption_plate",
+                 "fix_to_photos_then_words", "words_to_photos_then_misread"):
+        mine, then = _without_plate_set(today[name]), _without_ids(master[name]["steps"])
+        check(mine == then, f"{name}: every step as master (F4 on), but for the 'Plate set to' line (and the "
+              "message ids it moves)", next(((i, a, b) for i, (a, b) in enumerate(zip(mine, then)) if a != b), None))
 
     def words_steps(name):
         return [s for s in today[name]["steps"] if s["step"][0] == "words"]
@@ -584,6 +708,53 @@ async def check_on(golden: dict) -> None:
           (words["state"], chat["filed"]))
     check(_questions_in(_steps(master["ai_reads_words"], "words")) == 1,
           "...(master asked about it again)", _questions_in(_steps(master["ai_reads_words"], "words")))
+
+    # 9. Review of #139 M1: a plate only the AI took from the words.
+    for name, words in (("ai_only_after_lorry", "WXY 5678 plate"), ("ai_only_check_plate", "check plate WXY 5678")):
+        chat = today[name]
+        (step,) = [s for s in chat["steps"] if s["step"] == ["text", words]]
+        check(step["state"]["vehicle_plate"] == "WXY 5678" and len(plate_questions(step["sent"])) == 1
+              and not any(m[0].startswith("Plate set to") for m in step["sent"])
+              and chat["filed"][0]["plate_check"] == {"plate": "WXY 5678", "confirmed": False}
+              and chat["filed"][0]["line"] == renderer.PLATE_CHECK_LINE,
+              f"{words!r} (F4 turns it down), the AI taking WXY 5678 as the car's: asked about, no 'Plate set to', "
+              "filed unconfirmed -- the PDF line never says the reporter confirmed it", (step["sent"], chat["filed"]))
+
+    # 10. L1: captions.
+    for name, kind in (("photo_caption_plate", "photo"), ("file_caption_plate", "file")):
+        chat = today[name]
+        (step,) = _steps(chat, kind)
+        check(len(plate_questions(step["sent"])) == 1 and not any(m[0].startswith("Plate set to") for m in step["sent"])
+              and chat["filed"][0]["plate_check"]["confirmed"] is False,
+              f"{name}: {step['step'][1]!r} as a {kind}'s caption -- asked about, filed unconfirmed (a caption is "
+              "never the reporter's typed answer)", (step["sent"], chat["filed"]))
+
+    # 11. L3: the photos' plate before the words.
+    chat = today["fix_to_photos_then_words"]
+    (words,) = words_steps("fix_to_photos_then_words")
+    check(words["state"]["draft_plate"] == "TST 4303" and len(plate_questions(words["sent"])) == 1
+          and chat["filed"][0]["plate_check"] == {"plate": "TST 4303", "confirmed": False},
+          "Fix set the photos' plate (WXY 1234), then words with TST 4303: asked about, filed unconfirmed (the "
+          "reporter had agreed with the photos)", (words["state"], chat["filed"]))
+    chat = today["words_to_photos_then_misread"]
+    (photo,) = _steps(chat, "photo")
+    check(len(plate_questions(photo["sent"])) == 1 and chat["filed"][0]["plate_check"] == {"plate": "WXY 1234",
+                                                                                       "confirmed": False},
+          "words back to the photos' plate (no check), then a new photo read differently: asked about, filed "
+          "unconfirmed", (photo["state"], chat["filed"]))
+
+    # 12. L2: "yes" after the line.
+    chat = today["open_words_then_yes"]
+    (words,) = words_steps("open_words_then_yes")
+    yes = next(s for s in chat["steps"] if s["step"] == ["text", "yes"])
+    then = next(s for s in master["open_words_then_yes"]["steps"] if s["step"] == ["text", "yes"])
+    check(tg.PLATE_SET.format(plate="TST 4304") in [m[0] for m in words["sent"]] and not plate_questions(words["sent"])
+          and any(m[0].startswith("✅ Report saved") for m in yes["sent"])
+          and chat["filed"][0]["plate_check"] == {"plate": "TST 4304", "confirmed": True}
+          and not any(m[0].startswith("✅ Report saved") for m in then["sent"]),
+          "the question open, 'sorry, plate salah, should be TST 4304': 'Plate set to: TST 4304', no question; a "
+          "typed 'yes' then files (as after the Fix path's line; master's 'yes' answered its second question)",
+          ([m[0][:40] for m in words["sent"]], [m[0][:40] for m in yes["sent"]]))
 
 
 def make_person() -> None:
