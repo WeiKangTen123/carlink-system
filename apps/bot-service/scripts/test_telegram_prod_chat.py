@@ -1,0 +1,925 @@
+"""A whole staff Telegram chat under production's settings of 23 Dec 2026,
+and a restart in the middle of a chat (QA Phase 1, agent Q4: plans/
+2026-12-20-qa, groups G2 and G11; offline, no AI call, no Telegram).
+
+    python scripts/test_telegram_prod_chat.py
+
+Production's settings: the detection profile production runs since 20 Dec
+2026 (PROD_PROFILE: id 12f2cc41edcb, read off the deployed stack by the QA
+lead; release 24abbe1bd829, v2026.12.20.1), put in the environment as the
+server's .env lines are, before the app is imported -- among them
+TELEGRAM_KEEP_UNNAMED_PARTS=on (F6), TELEGRAM_PLATE_CHECK=on (M4),
+GEMINI_SEED=photos, INTAKE_ZONE_SUGGEST_SCOPE=impact; F4 and F5
+(TELEGRAM_PLATE_FROM_WORDS, TELEGRAM_STORY_CLEAN) off -- plus
+TELEGRAM_PDF_IN_CHAT=on (not a profile switch) and the light path
+(TELEGRAM_FULL_DETECTION=false). The test first checks that the app's own
+profile id is production's, so the rest really runs production's set.
+
+  1. the chat: /start; three photos; the template's details; the draft
+     (one AI request: the first model of production's chain, thinking
+     "high", the photos' seed, nothing stored at Google); the plate
+     question (the plate typed differs from the plate read, which is never
+     shown); "Fix the plate" and a typed plate (a redraft, no second
+     question); words about one part, whose re-read drops another part
+     (F6 keeps it); Confirm & save; the "ready" answer with [Get PDF here];
+     the PDF in the chat, named by its reference, its plate check line
+     "confirmed". No case exists before the Confirm; every step answers;
+     no ERROR line; every AI run and the filed case carry production's
+     profile id; the story is the AI's own (F5 off).
+  2. typed words that look like a Confirm in the wrong state: "yes" while
+     the plate question is open answers it (no case). FINDING QA-G2-3 is
+     pinned here: "yes" typed while only a "Take ... off the list?"
+     question is open files the case at once, the part still listed.
+  3. a restart (the bot's process ends; its chats' state is in memory
+     only) after the draft is shown, while the AI reads, while Confirm &
+     save renders, and after the save but before the answer: no half-filed
+     case ever; what the person is told; what is left on disk. FINDINGS
+     QA-G2-4 (nobody is told; the old buttons and words get "nothing to
+     confirm" / "send a photo first"), QA-G2-5 (an old car-type button --
+     after a restart, or on a draft already saved -- starts an AI request
+     on no photos) and QA-G2-6 (a
+     Confirm cut off in the render leaves the case's photo copies on disk
+     with no case row; no clean-up ever removes them) are pinned as they
+     are today: a fix changes these checks on purpose.
+
+"Pinned" checks print "FINDING" and pass while the behaviour is as found;
+when a fix changes the behaviour they fail, so the fix's PR updates them.
+
+Offline: fake Telegram updates (the handlers are called as the dispatcher
+calls them), Gemini replaced by a fake client at app/ai/structured's
+get_client (the real drafting, request settings, run log and filing run),
+Chromium's part of the PDF replaced (the template's HTML kept); a temporary
+database and storage folder. Made-up people and TST plates only; the
+photos are coloured rectangles.
+"""
+import asyncio
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from fake_secrets import fake_telegram_token
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+_tmp = tempfile.mkdtemp(prefix="telegram-prod-chat-")
+
+# Production's detection profile, 23 Dec 2026 (`python -m app.ai.profile
+# --json` on the production stack; values only, no key, token or address).
+PROD_PROFILE_ID = "12f2cc41edcb"
+PROD_PROFILE = {
+    "gemini_check_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_decision_model": "gemini-decision-1",
+    "gemini_image_resolution": None,
+    "gemini_image_resolution_main_read": None,
+    "gemini_link_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_model_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_read_tools": None,
+    "gemini_read_tools_timeout": None,
+    "gemini_read_zoom_hint": False,
+    "gemini_second_look_chain": "gemini-3.5-flash,gemini-3.6-flash",
+    "gemini_seed": "photos",
+    "gemini_store_off": True,
+    "gemini_thinking_level_check": None,
+    "gemini_thinking_level_link": None,
+    "gemini_thinking_level_read": "gemini-3.5-flash-lite=high,gemini-3.1-flash-lite=high",
+    "gemini_thinking_level_second_look": None,
+    "gemini_thinking_level_sort": None,
+    "gemini_triage_model_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "gemini_zone_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "intake_assembly_walk": "off",
+    "intake_car_map": "off",
+    "intake_car_map_names": "off",
+    "intake_check_mode": "off",
+    "intake_check_no": 0.3,
+    "intake_check_resolution": "medium",
+    "intake_check_yes": 0.7,
+    "intake_firm_words": "on",
+    "intake_grid_marks": False,
+    "intake_intact_rule": "strict",
+    "intake_keep_cut": "off",
+    "intake_keep_other_side": "off",
+    "intake_link_check": "lite",
+    "intake_link_check_max_calls": 2,
+    "intake_link_check_parallel": "off",
+    "intake_link_hidden_no": "keep",
+    "intake_link_hops": 1,
+    "intake_link_order": "candidates_first",
+    "intake_link_prompt": "v1",
+    "intake_link_signs": False,
+    "intake_link_skill": "L1",
+    "intake_links": "on",
+    "intake_links_assembly_max": 4,
+    "intake_links_catalogue": False,
+    "intake_links_intact": "demote",
+    "intake_links_max": 12,
+    "intake_links_order": "table",
+    "intake_links_side": "firm",
+    "intake_links_stripdown_cap": "out",
+    "intake_links_stripdown_max": 12,
+    "intake_links_types": "attached,opens_with,behind,crush",
+    "intake_links_unknown_hit": "medium",
+    "intake_main_read_fallback": "off",
+    "intake_max_read_photos": None,
+    "intake_parallel_reads": "off",
+    "intake_read_anchor": False,
+    "intake_read_crops": False,
+    "intake_read_crops_max": 8,
+    "intake_read_mode": "zones",
+    "intake_read_packs": "",
+    "intake_read_prompt": "v1",
+    "intake_side_from_sorter": False,
+    "intake_side_geometry": "off",
+    "intake_sort_damage_box": False,
+    "intake_sort_prompt": "v2",
+    "intake_sort_rescue": "off",
+    "intake_sort_retry_skipped": "off",
+    "intake_sorter_hints": "on",
+    "intake_user_fields": "on",
+    "intake_walk_raise": "one",
+    "intake_zone_evidence": "reason_box",
+    "intake_zone_only": "suggest",
+    "intake_zone_packs": "",
+    "intake_zone_photo_half": False,
+    "intake_zone_suggest_scope": "impact",
+    "intake_zone_wrong_end": "drop",
+    "l1_rule_switches": "on",
+    "learn_from_signed_off": True,
+    "photo_store_compress": "on",
+    "second_look_enabled": False,
+    "telegram_full_detection": False,
+    "telegram_keep_unnamed_parts": "on",
+    "telegram_plate_check": "on",
+}
+# Production's other Telegram switches (not in the profile, or in it only
+# once on): the PDF in the chat on; F4, F5 and the chat-owned full reading
+# off; production's stack (not staging's test bot).
+PROD_EXTRA = {"TELEGRAM_PDF_IN_CHAT": "on", "TELEGRAM_PLATE_FROM_WORDS": "off", "TELEGRAM_STORY_CLEAN": "off",
+              "TELEGRAM_CHAT_FULL_DETECTION": "false"}
+
+# No switch from the calling shell: production's, as its .env writes them.
+for _name in list(os.environ):
+    if _name.startswith(("INTAKE_", "GEMINI_", "TELEGRAM_")) or _name in (
+            "SECOND_LOOK_ENABLED", "PHOTO_STORE_COMPRESS", "L1_RULE_SWITCHES", "LEARN_FROM_SIGNED_OFF",
+            "CARLINK_STACK", "CARLINK_RELEASE", "CATALOGUE_ENABLED", "GOOGLE_API_KEY", "ANNEX_SENSOR_END"):
+        os.environ.pop(_name, None)
+for _name, _value in PROD_PROFILE.items():
+    if _value is not None:
+        os.environ[_name.upper()] = ("true" if _value else "false") if isinstance(_value, bool) else str(_value)
+os.environ.update(PROD_EXTRA)
+os.environ.update({
+    "STORAGE_DIR": _tmp,
+    "SECRETS_DIR": str(Path(_tmp, "secrets")),
+    "DATABASE_URL": f"sqlite:///{Path(_tmp, 'test.db').as_posix()}",
+    "GEMINI_API_KEY": "fake-company-key",
+    "TELEGRAM_BOT_TOKEN": fake_telegram_token("123456", "fake-token-for-prod-chat-tests"),
+    "PUBLIC_BASE_URL": "https://carlink.test/",
+    "MIN_FREE_DISK_GB": "0",
+    "RUN_BACKGROUND_CLEANUP": "false",
+})
+
+from PIL import Image  # noqa: E402
+
+import app.ai.structured as structured  # noqa: E402
+import app.channels.telegram as tg  # noqa: E402
+from app.ai import profile  # noqa: E402
+from app.auth.core import utc_now  # noqa: E402
+from app.channels import tg_common, tg_pdf  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.conversation import flow, state  # noqa: E402
+from app.intake import cleanup  # noqa: E402
+from app.rendering import renderer  # noqa: E402
+from app.reports.db import SessionLocal, init_db  # noqa: E402
+from app.reports.models import AiRun, AuditEntry, ChatLink, Report, User  # noqa: E402
+
+FAILS: list = []
+FINDINGS: list = []
+TYPED_PLATE, READ_PLATE, FIXED_PLATE = "TST 4321", "TST 9876", "TST 4312"
+TEMPLATE_REPLY = (
+    f"Vehicle Plate: {TYPED_PLATE}\n"
+    "Requested by (insurer / company): Leakville Insurance\n"
+    "Type of claim (Own damage / Third party): Own damage\n"
+    "Workshop: Leakville Motor Works\n"
+    "Date/time of accident: 2026-12-21 08:30\n"
+    "Damaged Side (Left / Right / Front / Rear): Rear\n"
+    "What happened: Rear-ended while waiting at a junction"
+)
+AI_STORY = "The insured vehicle was hit from behind while it waited at a junction."
+SEVERITY = {"Rear Bumper": "Severe", "Boot Lid": "Moderate", "Left Tail Lamp": "Minor"}
+
+
+def check(cond: bool, label: str, detail=None) -> None:
+    if cond:
+        print(f"    ok   {label}")
+    else:
+        FAILS.append(label)
+        print(f"    FAIL {label}" + (f"\n         {detail!r}" if detail is not None else ""))
+
+
+def pinned(cond: bool, finding: str, label: str, detail=None) -> None:
+    """A finding, pinned as it is today: passes while the behaviour is as
+    found (printed FINDING); fails once a fix changes it, so the fix's PR
+    updates this check."""
+    if cond:
+        FINDINGS.append(finding)
+        print(f"    FINDING {finding}: {label}")
+    else:
+        FAILS.append(f"{finding} changed: {label}")
+        print(f"    FAIL {finding} no longer as found (a fix? update this check): {label}"
+              + (f"\n         {detail!r}" if detail is not None else ""))
+
+
+# --- the fake Gemini -------------------------------------------------------------
+
+class Gemini:
+    """What every request asked, and what the reads answer: the parts in
+    SEVERITY (`drop`: one this read leaves out), the plate READ_PLATE,
+    AI_STORY. `gate`: an Event the next read waits on (a read still under
+    way)."""
+    requests: list[dict] = []
+    drop: str | None = None
+    gate = None
+    entered = None
+
+
+class FakeInteractions:
+    def __init__(self, key):
+        self.key = key
+
+    def create(self, *, model, system_instruction, input, response_format, timeout, **extra):
+        images = [p for p in input if p.get("type") == "image"]
+        text = "\n".join(p["text"] for p in input if p.get("type") == "text")
+        Gemini.requests.append({"model": model, "extra": extra, "images": len(images), "text": text,
+                                "photos_seed": structured.photos_seed(input), "system": system_instruction})
+        if Gemini.gate is not None:
+            gate, Gemini.gate = Gemini.gate, None
+            Gemini.entered.set()
+            assert gate.wait(30), "the test never let the read go on"
+        labels = [m.group(1) for p in input if p.get("type") == "text"
+                  for m in [re.match(r"Photo (P\d+):", p["text"])] if m]
+        parts = [p for p in SEVERITY if p != Gemini.drop]
+        draft = {
+            "description": AI_STORY,
+            "category": ["Vehicle Collision or Damage"],
+            "damaged_parts": parts,
+            "severity_level": max((SEVERITY[p] for p in parts), key=["Minor", "Moderate", "Severe"].index),
+            "damage_summary": [{"part": p, "severity": SEVERITY[p], "damage_type": "Dent",
+                                "photo_reference": labels[i % len(labels)] if labels else None,
+                                "ai_confidence": "High"} for i, p in enumerate(parts)],
+            "vehicle_info": {"make": "Leakville", "model": "Roadster", "plate_number": READ_PLATE},
+        }
+        return SimpleNamespace(output_text=json.dumps(draft))
+
+
+structured.get_client = lambda key=None: SimpleNamespace(interactions=FakeInteractions(key))
+structured.acquire = lambda key=None: 0.0
+structured.OVERLOADED_RETRY_SECONDS = 0.0
+structured.CHAIN_BUSY_RETRY_SECONDS = 0.0
+
+# Chromium's part of the PDF: the HTML kept, a stub PDF written.
+PDF_HTML: list[str] = []
+
+
+def keep_html(html, output_path, slot_wait=None):
+    PDF_HTML.append(html)
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(output_path).write_bytes(b"%PDF-1.4 fake report\n%%EOF\n")
+
+
+renderer.html_to_pdf = keep_html
+
+
+# --- fake Telegram -----------------------------------------------------------------
+
+class Outbox:
+    def __init__(self, chat: int):
+        self.chat = chat
+        self.sent: list[str] = []
+        self.markups: list = []
+        self.edits: list = []      # (text, markup) a tapped message edited in place
+        self.summary_edits: list = []  # (message_id, text, markup) edited by id
+        self.toasts: list = []
+        self.documents: list = []  # (file name, bytes, caption)
+        self.ids: list[int] = []
+
+    def count(self) -> int:
+        return len(self.sent) + len(self.edits) + len(self.summary_edits) + len(self.documents)
+
+    def buttons(self, since: int = 0) -> dict:
+        """{label: callback data} of the inline buttons sent after the first
+        `since` messages, the newest winning."""
+        out = {}
+        for markup in self.markups[since:]:
+            for row in getattr(markup, "inline_keyboard", None) or ():
+                for b in row:
+                    out[b.text] = b.callback_data or b.url
+        return out
+
+
+class FakeBot:
+    def __init__(self, outbox: Outbox):
+        self.outbox = outbox
+
+    async def edit_message_text(self, text, chat_id=None, message_id=None, reply_markup=None, **_kw):
+        await asyncio.sleep(0)
+        self.outbox.summary_edits.append((message_id, text, reply_markup))
+
+
+class FakeFile:
+    def __init__(self, shade: int):
+        self.shade = shade
+
+    async def download_to_drive(self, path):
+        Image.new("RGB", (64, 48), ((self.shade * 37) % 256, (self.shade * 91) % 256, 120)).save(path, "JPEG")
+
+
+class FakePhoto:
+    def __init__(self, shade: int):
+        self.shade = shade
+
+    async def get_file(self):
+        return FakeFile(self.shade)
+
+
+class FakeMessage:
+    def __init__(self, outbox: Outbox, text=None, photo=None, caption=None):
+        self.outbox = outbox
+        self.text = text
+        self.caption = caption
+        self.photo = [FakePhoto(photo)] if photo is not None else []
+        self.document = None
+        self.media_group_id = None
+        self.forward_origin = None
+
+    async def reply_text(self, text, **kw):
+        await asyncio.sleep(0)
+        self.outbox.sent.append(text)
+        self.outbox.markups.append(kw.get("reply_markup"))
+        self.outbox.ids.append(1000 + len(self.outbox.ids))
+        return SimpleNamespace(message_id=self.outbox.ids[-1], chat_id=self.outbox.chat)
+
+    async def reply_document(self, document=None, filename=None, caption=None, **_kw):
+        await asyncio.sleep(0)
+        self.outbox.documents.append((filename, document.read(), caption))
+
+    def get_bot(self):
+        return FakeBot(self.outbox)
+
+
+class FakeQuery:
+    def __init__(self, data: str, message: FakeMessage):
+        self.data = data
+        self.message = message
+
+    def get_bot(self):
+        return FakeBot(self.message.outbox)
+
+    async def answer(self, text=None, **_kw):
+        await asyncio.sleep(0)
+        if text:
+            self.message.outbox.toasts.append(text)
+
+    async def edit_message_text(self, text, reply_markup=None, **_kw):
+        await asyncio.sleep(0)
+        self.message.outbox.edits.append((text, reply_markup))
+
+    async def edit_message_reply_markup(self, reply_markup=None, **_kw):
+        pass
+
+
+def _who(chat: int):
+    return SimpleNamespace(id=chat, username=f"tg{chat}", full_name="Test Phone", first_name="Test")
+
+
+def _update(out: Outbox, **message_kw):
+    msg = FakeMessage(out, **message_kw)
+    return SimpleNamespace(effective_user=_who(out.chat), effective_chat=SimpleNamespace(id=out.chat, type="private"),
+                           effective_message=msg, message=msg, callback_query=None)
+
+
+_shades = iter(range(1, 10**6))
+
+
+async def photo(out: Outbox) -> None:
+    await tg.handle_photo(_update(out, photo=next(_shades)), None)
+
+
+async def text(out: Outbox, words: str) -> None:
+    await tg.handle_text(_update(out, text=words), None)
+
+
+async def command(out: Outbox, handler, words: str) -> None:
+    await handler(_update(out, text=words), SimpleNamespace(args=words.split()[1:]))
+
+
+async def tap(out: Outbox, data: str) -> None:
+    query = FakeQuery(data, FakeMessage(out))
+    await tg.handle_callback(SimpleNamespace(
+        effective_user=_who(out.chat), effective_chat=SimpleNamespace(id=out.chat, type="private"),
+        effective_message=query.message, message=None, callback_query=query), None)
+
+
+# --- people, cases, the clock -------------------------------------------------------
+
+def make_person(name: str, username: str, chat: int) -> str:
+    db = SessionLocal()
+    try:
+        user = User(email=f"{username}@example.com", username=username, name=name, role="user",
+                    password_hash="!", ai_company_key_allowed=True)
+        db.add(user)
+        db.flush()
+        db.add(ChatLink(channel="telegram", external_id=str(chat), user_id=user.id, linked_at=utc_now()))
+        db.commit()
+        return user.id
+    finally:
+        db.close()
+
+
+def cases(user_id: str) -> list[Report]:
+    """Every case row of the person's, whatever its status."""
+    db = SessionLocal()
+    try:
+        return db.query(Report).filter(Report.owner_id == user_id).all()
+    finally:
+        db.close()
+
+
+def runs_of(report_id: str) -> list[AiRun]:
+    db = SessionLocal()
+    try:
+        return db.query(AiRun).filter(AiRun.report_id == report_id).all()
+    finally:
+        db.close()
+
+
+def audit_of(report_id: str) -> list[AuditEntry]:
+    db = SessionLocal()
+    try:
+        return db.query(AuditEntry).filter(AuditEntry.report_id == report_id).all()
+    finally:
+        db.close()
+
+
+def incident_folders(report_id: str) -> list[Path]:
+    root = Path(settings.storage_dir, "incidents")
+    return [p for p in root.glob(f"*/*/{report_id}") if p.is_dir()] if root.is_dir() else []
+
+
+class ErrorLines(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.lines: list[str] = []
+
+    def emit(self, record):
+        self.lines.append(f"{record.name}: {record.getMessage()[:160]}")
+
+
+async def step(out: Outbox, label: str, action) -> float:
+    """One step of the chat: it must answer (a message, an edit or a file)
+    within 2 minutes. Returns how long it took."""
+    before, started = out.count(), time.monotonic()
+    await asyncio.wait_for(action, timeout=120)
+    took = time.monotonic() - started
+    check(out.count() > before, f"{label}: answered ({took:.2f} s)", out.sent[-1:])
+    return took
+
+
+def plate_question(out: Outbox, since: int = 0) -> dict:
+    """The plate question's buttons sent after `since` messages."""
+    for i in range(len(out.sent) - 1, since - 1, -1):
+        if out.sent[i].startswith("The number plate in your photos"):
+            return {b.text: b.callback_data for row in out.markups[i].inline_keyboard for b in row}
+    return {}
+
+
+def summary_parts(session) -> list[str]:
+    return [item.part for item in (session.draft.damage_summary or [])]
+
+
+# --- 0. the settings are production's -----------------------------------------------
+
+def check_profile() -> None:
+    print("0. the app runs production's detection profile of 23 Dec 2026")
+    values = profile.values()
+    differ = {k: (values.get(k), v) for k, v in PROD_PROFILE.items() if values.get(k) != v}
+    extra = sorted(set(values) - set(PROD_PROFILE))
+    check(not differ and not extra, "every profile value as production's", (differ, extra))
+    check(profile.profile_id() == PROD_PROFILE_ID, f"the profile id: {PROD_PROFILE_ID} (production's)",
+          profile.profile_id())
+    check(tg_pdf.on() and flow.settings.telegram_plate_check == "on" and settings.telegram_keep_unnamed_parts == "on"
+          and settings.telegram_plate_from_words == "off" and settings.telegram_story_clean == "off"
+          and not settings.telegram_full_detection and not settings.telegram_chat_full_detection,
+          "the chat's switches: PDF in chat on, M4 on, F6 on, F4 off, F5 off, the light path")
+
+
+# --- 1. the whole chat ----------------------------------------------------------------
+
+ANN_CHAT = 5101
+
+
+async def whole_chat() -> None:
+    print("1. a whole staff chat under production's settings")
+    ann = make_person("Ann Leakville", "annqa", ANN_CHAT)
+    out = Outbox(ANN_CHAT)
+    errors = ErrorLines()
+    logging.getLogger("app").addHandler(errors)
+    try:
+        await whole_chat_steps(ann, out)
+    finally:
+        logging.getLogger("app").removeHandler(errors)
+    check(not errors.lines, "no ERROR line in the whole chat", errors.lines)
+
+
+async def whole_chat_steps(ann: str, out: Outbox) -> None:
+    filed = lambda: [c for c in cases(ann) if c.status != "intake"]  # noqa: E731
+
+    await step(out, "/start", command(out, tg.start, "/start"))
+    check(out.sent[-1].startswith("👋 *Carlink car damage report*"), "...the welcome guide", out.sent[-1][:60])
+
+    await step(out, "photo 1", photo(out))
+    check(out.sent[-1] == flow.TEMPLATE_PROMPT, "...the template to fill in", out.sent[-1][:60])
+    await step(out, "photo 2", photo(out))
+    await step(out, "photo 3", photo(out))
+    check(out.sent[-1] == "📸 Got 3 photos. Send more, or tell me what happened.", "...'Got 3 photos'", out.sent[-1])
+    check(not Gemini.requests and not filed(), "no AI request and no case before the details")
+
+    sent = len(out.sent)
+    await step(out, "the template's details", text(out, TEMPLATE_REPLY))
+    said = out.sent[sent:]
+    check(said[0] == "✍️ Reading 3 photos… about 1 min", "...the progress line first", said[:1])
+    check(any(s.startswith("👤 Filing as @annqa (Ann Leakville)") for s in said) and tg.CONFIRM_BUTTON in out.buttons(sent),
+          "...the draft, 'Filing as @annqa (Ann Leakville)', with [✅ Confirm & save]", said)
+    check(len(Gemini.requests) == 1, "...one AI request", len(Gemini.requests))
+    first = Gemini.requests[0]
+    check(first["model"] == "gemini-3.5-flash-lite" and first["images"] == 3
+          and first["extra"].get("generation_config") == {"thinking_level": "high", "seed": first["photos_seed"]}
+          and first["extra"].get("store") is False,
+          "...production's request: gemini-3.5-flash-lite, thinking 'high', the photos' seed (GEMINI_SEED=photos), "
+          "store off", {k: first[k] for k in ("model", "images", "extra")})
+    asked = plate_question(out, sent)
+    check(out.sent[-1] == tg.PLATE_ASK.format(plate=TYPED_PLATE) and set(asked) == {tg.PLATE_YES, tg.PLATE_FIX},
+          f"...then the plate question: 'Is {TYPED_PLATE} right?' [Yes, it's right] [Fix the plate]", out.sent[-1])
+    check(not any(READ_PLATE in s for s in out.sent) and not any(READ_PLATE in str(e) for e in out.summary_edits),
+          "...the plate read off the photos is never shown in the chat")
+    session = state.find_session(str(ANN_CHAT))
+    check(session.draft.vehicle_info.plate_number == TYPED_PLATE
+          and session.draft.plate_check == {"plate": TYPED_PLATE, "confirmed": False},
+          "...the draft keeps the typed plate and carries the plate check", session.draft.plate_check)
+    check(not filed() and not cases(ann), "...no case yet (not even a draft row)")
+
+    await step(out, "tap Fix the plate", tap(out, asked[tg.PLATE_FIX]))
+    check(out.edits[-1] == (tg.PLATE_TYPE_IT, None), "...'Please type the correct number plate'", out.edits[-1:])
+    sent = len(out.sent)
+    await step(out, f"type {FIXED_PLATE!r}", text(out, FIXED_PLATE.lower().replace(" ", "")))
+    said = out.sent[sent:]
+    check(said[:2] == [tg.PLATE_SET.format(plate=FIXED_PLATE), "✍️ Updating the draft (3 photos)… about 1 min"]
+          and len(Gemini.requests) == 2 and not plate_question(out, sent),
+          f"...'Plate set to: {FIXED_PLATE}', one redraft, no second question", said)
+    session = state.find_session(str(ANN_CHAT))
+    check(session.draft.vehicle_info.plate_number == FIXED_PLATE
+          and session.draft.plate_check == {"plate": FIXED_PLATE, "confirmed": True},
+          "...the draft: the plate typed, its check confirmed (the photos still differ)", session.draft.plate_check)
+    check(Gemini.requests[1]["extra"]["generation_config"]["seed"] == first["photos_seed"],
+          "...the same photos: the same seed", Gemini.requests[1]["extra"])
+
+    Gemini.drop = "Left Tail Lamp"
+    sent = len(out.sent)
+    await step(out, "words about the boot lid (the re-read drops the tail lamp)", text(out, "the boot lid dent is deep"))
+    Gemini.drop = None
+    session = state.find_session(str(ANN_CHAT))
+    check(len(Gemini.requests) == 3 and summary_parts(session) == ["Rear Bumper", "Boot Lid", "Left Tail Lamp"]
+          and "Left Tail Lamp" in out.sent[-1],
+          "...F6 on: the tail lamp the words don't name is kept, in the draft and the summary", summary_parts(session))
+    check(session.draft.description == AI_STORY, "...F5 off: the story is the AI's own, word for word",
+          session.draft.description)
+    check(not filed() and not cases(ann), "...still no case")
+
+    PDF_HTML.clear()
+    sent = len(out.sent)
+    await step(out, "tap Confirm & save", tap(out, "confirm"))
+    said = out.sent[sent:]
+    rows = cases(ann)
+    check(len(rows) == 1 and rows[0].status == "confirmed" and len(rows[0].photo_paths) == 3 and rows[0].pdf_path,
+          "...one case filed, with its 3 photos and its PDF", [(r.status, len(r.photo_paths)) for r in rows])
+    case = rows[0] if rows else None
+    check(said[0] == tg.SAVING and said[-1].startswith("✅ Your report is ready\nREF-")
+          and set(out.buttons(sent)) >= {tg.GET_PDF, tg.OPEN_IN_CARLINK},
+          "...'Saving your report…', then 'Your report is ready' with [📄 Get PDF here] [🔗 Open in Carlink]", said)
+    if case is None:
+        return
+    data = case.data
+    check(data["vehicle_info"]["plate_number"] == FIXED_PLATE
+          and data.get("plate_check") == {"plate": FIXED_PLATE, "confirmed": True}
+          and [d["part"] for d in data["damage_summary"]] == ["Rear Bumper", "Boot Lid", "Left Tail Lamp"]
+          and data["description"] == AI_STORY,
+          "...filed as shown: the plate typed and its confirmed check, the 3 parts, the AI's story",
+          (data["vehicle_info"].get("plate_number"), data.get("plate_check")))
+    check((data.get("knowledge") or {}).get("profile") == PROD_PROFILE_ID,
+          "...the filed case's knowledge stamp: production's profile id", data.get("knowledge"))
+    runs = runs_of(case.id)
+    check(len(runs) == 3 and all((r.knowledge or {}).get("profile") == PROD_PROFILE_ID for r in runs)
+          and all(r.channel == "telegram" and r.status == "ok" for r in runs),
+          "...its 3 AI runs (draft, redraft, redraft): logged, each stamped with production's profile id",
+          [(r.kind, r.status, (r.knowledge or {}).get("profile")) for r in runs])
+    html = PDF_HTML[-1] if PDF_HTML else ""
+    check(html.count("Plate check:") == 1 and renderer.PLATE_CHECK_LINE + renderer.PLATE_CHECK_CONFIRMED in html
+          and READ_PLATE not in html,
+          "...its PDF: one plate check line, '(reporter confirmed the plate given)', never the plate read")
+    check(state.find_session(str(ANN_CHAT)).draft is None, "...the chat's draft is gone (it can't be filed twice)")
+
+    pdf_tap = out.buttons(sent)[tg.GET_PDF]
+    await step(out, "tap Get PDF here", tap(out, pdf_tap))
+    check(len(out.documents) == 1 and out.documents[0][0] == tg_pdf.file_name(tg_pdf.case_ref(case.id, data))
+          and out.documents[0][1].startswith(b"%PDF-") and "TST" not in out.documents[0][0],
+          "...the PDF in the chat, named by its reference (never the plate)", out.documents[:1] and out.documents[0][0])
+    check(any(e.action == "exported" for e in audit_of(case.id)), "...recorded on the case's history as sent")
+    await step(out, "tap Confirm again on the old summary", tap(out, "confirm"))
+    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and len(cases(ann)) == 1,
+          "...'Nothing to confirm yet' -- the case is not filed twice", out.sent[-1])
+    reads, sent = len(Gemini.requests), len(out.sent)
+    await tap(out, "body_SUV")
+    pinned(len(Gemini.requests) == reads + 1 and Gemini.requests[-1]["images"] == 0
+           and out.sent[sent].startswith("✍️ Updating the draft (0 photos)") and len(cases(ann)) == 1,
+           "QA-G2-5", "the filed draft's old [SUV] button, tapped after the save: an AI request on NO photos and a new "
+           "draft made of nothing (not filed)", out.sent[sent:sent + 1])
+    await command(out, tg.cancel_command, "/cancel")
+
+
+# --- 2. words that look like a Confirm ----------------------------------------------
+
+BEN_CHAT = 5102
+
+
+async def draft_for(out: Outbox, plate: str = TYPED_PLATE) -> None:
+    await command(out, tg.start, "/start")
+    for _ in range(3):
+        await photo(out)
+    await text(out, TEMPLATE_REPLY.replace(TYPED_PLATE, plate))
+
+
+async def confirm_words() -> None:
+    print("2. typed words that look like a Confirm, in the wrong state")
+    ben = make_person("Ben Leakville", "benqa", BEN_CHAT)
+    out = Outbox(BEN_CHAT)
+    await draft_for(out)
+    check(plate_question(out) and not cases(ben), "(the plate question is open; no case)")
+    await text(out, "yes")
+    check(out.sent[-1] == tg.PLATE_NOTED_TYPED.format(plate=TYPED_PLATE) and not cases(ben),
+          "'yes' while the plate question is open: it answers the question, nothing filed", out.sent[-1])
+
+    # FINDING QA-G2-3: "Take ... off the list?" asked (the words firmly say a
+    # part is out, the re-read kept it); "yes" typed: a Confirm, filed now.
+    tg._told_at.clear()
+    out = Outbox(BEN_CHAT)
+    await draft_for(out, plate=READ_PLATE)  # the plate read is the plate typed: no plate question
+    check(not plate_question(out), "(the plate typed is the plate read: no plate question)")
+    sent = len(out.sent)
+    await text(out, "the boot lid is not damaged")
+    asked = [s for s in out.sent[sent:] if s == tg.REMOVE_ASK.format(part="Boot Lid")]
+    check(asked and "Boot Lid" in summary_parts(state.find_session(str(BEN_CHAT))),
+          "'the boot lid is not damaged', the re-read keeping it: 'Take Boot Lid off the list?'", out.sent[sent:])
+    before = len(cases(ben))
+    await text(out, "yes")
+    rows = cases(ben)
+    filed_now = len(rows) == before + 1 and rows and any(
+        "Boot Lid" in [d["part"] for d in r.data["damage_summary"]] for r in rows)
+    pinned(filed_now, "QA-G2-3",
+           "'yes' typed while 'Take Boot Lid off the list?' is open (no plate question) files the case at once, "
+           "the Boot Lid still listed -- the question's own [Yes, remove] button was meant",
+           [r.status for r in rows])
+
+
+# --- 3. a restart in the middle of a chat ---------------------------------------------
+
+class Killed(BaseException):
+    """The process ends here: no `except Exception` runs (a real kill runs
+    no handler at all; `finally` blocks running here is kinder than that)."""
+
+
+class StartupBot:
+    """The bot at start-up: what it sends by itself (_sweep_chat_drafts)."""
+
+    def __init__(self):
+        self.sent: list = []
+
+    async def send_message(self, chat_id=None, text=None, **_kw):
+        self.sent.append((chat_id, text))
+
+
+async def restart() -> StartupBot:
+    """What a restart leaves: the database and the storage folder (the
+    server's volumes); every chat's state, lock, timer and budget in memory
+    gone. Then the bot's own start-up step for the chats
+    (telegram._post_init's _sweep_chat_drafts)."""
+    for session in list(state._sessions.values()):
+        task = getattr(session, "album_ack", None)
+        if task is not None and not task.done():
+            task.cancel()
+    state._sessions.clear()
+    tg_common._chat_locks.clear()
+    tg_common._told_at.clear()
+    tg._watchers.clear()
+    tg._detecting.clear()
+    tg._buckets.reset()
+    tg_pdf._recent.clear()
+    bot = StartupBot()
+    await tg._sweep_chat_drafts(bot)
+    return bot
+
+
+CAL_CHAT, DOT_CHAT, EVE_CHAT, FAY_CHAT = 5103, 5104, 5105, 5106
+
+
+async def restart_after_draft() -> None:
+    print("3a. a restart after the draft is shown (the plate question open)")
+    cal = make_person("Cal Leakville", "calqa", CAL_CHAT)
+    out = Outbox(CAL_CHAT)
+    await draft_for(out)
+    session = state.find_session(str(CAL_CHAT))
+    temp_photos = list(session.photo_paths)
+    old = out.buttons()
+    check(tg.CONFIRM_BUTTON in old and tg.PLATE_YES in old and "SUV" in old,
+          "(the draft's [Confirm & save], its car-type row and the plate question's buttons are in the chat)", list(old))
+    reads = len(Gemini.requests)
+    bot = await restart()
+    pinned(bot.sent == [], "QA-G2-4", "at start-up the bot tells nobody that their open draft is gone (the light "
+           "path keeps none; the chat-owned full path's restart message never runs with it off)", bot.sent)
+
+    await tap(out, "confirm")
+    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and not cases(cal),
+          "the old [Confirm & save]: 'Nothing to confirm yet. Send photos to start.' -- nothing filed", out.sent[-1])
+    await tap(out, old[tg.PLATE_YES])
+    check(out.sent[-1] == tg.PLATE_STALE and not cases(cal),
+          "the old plate question's Yes: 'That question is out of date – nothing was changed.'", out.sent[-1])
+    await text(out, "the boot lid is dented too")
+    check(out.sent[-1] == tg.PHOTO_FIRST and not cases(cal) and len(Gemini.requests) == reads,
+          "a correction typed after the restart: 'Send a photo of the damage first...' -- no AI request", out.sent[-1])
+    pinned(not any("restart" in s.lower() or "no longer" in s.lower() or "lost" in s.lower() for s in out.sent),
+           "QA-G2-4", "nothing in the chat says the draft was lost to a restart: the person reads 'Nothing to confirm "
+           "yet' and 'Send a photo first' right after sending 3 photos and the details")
+
+    sent = len(out.sent)
+    await tap(out, old["SUV"])
+    spent = len(Gemini.requests) - reads
+    pinned(spent == 1 and Gemini.requests[-1]["images"] == 0 and out.sent[sent].startswith("✍️ Updating the draft (0 photos)"),
+           "QA-G2-5", "the old [SUV] button after the restart starts an AI request on NO photos ('Updating the draft "
+           "(0 photos)') and shows a draft made of nothing",
+           (spent, out.sent[sent:sent + 1]))
+    await tap(out, "confirm")
+    check(not cases(cal), "...its [Confirm & save]: nothing filed (no photos)", out.sent[-1])
+    check(out.sent[-1] == "The photos for this draft are no longer on the server. Please send them again, then confirm.",
+          "...'The photos for this draft are no longer on the server. Please send them again'", out.sent[-1])
+
+    await tap(out, "noop")  # an unknown button: nothing
+    sent = len(out.sent)
+    await command(out, tg.cancel_command, "/cancel")
+    await photo(out)
+    check(out.sent[sent:] == [tg.CANCELLED, "📸 Got 1 photo. Send more, or tell me what happened.", flow.TEMPLATE_PROMPT],
+          "/cancel, then a photo: a new report starts plainly ('Got 1 photo', the template)", out.sent[sent:])
+    check(all(Path(p).exists() for p in temp_photos), "the lost draft's 3 photos are still in the temp folder ...")
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(days=2))
+    check(not any(Path(p).exists() for p in temp_photos),
+          "...and the clean-up sweep removes them after a day (storage/tmp, by age)")
+
+
+async def restart_while_reading() -> None:
+    print("3b. a restart while the AI reads the photos")
+    dot = make_person("Dot Leakville", "dotqa", DOT_CHAT)
+    out = Outbox(DOT_CHAT)
+    await command(out, tg.start, "/start")
+    for _ in range(3):
+        await photo(out)
+    gate, Gemini.entered = threading.Event(), threading.Event()
+    Gemini.gate = gate
+    report_id = tg._case_id_for(state.find_session(str(DOT_CHAT)))
+    task = asyncio.create_task(text(out, TEMPLATE_REPLY))
+    end = time.monotonic() + 30
+    while not Gemini.entered.is_set():
+        assert time.monotonic() < end and not task.done(), "the read never started"
+        await asyncio.sleep(0.01)
+    check(out.sent[-1] == "✍️ Reading 3 photos… about 1 min", "the progress line is out; the read is under way",
+          out.sent[-1])
+    task.cancel()  # the process ends with the read under way
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    shown = len(out.sent)
+    bot = await restart()
+    gate.set()  # the old read's thread ends (its answer has nowhere to go)
+    end = time.monotonic() + 30
+    while not runs_of(report_id) or any(r.status == "running" for r in runs_of(report_id)):
+        assert time.monotonic() < end, "the old read's thread never ended"
+        await asyncio.sleep(0.01)
+    check(not cases(dot) and len(out.sent) == shown, "no case, and no draft ever reaches the chat")
+    pinned(bot.sent == [] and out.sent[-1].startswith("✍️ Reading"),
+           "QA-G2-4", "the last thing the person saw is 'Reading 3 photos… about 1 min'; no answer ever comes")
+    await text(out, "hello? is it done")
+    check(out.sent[-1] == tg.PHOTO_FIRST and not cases(dot), "their next message: 'Send a photo of the damage first'",
+          out.sent[-1])
+
+
+async def restart_in_render() -> None:
+    print("3c. a restart while Confirm & save renders the PDF")
+    eve = make_person("Eve Leakville", "eveqa", EVE_CHAT)
+    out = Outbox(EVE_CHAT)
+    await draft_for(out)
+    report_id = tg._case_id_for(state.find_session(str(EVE_CHAT)))
+
+    def killed_in_render(html, output_path, slot_wait=None):
+        raise Killed()
+
+    sent = len(out.sent)
+    with mock.patch.object(renderer, "html_to_pdf", killed_in_render):
+        try:
+            await tap(out, "confirm")
+        except Killed:
+            pass
+    check(out.sent[sent:] == [tg.SAVING], "the person saw 'Saving your report… I'll send it here when it's ready.'",
+          out.sent[sent:])
+    await restart()
+    check(not cases(eve) and not [e for e in audit_of(report_id) if e.action == "created"],
+          "no case row (not even a half-filed 'intake' one) and no 'created' history entry")
+    left = incident_folders(report_id)
+    photos_left = [p for f in left for p in (f / "photos").glob("photo_*")]
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(days=40))
+    still = [p for p in photos_left if p.exists()]
+    pinned(left and photos_left and still == photos_left, "QA-G2-6",
+           f"the case's photo copies stay on disk under incidents/.../{{id}}/photos with no case row ({len(photos_left)} "
+           "files: the 3 photos and their smaller copies), still there after a clean-up sweep 40 days on: nothing "
+           "ever removes them, and retention never sees them (it starts from case rows)",
+           [str(p.relative_to(settings.storage_dir)) for p in photos_left])
+    await tap(out, "confirm")
+    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and not cases(eve),
+          "after the restart, [Confirm & save]: 'Nothing to confirm yet' -- the report must be sent again", out.sent[-1])
+
+
+async def restart_after_save() -> None:
+    print("3d. a restart after the case is saved, before the answer")
+    fay = make_person("Fay Leakville", "fayqa", FAY_CHAT)
+    out = Outbox(FAY_CHAT)
+    await draft_for(out)
+
+    async def killed_before_answer(*_a, **_kw):
+        raise Killed()
+
+    sent = len(out.sent)
+    with mock.patch.object(tg, "_say_saved", killed_before_answer):
+        try:
+            await tap(out, "confirm")
+        except Killed:
+            pass
+    await restart()
+    rows = cases(fay)
+    check(len(rows) == 1 and rows[0].status == "confirmed" and len(rows[0].photo_paths) == 3 and rows[0].pdf_path
+          and Path(rows[0].pdf_path).exists(),
+          "the case is filed whole: confirmed, its 3 photos and its PDF (never half)", [r.status for r in rows])
+    check(out.sent[sent:] == [tg.SAVING], "the person saw only 'Saving your report…'", out.sent[sent:])
+    await tap(out, "confirm")
+    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and len(cases(fay)) == 1,
+          "the old [Confirm & save]: 'Nothing to confirm yet' -- not filed twice", out.sent[-1])
+    await command(out, tg.myreports_command, "/myreports")
+    listed = out.buttons(len(out.sent) - 1)
+    check(out.sent[-1].startswith("Your last 1 report") and any(d == tg_pdf.tap_data(rows[0].id) for d in listed.values()),
+          "/myreports lists it with its PDF button: the person can find what was saved", out.sent[-1])
+
+
+def make_ready() -> None:
+    init_db()
+    logging.getLogger("app").setLevel(logging.WARNING)
+
+
+async def run_all() -> None:
+    with mock.patch.object(tg, "BURST", 10**6), mock.patch.object(tg, "BURST_LINKED", 10**6), \
+            mock.patch.object(tg, "QUIET_RETRY_SECONDS", 0), mock.patch.object(tg, "COMMAND_EVERY_SECONDS", 0):
+        await whole_chat()
+        await confirm_words()
+        await restart_after_draft()
+        await restart_while_reading()
+        await restart_in_render()
+        await restart_after_save()
+
+
+def main() -> int:
+    make_ready()
+    check_profile()
+    asyncio.run(run_all())
+    if FINDINGS:
+        print(f"\n{len(set(FINDINGS))} finding(s) pinned as found: {', '.join(sorted(set(FINDINGS)))}")
+    if FAILS:
+        print(f"\n{len(FAILS)} CHECK(S) FAILED")
+        return 1
+    print("\nALL TELEGRAM PRODUCTION-SETTINGS CHAT CHECKS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
