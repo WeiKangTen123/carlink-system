@@ -67,6 +67,8 @@ START_FIRST = (
     "test_photo_compress", "test_carmap_int", "test_enh_fixes", "test_car_map", "test_telegram_link",
     # About a minute: 600 and 2,600 made-up cases (review-4b H1).
     "test_learned_links_volume",
+    # 1-2 minutes: a real uvicorn process and ~600 HTTP requests (QA Q5, 23 Dec 2026).
+    "test_qa_outside_in",
 )
 
 # Port 9 (discard) on localhost: nothing listens, so a proxied request fails

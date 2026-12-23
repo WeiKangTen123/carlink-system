@@ -114,6 +114,48 @@ jobs:
           python ../../tools/lint/test_ratchet.py
           python ../../tools/lint/ratchet.py ruff
 
+  browser-smoke:
+    # A real browser through the website (QA 2026-12-20, Q2; tools/browser_smoke/
+    # smoke.py): sign-up open and closed, a made-up case from upload to sign-off
+    # with its PDF and Excel, the 3D map on the 5 body types, the leave guard,
+    # every page with 0 console errors, Settings as admin and as a plain user.
+    # The dashboard is built as production builds it and served by next start
+    # behind a small nginx stand-in; the api runs on a throwaway database with
+    # a FAKE AI (no key, nothing sent). Made-up accounts, synthetic photos, no
+    # secrets.
+    name: browser-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        # As the backend job: the api's lock is installed from here.
+        working-directory: apps/bot-service
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: apps/bot-service/requirements.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+      - name: Install the api's lock (Playwright, uvicorn, Pillow, openpyxl)
+        run: python -m pip install --require-hashes -r requirements.txt
+      - name: Install Chromium (as the api image does)
+        run: python -m playwright install --with-deps chromium
+      - name: npm ci
+        working-directory: apps/dashboard
+        run: npm ci --no-audit --no-fund
+      - name: Browser smoke (next build with production's build args, then the walkthrough)
+        run: python ../../tools/browser_smoke/smoke.py --build
+
   dashboard:
     name: dashboard
     runs-on: ubuntu-latest
