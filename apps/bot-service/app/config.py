@@ -849,9 +849,16 @@ class Settings(BaseSettings):
     # or is just a plate ("plate TST 9999 pls"; only with no other vehicle
     # in the reporter's words and no third party claim) -- not denied, not
     # asked, not in a message about another vehicle, not the AI's third
-    # party's; any other message is left to the AI, as before. Changes what goes
-    # into the PDF, so it joins the detection profile once on. WhatsApp's
-    # chat shares it.
+    # party's; any other message is left to the AI, as before. The staff
+    # Telegram chat then says "Plate set to: <plate>" with the new draft, as
+    # after "Fix the plate". With TELEGRAM_PLATE_CHECK on too, such a plate
+    # (typed, not a caption's, not only the AI's pick) after the plate
+    # question about a plate the photos differed from counts as the
+    # reporter's answer, as one typed after "Fix the plate" does: no second
+    # question, the PDF line "(reporter confirmed the plate given)"
+    # (flow._words_answer, trial 23 Dec 2026). Changes what goes into the
+    # PDF, so it joins the detection profile once on. WhatsApp's chat
+    # shares it.
     telegram_plate_from_words: str = "off"
     # The chat draft's story ("What happened") cleaned by code after the AI
     # writes it (flow._clean_story, F5 of the same test): "off" -- the AI's
@@ -873,7 +880,10 @@ class Settings(BaseSettings):
     # Please verify.", never the plate read), and the bot asks once per
     # plate given "... Is <plate> right?" [Yes, it's right] [Fix the plate]
     # (a typed "yes" / "ok" / "betul" while it is open is its Yes, never a
-    # Confirm); a Yes adds "(reporter confirmed the plate given)". Never
+    # Confirm); a Yes adds "(reporter confirmed the plate given)". A plate
+    # typed after "Fix the plate" -- and, with TELEGRAM_PLATE_FROM_WORDS on,
+    # one the reporter's typed words give after the question -- is their
+    # answer: not asked about again, and counted as confirmed. Never
     # blocks Confirm & save. The staff chat's quick drafts only: with
     # TELEGRAM_CHAT_FULL_DETECTION on, M4 does nothing on its readings
     # (only on a quick draft it falls back to); WhatsApp's chat is as

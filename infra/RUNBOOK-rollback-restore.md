@@ -33,7 +33,7 @@ A production deploy whose smoke check fails rolls back **by itself**
 | Exit | What the screen says | What it means | What you do |
 |---|---|---|---|
 | 0 | `smoke: PASS` | the new release runs and passed | nothing |
-| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback) or the smoke account's name need a look | read the WARN lines. Going back? Read the `data:` line first: `same` or `additive ...` -> by hand (below); anything else -> 1b (the screen then prints 1b's two commands, not a rollback command) |
+| 2 | `DEPLOYED: every hard check passed, but there are WARNINGS` | production runs the new release; log lines (ERROR / Traceback), the smoke account's name, the certificate or the nightly backup need a look | read the WARN lines (the certificate and the nightly backup are never the release's: "Other WARN lines" below, no going back). Going back? Read the `data:` line first: `same` or `additive ...` -> by hand (below); anything else -> 1b (the screen then prints 1b's two commands, not a rollback command) |
 | 2 | `DEPLOYED, BUT A SMOKE CHECK FAILED` | staging, or production with `--no-auto-rollback`, a redeploy of the same commit, or no release recorded as passing to go back to | look at the FAIL lines. Going back? The `data:` line first, as above |
 | 3 | `ROLLED BACK: production runs <old> again, smoke PASS` | the new release failed; the last good one runs again and passes. If it says `ADDED TO THE SCHEMA`, the failed release's new tables/columns/indexes/views stay in the database (harmless to the old code) | tell the owner; fix the release; test again from the start |
 | 4 | `AUTO-ROLLBACK FAILED` or `BUT ITS SMOKE FAILED TOO` | production may be broken | act now. `AUTO-ROLLBACK FAILED`: read its `data:` line first (`same` / `additive ...` -> "By hand" below; anything else -> 1b, as the banner says), and if it says `STOPPED NOW`, run the start commands it prints |
@@ -209,6 +209,18 @@ say which. This is not the release's fault, and it never rolls back -- but
 breaks signing in would not be rolled back. In Settings > Users, change that
 account's username (or email, as the message says), then
 `deploy.sh --env prod --smoke-only`.
+
+### Other WARN lines
+
+These are never the release's fault: they never roll back, and going back
+never fixes them. Production shows `WARN` (exit 2); staging shows only a
+`WARNING`.
+
+- `WARN  <name>'s certificate ends in <n> day(s)` (or `RENEW NOW`, or `has ENDED`), `couldn't read <name>'s certificate` or `no active certbot timer`: certbot renews at 30 days left, so the renewal is failing. Production's certificate is Solv's too, so tell the owner, who decides how to renew it. Never run `certbot` (not even `--dry-run`) or reload nginx from here. Look: `systemctl list-timers | grep certbot`.
+- `WARN  the certificate 127.0.0.1:443 serves for <name> is NOT for <name>`: the host nginx answered with another site's certificate (its site for the name missing or renamed). Tell the owner (nginx is shared with Solv); never reload nginx from here. Look: `curl -sv -o /dev/null https://<name>/ 2>&1 | grep -iE 'subject|issuer|expire'`.
+- `WARN  the newest nightly backup copy is <n> hours old` or `no nightly backup copy`: the 19:30 UTC cron line (03:30 Malaysia) made no copy (a deploy's own pre-deploy copy doesn't count). Look: `crontab -l | grep carlink`, then `tail -n 20 ~/carlink-backup.log`. Then tell the owner.
+- `WARN  the newest nightly backup copy is dated <n> hour(s) in the FUTURE`: the VM's clock or that copy is wrong, so whether the cron line still runs can't be told. Look: `date -u`, then as above. Then tell the owner.
+- `WARNING: disk at <n>%: the Docker build cache is NOT pruned` (from 70%; the exit code stays as it is): the build cache is shared with Solv and Xero, so the owner decides whether to clear it (`docker system df` shows its size). A deploy prunes nothing that isn't Carlink's own, and leaves Carlink's untagged images it can't be sure of (README "Images per release"); the owner may remove those by id after `docker image inspect -f '{{.Created}} {{.Config.Labels}}' <id>`.
 
 ### What to check after a rollback
 

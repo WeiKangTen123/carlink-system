@@ -142,8 +142,15 @@ one half-way, a rollback included).
 Exit codes: 0 = deployed, smoke PASS. 2 = deployed, but a smoke check
 failed (staging; production with `--no-auto-rollback`, or with no release
 recorded as passing to go back to), or production passed every hard check
-with WARNINGS (log lines, the smoke account's name): look at the output, then
-`--smoke-only` again or roll back. **Production rolls back by itself** when a
+with WARNINGS: log lines or the smoke account's name (look at the output,
+then `--smoke-only` again or roll back), or warnings that are never the
+release's and never a reason to go back -- the certificate (under 21 days
+left or ended, not for the stack's name, unreadable) or no active certbot
+timer, and the nightly backup (its newest copy over 26 hours old, dated in
+the future, or none): tell the owner (`RUNBOOK-rollback-restore.md`, "Other
+WARN lines"). The disk `WARNING` from 70% (the shared Docker build cache is
+not pruned) is printed only; it doesn't change the exit code.
+**Production rolls back by itself** when a
 hard check fails (containers down or restarted, unhealthy, the in-container
 smoke, the HTTP checks; `up`; `nginx -t`) -- never for log lines alone -- to
 the last release that passed: its images are readied, the new api and bot
@@ -180,6 +187,13 @@ releases of each stack are kept; a deploy of a kept commit (a rollback, a
 redeploy) starts its images with no build (`--rebuild` builds anyway). A
 commit from before 26 Nov 2026 has no tags and always builds. `.deployed` and
 the deploy log record `release=`, `build=built|reused` and the image ids.
+Nothing is pruned host-wide (Solv and Xero share this Docker): a deploy
+removes, by id, only images that had the stack's own names when it started
+(production `carlink-*`; staging `carlink_staging-*`, `carlink-staging-*`)
+and are left with no tag. Untagged ones it can't tell are Carlink's stay: an
+`infra-*` image with no `carlink-*` name (any app's project may be called
+infra), and those left by a run that died after a build or retag, an
+auto-rollback's retag, or a by-hand `compose.sh ... build`.
 The api and the bot also get `CARLINK_RELEASE` in their environment, so
 every AI run's stamp names its release beside its detection profile (C1,
 `app/ai/profile.py`). The record's `profile=` is read in the running api
