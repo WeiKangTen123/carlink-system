@@ -25,8 +25,9 @@ Not a CI test: it needs a whole running stack. CI runs test_measure_speed.py
     python scripts/measure_speed.py local --out <folder>
 
     # A running stack, e.g. STAGING (0 AI calls; the account's password from
-    # the environment, never printed):
-    SPEED_USER=staging-staff SPEED_PASSWORD=... python scripts/measure_speed.py measure \
+    # the environment, never printed; an admin, as only an admin may delete
+    # the filed case --cleanup removes):
+    SPEED_USER=staging-admin SPEED_PASSWORD=... python scripts/measure_speed.py measure \
         --base https://carlink-staging.34-16-92-98.sslip.io --make-case --cleanup --out <folder>
 
 Ports for `local` (QA card Q3): api 18080, dashboard 13000, the nginx
@@ -777,15 +778,22 @@ METRICS_JS = """
     start: r.startTime, end: r.responseEnd, transfer: r.transferSize, encoded: r.encodedBodySize, decoded: r.decodedBodySize }));
   const big = res.filter((r) => r.initiatorType === "script" && r.decodedBodySize > 500000).map((r) => ({
     name: r.name.split("/").pop(), start: r.startTime, end: r.responseEnd, transfer: r.transferSize, decoded: r.decodedBodySize }));
+  // The api calls in order (what the page waits on), and what kinds of
+  // files it fetched (img, script, fetch, css...).
+  const api = res.filter((r) => r.initiatorType === "fetch" || r.initiatorType === "xmlhttprequest")
+    .map((r) => ({ path: new URL(r.name).pathname, start: r.startTime, end: r.responseEnd, transfer: r.transferSize }));
+  const kinds = {};
+  for (const r of res) kinds[r.initiatorType] = (kinds[r.initiatorType] || 0) + 1;
   const fonts = res.filter((r) => /fonts\\.(googleapis|gstatic)\\.com/.test(r.name)).map((r) => ({ name: r.name.split("/").pop().slice(0, 40),
     start: r.startTime, end: r.responseEnd, blocking: r.renderBlockingStatus || null }));
   return {
     ttfb: nav.responseStart || null, dcl: nav.domContentLoadedEventEnd || null, load: nav.loadEventEnd || null,
+    doc: { end: nav.responseEnd || null, transfer: nav.transferSize || 0, decoded: nav.decodedBodySize || 0 },
     fcp: paint["first-contentful-paint"] ?? null, lcp: window.__speed ? window.__speed.lcp : null,
     requests: res.length + 1,
     transfer_bytes: res.reduce((a, r) => a + (r.transferSize || 0), 0) + (nav.transferSize || 0),
     long_tasks: window.__speed ? window.__speed.longTasks : [],
-    glb, fonts, big,
+    glb, fonts, big, api, kinds,
     heap_mb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
   };
 }
@@ -860,6 +868,12 @@ class Run:
         usable = page.wait_for_function(USABLE_JS, arg=kind, polling=50, timeout=timeout_ms).json_value()
         m = page.evaluate(METRICS_JS)
         longest = sorted(m["long_tasks"], key=lambda t: -t[1])[:3]
+        doc = m["doc"]
+        extra["page_html"] = {"end_ms": _ms(doc["end"]), "transfer_kb": round(doc["transfer"] / 1024, 1),
+                              "size_kb": round(doc["decoded"] / 1024, 1)}
+        extra["api_calls"] = [{"path": a["path"], "start_ms": _ms(a["start"]), "end_ms": _ms(a["end"]),
+                               "transfer_kb": round((a["transfer"] or 0) / 1024, 1)} for a in m["api"]]
+        extra["request_kinds"] = m["kinds"]
         return {"usable_ms": _ms(usable), **extra, "ttfb_ms": _ms(m["ttfb"]), "fcp_ms": _ms(m["fcp"]),
                 "lcp_ms": _ms(m["lcp"]), "dcl_ms": _ms(m["dcl"]), "requests": m["requests"],
                 "transfer_kb": round(m["transfer_bytes"] / 1024, 1), "tbt_ms": _tbt(m["long_tasks"], usable),
@@ -961,6 +975,64 @@ def measure_sign_in(run: Run, profile: str) -> dict:
         return {"profile": profile, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     finally:
         ctx.close()
+
+
+# Timeline of one cold load: when the main content is first SHOWN (the
+# server's HTML) and when React has attached to it, and every file's
+# start and end, to see where the time between the two goes.
+MARKS_JS = """
+(kind) => {
+  const t = performance.now();
+  const hyd = (el) => !!el && Object.keys(el).some((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactProps$"));
+  const m = window.__marks = window.__marks || {};
+  const h1 = document.querySelector("h1");
+  const main = kind === "case" ? document.querySelector('select[aria-label^="Remarks for part"]')
+                               : document.querySelector("table.triage-table tbody tr");
+  if (h1 && !m.heading_shown) m.heading_shown = t;
+  if (hyd(h1) && !m.heading_clickable) m.heading_clickable = t;
+  if (main && !m.main_shown) m.main_shown = t;
+  if (hyd(main) && !m.main_clickable) { m.main_clickable = t; return m; }
+  return false;
+}
+"""
+
+FILES_JS = """
+() => {
+  const nav = performance.getEntriesByType("navigation")[0];
+  const files = performance.getEntriesByType("resource").map((r) => ({
+    kind: r.initiatorType, name: new URL(r.name).pathname.split("/").slice(-2).join("/").slice(0, 60),
+    start: r.startTime, end: r.responseEnd, transfer: r.transferSize, size: r.decodedBodySize }));
+  return { html_end: nav.responseEnd, html_size: nav.decodedBodySize, html_transfer: nav.transferSize, files,
+           long_tasks: window.__speed ? window.__speed.longTasks : [] };
+}
+"""
+
+
+def measure_timeline(run: Run, profile: str, case_id: str) -> list:
+    """One cold load of the case page and the Cases list with every file's
+    timing (the queue behind the photo thumbnails, the size of the page)."""
+    out = []
+    for kind, path in (("case", f"/reports/{case_id}"), ("cases", "/reports")):
+        ctx = run.context(profile)
+        page = ctx.new_page()
+        _throttle(page)
+        try:
+            page.goto(run.base + path, wait_until="commit", timeout=60000)
+            marks = page.wait_for_function(MARKS_JS, arg=kind, polling=50, timeout=60000).json_value()
+            d = page.evaluate(FILES_JS)
+            out.append({"profile": profile, "page": kind, "marks_ms": {k: _ms(v) for k, v in marks.items()},
+                        "html": {"end_ms": _ms(d["html_end"]), "size_kb": round(d["html_size"] / 1024, 1),
+                                 "transfer_kb": round(d["html_transfer"] / 1024, 1)},
+                        "files": [{"kind": f["kind"], "name": f["name"], "start_ms": _ms(f["start"]),
+                                   "end_ms": _ms(f["end"]), "transfer_kb": round((f["transfer"] or 0) / 1024, 1),
+                                   "size_kb": round((f["size"] or 0) / 1024, 1)}
+                                  for f in sorted(d["files"], key=lambda f: f["start"])],
+                        "long_tasks_ms": [[_ms(s), _ms(t)] for s, t in d["long_tasks"] if t > 50]})
+        except Exception as exc:
+            out.append({"profile": profile, "page": kind, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+        finally:
+            ctx.close()
+    return out
 
 
 def measure_typing(run: Run, profile: str, case_id: str) -> list:
@@ -1162,6 +1234,10 @@ def run_measurements(*, base: str, user: str, password: str, case_id: str | None
                     result["model"] += model
                     save()
                     result["sign_in"].append(measure_sign_in(run, profile))
+                    if profile == profiles[0]:
+                        result["timeline"] = measure_timeline(run, profile, case_id)
+                        for t in result["timeline"]:
+                            log(f"  {profile:6} timeline {t['page']}: {t.get('marks_ms', t.get('error'))}")
                     log(f"[{profile}] typing on the case page")
                     result["typing"] += measure_typing(run, profile, case_id)
                     for t in result["typing"][-2:]:
@@ -1247,6 +1323,9 @@ def summary_md(result: dict) -> str:
         lines.append(f"\nRender (unthrottled): {json.dumps(result['render'])}")
     for m in result.get("model", [])[:1]:
         lines.append(f"\n3D: {json.dumps(m.get('glb'))}; WebGL {m.get('webgl')}")
+    for t in result.get("timeline", []):
+        lines.append(f"\nTimeline, {t['page']} ({t['profile']}, cold): {json.dumps(t.get('marks_ms', t.get('error')))}; "
+                     f"page HTML {json.dumps(t.get('html'))}; {len(t.get('files', []))} files")
     return "\n".join(lines) + "\n"
 
 
