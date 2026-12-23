@@ -31,6 +31,14 @@ deploy don't fail it (L3); the flags list hides secrets (L4); .env parsed
 as compose does (L5); the backup record must be newer than the run, read
 from the volume (L8); staging's smoke fails when https doesn't ask for the
 password (L9) or production no longer mounts the shared folder (L14).
+
+QA Q7 (23 Dec 2026): sections 15-16 check infra/RUNBOOK-rollback-restore.md's
+exit table row by row against what deploy.sh prints, drive the exit paths no
+test reached (warnings after a data step, the rollback's own up failing, the
+api and bot not starting again, a rollback by hand cut off after its stop),
+and look at the shared VM's prunes and --rehearse-rollback against
+production's behaviour. Findings not fixed yet are in KNOWN: they print KNOWN
+and don't fail the run until they are fixed.
 """
 import os
 import re
@@ -62,6 +70,34 @@ def check(cond, label: str, detail: str = "") -> bool:
         FAILURES.append(label)
         print(f"    FAIL {label}" + (f"\n         {detail[-1500:]}" if detail else ""))
     return bool(cond)
+
+
+# QA Q7 (23 Dec 2026): findings this file shows but doesn't fix (QA phase 1 adds tests only;
+# plans/2026-12-20-qa/results/Q7.md has each one with its repro). Each is checked the way it SHOULD
+# be. While it still isn't, it prints KNOWN and the run doesn't fail. Once it is (fixed), it prints
+# FIXED and the run FAILS, so the fix's PR takes its line out of KNOWN in the same change.
+KNOWN = {
+    "QA-G11-6": "the runbook's 129 / 130 / 143 row quotes a banner deploy.sh doesn't print",
+    "QA-G11-7": "a run cut off after the stop by a failed checkout ends with git's exit 128, which the runbook doesn't list",
+    "QA-G11-8": "the runbook's exit-5 row doesn't name the banner for 'the last good release doesn't know the data'",
+    "QA-G11-9": "deploy.sh's image and build-cache prunes are host-wide (Solv's and Xero's on the shared VM too)",
+    "QA-G11-10": "after a passing --rehearse-rollback deploy, the printed rollback command drops --rehearse-rollback",
+    "QA-G11-11": "a --rehearse-rollback deploy rolls back on log lines alone, where production only warns (exit 2)",
+}
+KNOWN_SEEN: list[str] = []
+KNOWN_FIXED: list[str] = []
+
+
+def known(should, finding: str, label: str, detail: str = "") -> None:
+    """A KNOWN finding, checked the way it should be (see KNOWN)."""
+    assert finding in KNOWN, finding
+    if should:
+        KNOWN_FIXED.append(finding)
+        FAILURES.append(f"{finding} looks fixed ({label}): take it out of KNOWN in infra/tests/test_deploy.py")
+        print(f"    FIXED {finding}: {label} -- take it out of KNOWN")
+    else:
+        KNOWN_SEEN.append(finding)
+        print(f"    KNOWN {finding}: {label}" + (f"\n         {detail[-800:]}" if detail else ""))
 
 
 SHIMS = {
@@ -225,7 +261,8 @@ esac
 if [[ "$*" == *-Pk* ]]; then
     printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100000000 1000 90000000 1%% /\n'
 else
-    printf 'Use%%\n 20%%\n'
+    # MOCK_DISK_PCT: how full / is (deploy.sh prunes the build cache from 70%).
+    printf 'Use%%\n %s%%\n' "${MOCK_DISK_PCT:-20}"
 fi
 ''',
     "sleep": '#!/bin/bash\n[ "${1:-0}" -lt 60 ] 2>/dev/null || touch "${MOCK_SLEPT:-/dev/null}"\nexit 0\n',
@@ -1970,6 +2007,219 @@ def first_deploy_rollback(w: World) -> None:
     w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
 
 
+# ---------------------------------------------------------------- QA Q7 (23 Dec 2026): the runbook's exit table
+
+RUNBOOK = REPO / "infra" / "RUNBOOK-rollback-restore.md"
+
+
+def runbook_exit_rows() -> list[tuple[set, list[str]]]:
+    """The runbook's table under "It may already have happened": each row's exit codes, and the screen
+    texts its second column quotes (`...`)."""
+    text = RUNBOOK.read_text(encoding="utf-8").replace("\r\n", "\n")
+    rows: list[tuple[set, list[str]]] = []
+    for line in text[text.index("### It may already have happened"):].splitlines():
+        m = re.match(r"\|\s*([0-9][0-9 /]*?)\s*\|([^|]*)\|", line)
+        if m:
+            rows.append(({int(c) for c in re.findall(r"\d+", m.group(1))}, re.findall(r"`([^`]+)`", m.group(2))))
+        elif rows and not line.startswith("|"):
+            break
+    return rows
+
+
+def shown(out: str, quoted: str) -> bool:
+    """Whether a screen text the runbook quotes is in out: its fixed parts, in order, with the
+    runbook's <placeholders> and "..." standing for anything."""
+    parts = [p.strip(" .") for p in re.split(r"<[^>]+>|\.\.\.", quoted) if p.strip(" .")]
+    return bool(parts) and re.search(".*?".join(re.escape(p) for p in parts), out) is not None
+
+
+def runbook_exits(w: World) -> None:
+    print("\n15. the runbook's exit table (RUNBOOK-rollback-restore.md, section 1): what a deploy ending with each"
+          " code prints, and the paths no test drove yet (QA Q7)")
+    lane = ["--fast-lane", "test", "--no-backup"]
+    db_py = "apps/bot-service/app/reports/db.py"
+    fresh_prod(w)
+    good = commit_on(w, "qa/good", w.M, {"README": "qa-good\n"})
+    bad = commit_on(w, "qa/bad", w.M, {"BROKEN": "fails its smoke\n", "README": "qa-bad\n"})
+    seen: dict[int, list[str]] = {}
+
+    def run(*args, **mock) -> tuple[int, str]:
+        code, out = w.run("deploy.sh", *args, **mock)
+        seen.setdefault(code, []).append(out)
+        return code, out
+
+    def back_on_m(label: str) -> None:
+        code, out = w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
+        check(code == 0 and w.head("prod") == w.M, f"(back on M: {label})", out)
+
+    code, out = run("--env", "prod", "--ref", good, *lane)
+    check(code == 0 and "smoke: PASS" in out and w.head("prod") == good, "exit 0: a release that passes", out)
+    back_on_m("by hand")
+
+    # Row 2, WARNINGS: "Read the data: line first: same or additive -> by hand; anything else -> 1b (the
+    # screen then prints 1b's two commands, not a rollback command)".
+    error_line = "ERROR:app.api.main:a made-up error line from a live user"
+    code, out = run("--env", "prod", "--ref", good, *lane, MOCK_LOGS=error_line)
+    check(code == 2 and w.head("prod") == good and "data: same" in out
+          and f'roll back the code: bash infra/deploy.sh --env prod --ref {w.M} --fast-lane "rollback"' in out,
+          "exit 2 with WARNINGS, data the same: the data line, then the plain rollback command", out)
+    back_on_m("from a release with warnings")
+    code, out = run("--env", "prod", "--ref", good, *lane, MOCK_LOGS=error_line, MOCK_DATA_STEP_RELEASE=good[:12])
+    check(code == 2 and w.head("prod") == good and "DEPLOYED: every hard check passed, but there are WARNINGS" in out
+          and "data: data new one-time steps: test_step_v1" in out
+          and "do NOT just roll the code back" in out
+          and f'--ref {w.M} --fast-lane "rollback" --no-auto-rollback --data-changed-ok' in out
+          and "restore.sh --env prod" in out and f'--ref {w.M} --fast-lane "rollback"\n' not in out,
+          "exit 2 with WARNINGS after a one-time data step: 1b's two commands, never a bare rollback (runbook row 2)",
+          out)
+    fresh_prod(w)
+
+    # Row 2, A SMOKE CHECK FAILED: staging; production with --no-auto-rollback; a redeploy of the same commit.
+    code, out = run("--env", "staging", "--ref", bad)
+    check(code == 2 and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out
+          and "roll back the code: bash infra/deploy.sh --env staging --ref" in out,
+          "exit 2 on staging: the screen text, and staging's rollback command", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M)
+    check(code == 0 and w.head("staging") == w.M, "(staging back on M)", out)
+    code, out = run("--env", "prod", "--ref", bad, *lane, "--no-auto-rollback")
+    check(code == 2 and w.head("prod") == bad and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out,
+          "exit 2 on production with --no-auto-rollback: the same screen text", out)
+    back_on_m("from the failed release left running")
+    code, out = run("--env", "prod", "--ref", w.M, *lane, MOCK_INSMOKE_EXIT="1")
+    check(code == 2 and "DEPLOYED, BUT A SMOKE CHECK FAILED" in out and "ROLLING BACK" not in out,
+          "exit 2 for a redeploy of the running commit that fails (nothing to go back to): the same screen text", out)
+    back_on_m("its smoke passing again")
+
+    code, out = run("--env", "prod", "--ref", bad, *lane)
+    check(code == 3 and w.head("prod") == w.M, "exit 3: rolled back", out)
+
+    # Row 4: the rollback's own start fails (its docker compose up).
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_UP_FAIL_RELEASE=w.M[:12])
+    rec = w.record("prod")
+    check(code == 4 and "BUT ITS SMOKE FAILED TOO" in out and "Its docker compose up failed (above)" in out
+          and rec.get("commit") == w.M and rec.get("up") == "failed" and rec.get("smoke") == "fail",
+          "exit 4 when the rollback's docker compose up fails: said, and recorded (up=failed, smoke=fail)",
+          out + repr(rec))
+    back_on_m("after the failed rollback")
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_LOCK_ON_STOP="1")
+    (w.prod / ".git" / "index.lock").unlink(missing_ok=True)
+    check(code == 4 and "AUTO-ROLLBACK FAILED" in out and "data: same" in out, "exit 4: AUTO-ROLLBACK FAILED, its data line", out)
+    back_on_m("after AUTO-ROLLBACK FAILED")
+
+    # Row 5: changed data; a container that won't stop; and "the banner says if something didn't start".
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12])
+    check(code == 5 and "keeps running (its api and bot started again)" in out, "exit 5: the release changed the data", out)
+    fresh_prod(w)
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_DATA_STEP_RELEASE=bad[:12], MOCK_START_FAIL="1")
+    check(code == 5 and w.head("prod") == bad and "STOPPED: carlink_api carlink_telegram_bot didn't start again. "
+          "Start them by hand: docker start carlink_api carlink_telegram_bot; docker restart carlink_nginx" in out
+          and "keeps running (its api and bot started again)" not in out,
+          "exit 5 when the api and bot don't start again: the banner says so, and how to start them (runbook row 5)",
+          out)
+    fresh_prod(w)
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_STOP_FAIL="1")
+    check(code == 5 and "couldn't be stopped" in out, "exit 5: a container that won't stop", out)
+    back_on_m("after the container that wouldn't stop")
+    fbad = commit_on(w, "qa/bad-step", w.M, {db_py: '_once("test_step_v1", step)\n', "BROKEN": "x\n", "README": "qa-f\n"})
+    nbad = commit_on(w, "qa/bad-next", w.M, {db_py: '_once("test_step_v1", step)\n', "BROKEN": "x\n", "README": "qa-n\n"})
+    run("--env", "prod", "--ref", fbad, *lane, MOCK_DATA_STEP_RELEASE=fbad[:12])
+    code, past_out = run("--env", "prod", "--ref", nbad, *lane)
+    check(code == 5 and "DOESN'T KNOW THE DATA" in past_out,
+          "exit 5 when the last good release doesn't know the data a failed release left (the banner)", past_out)
+    fresh_prod(w)
+
+    # Row 129 / 130 / 143: killed between the stop of the failed release and the rollback's start.
+    code, out = run("--env", "prod", "--ref", bad, *lane, MOCK_SIGNAL_ON_STOP="TERM")
+    check(code == 143 and "runs again as it was" in out, "exit 143: killed after the stop, its api and bot started again", out)
+    back_on_m("after the run that was killed")
+
+    # A rollback BY HAND whose start is cut off after its stop (here: its checkout fails).
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane)
+    check(code == 0 and w.head("prod") == good, "(production on a later release)", out)
+    code, cut_out = run("--env", "prod", "--ref", w.M, *lane, MOCK_LOCK_ON_STOP="1")
+    calls = w.calls()
+    (w.prod / ".git" / "index.lock").unlink(missing_ok=True)
+    line = last_log_lines(w, 1)[0]
+    cut_code = code
+    check(code != 0 and w.head("prod") == good
+          and f"THE RUN ENDED AFTER IT STOPPED THE API AND BOT OF {good[:12]}, BEFORE {w.M[:12]} STARTED" in cut_out
+          and f"{good[:12]} runs again as it was" in cut_out and "Nothing was deployed" in cut_out
+          and calls.index("docker stop carlink_api carlink_telegram_bot")
+          < calls.index("docker start carlink_api carlink_telegram_bot") < calls.rindex("docker restart carlink_nginx")
+          and "auto-rollback=interrupted kind=byhand" in line,
+          "a rollback by hand cut off after its stop (a failed checkout): what ran starts again, nginx restarted,"
+          " said loudly and logged", cut_out + calls + line)
+    back_on_m("by hand, the checkout working again")
+
+    # A rollback by hand refused after its stop, whose api and bot then don't start again.
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", bad, *lane, "--no-auto-rollback")
+    check(code == 2 and w.head("prod") == bad, "(a failed release left running)", out)
+    code, out = run("--env", "prod", "--ref", w.M, *lane, MOCK_MARK_ON_STOP="1", MOCK_START_FAIL="1")
+    check(code == 1 and w.head("prod") == bad and "doesn't know: late_step_v1" in out
+          and "STOPPED: carlink_api carlink_telegram_bot didn't start again. Start them by hand: "
+              "docker start carlink_api carlink_telegram_bot; docker restart carlink_nginx" in out,
+          "a rollback by hand refused after its stop, whose api and bot don't start again: said, and how", out)
+    fresh_prod(w)
+
+    # The table itself: every screen text a row quotes is printed by a run that ended with that row's code.
+    rows = runbook_exit_rows()
+    check(len(rows) >= 6 and all(quotes for _codes, quotes in rows), "the runbook's exit table is there (6 rows or more)",
+          repr(rows))
+    documented = {1}.union(*(codes for codes, _quotes in rows))
+    for codes, quotes in rows:
+        name = " / ".join(str(c) for c in sorted(codes))
+        outs = [out for c in codes for out in seen.get(c, [])]
+        if codes & {129, 130, 143}:
+            banner_lines = sorted({ln.strip() for out in outs for ln in out.splitlines() if "THE RUN ENDED" in ln})
+            known(any(shown(out, q) for out in outs for q in quotes), "QA-G11-6",
+                  f"exit {name}: the screen shows the runbook's {quotes}", "deploy.sh prints: " + " | ".join(banner_lines))
+            continue
+        for q in quotes:
+            check(any(shown(out, q) for out in outs), f"exit {name}: the screen shows `{q}`, as the runbook says",
+                  f"{len(outs)} run(s) ended with it")
+    row5 = [quotes for codes, quotes in rows if 5 in codes]
+    banner = next((ln.strip() for ln in past_out.splitlines() if "DOESN'T KNOW THE DATA" in ln), "")
+    known(bool(row5) and any(shown(past_out, q) for q in row5[0]), "QA-G11-8",
+          "the runbook's exit-5 row names the banner a failed release past the last good one prints", banner)
+    known(cut_code in documented, "QA-G11-7",
+          f"a run cut off after its stop by a failed checkout ends with an exit the runbook lists ({cut_code})",
+          f"the runbook lists {sorted(documented)}")
+
+
+def shared_host_and_rehearsal(w: World) -> None:
+    print("\n16. the shared VM: what deploy.sh prunes; --rehearse-rollback against production's behaviour (QA Q7)")
+    # The plan's "prune note" (S3): Solv and Xero share this Docker. Everything a deploy prunes should be
+    # Carlink's own (a compose project label filter), or not pruned at all.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, MOCK_DISK_PCT="75")
+    prunes = [ln for ln in w.calls().splitlines() if re.match(r"docker (image|builder|system|container|volume|network) prune", ln)]
+    check(code == 0 and "pruning the build cache too" in out and prunes,
+          "(a staging deploy with the disk at 75%: it prunes images and the build cache)", out)
+    known(all("label=com.docker.compose.project=" in ln for ln in prunes), "QA-G11-9",
+          "every prune a deploy runs is limited to Carlink's own images and cache", "\n".join(prunes))
+
+    sdir = w.tmp / "qa_staging_bot_data"
+    staging_db(w, sdir)
+    env = {"MOCK_STAGING_VOL_DIR": str(sdir)}
+    good = commit_on(w, "qa/good-rehearsal", w.M, {"README": "qa-good-rehearsal\n"})
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, "--rehearse-rollback", **env)
+    check(code == 0 and w.head("staging") == w.M, "(staging on M, rehearsing)", out)
+    # Production: ERROR lines alone -> exit 2, not rolled back (section 13). A rehearsal "does what
+    # production does" (runbook section 3).
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", good, "--rehearse-rollback", **env,
+                      MOCK_LOGS="ERROR:app.api.main:a made-up error line")
+    known(code == 2 and "ROLLING BACK" not in out, "QA-G11-11",
+          "a rehearsal with ERROR lines in the logs only warns, as production does (exit 2, not rolled back)",
+          f"exit {code}; " + " | ".join(ln.strip() for ln in out.splitlines() if "ROLL" in ln)[:600])
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", good, "--rehearse-rollback", **env)
+    hint = [ln for ln in out.splitlines() if "roll back the code:" in ln]
+    check(code == 0 and w.head("staging") == good and hint, "(a passing rehearsal deploy prints the rollback command)", out)
+    known(bool(hint) and "--rehearse-rollback" in hint[-1], "QA-G11-10",
+          "its rollback command keeps --rehearse-rollback, as the rehearsal's other commands do", " ".join(hint))
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, "--rehearse-rollback", **env)
+    check(code == 0 and w.head("staging") == w.M, "(staging back on M)", out)
+    staging_db(w, sdir)
+
+
 def static_checks() -> None:
     print("\n0. bash -n, shellcheck")
     for name in ("deploy.sh", "compose.sh", "migration_check.sh", "backup.sh", "restore.sh", "restore_test.sh"):
@@ -2006,14 +2256,18 @@ def main() -> int:
     for section in (options, staging_refusals, staging_deploy, staging_test_bot, deploy_profile, prod_checks, prod_deploy,
                     smoke_failures, compose_wrapper, env_parsing, bench_lane, release_images, health_and_inner_smoke,
                     failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, fittings_used, rehearsal,
-                    first_deploy_rollback):
+                    first_deploy_rollback, runbook_exits, shared_host_and_rehearsal):
         try:
             section(w)
         except Exception as exc:
             import traceback
             traceback.print_exc()
             FAILURES.append(f"{section.__name__} crashed: {type(exc).__name__}: {exc}")
-    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed")
+    # Every KNOWN finding must still be looked at by a check (none left behind by a section that changed).
+    for finding in sorted(set(KNOWN) - set(KNOWN_SEEN) - set(KNOWN_FIXED)):
+        FAILURES.append(f"{finding} is in KNOWN but no check looked at it")
+    print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed, {len(set(KNOWN_SEEN))} known finding(s) still open"
+          + (f" ({', '.join(sorted(set(KNOWN_SEEN)))})" if KNOWN_SEEN else ""))
     for f in FAILURES:
         print(f"  FAIL {f}")
     return 1 if FAILURES else 0
