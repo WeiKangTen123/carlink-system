@@ -1,13 +1,17 @@
 """Production's switches, end to end, pinned (plans/2026-11-26-system-check
 A7: "no test runs production's set together"; chore/retire-dead-switches,
-Dec 2026) -- offline: Gemini is the fake of scripts/test_c10_integration.py,
-a scratch database and storage folder, made-up cases only, no AI call.
+Dec 2026; QA Q8, 23 Dec 2026) -- offline: Gemini is the fake of
+scripts/test_c10_integration.py, a scratch database and storage folder,
+made-up cases only, no AI call.
 
   1. the profile: PRODUCTION below -- production's switches as the deploy
-     notes give them (the server's infra/.env is git-ignored and was not
-     read) -- parses as the server's .env lines do and makes the detection
-     profile id production logged after its last switch change on 6 Dec
-     2026 (PRODUCTION_ID), so the list is production's detection set;
+     notes give them, checked against production's own `python -m
+     app.ai.profile --json` (the server's infra/.env is git-ignored and was
+     not read) -- parses as the server's .env lines do and makes the
+     detection profile id production gave after its last switch change
+     (PRODUCTION_ID: 12f2cc41edcb, read on 23 Dec 2026, release
+     24abbe1bd829 = v2026.12.20.1), so the list is production's detection
+     set; PRODUCTION_RELEASE is a commit of this tree's history;
   2. the routes end to end under PRODUCTION, under the code defaults
      (DEFAULTS), with every switch production's compose can pass turned
      away from its default (ALL_ON), and ALL_ON with the main read busy on
@@ -19,17 +23,46 @@ a scratch database and storage folder, made-up cases only, no AI call.
      GET /intake/{id}, the stored draft and AI draft, the run log with its
      knowledge stamps, the AI-accuracy row and the detection profile --
      normalised (ids, times, durations, image bytes as their sha256) -- is
-     hashed and compared with the hashes taken on master 40b57df (GOLDEN,
-     scripts/goldens.py), the tree before the dead switch families (grid
-     marks, side from sorter, the re-check, the second look's AI call, the
-     redetect run kind) were retired. On a mismatch the scenarios run on a
-     git archive of 40b57df too, and the first difference is named.
+     hashed and compared with the hashes taken on PINNED, the commit
+     production runs (GOLDEN, scripts/goldens.py). On a mismatch the
+     scenarios run on a git archive of PINNED too, and the first difference
+     is named. (Until 23 Dec 2026 the pin was master 40b57df, the tree
+     before the dead switch families -- grid marks, side from sorter, the
+     re-check, the second look's AI call, the redetect run kind -- were
+     retired; production's release passed against 40b57df's hashes, so the
+     proof carries over.)
+
+UPDATING, at the next intended change of production's switches (the next
+ones expected: F4 TELEGRAM_PLATE_FROM_WORDS=on, c3 ANNEX_SENSOR_END=on, E7
+INTAKE_SIDE_GEOMETRY=vote), in the pull request or the deploy record that
+turns them on -- never by reading the server's .env:
+  a. Change PRODUCTION's lines to what production's infra/.env will say
+     (add F4's and E7's lines; c3's ANNEX_SENSOR_END is not a profile
+     switch -- app/ai/profile.EXCLUDED -- so it never moves the id, but add
+     its line too: the scenarios then run with what production runs).
+  b. Run this test: section 1 prints the id PRODUCTION now makes. After the
+     deploy, production's `python -m app.ai.profile --json` (the deploy log
+     records it; the lead reads it, no secrets in it) must give the same
+     id: put it in PRODUCTION_ID, its "release" in PRODUCTION_RELEASE and
+     the date in PRODUCTION_READ_ON. A different id there means PRODUCTION
+     is not production's set: compare the JSON's "values" with
+     profile.values() of PRODUCTION (fields_of) until they agree.
+  c. Pin the goldens to the release production then runs: PINNED = its
+     commit, then `python scripts/test_prod_profile_unchanged.py --golden`,
+     which prints new GOLDEN hashes only when this tree and PINNED agree on
+     every scenario; paste them in. If it prints differences instead, this
+     tree does something production's release doesn't: that is the change
+     to look at before any deploy, never a hash to paste over.
+  d. A switch only production's compose gains (a new INCLUDED setting) goes
+     into ALL_ON too, away from its default.
 
 Not covered here (each has its own tests): the Telegram lane -- the bot's
 draft and redraft (production's TELEGRAM_FULL_DETECTION=false; test_
 detection_profile's read_bot request goldens, test_c10_integration's bot
-bridge); the catalogue look-up after a reading (production's CATALOGUE_
-ENABLED=true is not a profile switch and is left off: slow and
+bridge; F6 and M4, TELEGRAM_KEEP_UNNAMED_PARTS and TELEGRAM_PLATE_CHECK,
+act on the bot's path only and are in PRODUCTION for the id: test_telegram_
+redraft_photos); the catalogue look-up after a reading (production's
+CATALOGUE_ENABLED=true is not a profile switch and is left off: slow and
 test-hostile; test_catalogue); and 3 of the 5 zones -- the made-up case's
 photos make zone calls for the rear and the left side only, so the front,
 right and close-up prompts and schemas are pinned by test_detection_
@@ -40,7 +73,7 @@ profile's per-zone goldens instead. The sort runs once (no re-sort).
         scenarios alone; C10_TEST_ROOT=<a bot-service checkout> runs them
         on that tree)
     python scripts/test_prod_profile_unchanged.py --golden   (their hashes,
-        printed only when this tree and 40b57df agree)
+        printed only when this tree and PINNED agree)
 
 Makes, plates and parts are made up; the photos are coloured rectangles.
 """
@@ -55,11 +88,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(1, str(HERE))
+# The bot's and the Annex's switches in PRODUCTION or ALL_ON's reach (the
+# rest start INTAKE_ or GEMINI_).
+BOT_AND_ANNEX_SWITCHES = (
+    "TELEGRAM_FULL_DETECTION", "TELEGRAM_CHAT_FULL_DETECTION", "TELEGRAM_KEEP_UNNAMED_PARTS",
+    "TELEGRAM_PLATE_FROM_WORDS", "TELEGRAM_STORY_CLEAN", "TELEGRAM_PLATE_CHECK", "ANNEX_SENSOR_END")
 # No switch from the calling shell: each scenario sets its own.
 for _name in list(os.environ):
     if _name.startswith(("INTAKE_", "GEMINI_")) or _name in (
-            "SECOND_LOOK_ENABLED", "TELEGRAM_FULL_DETECTION", "PHOTO_STORE_COMPRESS", "L1_RULE_SWITCHES",
-            "CARLINK_RELEASE", "CATALOGUE_ENABLED", "LEARN_FROM_SIGNED_OFF"):
+            "SECOND_LOOK_ENABLED", "PHOTO_STORE_COMPRESS", "L1_RULE_SWITCHES", "CARLINK_RELEASE",
+            "CATALOGUE_ENABLED", "LEARN_FROM_SIGNED_OFF", *BOT_AND_ANNEX_SWITCHES):
         os.environ.pop(_name, None)
 
 # The fake Gemini, the scratch database and the routes' helpers (C10_TEST_ROOT
@@ -68,15 +106,20 @@ import test_c10_integration as t  # noqa: E402
 
 ROOT = t.ROOT
 SCRIPT = HERE / "test_prod_profile_unchanged.py"
-PINNED = "40b57df"
+# The commit the goldens are taken on: the release production runs
+# (PRODUCTION_RELEASE's commit, tag v2026.12.20.1). UPDATING c.
+PINNED = "24abbe1"
 
 # Production's switches, written as its infra/.env writes them: from the
 # deploy notes (contract 9 and 10 on 16-18 Nov, R1 and the user fields on
 # 26 Nov, the photo store on 24 Nov, firm words and the L1 rule switches on
-# 6 Dec 2026), never read from the server. Only switches that change what
-# the AI is asked or what becomes of its answer, and no key, token or
-# address. INTAKE_CHECK_MODE=off is still in production's .env; a setting
-# the app no longer has is ignored (apply()).
+# 6 Dec, the fixed seed on 19 Dec, the zone rule, F6 and M4 on 20 Dec 2026),
+# checked against production's own `python -m app.ai.profile --json` (23 Dec
+# 2026: id 12f2cc41edcb, release 24abbe1bd829, lane prod) -- never read from
+# the server's .env. Only switches that change what the AI is asked or what
+# becomes of its answer, and no key, token or address. INTAKE_CHECK_MODE=off
+# is still in production's .env; a setting the app no longer has is ignored
+# (apply()). When production's switches change: UPDATING, at the top.
 PRODUCTION = {
     "GEMINI_MODEL_CHAIN": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
     "INTAKE_READ_MODE": "zones",
@@ -95,10 +138,26 @@ PRODUCTION = {
     "PHOTO_STORE_COMPRESS": "on",
     "L1_RULE_SWITCHES": "on",
     "TELEGRAM_FULL_DETECTION": "false",
+    # Release D (v2026.12.19, 19 Dec): the fixed seed on every reading call.
+    "GEMINI_SEED": "photos",
+    # 20 Dec 13:36 MYT: the zone rule (the zone-only suggestions of the
+    # reading's impact area only).
+    "INTAKE_ZONE_SUGGEST_SCOPE": "impact",
+    # 20 Dec 14:08 MYT: F6, a bot redraft keeps the parts its words don't
+    # name (the bot's path only).
+    "TELEGRAM_KEEP_UNNAMED_PARTS": "on",
+    # v2026.12.20.1, 20 Dec 21:32 MYT: M4, the plate check (the bot's path
+    # only).
+    "TELEGRAM_PLATE_CHECK": "on",
 }
-# The id `python -m app.ai.profile` printed on production after its last
-# switch change (6 Dec 2026, firm words and the L1 rule switches on).
-PRODUCTION_ID = "e1a0385a9c65"
+# The id production's `python -m app.ai.profile --json` gave after its last
+# switch change (M4 on, 20 Dec 2026), read on 23 Dec 2026, and the release
+# it ran (its CARLINK_RELEASE: the commit's first 12 hex; tag
+# v2026.12.20.1). The 6 Dec set (without the four lines above) was
+# e1a0385a9c65. UPDATING b.
+PRODUCTION_ID = "12f2cc41edcb"
+PRODUCTION_RELEASE = "24abbe1bd829"
+PRODUCTION_READ_ON = "23 Dec 2026"
 
 # Every switch infra/docker-compose.prod.yml passes that changes what the
 # AI is asked or what becomes of its answer (profile.INCLUDED), away from
@@ -334,8 +393,8 @@ def check(cond, label: str, why="") -> bool:
 
 def clean_env(**extra) -> dict:
     env = {k: v for k, v in os.environ.items()
-           if not (k.startswith(("INTAKE_", "GEMINI_")) or k in ("C10_TEST_ROOT", "DATABASE_URL", "STORAGE_DIR",
-                                                                 "SECRETS_DIR", "BENCHMARK_SCRATCH"))}
+           if not (k.startswith(("INTAKE_", "GEMINI_")) or k in BOT_AND_ANNEX_SWITCHES
+                   or k in ("C10_TEST_ROOT", "DATABASE_URL", "STORAGE_DIR", "SECRETS_DIR", "BENCHMARK_SCRATCH"))}
     env.update(PYTHONIOENCODING="utf-8", **extra)
     return env
 
@@ -346,15 +405,19 @@ def golden_env(root: Path) -> dict:
     return clean_env(C10_TEST_ROOT=str(root))
 
 
-# The scenarios on master 40b57df's tree, hashed (goldens.digest): taken
-# with --golden, which prints them only when this tree and 40b57df agree
-# (re-taken with the re-read, ALL_ON's C3 pair and sort prompt, and the
-# fallback scenario: both trees probed afresh).
+# The scenarios on PINNED's tree (24abbe1, production's release), hashed
+# (goldens.digest): taken with --golden on 23 Dec 2026, which prints them
+# only when this tree and PINNED agree (master 2fe68d9 and 24abbe1 agreed
+# on all four). "defaults" is the hash 40b57df gave, unchanged: no default
+# moved between the two pins. production, all_on and fallback moved with
+# PRODUCTION's four new lines (the seed in every reading request, the zone
+# rule's scope); 40b57df has none of those settings, so it can't be their
+# pin.
 GOLDEN = {
-    "production": "3dd3c651937e9bb3162185ac2da32857d0b49e8614abf86b9026acca0775b86c",
+    "production": "051162138585f39edc74f1768db91a336dbe96f860db02752431f4d533fdd2ee",
     "defaults": "8ddfd19ddf4d460712b8963975bc45982e46c5d0a4e1b62e7a1b23b8b0c5121f",
-    "all_on": "62c74b83c3c168e2464f60962caa61c43da335df6709a5d17e3b4fc95cbcd7a9",
-    "fallback": "1186bf9b720161608ee946c7d84e1bff065a117899190b8e45e92e86720eb9a9",
+    "all_on": "e85e828d76225c5625ffc1a8d8be1108c0796cd673bd9c852db6e0df4bb12304",
+    "fallback": "956280bf23d6b044a8597299cc4b3591677c840abc8a6b2a1b4a023dd1c15054",
 }
 
 
@@ -366,8 +429,18 @@ def profile_section() -> None:
     check(set(values) <= set(Settings.model_fields) and len(values) >= len(PRODUCTION) - 1,
           "PRODUCTION's lines parse as the app's settings (a setting it no longer has ignored)", sorted(values))
     got = profile.profile_id(Settings(_env_file=None, **{k.lower(): v for k, v in PRODUCTION.items()}))
-    check(got == PRODUCTION_ID, f"PRODUCTION makes production's detection profile id ({PRODUCTION_ID}): the list is "
-          "production's detection set", got)
+    check(got == PRODUCTION_ID, f"PRODUCTION makes production's detection profile id ({PRODUCTION_ID}, read on "
+          f"{PRODUCTION_READ_ON}): the list is production's detection set",
+          f"PRODUCTION makes {got}: production's set changed, or a line here is wrong -- see UPDATING b at the top")
+    # The release the id was read on, and the goldens' pin, are commits of
+    # this tree's history (CI checks out all of it), and the pin is that
+    # release: UPDATING b and c move them together.
+    released = git("rev-parse", "--verify", "--quiet", f"{PRODUCTION_RELEASE}^{{commit}}")
+    pinned = git("rev-parse", "--verify", "--quiet", f"{PINNED}^{{commit}}")
+    check(released is not None and released == pinned,
+          f"PINNED ({PINNED}) is the release production runs ({PRODUCTION_RELEASE})", (released, pinned))
+    check(released is not None and git("merge-base", "--is-ancestor", released, "HEAD") is not None,
+          "... and that release is in this tree's history (a merged commit, never a branch's)", released)
     # Each retired switch (profile.RETIRED) still set in the environment, at
     # a value it never had: ignored -- no error, no attribute, the frozen
     # value in the profile, production's id unchanged.
@@ -389,6 +462,19 @@ def profile_section() -> None:
           sorted(retired))
 
 
+def git(*args: str) -> str | None:
+    """git's output in this checkout (stripped), or None when it fails."""
+    import subprocess
+
+    done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def seeds(scenario: dict, part: str = "read") -> list:
+    """The seed each try of the scenario's reading sent (None: none)."""
+    return [a.get("seed") for r in scenario[part]["runs"] for a in r["attempts"] or []]
+
+
 def pinned_section() -> None:
     here, where = goldens.probe(SCRIPT, ROOT, golden_env(ROOT))
     if not check(here is not None, "the scenarios ran on this tree", where):
@@ -405,6 +491,11 @@ def pinned_section() -> None:
     prod = here["production"]
     check(prod["profile"]["id"] == PRODUCTION_ID, f"production: the run's own profile is {PRODUCTION_ID}",
           prod["profile"]["id"])
+    sent = seeds(prod)
+    check(sent and all(isinstance(x, int) and not isinstance(x, bool) for x in sent),
+          "production: every try of the reading sent a seed (GEMINI_SEED=photos, on since 19 Dec)", sent)
+    check(not any(x is not None for x in seeds(here["defaults"])), "defaults: no try sent a seed (the switch off)",
+          seeds(here["defaults"]))
     calls = prod["calls"]
     check(set(calls) == {"sort", "draft", "zone", "link"} and calls.count("draft") == 1,
           "production: the sort, one main read, the zone reads and the linked check, nothing else", calls)
