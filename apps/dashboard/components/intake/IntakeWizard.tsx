@@ -13,7 +13,7 @@ import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
-import { LinkMeter, uploadSlots } from "@/lib/uploadPacing";
+import { LinkMeter, linkTooSlowFor, mayStartUpload } from "@/lib/uploadPacing";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -28,6 +28,7 @@ import {
   getIntake,
   isFilingInterrupted,
   isPermanentFailure,
+  isTooSlow,
   isTransientFailure,
   processIntake,
   saveIntakeData,
@@ -56,6 +57,11 @@ const STEPS: { n: Step; label: string }[] = [
   { n: 4, label: "Parties" },
 ];
 
+// Photos waiting while the queue is paused (the link proved too slow for a
+// photo, review M2): failed but retryable, so Retry all sends them later.
+const PAUSED_REASON = "Paused: too slow";
+const PAUSED_MESSAGE =
+  "Not sent yet: the connection is too slow for photos right now (under 4 KB/s). Press Retry all when it is better (e.g. on Wi-Fi)";
 // Repaint the bytes-sent progress at most this often (the browser reports
 // it many times a second, and each repaint renders the wizard).
 const PROGRESS_PAINT_MS = 500;
@@ -167,6 +173,11 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // The upload link's measured speed, which sets how many go up at once.
   const [linkMeter] = useState(() => new LinkMeter());
   const progressPaintRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Uploads still sending bytes (the others in flight await the answer).
+  const sendingRef = useRef<Set<string>>(new Set());
+  // Set when a photo was stopped as too slow: no new upload starts until the
+  // person retries or adds photos (review M2).
+  const pausedRef = useRef(false);
   const draftIdRef = useRef<string | null>(initialDraftId);
   const creatingRef = useRef<Promise<string> | null>(null);
   const stageRef = useRef<IntakeStage | null>(null);
@@ -423,21 +434,60 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     setChangedAt((prev) => new Map(prev).set(photoId, at));
   }
 
+  /** The queue is paused: every photo still waiting to start becomes a
+   * failed, retryable one that says why (no data spent on it). */
+  function holdQueue() {
+    if (!uploadsRef.current.some((u) => u.status === "queued")) return;
+    uploadsRef.current = uploadsRef.current.map((u) =>
+      u.status === "queued" ? { ...u, status: "failed", permanent: false, reason: PAUSED_REASON, error: PAUSED_MESSAGE } : u
+    );
+    syncUploads();
+  }
+
   function pump() {
     const id = draftIdRef.current;
     if (!id) return;
+    if (pausedRef.current) {
+      holdQueue();
+      return;
+    }
     // How many go up at once: three keeps a 70-photo case moving (the server
     // does thumbnail work per upload); one at a time once the link is
     // measured too slow for the next photo (lib/uploadPacing.ts, QA-G12-10).
     for (;;) {
       const next = uploadsRef.current.find((u) => u.status === "queued");
-      if (!next || activeRef.current >= uploadSlots(linkMeter.bytesPerSec(Date.now()), next.size)) break;
+      if (
+        !next ||
+        !mayStartUpload({
+          active: activeRef.current,
+          sending: sendingRef.current.size,
+          linkBytesPerSec: linkMeter.bytesPerSec(Date.now()),
+          nextBytes: next.size,
+        })
+      )
+        break;
+      // The link has averaged too little for this photo over minutes: start
+      // no more until Retry (review M2).
+      if (linkTooSlowFor(linkMeter.averageBytesPerSec(Date.now()), next.size)) {
+        pausedRef.current = true;
+        holdQueue();
+        return;
+      }
       activeRef.current += 1;
-      patchUpload(next.key, { status: "uploading", sent: 0 });
+      sendingRef.current.add(next.key);
+      patchUpload(next.key, { status: "uploading", sent: 0, waiting: false });
       uploadIntakePhoto(id, next.file, next.position, {
-        onProgress: (sent, moved) => {
-          linkMeter.add(Date.now(), moved);
-          noteSent(next.key, sent);
+        link: linkMeter,
+        onProgress: (sent) => noteSent(next.key, sent),
+        onSent: () => {
+          // Every byte gone: the answer is awaited, and in one-at-a-time
+          // mode the next photo may start (review L5).
+          sendingRef.current.delete(next.key);
+          uploadsRef.current = uploadsRef.current.map((u) =>
+            u.key === next.key && u.status === "uploading" ? { ...u, waiting: true } : u
+          );
+          syncUploads();
+          pump();
         },
       })
         .then((res) => {
@@ -464,6 +514,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
         .catch((e: unknown) => {
           const error = e instanceof Error ? e.message : String(e);
           const reason = uploadFailureReason(e);
+          // The link proved too slow for a photo: start no more (review M2).
+          if (isTooSlow(e)) pausedRef.current = true;
           if (isTransientFailure(e) && next.attempts < UPLOAD_RETRY_DELAYS_MS.length) {
             const asked = e instanceof IntakeRequestError ? (e.retryAfterMs ?? 0) : 0;
             const wait = Math.min(MAX_RETRY_AFTER_MS, Math.max(UPLOAD_RETRY_DELAYS_MS[next.attempts], asked));
@@ -480,6 +532,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
         })
         .finally(() => {
           activeRef.current -= 1;
+          sendingRef.current.delete(next.key);
           pump();
           // Queue drained: reload once for the server's P-number labels.
           if (activeRef.current === 0 && !uploadsRef.current.some((u) => u.status === "queued" || u.status === "retrying")) refresh();
@@ -525,6 +578,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     syncUploads();
     if (!items.some((u) => u.status === "queued")) return;
 
+    // New photos: the person wants them sent, so a paused queue starts again.
+    pausedRef.current = false;
+    linkMeter.restartAverage();
     try {
       await ensureDraft();
       if (!state) await refresh();
@@ -547,6 +603,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
       uploadsRef.current.filter((u) => u.status === "failed" && !u.permanent && (key === undefined || u.key === key)).map((u) => u.key)
     );
     if (!retried.size) return;
+    pausedRef.current = false; // Retry lifts a pause (too slow, review M2)
+    linkMeter.restartAverage();
     uploadsRef.current = uploadsRef.current.map((u) =>
       retried.has(u.key) ? { ...u, status: "queued", attempts: 0, error: undefined, reason: undefined } : u
     );

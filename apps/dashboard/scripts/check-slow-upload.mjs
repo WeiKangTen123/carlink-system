@@ -6,21 +6,31 @@
  * but every try was cut off at a flat 120 s and started again from zero:
  * 0 of 6 arrived in 16 minutes (results/Q3.md).
  *
- * Now (lib/uploadPacing.ts, lib/intake.ts uploadIntakePhoto):
+ * Now (lib/uploadPacing.ts, lib/intake.ts uploadIntakePhoto, the wizard's
+ * pump):
  *   - a try is given up only when no byte has gone for 60 s, when the
- *     server has not answered 120 s after the last byte, or when it is still
- *     sending after uploadCapMs (under 4 KB/s; not sent again by itself);
- *   - one photo at a time once the link is measured too slow for the next
- *     photo (over 20 s alone), else three as before;
- *   - the progress bar moves with the bytes sent.
+ *     server has not answered 120 s after the last byte, or when the link
+ *     as a whole (every photo together) has averaged, over at least 3 min,
+ *     too little for the photo (a 4 MB photo: under 4 KB/s). Sharing the
+ *     link never makes a photo "too slow" (review M1);
+ *   - after a too-slow photo the queue holds: the photos still waiting are
+ *     marked failed but retryable, no data is spent on them (review M2);
+ *   - one photo sending at a time once the link is measured too slow for the
+ *     next photo (over 20 s alone), the next starting when the last byte of
+ *     the current one has gone (review L5); else three as before;
+ *   - the progress bar moves with the bytes sent, and says when it is
+ *     waiting for the server (review L6).
  * The photo itself is sent exactly as before (no resizing or re-encoding).
  *
  *   node apps/dashboard/scripts/check-slow-upload.mjs
  *
- * Unit checks on the pacing helpers, a simulation of the upload queue on a
- * shared slow link (the new pacing against master's flat time box), then
- * static checks on the source. Prints one line per check and exits 1 if any
- * fails. Needs Node with built-in type stripping (22.18+ / 24).
+ * Unit checks on the pacing helpers; a simulation of the upload queue on a
+ * shared slow link, driven by the real queue rule (mayStartUpload), the
+ * real watch and the real error mapping (uploadGivenUp, isTransientFailure,
+ * isTooSlow), against master's flat time box; the real uploadIntakePhoto
+ * against a fake XMLHttpRequest (review L4); then static checks on the
+ * source. Prints one line per check and exits 1 if any fails. Needs Node
+ * with built-in type stripping (22.18+ / 24).
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -31,8 +41,15 @@ process.removeAllListeners("warning");
 process.on("warning", (w) => {
   if (w.code !== "MODULE_TYPELESS_PACKAGE_JSON") console.error(w.stack ?? w.message);
 });
+// lib/intake.ts imports lib/api.ts, which imports React's cache and Next's
+// redirect: neither runs here, so small stand-ins take their place.
+const STUBS = {
+  "next/navigation": "export const redirect = () => { throw new Error('redirect'); }; export const unstable_rethrow = () => {};",
+  react: "export const cache = (f) => f;",
+};
 registerHooks({
   resolve(specifier, context, next) {
+    if (STUBS[specifier]) return { url: `data:text/javascript,${encodeURIComponent(STUBS[specifier])}`, shortCircuit: true };
     if (specifier.startsWith(".") && !/\.[cm]?[jt]s$/.test(specifier) && context.parentURL) {
       const url = new URL(`${specifier}.ts`, context.parentURL);
       if (existsSync(fileURLToPath(url))) return next(url.href, context);
@@ -40,29 +57,38 @@ registerHooks({
     return next(specifier, context);
   },
 });
+// The browser side of lib/api.ts: a window to send "signed out" to, and the
+// same-origin /api base production builds with.
+globalThis.window = new EventTarget();
+process.env.NEXT_PUBLIC_API_BASE_URL = "/api";
 
 let failed = 0;
-function check(name, fn) {
+async function check(name, fn) {
   try {
-    fn();
-    console.log(`ok   ${name}`);
+    const said = await fn();
+    console.log(`ok   ${name}${typeof said === "string" ? `\n     ${said}` : ""}`);
   } catch (err) {
     failed += 1;
     console.log(`FAIL ${name}\n     ${err.message}`);
   }
 }
 
-let U = null;
-try {
-  U = await import("../lib/uploadPacing.ts");
-} catch (err) {
-  failed += 1;
-  console.log(`FAIL lib/uploadPacing.ts loads\n     ${err.message}`);
+async function load(rel) {
+  try {
+    return await import(rel);
+  } catch (err) {
+    failed += 1;
+    console.log(`FAIL ${rel} loads\n     ${err.message}`);
+    return null;
+  }
 }
-const pacing = (name, fn) => check(name, () => {
-  assert.ok(U, "lib/uploadPacing.ts is missing");
-  fn();
-});
+const U = await load("../lib/uploadPacing.ts");
+const I = await load("../lib/intake.ts");
+const pacing = (name, fn) =>
+  check(name, async () => {
+    assert.ok(U && I && U.mayStartUpload && I.uploadGivenUp && I.isTooSlow, "the new pacing code is missing");
+    return fn();
+  });
 
 const source = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
@@ -70,70 +96,122 @@ const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
 // Made-up sizes only. Slow 4G's upload speed, as measure_speed.py sets it:
 // 750 kbit/s x 0.9, in bytes a second.
 const SLOW_4G_UP = (750e3 / 8) * 0.9;
+const KB = 1024;
 const PHONE_PHOTO = 4_130_000; // a 4000x3000 camera JPEG, as Q3 sent
 const NORMAL_PHOTO = 450_000; // a "standard size" share, as Q3's 40-photo set
 
+/** Calls w.check every second, as the page does, from `from` to `to` ms;
+ * the first verdict, with when, or null. progress(t) may report bytes. */
+function run(w, from, to, { progress, link } = {}) {
+  for (let t = from + 1000; t <= to; t += 1000) {
+    progress?.(t);
+    const v = w.check(t, link ? link() : null);
+    if (v) return { v, t };
+  }
+  return null;
+}
+
 // ---- the time box of one try ------------------------------------------------------------------
 
-pacing("a try still sending at a shared 28 kB/s is not given up (master cut it at 120 s)", () => {
+await pacing("a try still sending at a shared 28 kB/s is not given up (master cut it at 120 s)", () => {
   const w = new U.UploadWatch(PHONE_PHOTO, 0);
   const rate = SLOW_4G_UP / 3;
-  let t = 0;
   let sent = 0;
-  while (sent < PHONE_PHOTO) {
-    t += 200;
-    sent = Math.min(PHONE_PHOTO, sent + (rate * 200) / 1000);
-    w.progress(t, sent);
-    assert.equal(w.check(t), null, `given up at ${t / 1000} s with ${Math.round(sent)} bytes sent`);
+  let t = 0;
+  for (; sent < PHONE_PHOTO; t += 1000) {
+    sent = Math.min(PHONE_PHOTO, sent + rate);
+    w.progress(t + 1000, sent);
+    assert.equal(w.check(t + 1000), null, `given up at ${(t + 1000) / 1000} s with ${Math.round(sent)} bytes sent`);
   }
   assert.ok(t > 140_000, `the photo took ${t / 1000} s, longer than master's 120 s`);
   w.allSent(t);
-  assert.equal(w.check(t + 119_000), null, "the server has 120 s to answer");
-  assert.equal(w.check(t + 121_000), "no_answer");
+  assert.equal(run(w, t, t + 120_000), null, "the server has 120 s to answer");
+  assert.deepEqual(run(w, t + 120_000, t + 122_000)?.v, "no_answer");
 });
 
-pacing("a try with no byte sent for 60 s is given up as stalled; any byte restarts the wait", () => {
+await pacing("a try with no byte sent for 60 s is given up as stalled; any byte restarts the wait", () => {
   const w = new U.UploadWatch(PHONE_PHOTO, 0);
   w.progress(1_000, 16_384);
-  assert.equal(w.check(60_000), null);
+  assert.equal(run(w, 0, 60_000), null);
   w.progress(60_500, 32_768);
-  assert.equal(w.check(120_000), null, "the byte at 60.5 s restarted the 60 s");
-  assert.equal(w.check(120_600), "stalled");
+  assert.equal(run(w, 60_000, 120_000), null, "the byte at 60.5 s restarted the 60 s");
+  assert.deepEqual(run(w, 120_000, 122_000), { v: "stalled", t: 121_000 });
   assert.equal(U.UPLOAD_STALL_MS, 60_000, "nginx's own client_body_timeout default");
   const quiet = new U.UploadWatch(NORMAL_PHOTO, 0);
-  assert.equal(quiet.check(60_001), "stalled", "nothing at all sent in 60 s");
+  assert.deepEqual(run(quiet, 0, 70_000), { v: "stalled", t: 61_000 }, "nothing at all sent in 60 s");
 });
 
-pacing("the same progress twice, or a smaller number, is not progress", () => {
+await pacing("the same progress twice, or a smaller number, is not progress", () => {
   const w = new U.UploadWatch(PHONE_PHOTO, 0);
   assert.equal(w.progress(1_000, 50_000), 50_000);
   assert.equal(w.progress(2_000, 50_000), 0);
   assert.equal(w.progress(3_000, 40_000), 0);
   assert.equal(w.progress(4_000, 70_000), 20_000);
-  assert.equal(w.check(63_999), null);
-  assert.equal(w.check(64_001), "stalled", "the last real move was at 4 s");
+  assert.deepEqual(run(w, 0, 70_000), { v: "stalled", t: 65_000 }, "the last real move was at 4 s");
 });
 
-pacing("a try trickling under 4 KB/s is stopped at its cap (15 min, longer for big photos)", () => {
+await pacing("too slow is judged on the link as a whole, after 3 min: under 4 KB/s for a 4 MB photo (review M1)", () => {
+  // Alone at 3 KB/s: too slow at 3 min, with about 0.5 MB sent (master's
+  // time box spent 16 min and 2.9 MB on the same link for nothing).
+  const alone = new U.UploadWatch(PHONE_PHOTO, 0);
+  const r = run(alone, 0, 30 * 60_000, { progress: (t) => alone.progress(t, (t / 1000) * 3 * KB) });
+  assert.deepEqual(r, { v: "too_slow", t: U.UPLOAD_JUDGE_MS });
+  // Its share is 2 KB/s, but three photos share a 6 KB/s link: never too slow.
+  let link = 0;
+  const shared = new U.UploadWatch(PHONE_PHOTO, 0, link);
+  const r2 = run(shared, 0, 34 * 60_000, {
+    progress: (t) => {
+      link += 6 * KB;
+      shared.progress(t, Math.min(PHONE_PHOTO, (t / 1000) * 2 * KB));
+    },
+    link: () => link,
+  });
+  assert.equal(r2, null, "a photo sharing a 6 KB/s link is never too slow for its share");
+  // The same share, no link given: judged on its own bytes (2 KB/s).
+  const own = new U.UploadWatch(PHONE_PHOTO, 0);
+  assert.equal(run(own, 0, 10 * 60_000, { progress: (t) => own.progress(t, (t / 1000) * 2 * KB) })?.v, "too_slow");
+  // A small photo on a slow link: it can finish in its 15 min, not too slow.
+  const small = new U.UploadWatch(NORMAL_PHOTO, 0);
+  assert.equal(run(small, 0, 140_000, { progress: (t) => small.progress(t, Math.min(NORMAL_PHOTO, (t / 1000) * 3.5 * KB)) }), null);
+  // A short dip on a good link (a lift: 30 s at almost nothing) is not too slow.
+  const dip = new U.UploadWatch(PHONE_PHOTO, 0);
+  let sent = 0;
+  const r3 = run(dip, 0, 200_000, { // still sending at 200 s, judged from 180 s
+    progress: (t) => {
+      sent += t > 60_000 && t <= 90_000 ? 100 : 20 * KB;
+      dip.progress(t, Math.min(PHONE_PHOTO, sent));
+    },
+  });
+  assert.equal(r3, null);
+  assert.ok(sent < PHONE_PHOTO, "still sending when judged");
   assert.equal(U.uploadCapMs(NORMAL_PHOTO), 15 * 60_000);
   assert.equal(U.uploadCapMs(PHONE_PHOTO), Math.round((PHONE_PHOTO / 4096) * 1000), "a 4.1 MB photo: about 17 min");
-  assert.ok(U.uploadCapMs(25 * 1024 * 1024) > 100 * 60_000, "a 25 MB photo: over 100 min");
+});
+
+await pacing("a frozen tab that wakes up judges nothing at its first check (review L2)", () => {
   const w = new U.UploadWatch(PHONE_PHOTO, 0);
-  const cap = U.uploadCapMs(PHONE_PHOTO);
-  let t = 0;
-  for (let sent = 0; t <= cap; t += 1_000) {
-    sent += 2_000; // 2 kB/s: moving, but slower than the floor
-    w.progress(t, sent);
-    if (t < cap) assert.equal(w.check(t), null, `stopped early, at ${t / 1000} s`);
-  }
-  assert.equal(w.check(t), "too_slow");
-  // The cap is far above what a shared Slow 4G link needs (147 s).
-  assert.ok(cap > 5 * ((PHONE_PHOTO / (SLOW_4G_UP / 3)) * 1000));
+  w.progress(1_000, 64 * KB);
+  assert.equal(w.check(1_000), null);
+  // Frozen 10 minutes: the first check after it waits, the browser's queued
+  // progress then lands, and the next check sees it moving.
+  assert.equal(w.check(601_000), null, "just woken: not judged");
+  w.progress(601_100, 2_000 * KB);
+  assert.equal(w.check(602_000), null);
+  // Woken with nothing queued: the next check judges it stalled.
+  const dead = new U.UploadWatch(PHONE_PHOTO, 0);
+  dead.progress(1_000, 64 * KB);
+  assert.equal(dead.check(601_000), null);
+  assert.equal(dead.check(602_000), "stalled");
+  // Waiting for the answer: the same.
+  const answer = new U.UploadWatch(NORMAL_PHOTO, 0);
+  answer.allSent(1_000);
+  assert.equal(answer.check(400_000), null);
+  assert.equal(answer.check(401_000), "no_answer");
 });
 
 // ---- how many at once ---------------------------------------------------------------------------
 
-pacing("three at once until the link is measured; one at a time when the next photo is slow on it", () => {
+await pacing("three at once until the link is measured; one sending at a time when the next photo is slow on it", () => {
   assert.equal(U.uploadSlots(null, PHONE_PHOTO), 3, "unknown speed: as before");
   assert.equal(U.uploadSlots(0, PHONE_PHOTO), 3);
   assert.equal(U.uploadSlots(SLOW_4G_UP, PHONE_PHOTO), 1, "4.1 MB alone on Slow 4G: about 49 s");
@@ -141,48 +219,75 @@ pacing("three at once until the link is measured; one at a time when the next ph
   assert.equal(U.uploadSlots(2_000_000, 25 * 1024 * 1024), 3, "a 25 MB photo on a 16 Mbit/s link: 13 s");
   assert.equal(U.uploadSlots(100_000, 2_000_000), 3, "exactly 20 s is not slow");
   assert.equal(U.uploadSlots(100_000, 2_000_001), 1);
+  const q = (active, sending, rate, bytes = PHONE_PHOTO) => U.mayStartUpload({ active, sending, linkBytesPerSec: rate, nextBytes: bytes });
+  // Fast or unknown: as before, up to 3 in flight.
+  assert.deepEqual([q(0, 0, null), q(2, 2, null), q(3, 3, null), q(3, 0, null)], [true, true, false, false]);
+  assert.deepEqual([q(2, 1, 10e6), q(3, 1, 10e6)], [true, false]);
+  // Slow: one sending; the next may start while the current awaits its answer (L5).
+  assert.deepEqual([q(1, 1, SLOW_4G_UP), q(1, 0, SLOW_4G_UP), q(2, 0, SLOW_4G_UP), q(3, 0, SLOW_4G_UP)], [false, true, true, false]);
 });
 
-pacing("the link meter: the bytes of every upload together, over its window", () => {
+await pacing("the link meter: the bytes of every upload together, over its window; and their total", () => {
   const m = new U.LinkMeter();
   assert.equal(m.bytesPerSec(0), null, "nothing measured yet");
-  // Three uploads sharing Slow 4G, each reporting every 200 ms.
   let t = 0;
   for (; t < 2_000; t += 200) for (let i = 0; i < 3; i++) m.add(t + 200, (SLOW_4G_UP / 3) * 0.2);
   assert.equal(m.bytesPerSec(2_000), null, "under 3 s of sending measures nothing yet");
   for (; t < 30_000; t += 200) for (let i = 0; i < 3; i++) m.add(t + 200, (SLOW_4G_UP / 3) * 0.2);
   const rate = m.bytesPerSec(30_000);
   assert.ok(Math.abs(rate - SLOW_4G_UP) / SLOW_4G_UP < 0.05, `about the link's speed (${Math.round(rate)})`);
-  // Nothing sent for a while (no photos queued): the last estimate stays.
-  assert.equal(m.bytesPerSec(600_000), rate);
+  assert.ok(Math.abs(m.total - SLOW_4G_UP * 30) < 1, "total: every byte added");
+  assert.equal(m.bytesPerSec(600_000), rate, "nothing sent for a while: the last estimate stays");
   m.add(600_100, 10_000);
   assert.equal(m.bytesPerSec(601_000), rate, "a new batch starts from the last estimate");
   m.add(604_100, 10_000);
   assert.ok(m.bytesPerSec(604_200) < rate / 10, "then measures afresh");
+  const before = m.total;
   m.add(605_000, 0);
   m.add(605_000, -5);
+  assert.equal(m.total, before);
+});
+
+await pacing("the link's average: over a spell of sending of at least 3 min; a stall or Retry starts a new one", () => {
+  const m = new U.LinkMeter();
+  for (let t = 1_000; t <= 120_000; t += 1_000) m.add(t, 3 * KB);
+  assert.equal(m.averageBytesPerSec(120_000), null, "2 min: not judged yet");
+  for (let t = 121_000; t <= 200_000; t += 1_000) m.add(t, 3 * KB);
+  const avg = m.averageBytesPerSec(200_000);
+  assert.ok(Math.abs(avg - 3 * KB) < 50, `about 3 KB/s (${Math.round(avg)})`);
+  assert.equal(U.linkTooSlowFor(avg, PHONE_PHOTO), true, "too slow for a 4 MB photo");
+  assert.equal(U.linkTooSlowFor(avg, NORMAL_PHOTO), false, "not for a 0.45 MB one (15 min at 3 KB/s: 2.7 MB)");
+  assert.equal(U.linkTooSlowFor(null, PHONE_PHOTO), false, "unknown: not too slow");
+  assert.equal(U.linkTooSlowFor(4 * KB, PHONE_PHOTO), false, "4 KB/s: the floor itself is enough");
+  assert.equal(m.averageBytesPerSec(261_000), null, "nothing sent for over 60 s: the spell is over");
+  m.add(262_000, 50 * KB);
+  assert.equal(m.averageBytesPerSec(262_000), null, "a new spell, judged afresh");
+  for (let t = 263_000; t <= 500_000; t += 1_000) m.add(t, 50 * KB);
+  assert.equal(U.linkTooSlowFor(m.averageBytesPerSec(500_000), PHONE_PHOTO), false);
+  m.restartAverage();
+  assert.equal(m.averageBytesPerSec(500_000), null, "Retry: forgotten");
 });
 
 // ---- the progress bar ---------------------------------------------------------------------------
 
-pacing("the bar counts bytes: finished photos whole, the current try's bytes, nothing for a retry", () => {
+await pacing("the bar counts bytes: finished photos whole, the current try's bytes, nothing for a retry", () => {
   const MB = 1_000_000;
   const t = U.uploadTotals([
     { status: "done", size: 4 * MB },
     { status: "duplicate", size: 1 * MB },
     { status: "uploading", size: 4 * MB, sent: 1 * MB },
-    { status: "uploading", size: 2 * MB, sent: 5 * MB }, // the form's own bytes: capped at the photo
+    { status: "uploading", size: 2 * MB, sent: 5 * MB, waiting: true }, // the form's own bytes: capped
     { status: "retrying", size: 4 * MB, sent: 3 * MB },
     { status: "queued", size: 4 * MB },
     { status: "failed", size: 1 * MB },
     { status: "rejected", size: 30 * MB },
   ]);
-  assert.deepEqual(t, { finished: 2, count: 7, sentBytes: 8 * MB, totalBytes: 20 * MB, pct: 40 });
-  assert.equal(U.uploadTotals([{ status: "uploading", size: 1000, sent: 999 }]).pct, 99, "100% only when every byte is in");
+  assert.deepEqual(t, { finished: 2, count: 7, sentBytes: 8 * MB - 1, totalBytes: 20 * MB, pct: 39, sending: 1, waiting: 1 });
+  // L6: all sent but the answer not back yet: 99%, not 100%.
+  assert.equal(U.uploadTotals([{ status: "uploading", size: 1000, sent: 1300, waiting: true }]).pct, 99);
   assert.equal(U.uploadTotals([{ status: "done", size: 1000 }]).pct, 100);
   assert.equal(U.uploadTotals([]).pct, 0);
   assert.equal(U.uploadTotals([{ status: "done", size: 0 }, { status: "queued", size: 0 }]).pct, 50, "empty files: by count");
-  // One phone photo a minute into Slow 4G: the bar moves, the count does not.
   const one = U.uploadTotals([
     { status: "uploading", size: PHONE_PHOTO, sent: SLOW_4G_UP * 30 },
     ...Array.from({ length: 5 }, () => ({ status: "queued", size: PHONE_PHOTO })),
@@ -193,59 +298,82 @@ pacing("the bar counts bytes: finished photos whole, the current try's bytes, no
 
 // ---- the queue on a slow shared link: a simulation ---------------------------------------------
 //
-// The wizard's queue (components/intake/IntakeWizard.tsx pump): a photo
-// starts when one finishes or a retry is due, transient failures retried
-// after 2, 5 and 12 s (lib/intake.ts UPLOAD_RETRY_DELAYS_MS), at most 3
-// retries. The link's upload speed is shared evenly by the photos sending;
-// the answer comes back a round trip plus a moment after the last byte.
+// The wizard's queue (components/intake/IntakeWizard.tsx pump) with the
+// real rule for starting a photo (mayStartUpload), the real watch fed with
+// the link's total (UploadWatch, LinkMeter), checks every second, and the
+// real error mapping (uploadGivenUp, isTransientFailure, isTooSlow):
+// transient failures retried after 2, 5 and 12 s, at most 3 retries; a
+// too-slow photo holds the queue (the waiting photos fail, retryable). The
+// link's upload speed is shared evenly by the photos sending; the answer
+// comes back a round trip plus a moment after the last byte.
 
 const RETRY_DELAYS = [2000, 5000, 12000];
 const ANSWER_MS = 1200; // Slow 4G's 562.5 ms each way, plus the server's work
+const STEP = 100;
 
-function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 60 * 60_000 }) {
+function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 3 * 60 * 60_000 }) {
   const items = sizes.map((size) => ({ size, status: "queued", attempts: 0, sent: 0, try: null, retryAt: 0 }));
   const meter = pacingNew ? new U.LinkMeter() : null;
   const masterTimeout = (bytes) => Math.max(120_000, Math.round(bytes / 64)); // master's lib/intake.ts
-  const STEP = 100;
+  const sending = new Set();
   let active = 0;
+  let paused = false;
   let sentTotal = 0;
 
   function pump(t) {
+    if (paused) {
+      for (const u of items) if (u.status === "queued") u.status = "paused";
+      return;
+    }
     for (;;) {
       const next = items.find((u) => u.status === "queued");
       if (!next) break;
-      const slots = pacingNew ? U.uploadSlots(meter.bytesPerSec(t), next.size) : 3;
-      if (active >= slots) break;
+      const ok = pacingNew
+        ? U.mayStartUpload({ active, sending: sending.size, linkBytesPerSec: meter.bytesPerSec(t), nextBytes: next.size })
+        : active < 3;
+      if (!ok) break;
+      if (pacingNew && U.linkTooSlowFor(meter.averageBytesPerSec(t), next.size)) {
+        paused = true;
+        for (const u of items) if (u.status === "queued") u.status = "paused";
+        return;
+      }
       active += 1;
+      sending.add(next);
       next.status = "uploading";
       next.sent = 0;
-      next.try = { started: t, sentAt: null, watch: pacingNew ? new U.UploadWatch(next.size, t) : null };
+      next.try = { started: t, sentAt: null, watch: pacingNew ? new U.UploadWatch(next.size, t, meter.total) : null };
     }
   }
-  function finish(u, verdict, t) {
+  function finish(u, err, t) {
     active -= 1;
-    if (!verdict) {
+    sending.delete(u);
+    if (!err) {
       u.status = "done";
       u.doneAt = t;
-    } else if (u.attempts < RETRY_DELAYS.length && verdict !== "too_slow") {
-      u.status = "retrying";
-      u.retryAt = t + RETRY_DELAYS[u.attempts];
-      u.attempts += 1;
     } else {
-      u.status = "failed";
+      const transient = pacingNew ? I.isTransientFailure(err) : true; // master: every time-out was retried
+      if (pacingNew && I.isTooSlow(err)) paused = true;
+      if (transient && u.attempts < RETRY_DELAYS.length) {
+        u.status = "retrying";
+        u.retryAt = t + RETRY_DELAYS[u.attempts];
+        u.attempts += 1;
+      } else {
+        u.status = "failed";
+        u.reason = pacingNew ? I.uploadFailureReason(err) : "Timed out";
+      }
     }
     pump(t);
   }
 
   let t = 0;
   pump(t);
-  while (t < limitMs && !items.every((u) => u.status === "done" || u.status === "failed")) {
+  const over = () => items.every((u) => ["done", "failed", "paused"].includes(u.status));
+  while (t < limitMs && !over()) {
     const linkUp = !(dead && t >= dead[0] && t < dead[1]);
     t += STEP;
-    // The link's speed, shared evenly by the photos still sending.
-    const sending = items.filter((u) => u.status === "uploading" && u.try.sentAt === null);
-    const share = linkUp && sending.length ? (rate * STEP) / 1000 / sending.length : 0;
-    for (const u of sending) {
+    const flowing = items.filter((u) => u.status === "uploading" && u.try.sentAt === null);
+    const share = linkUp && flowing.length ? (rate * STEP) / 1000 / flowing.length : 0;
+    for (const u of flowing) {
       const moved = Math.min(share, u.size - u.sent);
       u.sent += moved;
       sentTotal += moved;
@@ -255,7 +383,11 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 60 * 60_000 }
       }
       if (u.sent >= u.size) {
         u.try.sentAt = t;
-        if (pacingNew) u.try.watch.allSent(t);
+        if (pacingNew) {
+          u.try.watch.allSent(t);
+          sending.delete(u); // onSent: the next may start (L5)
+          pump(t);
+        }
       }
     }
     for (const u of items.filter((x) => x.status === "uploading")) {
@@ -263,8 +395,13 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 60 * 60_000 }
         finish(u, null, t);
         continue;
       }
-      const verdict = pacingNew ? u.try.watch.check(t) : t - u.try.started > masterTimeout(u.size) ? "timeout" : null;
-      if (verdict) finish(u, verdict, t);
+      if (pacingNew) {
+        if ((t - u.try.started) % 1000 !== 0) continue; // the page checks every second
+        const verdict = u.try.watch.check(t, meter.total);
+        if (verdict) finish(u, I.uploadGivenUp(verdict, u.size), t);
+      } else if (t - u.try.started > masterTimeout(u.size)) {
+        finish(u, "timeout", t);
+      }
     }
     for (const u of items.filter((x) => x.status === "retrying" && x.retryAt <= t)) {
       u.status = "queued";
@@ -275,104 +412,362 @@ function simulate({ sizes, rate, pacingNew, dead = null, limitMs = 60 * 60_000 }
   return {
     done: done.length,
     failed: items.filter((u) => u.status === "failed").length,
+    paused: items.filter((u) => u.status === "paused").length,
+    reasons: [...new Set(items.map((u) => u.reason).filter(Boolean))],
     endS: t / 1000,
     lastDoneS: done.length ? Math.max(...done.map((u) => u.doneAt)) / 1000 : null,
+    arrivedS: done.map((u) => u.doneAt / 1000).sort((a, b) => a - b),
     sentMB: sentTotal / 1e6,
     retries: items.reduce((a, u) => a + u.attempts, 0),
   };
 }
 
+const said = (r) => `${r.done}/6 arrived, ${r.failed} failed, ${r.paused} held, ${r.retries} retries, ${r.sentMB.toFixed(2)} MB sent, ${r.lastDoneS ?? r.endS} s`;
 const PHONE_SET = Array.from({ length: 6 }, () => PHONE_PHOTO);
+const SMALL_PHOTO = 300_000;
+const MIXED_SET = [SMALL_PHOTO, SMALL_PHOTO, SMALL_PHOTO, PHONE_PHOTO, PHONE_PHOTO, PHONE_PHOTO];
 const MAIN_SET = Array.from({ length: 40 }, () => NORMAL_PHOTO);
+const NEEDED_MB = (6 * PHONE_PHOTO) / 1e6;
 
-check("simulated master: 6 phone photos on Slow 4G -- none arrives, every try cut off (Q3's 0 / 6)", () => {
-  assert.ok(U, "lib/uploadPacing.ts is missing (needed by the simulation)");
+await check("simulated master: 6 phone photos on Slow 4G -- none arrives, every try cut off (Q3's 0 / 6)", () => {
   const r = simulate({ sizes: PHONE_SET, rate: SLOW_4G_UP, pacingNew: false });
   assert.equal(r.done, 0, `master's flat 120 s: ${r.done} arrived`);
   assert.equal(r.failed, 6);
   assert.ok(r.sentMB > 60, `and about ${Math.round(r.sentMB)} MB of mobile data spent for nothing`);
+  return said(r);
 });
 
-pacing("simulated now: all 6 phone photos arrive on Slow 4G within 8 minutes, nothing sent twice", () => {
+await pacing("simulated now: all 6 phone photos arrive on Slow 4G within 8 minutes, each sent once", () => {
   const r = simulate({ sizes: PHONE_SET, rate: SLOW_4G_UP, pacingNew: true });
   assert.equal(r.done, 6, `${r.done} of 6 arrived`);
   assert.equal(r.retries, 0);
   assert.ok(r.lastDoneS < 8 * 60, `all in by ${r.lastDoneS} s`);
   const ideal = (6 * PHONE_PHOTO) / SLOW_4G_UP;
-  assert.ok(r.lastDoneS < ideal * 1.1, `within 10% of the link's own ${Math.round(ideal)} s (${r.lastDoneS} s)`);
-  assert.ok(Math.abs(r.sentMB - (6 * PHONE_PHOTO) / 1e6) < 0.01, `${r.sentMB.toFixed(2)} MB sent: each photo once`);
+  assert.ok(r.lastDoneS < ideal * 1.05, `within 5% of the link's own ${Math.round(ideal)} s (${r.lastDoneS} s)`);
+  assert.ok(Math.abs(r.sentMB - NEEDED_MB) < 0.01, `${r.sentMB.toFixed(2)} MB sent: each photo once`);
+  return said(r);
 });
 
-pacing("simulated now: the 40 normal photos are no slower than master's three at a time", () => {
+await pacing("simulated now: the 40 normal photos are no slower than master's three at a time", () => {
   const before = simulate({ sizes: MAIN_SET, rate: SLOW_4G_UP, pacingNew: false });
   const after = simulate({ sizes: MAIN_SET, rate: SLOW_4G_UP, pacingNew: true });
   assert.equal(before.done, 40);
   assert.equal(after.done, 40);
   assert.ok(after.lastDoneS <= before.lastDoneS * 1.02, `${after.lastDoneS} s now, ${before.lastDoneS} s before`);
+  return `40/40 in ${after.lastDoneS} s now, ${before.lastDoneS} s before`;
 });
 
-pacing("simulated now: a 70 s dead spell mid-way -- the stalled try is sent again and every photo arrives", () => {
+for (const kbps of [6, 10, 12]) {
+  await pacing(`simulated now: a ${kbps} KB/s link (EDGE, weak 3G) -- all 6 arrive, each sent once (review M1)`, () => {
+    const r = simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: true });
+    assert.equal(r.done, 6, `${r.done} of 6 arrived (${JSON.stringify(r.reasons)})`);
+    assert.equal(r.retries, 0);
+    assert.ok(Math.abs(r.sentMB - NEEDED_MB) < 0.01, `${r.sentMB.toFixed(2)} MB sent; ${NEEDED_MB.toFixed(2)} needed`);
+    const ideal = (6 * PHONE_PHOTO) / (kbps * KB);
+    assert.ok(r.lastDoneS < ideal * 1.05, `${r.lastDoneS} s, the link's own ${Math.round(ideal)} s`);
+    return `${said(r)}; master: ${said(simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: false }))}`;
+  });
+}
+
+for (const kbps of [2, 3]) {
+  await pacing(`simulated now: a ${kbps} KB/s link (under the floor) -- stops early, holds the queue, spends less than master (review M2)`, () => {
+    const before = simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: false });
+    const r = simulate({ sizes: PHONE_SET, rate: kbps * KB, pacingNew: true });
+    assert.equal(r.done, 0);
+    assert.equal(r.retries, 0, "too slow: not sent again by itself");
+    assert.equal(r.failed + r.paused, 6);
+    assert.ok(r.paused >= 3, `${r.paused} photos held, never started`);
+    assert.deepEqual(r.reasons, ["Connection too slow"]);
+    assert.ok(r.sentMB <= before.sentMB, `${r.sentMB.toFixed(2)} MB sent now, ${before.sentMB.toFixed(2)} MB by master`);
+    assert.ok(r.endS <= U.UPLOAD_JUDGE_MS / 1000 + 5, `told after ${r.endS} s`);
+    return `${said(r)}; master: ${said(before)}`;
+  });
+}
+
+await pacing("simulated now: 3 small then 3 phone photos on 3 KB/s -- the small ones arrive, the link's average holds the rest unsent (review M2)", () => {
+  const before = simulate({ sizes: MIXED_SET, rate: 3 * KB, pacingNew: false });
+  const r = simulate({ sizes: MIXED_SET, rate: 3 * KB, pacingNew: true });
+  assert.equal(r.done, 3, "the three small photos can make it on 3 KB/s");
+  assert.equal(r.paused, 3, "the phone photos are held, not started");
+  assert.equal(r.failed, 0);
+  assert.ok(Math.abs(r.sentMB - (3 * SMALL_PHOTO) / 1e6) < 0.01, `${r.sentMB.toFixed(2)} MB: nothing spent on the held ones`);
+  assert.ok(r.sentMB <= before.sentMB);
+  return `${said(r)}; master: ${said(before)}`;
+});
+
+await pacing("simulated now: a 70 s dead spell mid-way -- the stalled try is sent again and every photo arrives", () => {
   const r = simulate({ sizes: PHONE_SET, rate: SLOW_4G_UP, pacingNew: true, dead: [100_000, 170_000] });
   assert.equal(r.done, 6);
   assert.ok(r.retries >= 1 && r.retries <= 3, `${r.retries} retries`);
+  return said(r);
 });
 
-pacing("simulated now: a link at 2 kB/s -- photos stop at their cap, not sent again by themselves", () => {
-  const r = simulate({ sizes: [PHONE_PHOTO], rate: 2_000, pacingNew: true, limitMs: 3 * 60 * 60_000 });
-  assert.equal(r.done, 0);
-  assert.equal(r.failed, 1);
-  assert.equal(r.retries, 0, "too slow: left for the person to Retry");
-  assert.ok(r.endS < U.uploadCapMs(PHONE_PHOTO) / 1000 + 5);
+// ---- the real upload function, against a fake XMLHttpRequest (review L4) -------------------------
+
+class FakeXHR {
+  static last = null;
+  static failOpen = false;
+  constructor() {
+    this.upload = {};
+    this.status = 0;
+    this.statusText = "";
+    this.responseText = "";
+    this.rawHeaders = "";
+    this.aborted = false;
+    FakeXHR.last = this;
+  }
+  open(method, url) {
+    if (FakeXHR.failOpen) throw new Error("open refused");
+    this.method = method;
+    this.url = url;
+  }
+  send(body) {
+    this.body = body;
+  }
+  abort() {
+    this.aborted = true;
+    this.onabort?.();
+  }
+  getAllResponseHeaders() {
+    return this.rawHeaders;
+  }
+  // what the browser would do
+  progress(loaded) {
+    this.upload.onprogress?.({ loaded, lengthComputable: true });
+  }
+  sentAll() {
+    this.upload.onload?.();
+  }
+  respond(status, body = "", headers = "content-type: application/json\r\n") {
+    this.status = status;
+    this.responseText = body;
+    this.rawHeaders = headers;
+    this.onload?.();
+  }
+  fail() {
+    this.onerror?.();
+  }
+}
+
+const real = { now: Date.now, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval, XHR: globalThis.XMLHttpRequest };
+let clock = 1_000_000;
+const intervals = new Map();
+let nextTimer = 1;
+Date.now = () => clock;
+globalThis.setInterval = (fn) => {
+  intervals.set(nextTimer, fn);
+  return nextTimer++;
+};
+globalThis.clearInterval = (id) => intervals.delete(id);
+globalThis.XMLHttpRequest = FakeXHR;
+/** The page's 1 s checks over `ms`; progress(t) may report bytes first. */
+function tick(ms, progress) {
+  for (let i = 0; i < ms; i += 1000) {
+    clock += 1000;
+    progress?.(clock);
+    for (const fn of [...intervals.values()]) fn();
+  }
+}
+const settle = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+const photo = (size, name = "IMG_0001.jpg") => new File([new Uint8Array(size).map((_, i) => i % 251)], name, { type: "image/jpeg" });
+
+await pacing("upload: the same multipart form to the same URL, the file's own bytes; progress, sent, answer", async () => {
+  const file = photo(5000);
+  const link = new U.LinkMeter();
+  const seen = [];
+  let sentCalls = 0;
+  const p = settle(I.uploadIntakePhoto("d1", file, 3, { link, onProgress: (n) => seen.push(n), onSent: () => sentCalls++ }));
+  const x = FakeXHR.last;
+  assert.equal(x.method, "POST");
+  assert.equal(x.url, "/api/intake/d1/photos");
+  assert.equal(x.withCredentials, true);
+  assert.ok(x.body instanceof FormData);
+  assert.deepEqual([...x.body.keys()], ["file", "position"]);
+  assert.equal(x.body.get("position"), "3");
+  const sent = x.body.get("file");
+  assert.equal(sent.name, "IMG_0001.jpg");
+  assert.equal(sent.type, "image/jpeg");
+  assert.deepEqual(new Uint8Array(await sent.arrayBuffer()), new Uint8Array(await file.arrayBuffer()), "byte for byte the file");
+  assert.equal(intervals.size, 1, "the 1 s check runs while it uploads");
+  x.progress(2000);
+  x.progress(2000);
+  x.progress(5200);
+  assert.deepEqual(seen, [2000, 5200]);
+  assert.equal(link.total, 5200, "its bytes feed the shared link meter");
+  x.sentAll();
+  assert.equal(sentCalls, 1);
+  x.respond(200, JSON.stringify({ photo: { id: "p1", label: "" } }));
+  const r = await p;
+  assert.ok(r.ok, r.e?.message);
+  assert.deepEqual(r.v, { photo: { id: "p1", label: "" } });
+  assert.equal(intervals.size, 0, "the check stops with the answer");
 });
+
+await pacing("upload: 401 tells SessionGuard and says Signed out; 413 and 422 are refusals; 503 with Retry-After is retried", async () => {
+  const told = [];
+  const listen = (e) => told.push(e.detail);
+  window.addEventListener("carlink:signed-out", listen);
+  let p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+  FakeXHR.last.respond(401, JSON.stringify({ detail: "Not signed in" }));
+  let r = await p;
+  window.removeEventListener("carlink:signed-out", listen);
+  assert.equal(r.e.status, 401);
+  assert.deepEqual(told, ["signed_out"]);
+  assert.equal(I.uploadFailureReason(r.e), "Signed out");
+  assert.equal(I.isTransientFailure(r.e), false);
+  for (const [status, words] of [[413, "Too large"], [422, null]]) {
+    p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+    FakeXHR.last.respond(status, JSON.stringify({ detail: "refused" }));
+    r = await p;
+    assert.equal(r.e.status, status);
+    assert.equal(I.isPermanentFailure(r.e), true, `${status} is permanent`);
+    assert.equal(I.isTransientFailure(r.e), false);
+    if (words) assert.equal(I.uploadFailureReason(r.e), words);
+  }
+  p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+  FakeXHR.last.respond(503, JSON.stringify({ detail: "Busy, try again" }), "content-type: application/json\r\nretry-after: 7\r\n");
+  r = await p;
+  assert.equal(I.isTransientFailure(r.e), true);
+  assert.equal(r.e.retryAfterMs, 7000, "Retry-After read from the answer's headers");
+  assert.equal(intervals.size, 0);
+});
+
+await pacing("upload: no connection, stalled and too slow give the right words, and only too slow is not retried", async () => {
+  let p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+  FakeXHR.last.fail();
+  let r = await p;
+  assert.equal(r.e.status, null);
+  assert.equal(I.uploadFailureReason(r.e), "No connection");
+  assert.equal(I.isTransientFailure(r.e), true);
+
+  p = settle(I.uploadIntakePhoto("d1", photo(100_000), 0));
+  let x = FakeXHR.last;
+  x.progress(16_384);
+  tick(62_000);
+  r = await p;
+  assert.ok(x.aborted, "the request is stopped");
+  assert.equal(I.uploadFailureReason(r.e), "Connection stalled");
+  assert.equal(I.isTransientFailure(r.e), true);
+  assert.equal(I.isTooSlow(r.e), false);
+
+  const big = photo(PHONE_PHOTO, "IMG_0002.jpg");
+  p = settle(I.uploadIntakePhoto("d1", big, 0)); // no link given: its own bytes
+  x = FakeXHR.last;
+  let n = 0;
+  tick(U.UPLOAD_JUDGE_MS + 2000, () => x.progress((n += 2 * KB)));
+  r = await p;
+  assert.ok(x.aborted);
+  assert.equal(I.uploadFailureReason(r.e), "Connection too slow");
+  assert.match(r.e.message, /too slow for this photo .*under 4 KB\/s.*Retry on a better connection/);
+  assert.equal(I.isTooSlow(r.e), true);
+  assert.equal(I.isTransientFailure(r.e), false, "not sent again by itself");
+  assert.equal(I.isPermanentFailure(r.e), false, "the person may still press Retry");
+  assert.ok(n < 400 * KB, `stopped after ${Math.round(n / KB)} KB, not most of the photo`);
+  assert.equal(intervals.size, 0);
+});
+
+await pacing("upload: sharing a link that is fast enough is never too slow (review M1)", async () => {
+  const link = new U.LinkMeter();
+  const p = settle(I.uploadIntakePhoto("d1", photo(PHONE_PHOTO), 0, { link }));
+  const x = FakeXHR.last;
+  let mine = 0;
+  tick(10 * 60_000, (t) => {
+    x.progress((mine += 2 * KB)); // its share: 2 KB/s
+    link.add(t, 4 * KB); // two other photos on the same 6 KB/s link
+  });
+  assert.equal(x.aborted, false);
+  x.sentAll();
+  x.respond(200, "{}");
+  assert.ok((await p).ok);
+});
+
+await pacing("upload: a frozen tab's first check after waking judges nothing (review L2)", async () => {
+  const p = settle(I.uploadIntakePhoto("d1", photo(PHONE_PHOTO), 0));
+  const x = FakeXHR.last;
+  x.progress(64 * KB);
+  clock += 10 * 60_000; // frozen 10 minutes
+  for (const fn of [...intervals.values()]) fn();
+  assert.equal(x.aborted, false, "not stalled on waking");
+  x.progress(2_000 * KB); // the progress the browser queued meanwhile
+  tick(1000);
+  assert.equal(x.aborted, false);
+  x.sentAll();
+  x.respond(200, "{}");
+  assert.ok((await p).ok);
+});
+
+await pacing("upload: the promise always settles -- 204, an answer Response refuses, open failing (review L1)", async () => {
+  let p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+  FakeXHR.last.respond(204, "", "");
+  let r = await p;
+  assert.equal(r.ok, false, "no JSON in a 204: rejected (as fetch's json() would), not left hanging");
+  assert.equal(intervals.size, 0);
+  for (const status of [999, 0]) {
+    p = settle(I.uploadIntakePhoto("d1", photo(100), 0));
+    FakeXHR.last.respond(status, "x");
+    r = await p;
+    assert.ok(r.e instanceof I.IntakeRequestError, `${status}: ${r.e}`);
+    assert.equal(r.e.status, status >= 100 ? status : null);
+    assert.equal(intervals.size, 0);
+  }
+  FakeXHR.failOpen = true;
+  r = await settle(I.uploadIntakePhoto("d1", photo(100), 0));
+  FakeXHR.failOpen = false;
+  assert.ok(r.e instanceof I.IntakeRequestError);
+  assert.equal(I.isTransientFailure(r.e), true);
+  assert.equal(intervals.size, 0, "no check left running");
+});
+
+Date.now = real.now;
+globalThis.setInterval = real.setInterval;
+globalThis.clearInterval = real.clearInterval;
+globalThis.XMLHttpRequest = real.XHR;
 
 // ---- the source -------------------------------------------------------------------------------
 
-check("the photo goes as it is: the same form, its own bytes, nothing redrawn or re-encoded", () => {
+await check("the photo goes as it is: the same form, its own bytes, nothing redrawn or re-encoded", () => {
   const intake = code("../lib/intake.ts");
   const fn = intake.slice(intake.indexOf("export function uploadIntakePhoto("));
   const body = fn.slice(0, fn.indexOf("\n}\n"));
   assert.match(body, /const form = new FormData\(\);\s*form\.append\("file", file, file\.name\);\s*form\.append\("position", String\(position\)\);/);
   assert.match(body, /xhr\.send\(form\);/);
-  assert.match(body, /xhr\.open\("POST", `\$\{API_BASE_URL\}\/intake\/\$\{id\}\/photos`\);/);
-  assert.match(body, /xhr\.withCredentials = true;/);
   for (const rel of ["../lib/intake.ts", "../lib/uploadPacing.ts", "../components/intake/IntakeWizard.tsx", "../components/intake/UploadStep.tsx"]) {
-    assert.doesNotMatch(code(rel), /canvas|toBlob|createImageBitmap|OffscreenCanvas|file\.slice|imageSmoothing|compress/i, rel);
+    assert.doesNotMatch(code(rel), /canvas|toBlob|createImageBitmap|OffscreenCanvas|file\.slice|imageSmoothing|compress|FileReader|arrayBuffer/i, rel);
   }
 });
 
-check("no flat time box left on the photo upload", () => {
+await check("no flat time box left on the photo upload; signed out still tells SessionGuard", () => {
   const intake = code("../lib/intake.ts");
   assert.doesNotMatch(intake, /uploadTimeoutMs|Math\.max\(120_000/);
-  assert.match(intake, /new UploadWatch\(file\.size, Date\.now\(\)\)/);
-  assert.match(intake, /verdict = watch\.check\(Date\.now\(\)\);\s*if \(verdict\) xhr\.abort\(\);/);
-  assert.match(intake, /xhr\.upload\.onprogress = /);
-  assert.match(intake, /xhr\.upload\.onload = \(\) => watch\.allSent\(Date\.now\(\)\);/);
-  // Signed out mid-upload still tells SessionGuard, as apiFetch does.
   assert.match(intake, /noteSignedOut\(res\)/);
   assert.match(code("../lib/api.ts"), /export async function noteSignedOut\(res: Response\)[\s\S]*?handleSignInProblem\(res, \{\}\)/);
 });
 
-check("too slow is not sent again by itself; stalled is, and says so", () => {
-  const intake = code("../lib/intake.ts");
-  assert.match(intake, /e\.code !== UPLOAD_TOO_SLOW &&/);
-  assert.match(intake, /if \(e\.code === UPLOAD_STALLED\) return "Connection stalled";/);
-  assert.match(intake, /if \(e\.code === UPLOAD_TOO_SLOW\) return "Connection too slow";/);
-});
-
-check("the wizard paces by the measured link and feeds the bar with bytes", () => {
+await check("the wizard: the shared rule and meter, a too-slow photo holds the queue, Retry lifts it", () => {
   const wizard = code("../components/intake/IntakeWizard.tsx");
   assert.doesNotMatch(wizard, /UPLOAD_CONCURRENCY/);
-  assert.match(wizard, /activeRef\.current >= uploadSlots\(linkMeter\.bytesPerSec\(Date\.now\(\)\), next\.size\)/);
-  assert.match(wizard, /onProgress: \(sent, moved\) => \{\s*linkMeter\.add\(Date\.now\(\), moved\);\s*noteSent\(next\.key, sent\);/);
-  assert.match(wizard, /patchUpload\(next\.key, \{ status: "uploading", sent: 0 \}\)/);
-  // Repainted at most every PROGRESS_PAINT_MS, not on every progress event.
+  assert.match(wizard, /!mayStartUpload\(\{\s*active: activeRef\.current,\s*sending: sendingRef\.current\.size,\s*linkBytesPerSec: linkMeter\.bytesPerSec\(Date\.now\(\)\),\s*nextBytes: next\.size,\s*\}\)/);
+  assert.match(wizard, /link: linkMeter,/);
+  // L5: a photo stops counting as sending once its last byte has gone.
+  assert.match(wizard, /onSent: \(\) => \{\s*sendingRef\.current\.delete\(next\.key\);[\s\S]*?pump\(\);\s*\},/);
+  assert.match(wizard, /activeRef\.current -= 1;\s*sendingRef\.current\.delete\(next\.key\);\s*pump\(\);/);
+  // M2: paused after a too-slow photo; the waiting ones fail, retryable.
+  assert.match(wizard, /if \(isTooSlow\(e\)\) pausedRef\.current = true;/);
+  assert.match(wizard, /if \(pausedRef\.current\) \{\s*holdQueue\(\);\s*return;\s*\}/);
+  assert.match(wizard, /u\.status === "queued" \? \{ \.\.\.u, status: "failed", permanent: false, reason: PAUSED_REASON, error: PAUSED_MESSAGE \} : u/);
+  assert.match(wizard, /if \(linkTooSlowFor\(linkMeter\.averageBytesPerSec\(Date\.now\(\)\), next\.size\)\) \{\s*pausedRef\.current = true;\s*holdQueue\(\);\s*return;\s*\}/);
+  assert.equal((wizard.match(/pausedRef\.current = false;(?: \/\/[^\n]*)?\s*linkMeter\.restartAverage\(\);/g) || []).length, 2, "lifted by Retry / Retry all and by adding photos");
+  assert.match(wizard, /patchUpload\(next\.key, \{ status: "uploading", sent: 0, waiting: false \}\)/);
   assert.match(wizard, /if \(progressPaintRef\.current\) return;/);
+});
+
+await check("the upload step: bytes, waiting for the server, and the line measure_speed.py reads", () => {
   const step = code("../components/intake/UploadStep.tsx");
   assert.match(step, /const totals = uploadTotals\(uploads\);/);
   assert.match(step, /const pct = totals\.pct;/);
-  // formatBytes never says under 1 KB: nothing sent yet reads "0 KB".
-  assert.match(step, /\{totals\.sentBytes > 0 \? formatBytes\(totals\.sentBytes\) : "0 KB"\} of \{formatBytes\(totals\.totalBytes\)\} sent/);
-  // measure_speed.py reads this line: "Uploading N / M".
+  assert.match(step, /\$\{totals\.sentBytes > 0 \? formatBytes\(totals\.sentBytes\) : "0 KB"\} of \$\{formatBytes\(totals\.totalBytes\)\} sent/);
+  assert.match(step, /"All sent · waiting for the server…"/);
+  assert.match(step, /u\.waiting && <span className="intake-tile-name">Sent · saving…<\/span>/);
   assert.match(step, /\{inFlight\.length > 0 \? "Uploading" : "Uploaded"\} \{finished\} \/ \{totals\.count\}/);
 });
 

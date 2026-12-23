@@ -6,7 +6,8 @@
  * 4G": 84 kB/s up) three 4 MB camera photos sharing it need about 147 s
  * each, so every try was cut off at 120 s and started again from zero: 0 of
  * 6 arrived in 16 minutes. Now a try that is still sending bytes is never
- * cut off, and a slow link takes one photo at a time.
+ * cut off for being slow while the link itself is fast enough, and a slow
+ * link takes one photo at a time.
  *
  * Pure (no browser APIs, no imports) so scripts/check-slow-upload.mjs can
  * test it. Nothing here touches the photo: it is sent as it is. */
@@ -21,37 +22,59 @@ export const UPLOAD_STALL_MS = 60_000;
  * had before. */
 export const UPLOAD_ANSWER_MS = 120_000;
 
-/** The slowest average a try may keep up: one that is still sending, but
- * slower than this over the whole try, is stopped after uploadCapMs and not
- * sent again by itself (it would only spend more mobile data). */
+/** The slowest link a photo is sent over: under this (all photos together),
+ * a 4 MB photo would take over 17 minutes even with the link to itself. */
 export const UPLOAD_FLOOR_BYTES_PER_S = 4 * 1024;
 /** uploadCapMs is never under this. */
 export const UPLOAD_MIN_CAP_MS = 15 * 60_000;
 
-/** The longest one try of a photo this size may take: 15 min, or longer for
- * a big photo (a 4 MB photo: 17 min; 25 MB: 1 h 46 min). */
+/** The longest a photo this size may take with the whole link to itself: 15
+ * min, or longer for a big photo (4 MB: 17 min; 25 MB: 1 h 46 min). */
 export function uploadCapMs(bytes: number): number {
   return Math.max(UPLOAD_MIN_CAP_MS, Math.round((bytes / UPLOAD_FLOOR_BYTES_PER_S) * 1000));
 }
 
+/** "Too slow" is judged only once a try has run this long, from the link's
+ * average over the whole try: long enough that a dip (a lift, a tunnel)
+ * doesn't count, short enough that a hopeless link spends little data. */
+export const UPLOAD_JUDGE_MS = 3 * 60_000;
+
+/** Checks run about every second. A gap longer than this between two means
+ * the tab was frozen or throttled (a phone's screen locked, another app in
+ * front): the first check after it judges nothing, so progress the browser
+ * queued meanwhile lands first, and the gap is left out of the link's
+ * average (the phone may have sent nothing while asleep). */
+export const UPLOAD_WAKE_GAP_MS = 5_000;
+
 /** Why a try was given up: no byte for UPLOAD_STALL_MS ("stalled"), no
- * answer UPLOAD_ANSWER_MS after the last byte ("no_answer"), or still
- * sending after uploadCapMs ("too_slow"). */
+ * answer UPLOAD_ANSWER_MS after the last byte ("no_answer"), or the link
+ * itself (every photo together) too slow for this photo ("too_slow"). */
 export type WatchVerdict = "stalled" | "no_answer" | "too_slow";
 
 /** One try of one photo, timed by its bytes rather than by a flat clock.
- * Times are ms (Date.now() in the browser; any clock in the tests). */
+ * Times are ms (Date.now() in the browser; any clock in the tests).
+ *
+ * linkTotal (constructor and check): LinkMeter.total, the bytes every
+ * upload has sent. Given, "too slow" is judged on the link as a whole, so
+ * photos sharing it are never dropped for their share (review M1); left
+ * out, on this try's own bytes. */
 export class UploadWatch {
   readonly bytes: number;
   private readonly startedAt: number;
+  private readonly linkAtStart: number | null;
   private lastMoveAt: number;
+  private lastCheckAt: number;
+  private skippedCheck = false;
+  private frozenMs = 0;
   private loaded = 0;
   private sentAt: number | null = null;
 
-  constructor(bytes: number, now: number) {
+  constructor(bytes: number, now: number, linkTotal: number | null = null) {
     this.bytes = bytes;
     this.startedAt = now;
     this.lastMoveAt = now;
+    this.lastCheckAt = now;
+    this.linkAtStart = linkTotal;
   }
 
   /** Bytes sent so far (the browser's upload progress, `loaded`). Returns
@@ -71,16 +94,30 @@ export class UploadWatch {
   }
 
   /** Null while the try may go on, else why it should be given up. */
-  check(now: number): WatchVerdict | null {
+  check(now: number, linkTotal: number | null = null): WatchVerdict | null {
+    const gap = now - this.lastCheckAt;
+    this.lastCheckAt = now;
+    if (gap > UPLOAD_WAKE_GAP_MS && !this.skippedCheck) {
+      this.skippedCheck = true; // just woken: judge at the next check (review L2)
+      this.frozenMs += gap;
+      return null;
+    }
+    this.skippedCheck = false;
     if (this.sentAt !== null) return now - this.sentAt > UPLOAD_ANSWER_MS ? "no_answer" : null;
     if (now - this.lastMoveAt > UPLOAD_STALL_MS) return "stalled";
-    if (now - this.startedAt > uploadCapMs(this.bytes)) return "too_slow";
+    const ran = now - this.startedAt - this.frozenMs;
+    if (ran >= UPLOAD_JUDGE_MS) {
+      const sent = this.linkAtStart !== null && linkTotal !== null ? linkTotal - this.linkAtStart : this.loaded;
+      // At the link's average so far, this photo alone would take longer
+      // than its cap: for a 4 MB photo, under UPLOAD_FLOOR_BYTES_PER_S.
+      if ((sent / ran) * uploadCapMs(this.bytes) < this.bytes) return "too_slow";
+    }
     return null;
   }
 }
 
 /** Photos sent at once on a link fast enough: as many as before, which
- * keeps a case of normal-size photos moving. */
+ * keeps a case of normal-size photos moving. Never more in flight. */
 export const UPLOAD_SLOTS_FAST = 3;
 /** On a slow link: one at a time, so each photo arrives in turn (and a
  * dropped connection loses one half-sent photo, not three). */
@@ -90,16 +127,39 @@ export const UPLOAD_SLOTS_SLOW = 1;
  * photo there: about 5 s (fast). */
 export const SLOW_PHOTO_MS = 20_000;
 
-/** How many uploads may run at once before the next one, of nextBytes,
- * starts. The link's speed unknown (nothing measured yet): as before, 3. */
+/** How many photos may be sending at once before the next one, of
+ * nextBytes, starts. The link's speed unknown (nothing measured yet): as
+ * before, 3. */
 export function uploadSlots(linkBytesPerSec: number | null, nextBytes: number): number {
   if (!linkBytesPerSec || linkBytesPerSec <= 0) return UPLOAD_SLOTS_FAST;
   return (nextBytes / linkBytesPerSec) * 1000 > SLOW_PHOTO_MS ? UPLOAD_SLOTS_SLOW : UPLOAD_SLOTS_FAST;
 }
 
+/** Whether the upload queue may start its next photo now (the wizard's
+ * pump, and the queue simulation in check-slow-upload.mjs). active: tries in
+ * flight; sending: those still sending bytes (the rest wait for the
+ * server's answer). One at a time counts only the photos still sending, so
+ * the next starts as soon as the last byte of the current one has gone
+ * (review L5). Three at a time is as before: at most 3 in flight. */
+export function mayStartUpload(q: { active: number; sending: number; linkBytesPerSec: number | null; nextBytes: number }): boolean {
+  if (q.active >= UPLOAD_SLOTS_FAST) return false;
+  return q.sending < uploadSlots(q.linkBytesPerSec, q.nextBytes);
+}
+
+/** Whether the link's average (LinkMeter.averageBytesPerSec) is too slow for
+ * a photo of nextBytes: what UploadWatch would give up as "too slow" (for a 4
+ * MB photo, under UPLOAD_FLOOR_BYTES_PER_S). The queue then starts no more
+ * photos, rather than spend data on each to find out (review M2). Unknown
+ * (null): not too slow. */
+export function linkTooSlowFor(avgBytesPerSec: number | null, nextBytes: number): boolean {
+  return avgBytesPerSec !== null && (avgBytesPerSec * uploadCapMs(nextBytes)) / 1000 < nextBytes;
+}
+
 /** The upload link's speed: bytes sent by every upload together over the
  * last windowMs. Keeps its last estimate while nothing is being sent (the
- * next batch of photos starts from it). */
+ * next batch of photos starts from it). `total`: every byte ever added.
+ * averageBytesPerSec: the average over the current spell of sending, judged
+ * like a try's "too slow". */
 export class LinkMeter {
   private readonly windowMs: number;
   /** Fewer ms of sending than this measure nothing yet. */
@@ -107,14 +167,29 @@ export class LinkMeter {
   private samples: { at: number; bytes: number }[] = [];
   private since: number | null = null;
   private last: number | null = null;
+  private sum = 0;
+  private spellStart: number | null = null;
+  private spellBytes = 0;
+  private lastAt: number | null = null;
 
   constructor(windowMs = 10_000, minSpanMs = 3_000) {
     this.windowMs = windowMs;
     this.minSpanMs = minSpanMs;
   }
 
+  get total(): number {
+    return this.sum;
+  }
+
   add(now: number, bytes: number): void {
     if (bytes <= 0) return;
+    this.sum += bytes;
+    if (this.spellStart === null || this.lastAt === null || now - this.lastAt > UPLOAD_STALL_MS) {
+      this.spellStart = now; // a new spell: the first byte, or after a stall
+      this.spellBytes = 0;
+    }
+    this.spellBytes += bytes;
+    this.lastAt = now;
     this.drop(now);
     if (!this.samples.length) this.since = now; // sending (again) after a pause
     this.samples.push({ at: now, bytes });
@@ -130,6 +205,22 @@ export class LinkMeter {
     return this.last;
   }
 
+  /** Bytes a second over the current spell of sending (since the first
+   * byte, a stall of UPLOAD_STALL_MS or restartAverage), once that spell is
+   * UPLOAD_JUDGE_MS long and still going; else null. */
+  averageBytesPerSec(now: number): number | null {
+    if (this.spellStart === null || this.lastAt === null || now - this.lastAt > UPLOAD_STALL_MS) return null;
+    const span = this.lastAt - this.spellStart;
+    return span >= UPLOAD_JUDGE_MS ? (this.spellBytes * 1000) / span : null;
+  }
+
+  /** Forget the spell's average (the person pressed Retry, perhaps on a
+   * better connection): the next bytes start a new one. */
+  restartAverage(): void {
+    this.spellStart = null;
+    this.spellBytes = 0;
+  }
+
   private drop(now: number): void {
     const from = now - this.windowMs;
     while (this.samples.length && this.samples[0].at <= from) this.samples.shift();
@@ -138,18 +229,25 @@ export class LinkMeter {
 
 /** What the progress bar shows: photos finished, and bytes sent of all the
  * photos taken (refused files left out). A photo now uploading counts the
- * bytes of its current try; one waiting to retry, none (it starts again). */
-export function uploadTotals(items: { status: string; size: number; sent?: number }[]): {
+ * bytes of its current try, at most all but one until the server has
+ * answered (the browser counts the form's own bytes too, review L6); one
+ * waiting to retry, none (it starts again). waiting: photos fully sent whose
+ * answer is awaited; sending: photos still sending. */
+export function uploadTotals(items: { status: string; size: number; sent?: number; waiting?: boolean }[]): {
   finished: number;
   count: number;
   sentBytes: number;
   totalBytes: number;
   pct: number;
+  sending: number;
+  waiting: number;
 } {
   let finished = 0;
   let count = 0;
   let sentBytes = 0;
   let totalBytes = 0;
+  let sending = 0;
+  let waiting = 0;
   for (const u of items) {
     if (u.status === "rejected") continue;
     count += 1;
@@ -158,10 +256,12 @@ export function uploadTotals(items: { status: string; size: number; sent?: numbe
       finished += 1;
       sentBytes += u.size;
     } else if (u.status === "uploading") {
-      sentBytes += Math.min(u.size, Math.max(0, u.sent ?? 0));
+      sentBytes += Math.min(Math.max(0, u.size - 1), Math.max(0, u.sent ?? 0));
+      if (u.waiting) waiting += 1;
+      else sending += 1;
     }
   }
-  // Floor: 100% only once every byte is in; by count if every file is empty.
+  // Floor: 100% only once every photo is in; by count if every file is empty.
   const pct = totalBytes > 0 ? Math.floor((100 * sentBytes) / totalBytes) : count ? Math.floor((100 * finished) / count) : 0;
-  return { finished, count, sentBytes, totalBytes, pct };
+  return { finished, count, sentBytes, totalBytes, pct, sending, waiting };
 }

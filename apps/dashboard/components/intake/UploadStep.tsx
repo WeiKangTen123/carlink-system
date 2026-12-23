@@ -21,6 +21,8 @@ export type UploadItem = {
   attempts: number;
   /** Bytes sent of the current try, while uploading (each try starts at 0). */
   sent?: number;
+  /** Every byte of the current try is sent; the server's answer is awaited. */
+  waiting?: boolean;
   /** The full message, shown in the tile's tooltip. */
   error?: string;
   /** A few words shown on the tile itself. */
@@ -236,7 +238,9 @@ export function UploadStep({
           <div className="intake-upload-notes">
             {inFlight.length > 0 && (
               <span className="intake-muted">
-                {totals.sentBytes > 0 ? formatBytes(totals.sentBytes) : "0 KB"} of {formatBytes(totals.totalBytes)} sent
+                {totals.waiting > 0 && totals.sending === 0 && inFlight.length === totals.waiting
+                  ? "All sent · waiting for the server…"
+                  : `${totals.sentBytes > 0 ? formatBytes(totals.sentBytes) : "0 KB"} of ${formatBytes(totals.totalBytes)} sent`}
               </span>
             )}
             {retryable.length > 0 && (
@@ -337,8 +341,9 @@ export function UploadStep({
                 <>
                   <Loader2 className={u.status === "uploading" ? "spin" : ""} style={{ width: 18, height: 18, color: "var(--text-muted)" }} />
                   <span className="intake-tile-name">{u.name}</span>
-                  {u.status === "uploading" && u.size > 0 && (
-                    <span className="intake-tile-name">{Math.floor((100 * Math.min(u.size, u.sent ?? 0)) / u.size)}%</span>
+                  {u.status === "uploading" && u.waiting && <span className="intake-tile-name">Sent · saving…</span>}
+                  {u.status === "uploading" && !u.waiting && u.size > 0 && (
+                    <span className="intake-tile-name">{Math.floor((100 * Math.min(u.size - 1, u.sent ?? 0)) / u.size)}%</span>
                   )}
                 </>
               )}

@@ -29,7 +29,15 @@ import type { ComponentsMap } from "./addComponent";
 import type { AiRead } from "./coverForm";
 import { POLICE_YES, policeFields, policeSectionAnswer } from "./policeReport";
 import type { Review } from "./review";
-import { UPLOAD_ANSWER_MS, UPLOAD_STALL_MS, UploadWatch, uploadCapMs, type WatchVerdict } from "./uploadPacing";
+import {
+  UPLOAD_ANSWER_MS,
+  UPLOAD_FLOOR_BYTES_PER_S,
+  UPLOAD_STALL_MS,
+  UploadWatch,
+  uploadCapMs,
+  type LinkMeter,
+  type WatchVerdict,
+} from "./uploadPacing";
 
 /** "finalizing": File case was pressed and the server is turning the draft
  * into a case (round 3, B1a). It normally lasts a second or two; a draft
@@ -215,10 +223,16 @@ const PERMANENT_STATUSES = new Set([400, 404, 409, 413, 415, 422]);
 const PERMANENT_CODES = new Set<string>([...AI_OFF_CODES, "draft_limit", "case_limit", "disk_full", "not_allowed"]);
 
 /** IntakeRequestError codes of a photo upload the page gave up
- * (uploadIntakePhoto): nothing sent for UPLOAD_STALL_MS, or still sending
- * after uploadCapMs (lib/uploadPacing.ts). Never the API's own codes. */
+ * (uploadIntakePhoto): nothing sent for UPLOAD_STALL_MS, or the link too
+ * slow for the photo (lib/uploadPacing.ts). Never the API's own codes. */
 const UPLOAD_STALLED = "upload_stalled";
 const UPLOAD_TOO_SLOW = "upload_too_slow";
+
+/** The upload was stopped because the link is too slow for the photo: the
+ * wizard then holds the rest of its queue (review M2). */
+export function isTooSlow(e: unknown): boolean {
+  return e instanceof IntakeRequestError && e.code === UPLOAD_TOO_SLOW;
+}
 
 /** No answer, or an answer that says "try again later". Not a photo that
  * went too slowly to finish (UPLOAD_TOO_SLOW): sending it again by itself
@@ -373,7 +387,9 @@ export async function fetchAiAllowed(): Promise<boolean | null> {
  * (see isTransientFailure): three retries after the first try. */
 export const UPLOAD_RETRY_DELAYS_MS = [2000, 5000, 12000];
 
-function givenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestError {
+/** The error a photo upload the page gave up is (uploadIntakePhoto): its
+ * tile's words come from uploadFailureReason. */
+export function uploadGivenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestError {
   switch (verdict) {
     case "stalled":
       return new IntakeRequestError(`Nothing sent for ${UPLOAD_STALL_MS / 1000}s: the connection stalled`, null, {
@@ -386,8 +402,8 @@ function givenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestErro
       });
     case "too_slow":
       return new IntakeRequestError(
-        `Still sending after ${Math.round(uploadCapMs(bytes) / 60_000)} min: the connection is too slow for this photo. ` +
-          "Retry on a better connection (Wi-Fi)",
+        `The connection is too slow for this photo (under ${UPLOAD_FLOOR_BYTES_PER_S / 1024} KB/s on average; ` +
+          `it would take over ${Math.round(uploadCapMs(bytes) / 60_000)} min). Retry on a better connection (Wi-Fi)`,
         null,
         { timedOut: true, code: UPLOAD_TOO_SLOW }
       );
@@ -397,7 +413,8 @@ function givenUp(verdict: WatchVerdict | null, bytes: number): IntakeRequestErro
 }
 
 /** An XMLHttpRequest's answer as a fetch Response, so it is read the way
- * every other call's is (readAnswer, the sign-in check). */
+ * every other call's is (readAnswer, the sign-in check). Throws for a
+ * status or status text the Response class refuses (the caller catches). */
 function responseOf(xhr: XMLHttpRequest): Response {
   const headers = new Headers();
   for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
@@ -414,57 +431,89 @@ function responseOf(xhr: XMLHttpRequest): Response {
   return new Response(body, { status: xhr.status, statusText: xhr.statusText, headers });
 }
 
+export type UploadOptions = {
+  /** Bytes of this try sent so far (the form's own bytes included). */
+  onProgress?: (sent: number) => void;
+  /** Every byte of this try is sent; the server's answer is awaited. */
+  onSent?: () => void;
+  /** The link's meter, shared by every upload of the page: this try adds
+   * its bytes to it, and is judged "too slow" on the link as a whole. */
+  link?: LinkMeter;
+};
+
 /** POST /intake/{id}/photos: one photo, sent exactly as it is (the file's
  * own bytes, in the same multipart form as before; never resized or
  * re-encoded, so what is stored and what the AI later reads are unchanged).
  *
  * XMLHttpRequest rather than fetch, because only it tells how many bytes
  * have gone. A try is given up when it stops moving, not after a flat two
- * minutes (lib/uploadPacing.ts UploadWatch), and onProgress gets the bytes
- * sent so far, and how many are new, for the progress bar (QA-G12-10). */
+ * minutes (lib/uploadPacing.ts UploadWatch); the bytes feed the progress
+ * bar (QA-G12-10). The promise always settles, once. */
 export function uploadIntakePhoto(
   id: string,
   file: File,
   position: number,
-  opts: { onProgress?: (sent: number, moved: number) => void } = {}
+  opts: UploadOptions = {}
 ): Promise<{ photo?: IntakePhoto; duplicate_of?: string }> {
   const form = new FormData();
   form.append("file", file, file.name);
   form.append("position", String(position));
   return new Promise((resolve, reject) => {
+    const link = opts.link;
     const xhr = new XMLHttpRequest();
-    const watch = new UploadWatch(file.size, Date.now());
+    const watch = new UploadWatch(file.size, Date.now(), link ? link.total : null);
     let verdict: WatchVerdict | null = null;
-    const timer = setInterval(() => {
-      verdict = watch.check(Date.now());
-      if (verdict) xhr.abort();
-    }, 1000);
+    const checks: { timer?: ReturnType<typeof setInterval> } = {};
+    const stop = () => clearInterval(checks.timer);
     xhr.upload.onprogress = (e) => {
-      const moved = watch.progress(Date.now(), e.loaded);
-      if (moved > 0) opts.onProgress?.(e.loaded, moved);
+      const now = Date.now();
+      const moved = watch.progress(now, e.loaded);
+      if (moved <= 0) return;
+      link?.add(now, moved);
+      opts.onProgress?.(e.loaded);
     };
-    xhr.upload.onload = () => watch.allSent(Date.now());
+    xhr.upload.onload = () => {
+      watch.allSent(Date.now());
+      opts.onSent?.();
+    };
     xhr.onload = () => {
-      clearInterval(timer);
-      const res = responseOf(xhr);
+      stop();
+      let res: Response;
+      try {
+        res = responseOf(xhr);
+      } catch {
+        // A status or status text the Response class refuses (review L1).
+        reject(new IntakeRequestError(`The server's answer could not be read (${xhr.status})`, xhr.status >= 100 ? xhr.status : null));
+        return;
+      }
       // As apiFetch does: a signed-out answer tells SessionGuard.
       noteSignedOut(res)
         .then(() => readAnswer<{ photo?: IntakePhoto; duplicate_of?: string }>(res))
         .then(resolve, reject);
     };
     xhr.onerror = () => {
-      clearInterval(timer);
+      stop();
       reject(new IntakeRequestError("Couldn't reach the server. Check the connection", null));
     };
     xhr.onabort = () => {
-      clearInterval(timer);
-      reject(givenUp(verdict, file.size));
+      stop();
+      reject(uploadGivenUp(verdict, file.size));
     };
-    xhr.open("POST", `${API_BASE_URL}/intake/${id}/photos`);
-    // As apiFetch's credentials "include" (local dev serves the API from
-    // another port; in production it is same-origin either way).
-    xhr.withCredentials = true;
-    xhr.send(form);
+    try {
+      xhr.open("POST", `${API_BASE_URL}/intake/${id}/photos`);
+      // As apiFetch's credentials "include" (local dev serves the API from
+      // another port; in production it is same-origin either way).
+      xhr.withCredentials = true;
+      xhr.send(form);
+    } catch {
+      reject(new IntakeRequestError("Couldn't start the upload. Check the connection", null));
+      return;
+    }
+    // Started only once the request is under way (review L1).
+    checks.timer = setInterval(() => {
+      verdict = watch.check(Date.now(), link ? link.total : null);
+      if (verdict) xhr.abort();
+    }, 1000);
   });
 }
 
