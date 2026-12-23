@@ -163,6 +163,13 @@ def headers_and_robots(t: Target) -> None:
         check("noindex" in (r.headers.get("x-robots-tag") or ""), f"{path}: X-Robots-Tag noindex", repr(r.headers.get("x-robots-tag")))
         server = r.headers.get("server", "")
         check(not re.search(r"\d", server), f"{path}: Server header has no version ({server!r})")
+    # The invite page asks for no-referrer and no-store (dashboard
+    # next.config.ts). The host nginx adds its own Referrer-Policy on top;
+    # with two values a browser uses the LAST one it knows.
+    r = t.call("GET", "/invite", api=False)
+    policies = [v.strip() for g in r.headers.get_list("referrer-policy") for v in g.split(",") if v.strip()]
+    check(policies and policies[-1] == "no-referrer", "/invite: the effective Referrer-Policy is no-referrer", repr(policies))
+    check("no-store" in (r.headers.get("cache-control") or ""), "/invite: Cache-Control no-store", repr(r.headers.get("cache-control")))
     r = t.call("GET", "/robots.txt", api=False)
     check(r.status_code == 200 and "Disallow: /" in r.text, "/robots.txt disallows everything", f"{r.status_code} {r.text[:60]!r}")
     for path, ok_codes in (("/auth/me", (401,)), ("/reports", (401,)), ("/users", (401,)), ("/health/deep", (404,)),
