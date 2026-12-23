@@ -20,7 +20,8 @@
 #   production  /opt/carlink-system   compose project "infra"            127.0.0.1:8080
 #   staging     /opt/carlink-staging  compose project "carlink-staging"  127.0.0.1:8081
 #   exit: 0 PASS; 1 refused / nothing started; 2 deployed, a smoke check failed
-#   (or production passed with warnings: log lines never roll back);
+#   (or production passed with warnings -- log lines, the certificate, the
+#   nightly backup: never a rollback);
 #   3 production failed its smoke and was ROLLED BACK (the old release passes);
 #   4 production failed its smoke and the rollback failed too: look NOW;
 #   5 production failed its smoke but the release changed the data: NOT
@@ -58,7 +59,10 @@
 #      a throwaway container of the compose's nginx image, then a restart of
 #      nginx (also after a failed up: recreated containers have new
 #      addresses). The release images of the stack's last 3 deploys are kept
-#      (CARLINK_KEEP_IMAGES), older tags removed.
+#      (CARLINK_KEEP_IMAGES), older tags removed. Nothing is pruned host-wide
+#      (QA-G11-9: Solv and Xero share this Docker and its build cache): only
+#      images that had this stack's own names and were left with no tag are
+#      removed; from 70% disk, a warning (the owner decides about the cache).
 #   5. smoke checks: health, 401s when signed out, the worker route 404,
 #      /login, every container running and not restarted since the deploy,
 #      each container's healthcheck "healthy", the in-container smoke
@@ -67,7 +71,12 @@
 #      smoke account, a PDF from a made-up report), no Traceback/ERROR in the
 #      logs since `up`, no Telegram token in any log; staging: signups
 #      closed, the public address serves the sign-in page, production mounts
-#      the shared AI folder. Then a second look after 2 minutes (restarts,
+#      the shared AI folder. Warnings only, never a rollback or a FAIL
+#      (production: WARN, exit 2; staging: a warning): the certificate the
+#      host nginx serves for the stack's name ends in under 21 days, can't be
+#      read, or no certbot timer is active (QA-G11-14; a read-only handshake,
+#      never certbot); production: the newest NIGHTLY backup copy is over 26
+#      hours old (QA-G10-3). Then a second look after 2 minutes (restarts,
 #      health, logs; CARLINK_SMOKE_RECHECK). Then <clone>/.deployed and a
 #      line in ~/carlink-deploy.log, both with the image ids. Both also say
 #      the stack's detection profile (profile=<12 hex>, C1): the id of the
@@ -165,7 +174,8 @@
 # the healthchecks' start_period), CARLINK_SMOKE_SETTLE (s, 30),
 # CARLINK_SMOKE_RECHECK (s, 120; 0 = no second look), CARLINK_KEEP_IMAGES
 # (releases kept per stack, 3), CARLINK_OPS_LIB (/usr/local/lib/carlink),
-# CARLINK_REPO_SLUG.
+# CARLINK_REPO_SLUG, CARLINK_CERT_WARN_DAYS (21), CARLINK_NIGHTLY_DIR
+# (/root/.carlink-backup/local/v2/nightly).
 # ==============================================================================
 set -euo pipefail
 
@@ -183,6 +193,11 @@ KEEP_IMAGES=${CARLINK_KEEP_IMAGES:-3}
 # Where deploy.sh installs the running release's backup.sh for the nightly
 # cron line (root-owned; never moves with production's checkout).
 OPS_LIB=${CARLINK_OPS_LIB:-/usr/local/lib/carlink}
+# QA-G11-14: the smoke warns when the certificate has fewer days left
+# (certbot renews at 30). QA-G10-3: backup.sh's nightly pool (the cron line's
+# copies; never the pre-deploy ones), whose newest copy the smoke dates.
+CERT_WARN_DAYS=${CARLINK_CERT_WARN_DAYS:-21}
+NIGHTLY_DIR=${CARLINK_NIGHTLY_DIR:-/root/.carlink-backup/local/v2/nightly}
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_SLUG=${CARLINK_REPO_SLUG:-WeiKangTen123/carlink-system}
 PROD_URL=https://carlink.34-16-92-98.sslip.io
@@ -208,7 +223,7 @@ banner() {
 }
 
 usage() {
-    sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -296,6 +311,7 @@ if [ "$ENV_NAME" = prod ] || [ "$REHEARSE" = 1 ]; then CHECKS_DATA=1; fi
     die "--data-changed-ok is for production, or staging with --rehearse-rollback (staging's data are never compared otherwise)"
 [[ "$SMOKE_RECHECK" =~ ^[0-9]+$ ]] || die "CARLINK_SMOKE_RECHECK must be a number of seconds"
 [[ "$START_WAIT" =~ ^[0-9]+$ ]] || die "CARLINK_START_WAIT must be a number of seconds"
+[[ "$CERT_WARN_DAYS" =~ ^[0-9]+$ ]] || die "CARLINK_CERT_WARN_DAYS must be a number of days"
 [[ "$KEEP_IMAGES" =~ ^[0-9]+$ ]] && [ "$KEEP_IMAGES" -ge 2 ] ||
     die "CARLINK_KEEP_IMAGES must be 2 or more (the running release and the one before it)"
 if [ "$FAST_LANE_SET" = 1 ]; then
@@ -742,6 +758,17 @@ smoke_soft() {
         smoke_fail "$*"
     fi
 }
+# What is never the release's, so never a FAIL even on staging: the host's
+# certificate (QA-G11-14) and the nightly backup (QA-G10-3). Production: a
+# WARN (exit 2, never a rollback); staging: a warning only.
+smoke_warn() {
+    if [ "$ENV_NAME" = prod ]; then
+        printf 'deploy:   WARN  %s\n' "$*"
+        SMOKE_SOFT=$((SMOKE_SOFT + 1))
+    else
+        warn "$*"
+    fi
+}
 
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "http://127.0.0.1:$PORT$1" || true; }
 
@@ -881,6 +908,64 @@ check_in_container() {
     fi
 }
 
+# QA-G11-14: the certificate browsers get for this stack's name -- a
+# read-only TLS handshake to the host nginx (127.0.0.1:443), only its end
+# date kept -- and a certbot timer to renew it. Never certbot (not even
+# --dry-run), never an nginx reload or restart, nothing read under
+# /etc/letsencrypt: production's certificate is Solv's too, so how it is
+# renewed is the owner's call.
+check_cert() {
+    local host=${URL#https://} end end_s days left
+    end=$(echo | limited 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null |
+        openssl x509 -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' | head -n 1 || true)
+    end_s=
+    [ -z "$end" ] || end_s=$(date -u -d "$end" +%s 2>/dev/null || true)
+    if ! [[ "$end_s" =~ ^[0-9]+$ ]]; then
+        smoke_warn "couldn't read $host's certificate on 127.0.0.1:443: look at it now (the owner decides about a renewal: the certificate is shared with Solv)"
+    else
+        days=$(((end_s - $(date -u +%s)) / 86400))
+        if [ "$days" -ge "$CERT_WARN_DAYS" ]; then
+            smoke_ok "$host's certificate: $days days left (until $end)"
+        else
+            left="ends in $days day(s)"
+            [ "$days" -ge 0 ] || left="has ENDED"
+            [ "$days" -ge 7 ] || left="$left -- RENEW NOW"
+            smoke_warn "$host's certificate $left ($end): certbot renews at 30 days left, so its renewal is failing. Tell the owner, who decides (the certificate is shared with Solv; never certbot from here). Look: systemctl list-timers | grep certbot"
+        fi
+    fi
+    if systemctl is-active --quiet certbot.timer 2>/dev/null || systemctl is-active --quiet snap.certbot.renew.timer 2>/dev/null; then
+        smoke_ok "a certbot timer is active (it renews the certificate)"
+    else
+        smoke_warn "no active certbot timer (certbot.timer, snap.certbot.renew.timer): nothing renews $host's certificate. Tell the owner, who decides (shared with Solv)"
+    fi
+}
+
+# QA-G10-3: the newest NIGHTLY copy (the cron line, 19:30 UTC), by the UTC
+# time in its name, in backup.sh's nightly pool -- never .last_backup, which
+# this deploy's own pre-deploy copy has just made new (it would hide a dead
+# cron line). Production only (staging has no backups). Read-only: sudo -n
+# ls; never the crontab, never backup.sh.
+check_nightly() {
+    local newest ts at_s age
+    [ "$ENV_NAME" = prod ] || return 0
+    newest=$(sudo -n ls -1 "$NIGHTLY_DIR" 2>/dev/null | tr -d '\r' |
+        grep -E '^carlink-nightly-[0-9]{8}-[0-9]{6}\.db$' | sort | tail -n 1 || true)
+    ts=${newest#carlink-nightly-}
+    at_s=
+    [ -z "$newest" ] ||
+        at_s=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s 2>/dev/null || true)
+    if ! [[ "$at_s" =~ ^[0-9]+$ ]]; then
+        smoke_warn "no nightly backup copy in $NIGHTLY_DIR (or it can't be read): the nightly backup may never have run. Look: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
+        return 0
+    fi
+    age=$(($(date -u +%s) - at_s))
+    if [ "$age" -gt $((26 * 3600)) ]; then
+        smoke_warn "the newest nightly backup copy is $((age / 3600)) hours old ($newest; the cron line runs at 19:30 UTC): the nightly backup has stopped. Look: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
+    else
+        smoke_ok "the newest nightly backup copy is $((age / 3600)) hour(s) old ($newest)"
+    fi
+}
+
 # Whether the checked-out release has the deep health check (from 26 Nov
 # 2026). An older one answers /api/health/deep like any signed-out route
 # (401): review M1.
@@ -892,7 +977,7 @@ smoke_verdict() {
     local what=$1
     if [ "$SMOKE_FAILS" != 0 ]; then say "$what: FAIL ($SMOKE_FAILS)"; return 1; fi
     if [ "$SMOKE_SOFT" != 0 ]; then
-        say "$what: PASS, BUT $SMOKE_SOFT WARNING(S) (above) for a person to look at -- log lines never roll production back"
+        say "$what: PASS, BUT $SMOKE_SOFT WARNING(S) (above) for a person to look at -- warnings never roll production back"
         return 2
     fi
     say "$what: PASS"
@@ -967,6 +1052,8 @@ smoke() {
     else
         say "  signups: ${body:-no answer} (production's own switch, not checked)"
     fi
+    check_cert
+    check_nightly
     smoke_verdict smoke
 }
 
@@ -1935,6 +2022,39 @@ keep_release_images() {
     say "release images kept: ${keep[*]} (the last $KEEP_IMAGES of $ENV_NAME); $removed older tag(s) removed"
 }
 
+# QA-G11-9: this VM's Docker is shared with Solv and Xero, so nothing is
+# pruned host-wide (an `image prune` takes every app's untagged images). A
+# compose label can't tell Carlink's apart for sure (compose before v2.17
+# and its classic builder put none on what they build; "infra" is a common
+# project name), so: the ids of the images under this stack's own names
+# (<name>-<service>, and <project>-<service> of a commit from before the
+# release tags), taken before this run tags or builds anything ...
+stack_image_ids() {
+    local svc repo
+    for svc in api telegram-bot dashboard parts-worker; do
+        for repo in "${NAME}-$svc" "${PROJECT}-$svc"; do
+            docker image ls -q --no-trunc "$repo" 2>/dev/null || true
+        done
+    done | tr -d '\r' | sort -u
+}
+
+# ... and after the deploy, those of them left with no tag at all (a
+# --rebuild, a :latest a retag moved) are removed by id. Never a tagged
+# image, never one a container uses (docker refuses), never another app's.
+remove_untagged_stack_images() {
+    local id tags n=0
+    for id in $STACK_IMAGE_IDS; do
+        tags=$(docker image inspect -f '{{len .RepoTags}}' "$id" 2>/dev/null || true)
+        [ "$tags" = 0 ] || continue
+        if docker image rm "$id" >/dev/null 2>&1; then
+            n=$((n + 1))
+        else
+            warn "couldn't remove $id (an untagged image of $PROJECT; in use?): left"
+        fi
+    done
+    say "untagged images of $PROJECT removed: $n (only images that had its own names; nothing else on this VM)"
+}
+
 # Staging's bot switched off (its token emptied) after an earlier deploy ran
 # it: compose leaves a service whose profile is off alone, so its container
 # would keep polling. It is removed by its exact name; nothing else.
@@ -2336,6 +2456,8 @@ DATA_NOTE=$DATA_BACK_NOTE
 BUILD=
 RB_BUILD=
 PREP_NOTE=
+# QA-G11-9: before any tag changes (remove_untagged_stack_images).
+STACK_IMAGE_IDS=$(stack_image_ids)
 adopt_running_images
 # Review L9: a build needs room (warn only: the build itself fails loudly).
 free_kb=$(df -Pk / 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
@@ -2406,19 +2528,17 @@ if [ "$UP_STATE" = ok ]; then
     fi
 fi
 
-# Build cache: pruned only when the disk is getting full (a cold cache makes
-# every build download everything again). Release images: the last
-# $KEEP_IMAGES of this stack. Then images with no tag at all (`image prune
-# -f` never touches a tagged image, so the kept ones stay). A prune that
-# fails (another one running) never stops the smoke and the record (review
-# L2).
+# QA-G11-9: nothing host-wide. The build cache is Solv's and Xero's too:
+# never pruned here; from 70% disk a warning, the owner decides. Release
+# images: the last $KEEP_IMAGES of this stack. Then only this stack's own
+# images left with no tag. A removal that fails never stops the smoke and
+# the record (review L2).
 DISK_USE_PCT=$(df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9' || true)
 if [ "${DISK_USE_PCT:-0}" -ge 70 ]; then
-    say "disk at ${DISK_USE_PCT}% -- pruning the build cache too"
-    docker builder prune -af >/dev/null || warn "docker builder prune failed (ignored)"
+    warn "disk at ${DISK_USE_PCT}%: the Docker build cache is NOT pruned -- it is shared with the other apps on this VM (Solv, Xero), so the owner decides whether to clear it (its size: docker system df)"
 fi
 keep_release_images || warn "keeping the release images failed (ignored)"
-docker image prune -f >/dev/null || warn "docker image prune failed (ignored)"
+remove_untagged_stack_images || warn "removing $PROJECT's untagged images failed (ignored)"
 
 # ------------------------------------------------------------------ smoke, decision, record
 smoke_release 1
@@ -2492,9 +2612,10 @@ if [ "$SMOKE" = fail ]; then
 fi
 if [ "$SMOKE" = logs ]; then
     mapfile -t adv < <(go_back_advice "$ROLLBACK" "$VERDICT")
-    banner "DEPLOYED: every hard check passed, but there are WARNINGS (above: log lines, or the smoke account)." \
+    banner "DEPLOYED: every hard check passed, but there are WARNINGS (above: log lines, the smoke account, the certificate or the nightly backup)." \
         "Log lines alone never roll production back. Look at them now; if they come from the release (data: $VERDICT):" \
-        "${adv[@]}"
+        "${adv[@]}" \
+        "The certificate and the nightly backup are not the release's: never go back for them (runbook 1, 'Other WARN lines')."
     exit 2
 fi
 say "roll back the code: bash infra/deploy.sh --env $ENV_NAME --ref $ROLLBACK$([ "$ENV_NAME" = prod ] && echo ' --fast-lane "rollback"') (its images are kept: no build)"

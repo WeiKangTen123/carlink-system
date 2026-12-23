@@ -39,6 +39,11 @@ api and bot not starting again, a rollback by hand cut off after its stop),
 and look at the shared VM's prunes and --rehearse-rollback against
 production's behaviour. Findings not fixed yet are in KNOWN: they print KNOWN
 and don't fail the run until they are fixed.
+
+QA fixes (23 Dec 2026): section 16 shows a deploy prunes nothing host-wide
+and removes only its own stack's untagged images (QA-G11-9); section 17 the
+smoke's certificate check, through an openssl and a systemctl shim
+(QA-G11-14), and the nightly backup's age (QA-G10-3).
 """
 import os
 import re
@@ -47,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -80,7 +86,6 @@ KNOWN = {
     "QA-G11-6": "the runbook's 129 / 130 / 143 row quotes a banner deploy.sh doesn't print",
     "QA-G11-7": "a run cut off after the stop by a failed checkout ends with git's exit 128, which the runbook doesn't list",
     "QA-G11-8": "the runbook's exit-5 row doesn't name the banner for 'the last good release doesn't know the data'",
-    "QA-G11-9": "deploy.sh's image and build-cache prunes are host-wide (Solv's and Xero's on the shared VM too)",
     "QA-G11-10": "after a passing --rehearse-rollback deploy, the printed rollback command drops --rehearse-rollback",
     "QA-G11-11": "a --rehearse-rollback deploy rolls back on log lines alone, where production only warns (exit 2)",
 }
@@ -212,9 +217,25 @@ case "$1" in
     store=${MOCK_IMAGE_STORE:-/nonexistent}; touch "$store" 2>/dev/null || true
     case "${2:-}" in
       prune) exit "${MOCK_PRUNE_EXIT:-0}" ;;
-      inspect) grep -qxF -- "${!#}" "$store" ;;
-      ls) repo=${!#}; grep -E "^${repo}:" "$store" | sed "s/^${repo}://" || true; exit 0 ;;
-      rm) grep -vxF -- "${!#}" "$store" > "$store.new" || true; mv "$store.new" "$store"; exit 0 ;;
+      inspect)
+        # QA-G11-9: an image id (`ls -q` gives "id:<name:tag>"): its number of tags -- 0 when
+        # MOCK_UNTAGGED names it (a build or a retag moved its tag away), 1 while its name is here.
+        if [[ "$*" == *RepoTags* ]]; then
+            id=${!#}
+            if [[ " ${MOCK_UNTAGGED:-} " == *" $id "* ]]; then echo 0; exit 0; fi
+            grep -qxF -- "${id#id:}" "$store" && { echo 1; exit 0; }
+            exit 1
+        fi
+        grep -qxF -- "${!#}" "$store" ;;
+      ls)
+        repo=${!#}
+        if [[ " $* " == *" -q "* ]]; then grep -E "^${repo}:" "$store" | sed "s/^/id:/" || true; exit 0; fi
+        grep -E "^${repo}:" "$store" | sed "s/^${repo}://" || true; exit 0 ;;
+      rm)
+        # MOCK_RM_FAIL: docker refuses (an image in use).
+        [ -z "${MOCK_RM_FAIL:-}" ] || exit 1
+        name=${!#}; name=${name#id:}
+        grep -vxF -- "$name" "$store" > "$store.new" || true; mv "$store.new" "$store"; exit 0 ;;
       *) exit 0 ;;
     esac ;;
   logs) [ -n "${MOCK_LOGS:-}" ] && printf '%s\n' "$MOCK_LOGS"; exit 0 ;;
@@ -248,6 +269,7 @@ if [ "$code_only" = 1 ]; then printf '%s' "$code"; else printf '%s' "$body"; fi
 ''',
     "sudo": r'''#!/bin/bash
 echo "sudo $*" >> "$MOCK_LOG"
+[ "${1:-}" != -n ] || shift
 case "$1" in
   bash) [ "${MOCK_BACKUP_EXIT:-0}" = 0 ] || exit "$MOCK_BACKUP_EXIT"; bash "$2"; exit $? ;;
   test) exit 0 ;;
@@ -261,11 +283,32 @@ esac
 if [[ "$*" == *-Pk* ]]; then
     printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100000000 1000 90000000 1%% /\n'
 else
-    # MOCK_DISK_PCT: how full / is (deploy.sh prunes the build cache from 70%).
+    # MOCK_DISK_PCT: how full / is (deploy.sh warns about the build cache from 70%).
     printf 'Use%%\n %s%%\n' "${MOCK_DISK_PCT:-20}"
 fi
 ''',
     "sleep": '#!/bin/bash\n[ "${1:-0}" -lt 60 ] 2>/dev/null || touch "${MOCK_SLEPT:-/dev/null}"\nexit 0\n',
+    # QA-G11-14: the certificate the host nginx serves. s_client: a made-up PEM block; x509 -enddate:
+    # its end, MOCK_CERT_DAYS (60) days and an hour from now. MOCK_CERT_DAYS=none: nothing answers.
+    "openssl": r'''#!/bin/bash
+echo "openssl $*" >> "$MOCK_LOG"
+cat > /dev/null
+days=${MOCK_CERT_DAYS:-60}
+[ "$days" != none ] || { echo "connect:errno=111" >&2; exit 1; }
+case "${1:-}" in
+  s_client) printf -- '-----BEGIN CERTIFICATE-----\nMIIBmadeUpForTheTestsOnly\n-----END CERTIFICATE-----\n' ;;
+  x509) echo "notAfter=$(LC_ALL=C date -u -d "$days days +1 hour" '+%b %e %H:%M:%S %Y GMT')" ;;
+  *) exit 1 ;;
+esac
+''',
+    # ... and its renewal timer: `systemctl is-active` says active for a unit MOCK_TIMERS
+    # (certbot.timer) names. certbot itself only logs: no test may ever see it run.
+    "systemctl": r'''#!/bin/bash
+echo "systemctl $*" >> "$MOCK_LOG"
+[ "${1:-}" = is-active ] || exit 3
+[[ " ${MOCK_TIMERS-certbot.timer} " == *" ${!#} "* ]]
+''',
+    "certbot": '#!/bin/bash\necho "certbot $*" >> "$MOCK_LOG"\nexit 0\n',
     # Windows Python needs C:/ paths for Git Bash's /tmp/... ones (deploy.sh's
     # mktemp folders); on Linux the paths are passed as they are.
     "python3": r'''#!/bin/bash
@@ -312,8 +355,20 @@ class World:
         self.shared.mkdir()
         self.vol = self.tmp / "infra_bot_data"
         self.vol.mkdir()
+        # QA-G10-3: backup.sh's nightly pool (CARLINK_NIGHTLY_DIR), a copy made an hour ago.
+        self.nightly = self.tmp / "nightly"
+        self.set_nightly(1)
         self.render_out = self.tmp / "rendered.json"
         self._make_repo()
+
+    def set_nightly(self, *hours_old: float) -> None:
+        """The nightly pool holds one copy per age given (hours before now, by the UTC time in its
+        name, as backup.sh names them); none given: an empty pool."""
+        shutil.rmtree(self.nightly, ignore_errors=True)
+        self.nightly.mkdir()
+        for hours in hours_old:
+            at = datetime.now(timezone.utc) - timedelta(hours=hours)
+            (self.nightly / f"carlink-nightly-{at:%Y%m%d-%H%M%S}.db").write_bytes(b"a made-up copy")
 
     def git(self, *args, cwd=None) -> str:
         return subprocess.run(["git", *args], cwd=cwd or self.tmp, check=True, capture_output=True, text=True,
@@ -393,7 +448,7 @@ class World:
             "MOCK_FAKE_COMPOSE": (REPO / "infra" / "tests" / "fake_compose.py").as_posix(),
             "MOCK_VOL_DIR": str(self.vol), "MOCK_RENDER_OUT": str(self.render_out),
             "MOCK_IMAGE_STORE": str(self.tmp / "images.txt"), "MOCK_SLEPT": str(self.tmp / "slept"),
-            "MOCK_STOPPED": str(self.tmp / "stopped"),
+            "MOCK_STOPPED": str(self.tmp / "stopped"), "CARLINK_NIGHTLY_DIR": self.nightly.as_posix(),
         })
         for k, v in mock.items():
             if v is None:
@@ -807,9 +862,16 @@ def prod_deploy(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--dry-run")
     check(code == 1 and "production is 127.0.0.1:8080" in out, "production's .env with another port: refused", out)
     w.write_env("prod", "")
-    code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--no-backup", MOCK_PRUNE_EXIT="1")
-    check(code == 0 and "prune failed (ignored)" in out and w.record("prod").get("smoke") == "pass",
-          "a failed prune: warned; the smoke and the record still happen (review L2)", out)
+    # QA-G11-9: no prune any more; an untagged image of this stack that docker won't remove is the same case.
+    store = w.tmp / "images.txt"
+    store.write_text((store.read_text(encoding="utf-8") if store.exists() else "") + "infra-api:latest\n",
+                     encoding="utf-8", newline="\n")
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--no-backup",
+                      MOCK_UNTAGGED="id:infra-api:latest", MOCK_RM_FAIL="1")
+    check(code == 0 and "couldn't remove id:infra-api:latest (an untagged image of infra; in use?): left" in out
+          and w.record("prod").get("smoke") == "pass",
+          "an untagged image docker won't remove: warned; the smoke and the record still happen (review L2)", out)
+    drop_images(w, "infra-api:latest")
     # A rollback to a commit from before this tooling (no shared-AI override
     # in it): production deploys it with its own window.
     work = w.tmp / "work"
@@ -1084,8 +1146,10 @@ def release_images(w: World) -> None:
           "the last 3 releases of staging kept (c3, c1, c2), an older one's tags removed", out + repr(sorted(st)))
     check(prod_tags <= st, "... production's release images untouched by staging's clean-up", repr(sorted(prod_tags - st)))
     calls = w.calls()
-    check("docker image prune -f" in calls and calls.index("docker image rm") < calls.index("docker image prune -f"),
-          "old tags removed first, then only untagged images pruned (a kept tag is never pruned)", calls)
+    check(" prune" not in calls and "docker image rm" in calls
+          and calls.index("docker image rm") < calls.index("docker image inspect -f {{len .RepoTags}}")
+          and "untagged images of carlink-staging removed: 0" in out,
+          "old tags removed first, then only this stack's untagged images, never a prune (QA-G11-9)", calls)
 
     # A commit from before the tags (no CARLINK_RELEASE in its compose): always built.
     text = (REPO / "infra" / "docker-compose.prod.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -2188,14 +2252,45 @@ def runbook_exits(w: World) -> None:
 
 def shared_host_and_rehearsal(w: World) -> None:
     print("\n16. the shared VM: what deploy.sh prunes; --rehearse-rollback against production's behaviour (QA Q7)")
-    # The plan's "prune note" (S3): Solv and Xero share this Docker. Everything a deploy prunes should be
-    # Carlink's own (a compose project label filter), or not pruned at all.
-    code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, MOCK_DISK_PCT="75")
-    prunes = [ln for ln in w.calls().splitlines() if re.match(r"docker (image|builder|system|container|volume|network) prune", ln)]
-    check(code == 0 and "pruning the build cache too" in out and prunes,
-          "(a staging deploy with the disk at 75%: it prunes images and the build cache)", out)
-    known(all("label=com.docker.compose.project=" in ln for ln in prunes), "QA-G11-9",
-          "every prune a deploy runs is limited to Carlink's own images and cache", "\n".join(prunes))
+    # The plan's "prune note" (S3), QA-G11-9 (fixed): Solv and Xero share this Docker. A deploy prunes
+    # nothing host-wide -- no image, builder or system prune, whatever the disk -- and from 70% it warns
+    # (the owner decides about the shared build cache). Of the untagged images, it removes only those
+    # that had this stack's own names before the run (MOCK_UNTAGGED: a --rebuild or a retag moved their
+    # tag away since), by id.
+    store = w.tmp / "images.txt"
+    others = ["solv-web:latest", "solv-api:2.0", "xero-app:latest", "infra-solv:latest"]
+    fresh_prod(w)
+    for env_name, extra, name, project in (("staging", [], "carlink_staging", "carlink-staging"),
+                                           ("prod", ["--fast-lane", "test", "--no-backup"], "carlink", "infra")):
+        mine = f"{project}-api:latest"
+        ours = re.compile(rf"\s(id:)?({re.escape(name)}|{re.escape(project)})-(api|telegram-bot|dashboard|parts-worker)"
+                          rf"(:\S+)?$")
+        for pct in ("50", "75"):
+            have = store.read_text(encoding="utf-8").split() if store.exists() else []
+            store.write_text("".join(f"{i}\n" for i in dict.fromkeys(have + others + [mine])), encoding="utf-8",
+                             newline="\n")
+            code, out = w.run("deploy.sh", "--env", env_name, "--ref", w.M, *extra, MOCK_DISK_PCT=pct,
+                              MOCK_UNTAGGED=" ".join(f"id:{i}" for i in [mine, *others]))
+            lines = w.calls().splitlines()
+            label = f"{env_name}, the disk at {pct}%"
+            prunes = [ln for ln in lines if ln.startswith("docker ") and ("prune" in ln or ln.startswith("docker builder"))]
+            check(code == 0 and not prunes, f"{label}: no prune of any kind (image, builder, system): nothing host-wide",
+                  "\n".join(prunes) + "\n" + out)
+            touched = [ln for ln in lines if re.match(r"docker image (ls|inspect|rm) ", ln)]
+            check(touched and all(ours.search(ln) for ln in touched),
+                  f"{label}: every image it lists, inspects or removes has {project}'s own names",
+                  "\n".join(ln for ln in touched if not ours.search(ln)))
+            check(f"docker image rm id:{mine}" in lines and mine not in images(w),
+                  f"{label}: its own image left with no tag ({mine}'s old one) is removed, by id", "\n".join(touched))
+            check(all(o in images(w) for o in others)
+                  and not any(ln.startswith("docker ") and ("solv-" in ln or "xero-" in ln) for ln in lines),
+                  f"{label}: Solv's and Xero's images untouched, never even looked at", repr(sorted(images(w))))
+            if pct == "75":
+                check("WARNING: disk at 75%: the Docker build cache is NOT pruned" in out
+                      and "the owner decides whether to clear it" in out,
+                      f"{label}: a WARNING with the disk's percentage: the shared build cache is the owner's call", out)
+            else:
+                check("build cache" not in out, f"{label}: no word about the build cache", out)
 
     sdir = w.tmp / "qa_staging_bot_data"
     staging_db(w, sdir)
@@ -2218,6 +2313,115 @@ def shared_host_and_rehearsal(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "staging", "--ref", w.M, "--rehearse-rollback", **env)
     check(code == 0 and w.head("staging") == w.M, "(staging back on M)", out)
     staging_db(w, sdir)
+
+
+def cert_and_nightly(w: World) -> None:
+    print("\n17. the smoke's warnings that are never the release's: the certificate's end date (QA-G11-14) and the"
+          " nightly backup's age (QA-G10-3)")
+    lane = ["--fast-lane", "test", "--no-backup"]
+    prod_name, staging_name = "carlink.34-16-92-98.sslip.io", "carlink-staging.34-16-92-98.sslip.io"
+    outs: list[str] = []
+    calls_seen: list[str] = []
+
+    def run(*args, **mock) -> tuple[int, str]:
+        code, out = w.run("deploy.sh", *args, **mock)
+        outs.append(out)
+        calls_seen.append(w.calls())
+        return code, out
+
+    fresh_prod(w)
+    w.set_nightly(1)
+    # 60 days left, certbot.timer active, a nightly copy an hour old: all ok.
+    code, out = run("--env", "prod", "--smoke-only")
+    calls = w.calls()
+    check(code == 0 and f"ok    {prod_name}'s certificate: 60 days left (until " in out
+          and "ok    a certbot timer is active" in out and "ok    the newest nightly backup copy is 1 hour(s) old" in out,
+          "production: 60 days left, a timer, a nightly copy an hour old -- ok, exit 0", out)
+    check(f"openssl s_client -connect 127.0.0.1:443 -servername {prod_name}" in calls
+          and "openssl x509 -noout -enddate" in calls and "systemctl is-active --quiet certbot.timer" in calls,
+          "... a read-only TLS handshake to the host's 127.0.0.1:443 with production's own name; systemctl is-active",
+          calls)
+    check(f"sudo -n ls -1 {w.nightly.as_posix()}" in calls, "... the nightly pool listed with sudo -n (read-only)", calls)
+    code, out = run("--env", "staging", "--smoke-only")
+    calls = w.calls()
+    check(code == 0 and f"ok    {staging_name}'s certificate: 60 days left" in out
+          and f"-servername {staging_name}" in calls and "nightly" not in out and "sudo" not in calls,
+          "staging: its own certificate's name; no nightly check and no sudo (staging has no backups)", out + calls)
+
+    # Under 21 days (certbot renews at 30): production WARN, exit 2 -- a deploy is NOT rolled back.
+    good = commit_on(w, "qa/cert-good", w.M, {"README": "qa-cert-good\n"})
+    code, out = run("--env", "prod", "--ref", good, *lane, MOCK_CERT_DAYS="20")
+    check(code == 2 and w.head("prod") == good and "ROLLING BACK" not in out
+          and f"WARN  {prod_name}'s certificate ends in 20 day(s) (" in out and "the owner" in out
+          and "DEPLOYED: every hard check passed, but there are WARNINGS" in out
+          and "never go back for them" in out and w.record("prod").get("smoke") == "logs",
+          "production, 20 days left: WARN, exit 2, deployed and NOT rolled back (smoke=logs)", out)
+    code, out = run("--env", "prod", "--ref", w.M, *lane)
+    check(code == 0 and w.head("prod") == w.M, "(production back on M)", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_DAYS="20")
+    check(code == 2 and "smoke: PASS, BUT 1 WARNING(S)" in out, "--smoke-only on production, 20 days: exit 2", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_DAYS="3")
+    check(code == 2 and "ends in 3 day(s) -- RENEW NOW" in out, "3 days left: RENEW NOW", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_DAYS="-3")
+    check(code == 2 and "has ENDED -- RENEW NOW" in out, "a certificate that has ended: said so", out)
+    code, out = run("--env", "prod", "--smoke-only", CARLINK_CERT_WARN_DAYS="90")
+    check(code == 2 and "ends in 60 day(s)" in out, "CARLINK_CERT_WARN_DAYS=90: 60 days left is a WARN", out)
+    code, out = run("--env", "prod", "--smoke-only", CARLINK_CERT_WARN_DAYS="soon")
+    check(code == 1 and "CARLINK_CERT_WARN_DAYS must be a number of days" in out, "CARLINK_CERT_WARN_DAYS=soon: refused", out)
+    # Can't be read, or no timer: production WARN.
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_DAYS="none")
+    check(code == 2 and f"WARN  couldn't read {prod_name}'s certificate on 127.0.0.1:443" in out,
+          "production, the certificate can't be read: WARN, exit 2", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_TIMERS="")
+    check(code == 2 and "WARN  no active certbot timer" in out and "certificate: 60 days left" in out,
+          "production, no certbot timer active: WARN, exit 2", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_TIMERS="snap.certbot.renew.timer")
+    check(code == 0 and "a certbot timer is active" in out, "... the snap one counts too", out)
+    # Staging: a warning only, never a FAIL (a certificate never blocks a release).
+    code, out = run("--env", "staging", "--ref", w.M, MOCK_CERT_DAYS="20")
+    check(code == 0 and f"WARNING: {staging_name}'s certificate ends in 20 day(s)" in out and "smoke: PASS" in out
+          and w.record("staging").get("smoke") == "pass",
+          "staging, 20 days left: a warning, smoke PASS, exit 0, recorded as pass (the tree check reads it)", out)
+    code, out = run("--env", "staging", "--smoke-only", MOCK_CERT_DAYS="none", MOCK_TIMERS="")
+    check(code == 0 and "WARNING: couldn't read" in out and "WARNING: no active certbot timer" in out
+          and "smoke: PASS" in out, "staging, the certificate unreadable and no timer: warnings only, exit 0", out)
+
+    # QA-G10-3: the newest NIGHTLY copy, by the time in its name.
+    w.set_nightly(30)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 2 and "WARN  the newest nightly backup copy is 30 hours old" in out and "19:30 UTC" in out,
+          "production, the newest nightly copy 30 hours old: WARN, exit 2", out)
+    # The deploy's own pre-deploy copy refreshes .last_backup; that must not hide a dead cron line.
+    (w.vol / ".last_predeploy").unlink(missing_ok=True)
+    code, out = run("--env", "prod", "--ref", good, "--fast-lane", "test")
+    check(code == 2 and "backup made:" in out and "WARN  the newest nightly backup copy is 30 hours old" in out
+          and "ROLLING BACK" not in out and w.head("prod") == good,
+          "... a deploy's own pre-deploy backup (a fresh .last_backup) doesn't hide it: WARN, exit 2, not rolled back", out)
+    code, out = run("--env", "prod", "--ref", w.M, *lane)
+    check(code == 2 and w.head("prod") == w.M, "(production back on M)", out)
+    w.set_nightly(30, 2)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 0 and "the newest nightly backup copy is 2 hour(s) old" in out, "the newest copy is the one dated", out)
+    w.set_nightly()
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 2 and f"WARN  no nightly backup copy in {w.nightly.as_posix()}" in out,
+          "no nightly copy at all: WARN, exit 2", out)
+    w.set_nightly(1)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 0, "(a fresh nightly copy again: exit 0)", out)
+
+    # Never certbot (not even --dry-run), never the host nginx, nothing under /etc/letsencrypt, never the
+    # crontab or backup.sh from a check; only names and dates shown, never the certificate itself.
+    bad = [ln for ln in "\n".join(calls_seen).splitlines()
+           if re.match(r"(certbot|crontab|nginx|service|systemctl (?!is-active --quiet ))", ln) or "letsencrypt" in ln
+           or re.match(r"sudo (?!-n ls -1 \S+$|bash \S+/backup\.sh --kind predeploy$|cat |test |install |python3 -c )", ln)
+           or (ln.startswith("openssl ") and not re.fullmatch(
+               r"openssl (s_client -connect 127\.0\.0\.1:443 -servername \S+|x509 -noout -enddate)", ln))]
+    check(not bad, "never certbot, the host nginx, /etc/letsencrypt or the crontab; openssl only reads; sudo as before",
+          "\n".join(bad))
+    every = "\n".join(outs)
+    check("BEGIN CERTIFICATE" not in every and "MIIB" not in every and "letsencrypt" not in every,
+          "the certificate itself is never shown", every[-1500:])
 
 
 def static_checks() -> None:
@@ -2256,7 +2460,7 @@ def main() -> int:
     for section in (options, staging_refusals, staging_deploy, staging_test_bot, deploy_profile, prod_checks, prod_deploy,
                     smoke_failures, compose_wrapper, env_parsing, bench_lane, release_images, health_and_inner_smoke,
                     failed_start_records, data_compare, auto_rollback, rollback_safety, going_back, fittings_used, rehearsal,
-                    first_deploy_rollback, runbook_exits, shared_host_and_rehearsal):
+                    first_deploy_rollback, runbook_exits, shared_host_and_rehearsal, cert_and_nightly):
         try:
             section(w)
         except Exception as exc:
