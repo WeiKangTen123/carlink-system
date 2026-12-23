@@ -216,9 +216,11 @@ These are never the release's fault: they never roll back, and going back
 never fixes them. Production shows `WARN` (exit 2); staging shows only a
 `WARNING`.
 
-- `WARN  <name>'s certificate ends in <n> day(s)` (or `RENEW NOW`), `couldn't read <name>'s certificate` or `no active certbot timer`: certbot renews at 30 days left, so the renewal is failing. Production's certificate is Solv's too, so tell the owner, who decides how to renew it. Never run `certbot` (not even `--dry-run`) or reload nginx from here. Look: `systemctl list-timers | grep certbot`.
+- `WARN  <name>'s certificate ends in <n> day(s)` (or `RENEW NOW`, or `has ENDED`), `couldn't read <name>'s certificate` or `no active certbot timer`: certbot renews at 30 days left, so the renewal is failing. Production's certificate is Solv's too, so tell the owner, who decides how to renew it. Never run `certbot` (not even `--dry-run`) or reload nginx from here. Look: `systemctl list-timers | grep certbot`.
+- `WARN  the certificate 127.0.0.1:443 serves for <name> is NOT for <name>`: the host nginx answered with another site's certificate (its site for the name missing or renamed). Tell the owner (nginx is shared with Solv); never reload nginx from here. Look: `curl -sv -o /dev/null https://<name>/ 2>&1 | grep -iE 'subject|issuer|expire'`.
 - `WARN  the newest nightly backup copy is <n> hours old` or `no nightly backup copy`: the 19:30 UTC cron line (03:30 Malaysia) made no copy (a deploy's own pre-deploy copy doesn't count). Look: `crontab -l | grep carlink`, then `tail -n 20 ~/carlink-backup.log`. Then tell the owner.
-- `WARNING: disk at <n>%: the Docker build cache is NOT pruned` (from 70%): the build cache is shared with Solv and Xero, so the owner decides whether to clear it (`docker system df` shows its size). A deploy prunes nothing that isn't Carlink's own.
+- `WARN  the newest nightly backup copy is dated <n> hour(s) in the FUTURE`: the VM's clock or that copy is wrong, so whether the cron line still runs can't be told. Look: `date -u`, then as above. Then tell the owner.
+- `WARNING: disk at <n>%: the Docker build cache is NOT pruned` (from 70%; the exit code stays as it is): the build cache is shared with Solv and Xero, so the owner decides whether to clear it (`docker system df` shows its size). A deploy prunes nothing that isn't Carlink's own, and leaves Carlink's untagged images it can't be sure of (README "Images per release"); the owner may remove those by id after `docker image inspect -f '{{.Created}} {{.Config.Labels}}' <id>`.
 
 ### What to check after a rollback
 

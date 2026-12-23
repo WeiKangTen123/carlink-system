@@ -73,10 +73,11 @@
 #      closed, the public address serves the sign-in page, production mounts
 #      the shared AI folder. Warnings only, never a rollback or a FAIL
 #      (production: WARN, exit 2; staging: a warning): the certificate the
-#      host nginx serves for the stack's name ends in under 21 days, can't be
-#      read, or no certbot timer is active (QA-G11-14; a read-only handshake,
-#      never certbot); production: the newest NIGHTLY backup copy is over 26
-#      hours old (QA-G10-3). Then a second look after 2 minutes (restarts,
+#      host nginx serves for the stack's name ends in under 21 days, isn't
+#      for that name, can't be read, or no certbot timer is active
+#      (QA-G11-14; a read-only handshake, never certbot); production: the
+#      newest NIGHTLY backup copy is over 26 hours old, dated in the future,
+#      or missing (QA-G10-3). Then a second look after 2 minutes (restarts,
 #      health, logs; CARLINK_SMOKE_RECHECK). Then <clone>/.deployed and a
 #      line in ~/carlink-deploy.log, both with the image ids. Both also say
 #      the stack's detection profile (profile=<12 hex>, C1): the id of the
@@ -910,25 +911,33 @@ check_in_container() {
 
 # QA-G11-14: the certificate browsers get for this stack's name -- a
 # read-only TLS handshake to the host nginx (127.0.0.1:443), only its end
-# date kept -- and a certbot timer to renew it. Never certbot (not even
-# --dry-run), never an nginx reload or restart, nothing read under
-# /etc/letsencrypt: production's certificate is Solv's too, so how it is
-# renewed is the owner's call.
+# date and whether it is for that name kept -- and a certbot timer to renew
+# it. Never certbot (not even --dry-run), never an nginx reload or restart,
+# nothing read under /etc/letsencrypt: production's certificate is Solv's
+# too, so how it is renewed is the owner's call.
 check_cert() {
-    local host=${URL#https://} end end_s days left
-    end=$(echo | limited 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null |
-        openssl x509 -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' | head -n 1 || true)
+    local host=${URL#https://} pem end end_s now days left match
+    pem=$(echo | limited 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null || true)
+    end=$(printf '%s\n' "$pem" | openssl x509 -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' | head -n 1 || true)
     end_s=
     [ -z "$end" ] || end_s=$(date -u -d "$end" +%s 2>/dev/null || true)
+    # Review L4: nginx with no site for the name answers with its default
+    # site's certificate (another app's), so it must be for the name.
+    match=$(printf '%s\n' "$pem" | openssl x509 -noout -checkhost "$host" 2>/dev/null || true)
+    now=$(date -u +%s)
     if ! [[ "$end_s" =~ ^[0-9]+$ ]]; then
         smoke_warn "couldn't read $host's certificate on 127.0.0.1:443: look at it now (the owner decides about a renewal: the certificate is shared with Solv)"
+    elif [[ "$match" != *"$host does match certificate"* ]]; then
+        smoke_warn "the certificate 127.0.0.1:443 serves for $host is NOT for $host (another site's, or it can't be checked): the host nginx may have no site for $host. Tell the owner, who decides (nginx and the certificate are shared with Solv; never reload nginx from here). Look: curl -sv -o /dev/null https://$host/ 2>&1 | grep -iE 'subject|issuer|expire'"
     else
-        days=$(((end_s - $(date -u +%s)) / 86400))
-        if [ "$days" -ge "$CERT_WARN_DAYS" ]; then
+        days=$(((end_s - now) / 86400))
+        if [ "$end_s" -gt "$now" ] && [ "$days" -ge "$CERT_WARN_DAYS" ]; then
             smoke_ok "$host's certificate: $days days left (until $end)"
         else
             left="ends in $days day(s)"
-            [ "$days" -ge 0 ] || left="has ENDED"
+            # Review L3: on the seconds (the days are cut toward 0, so one
+            # that ended an hour ago is 0 days).
+            [ "$end_s" -gt "$now" ] || left="has ENDED"
             [ "$days" -ge 7 ] || left="$left -- RENEW NOW"
             smoke_warn "$host's certificate $left ($end): certbot renews at 30 days left, so its renewal is failing. Tell the owner, who decides (the certificate is shared with Solv; never certbot from here). Look: systemctl list-timers | grep certbot"
         fi
@@ -946,20 +955,28 @@ check_cert() {
 # cron line). Production only (staging has no backups). Read-only: sudo -n
 # ls; never the crontab, never backup.sh.
 check_nightly() {
-    local newest ts at_s age
+    local name ts at_s newest age
     [ "$ENV_NAME" = prod ] || return 0
-    newest=$(sudo -n ls -1 "$NIGHTLY_DIR" 2>/dev/null | tr -d '\r' |
-        grep -E '^carlink-nightly-[0-9]{8}-[0-9]{6}\.db$' | sort | tail -n 1 || true)
-    ts=${newest#carlink-nightly-}
-    at_s=
-    [ -z "$newest" ] ||
+    at_s=''
+    newest=''
+    # Review L5: a name that isn't a real date (month 13) is passed over, so
+    # it can't hide the good copies older than it.
+    while IFS= read -r name; do
+        ts=${name#carlink-nightly-}
         at_s=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s 2>/dev/null || true)
-    if ! [[ "$at_s" =~ ^[0-9]+$ ]]; then
+        if [[ "$at_s" =~ ^[0-9]+$ ]]; then newest=$name; break; fi
+    done < <(sudo -n ls -1 "$NIGHTLY_DIR" 2>/dev/null | tr -d '\r' |
+        grep -E '^carlink-nightly-[0-9]{8}-[0-9]{6}\.db$' | sort -r || true)
+    if [ -z "$newest" ]; then
         smoke_warn "no nightly backup copy in $NIGHTLY_DIR (or it can't be read): the nightly backup may never have run. Look: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
         return 0
     fi
     age=$(($(date -u +%s) - at_s))
-    if [ "$age" -gt $((26 * 3600)) ]; then
+    if [ "$age" -lt -3600 ]; then
+        # ... and one dated in the future (a clock step, a copy from another
+        # machine) says nothing about whether the cron line still runs.
+        smoke_warn "the newest nightly backup copy is dated $((-age / 3600)) hour(s) in the FUTURE ($newest): this VM's clock or that copy is wrong, so whether the nightly backup still runs is unknown. Look: date -u; crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
+    elif [ "$age" -gt $((26 * 3600)) ]; then
         smoke_warn "the newest nightly backup copy is $((age / 3600)) hours old ($newest; the cron line runs at 19:30 UTC): the nightly backup has stopped. Look: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
     else
         smoke_ok "the newest nightly backup copy is $((age / 3600)) hour(s) old ($newest)"
@@ -2026,14 +2043,22 @@ keep_release_images() {
 # pruned host-wide (an `image prune` takes every app's untagged images). A
 # compose label can't tell Carlink's apart for sure (compose before v2.17
 # and its classic builder put none on what they build; "infra" is a common
-# project name), so: the ids of the images under this stack's own names
-# (<name>-<service>, and <project>-<service> of a commit from before the
-# release tags), taken before this run tags or builds anything ...
+# project name), so: the ids of the images under this stack's own names,
+# taken before this run tags or builds anything ...
+#   - <name>-<service> (carlink-*, carlink_staging-*: the release tags);
+#   - <project>-<service> (what a commit from before the release tags
+#     built) only where the project is a Carlink name (staging's
+#     carlink-staging). Production's is "infra", which any app on this VM
+#     may have (review L1): an infra-* image counts only when a carlink-*
+#     name has it too (then it is listed under that one); one with only
+#     infra-* names is left -- a leak is fine, another app's image gone is
+#     not.
 stack_image_ids() {
-    local svc repo
+    local svc repo repos=$NAME
+    [[ "$PROJECT" != *carlink* ]] || repos="$repos $PROJECT"
     for svc in api telegram-bot dashboard parts-worker; do
-        for repo in "${NAME}-$svc" "${PROJECT}-$svc"; do
-            docker image ls -q --no-trunc "$repo" 2>/dev/null || true
+        for repo in $repos; do
+            docker image ls -q --no-trunc "$repo-$svc" 2>/dev/null || true
         done
     done | tr -d '\r' | sort -u
 }

@@ -43,7 +43,12 @@ and don't fail the run until they are fixed.
 QA fixes (23 Dec 2026): section 16 shows a deploy prunes nothing host-wide
 and removes only its own stack's untagged images (QA-G11-9); section 17 the
 smoke's certificate check, through an openssl and a systemctl shim
-(QA-G11-14), and the nightly backup's age (QA-G10-3).
+(QA-G11-14), and the nightly backup's age (QA-G10-3). Their review (PR #145,
+L1-L5): production lists only carlink-* names (infra is any app's project
+name), the shim stops listing an image a build moved (so the ids must be
+taken before it), an ended certificate on the seconds, the certificate for
+the stack's own name, nightly names that aren't real dates or are dated in
+the future.
 """
 import os
 import re
@@ -229,7 +234,17 @@ case "$1" in
         grep -qxF -- "${!#}" "$store" ;;
       ls)
         repo=${!#}
-        if [[ " $* " == *" -q "* ]]; then grep -E "^${repo}:" "$store" | sed "s/^/id:/" || true; exit 0; fi
+        if [[ " $* " == *" -q "* ]]; then
+            # Review L2: once this run has built or retagged, an image MOCK_UNTAGGED names has lost its
+            # tag, so (as in Docker) it is no longer listed under that name: only ids taken BEFORE the
+            # build or the tag see it.
+            moved=; grep -qE '^docker (tag |compose .* build( |$))' "$MOCK_LOG" && moved=" ${MOCK_UNTAGGED:-} "
+            while read -r img; do
+                [ -n "$img" ] || continue
+                [[ "$moved" == *" id:$img "* ]] || echo "id:$img"
+            done < <(grep -E "^${repo}:" "$store" || true)
+            exit 0
+        fi
         grep -E "^${repo}:" "$store" | sed "s/^${repo}://" || true; exit 0 ;;
       rm)
         # MOCK_RM_FAIL: docker refuses (an image in use).
@@ -288,16 +303,31 @@ else
 fi
 ''',
     "sleep": '#!/bin/bash\n[ "${1:-0}" -lt 60 ] 2>/dev/null || touch "${MOCK_SLEPT:-/dev/null}"\nexit 0\n',
-    # QA-G11-14: the certificate the host nginx serves. s_client: a made-up PEM block; x509 -enddate:
-    # its end, MOCK_CERT_DAYS (60) days and an hour from now. MOCK_CERT_DAYS=none: nothing answers.
+    # QA-G11-14: the certificate the host nginx serves. s_client: a made-up PEM block, for the name
+    # MOCK_CERT_HOST (by default the one asked for: review L4). x509, only on that handshake's output
+    # (as openssl, which reads the first block): -enddate its end, MOCK_CERT_END (a `date -d` time,
+    # review L3) or MOCK_CERT_DAYS (60) days and an hour from now; -checkhost <name> whether it is for
+    # that name (openssl's words; exit 0 either way, as openssl). MOCK_CERT_DAYS=none: nothing answers.
     "openssl": r'''#!/bin/bash
 echo "openssl $*" >> "$MOCK_LOG"
-cat > /dev/null
+in=$(cat)
 days=${MOCK_CERT_DAYS:-60}
 [ "$days" != none ] || { echo "connect:errno=111" >&2; exit 1; }
 case "${1:-}" in
-  s_client) printf -- '-----BEGIN CERTIFICATE-----\nMIIBmadeUpForTheTestsOnly\n-----END CERTIFICATE-----\n' ;;
-  x509) echo "notAfter=$(LC_ALL=C date -u -d "$days days +1 hour" '+%b %e %H:%M:%S %Y GMT')" ;;
+  s_client)
+    asked=; prev=
+    for a in "$@"; do [ "$prev" != -servername ] || asked=$a; prev=$a; done
+    printf -- 'CONNECTED(00000003)\n---\nServer certificate\n-----BEGIN CERTIFICATE-----\nMIIBmadeUpForTheTestsOnly\n-----END CERTIFICATE-----\nsubject=CN = %s\n' \
+        "${MOCK_CERT_HOST:-$asked}" ;;
+  x509)
+    [[ "$in" == *MIIBmadeUpForTheTestsOnly* ]] || { echo "unable to load certificate" >&2; exit 1; }
+    if [[ " $* " == *" -checkhost "* ]]; then
+        cn=$(sed -n 's/^subject=CN = //p' <<< "$in")
+        if [ "$cn" = "${!#}" ]; then echo "Hostname ${!#} does match certificate"
+        else echo "Hostname ${!#} does NOT match certificate"; fi
+    else
+        echo "notAfter=$(LC_ALL=C date -u -d "${MOCK_CERT_END:-$days days +1 hour}" '+%b %e %H:%M:%S %Y GMT')"
+    fi ;;
   *) exit 1 ;;
 esac
 ''',
@@ -361,14 +391,18 @@ class World:
         self.render_out = self.tmp / "rendered.json"
         self._make_repo()
 
-    def set_nightly(self, *hours_old: float) -> None:
+    def set_nightly(self, *hours_old: float | str) -> None:
         """The nightly pool holds one copy per age given (hours before now, by the UTC time in its
-        name, as backup.sh names them); none given: an empty pool."""
+        name, as backup.sh names them; below 0: in the future), or per file name given as text;
+        none given: an empty pool."""
         shutil.rmtree(self.nightly, ignore_errors=True)
         self.nightly.mkdir()
         for hours in hours_old:
-            at = datetime.now(timezone.utc) - timedelta(hours=hours)
-            (self.nightly / f"carlink-nightly-{at:%Y%m%d-%H%M%S}.db").write_bytes(b"a made-up copy")
+            if isinstance(hours, str):
+                name = hours
+            else:
+                name = f"carlink-nightly-{datetime.now(timezone.utc) - timedelta(hours=hours):%Y%m%d-%H%M%S}.db"
+            (self.nightly / name).write_bytes(b"a made-up copy")
 
     def git(self, *args, cwd=None) -> str:
         return subprocess.run(["git", *args], cwd=cwd or self.tmp, check=True, capture_output=True, text=True,
@@ -862,16 +896,17 @@ def prod_deploy(w: World) -> None:
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--dry-run")
     check(code == 1 and "production is 127.0.0.1:8080" in out, "production's .env with another port: refused", out)
     w.write_env("prod", "")
-    # QA-G11-9: no prune any more; an untagged image of this stack that docker won't remove is the same case.
+    # QA-G11-9: no prune any more; an untagged image of this stack that docker won't remove is the same case
+    # (carlink-api:latest: a by-hand compose build's name).
     store = w.tmp / "images.txt"
-    store.write_text((store.read_text(encoding="utf-8") if store.exists() else "") + "infra-api:latest\n",
+    store.write_text((store.read_text(encoding="utf-8") if store.exists() else "") + "carlink-api:latest\n",
                      encoding="utf-8", newline="\n")
     code, out = w.run("deploy.sh", "--env", "prod", "--ref", "master", "--no-backup",
-                      MOCK_UNTAGGED="id:infra-api:latest", MOCK_RM_FAIL="1")
-    check(code == 0 and "couldn't remove id:infra-api:latest (an untagged image of infra; in use?): left" in out
+                      MOCK_UNTAGGED="id:carlink-api:latest", MOCK_RM_FAIL="1")
+    check(code == 0 and "couldn't remove id:carlink-api:latest (an untagged image of infra; in use?): left" in out
           and w.record("prod").get("smoke") == "pass",
           "an untagged image docker won't remove: warned; the smoke and the record still happen (review L2)", out)
-    drop_images(w, "infra-api:latest")
+    drop_images(w, "carlink-api:latest")
     # A rollback to a commit from before this tooling (no shared-AI override
     # in it): production deploys it with its own window.
     work = w.tmp / "work"
@@ -2255,22 +2290,26 @@ def shared_host_and_rehearsal(w: World) -> None:
     # The plan's "prune note" (S3), QA-G11-9 (fixed): Solv and Xero share this Docker. A deploy prunes
     # nothing host-wide -- no image, builder or system prune, whatever the disk -- and from 70% it warns
     # (the owner decides about the shared build cache). Of the untagged images, it removes only those
-    # that had this stack's own names before the run (MOCK_UNTAGGED: a --rebuild or a retag moved their
-    # tag away since), by id.
+    # that had this stack's own names before the run (MOCK_UNTAGGED: the run's --rebuild moved their
+    # tag away), by id. Review L2: the docker shim stops listing them once the build has run, so only
+    # ids taken BEFORE the build find them. Review L1: production's project is "infra", a name any app
+    # may have, so there only carlink-* names count: another app's untagged infra-api image is kept,
+    # never even looked at.
     store = w.tmp / "images.txt"
     others = ["solv-web:latest", "solv-api:2.0", "xero-app:latest", "infra-solv:latest"]
     fresh_prod(w)
-    for env_name, extra, name, project in (("staging", [], "carlink_staging", "carlink-staging"),
-                                           ("prod", ["--fast-lane", "test", "--no-backup"], "carlink", "infra")):
-        mine = f"{project}-api:latest"
-        ours = re.compile(rf"\s(id:)?({re.escape(name)}|{re.escape(project)})-(api|telegram-bot|dashboard|parts-worker)"
+    for env_name, extra, names, mine, theirs in (
+            ("staging", [], ("carlink_staging", "carlink-staging"), "carlink-staging-api:latest", others),
+            ("prod", ["--fast-lane", "test", "--no-backup"], ("carlink",), "carlink-api:latest",
+             [*others, "infra-api:latest", "infra-dashboard:latest"])):
+        ours = re.compile(rf"\s(id:)?({'|'.join(map(re.escape, names))})-(api|telegram-bot|dashboard|parts-worker)"
                           rf"(:\S+)?$")
         for pct in ("50", "75"):
             have = store.read_text(encoding="utf-8").split() if store.exists() else []
-            store.write_text("".join(f"{i}\n" for i in dict.fromkeys(have + others + [mine])), encoding="utf-8",
+            store.write_text("".join(f"{i}\n" for i in dict.fromkeys(have + theirs + [mine])), encoding="utf-8",
                              newline="\n")
-            code, out = w.run("deploy.sh", "--env", env_name, "--ref", w.M, *extra, MOCK_DISK_PCT=pct,
-                              MOCK_UNTAGGED=" ".join(f"id:{i}" for i in [mine, *others]))
+            code, out = w.run("deploy.sh", "--env", env_name, "--ref", w.M, "--rebuild", *extra, MOCK_DISK_PCT=pct,
+                              MOCK_UNTAGGED=" ".join(f"id:{i}" for i in [mine, *theirs]))
             lines = w.calls().splitlines()
             label = f"{env_name}, the disk at {pct}%"
             prunes = [ln for ln in lines if ln.startswith("docker ") and ("prune" in ln or ln.startswith("docker builder"))]
@@ -2278,10 +2317,18 @@ def shared_host_and_rehearsal(w: World) -> None:
                   "\n".join(prunes) + "\n" + out)
             touched = [ln for ln in lines if re.match(r"docker image (ls|inspect|rm) ", ln)]
             check(touched and all(ours.search(ln) for ln in touched),
-                  f"{label}: every image it lists, inspects or removes has {project}'s own names",
+                  f"{label}: every image it lists, inspects or removes has {' / '.join(names)}'s own names",
                   "\n".join(ln for ln in touched if not ours.search(ln)))
-            check(f"docker image rm id:{mine}" in lines and mine not in images(w),
-                  f"{label}: its own image left with no tag ({mine}'s old one) is removed, by id", "\n".join(touched))
+            check(f"docker image rm id:{mine}" in lines and mine not in images(w)
+                  and lines.index(f"docker image rm id:{mine}")
+                  > max((i for i, ln in enumerate(lines) if re.match(r"docker compose .* build( |$)", ln)),
+                        default=len(lines)),
+                  f"{label}: its own image the --rebuild left with no tag ({mine}'s old one) is removed, by id",
+                  "\n".join(touched))
+            if env_name == "prod":
+                check(all(t in images(w) for t in theirs) and not any("infra-" in ln for ln in touched),
+                      f"{label}: another app's untagged infra-api / infra-dashboard (no carlink-* name on them) "
+                      "kept, never even listed (review L1)", "\n".join(touched) + "\n" + repr(sorted(images(w))))
             check(all(o in images(w) for o in others)
                   and not any(ln.startswith("docker ") and ("solv-" in ln or "xero-" in ln) for ln in lines),
                   f"{label}: Solv's and Xero's images untouched, never even looked at", repr(sorted(images(w))))
@@ -2338,9 +2385,10 @@ def cert_and_nightly(w: World) -> None:
           and "ok    a certbot timer is active" in out and "ok    the newest nightly backup copy is 1 hour(s) old" in out,
           "production: 60 days left, a timer, a nightly copy an hour old -- ok, exit 0", out)
     check(f"openssl s_client -connect 127.0.0.1:443 -servername {prod_name}" in calls
-          and "openssl x509 -noout -enddate" in calls and "systemctl is-active --quiet certbot.timer" in calls,
-          "... a read-only TLS handshake to the host's 127.0.0.1:443 with production's own name; systemctl is-active",
-          calls)
+          and "openssl x509 -noout -enddate" in calls and f"openssl x509 -noout -checkhost {prod_name}" in calls
+          and "systemctl is-active --quiet certbot.timer" in calls,
+          "... a read-only TLS handshake to the host's 127.0.0.1:443 with production's own name, its end date and"
+          " whether it is for that name read from it; systemctl is-active", calls)
     check(f"sudo -n ls -1 {w.nightly.as_posix()}" in calls, "... the nightly pool listed with sudo -n (read-only)", calls)
     code, out = run("--env", "staging", "--smoke-only")
     calls = w.calls()
@@ -2364,6 +2412,28 @@ def cert_and_nightly(w: World) -> None:
     check(code == 2 and "ends in 3 day(s) -- RENEW NOW" in out, "3 days left: RENEW NOW", out)
     code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_DAYS="-3")
     check(code == 2 and "has ENDED -- RENEW NOW" in out, "a certificate that has ended: said so", out)
+    # Review L3: "ENDED" on the seconds -- the days are cut toward 0, so 2 hours ago is "0 days".
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_END="2 hours ago")
+    check(code == 2 and f"WARN  {prod_name}'s certificate has ENDED -- RENEW NOW (" in out and "0 day(s)" not in out,
+          "a certificate that ended 2 hours ago: has ENDED, not 'ends in 0 day(s)' (review L3)", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_END="2 hours ago", CARLINK_CERT_WARN_DAYS="0")
+    check(code == 2 and "has ENDED -- RENEW NOW" in out and f"{prod_name}'s certificate: " not in out,
+          "... still a WARN with CARLINK_CERT_WARN_DAYS=0 (never '0 days left')", out)
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_END="2 hours")
+    check(code == 2 and "ends in 0 day(s) -- RENEW NOW" in out and "ENDED" not in out,
+          "... and one that ends in 2 hours: ends in 0 day(s) -- RENEW NOW", out)
+    # Review L4: for the stack's own name (nginx with no site for it answers with its default site's
+    # certificate: another app's).
+    code, out = run("--env", "prod", "--smoke-only", MOCK_CERT_HOST="another-app.example")
+    calls = w.calls()
+    check(code == 2 and f"WARN  the certificate 127.0.0.1:443 serves for {prod_name} is NOT for {prod_name}" in out
+          and f"{prod_name}'s certificate: " not in out and f"openssl x509 -noout -checkhost {prod_name}" in calls,
+          "production, the certificate served is another name's: WARN, exit 2, its date not taken as ours (review L4)",
+          out + calls)
+    code, out = run("--env", "staging", "--smoke-only", MOCK_CERT_HOST=prod_name)
+    check(code == 0 and f"WARNING: the certificate 127.0.0.1:443 serves for {staging_name} is NOT for {staging_name}"
+          in out and "smoke: PASS" in out,
+          "staging, production's certificate served for staging's name: a warning only, exit 0", out)
     code, out = run("--env", "prod", "--smoke-only", CARLINK_CERT_WARN_DAYS="90")
     check(code == 2 and "ends in 60 day(s)" in out, "CARLINK_CERT_WARN_DAYS=90: 60 days left is a WARN", out)
     code, out = run("--env", "prod", "--smoke-only", CARLINK_CERT_WARN_DAYS="soon")
@@ -2402,6 +2472,26 @@ def cert_and_nightly(w: World) -> None:
     w.set_nightly(30, 2)
     code, out = run("--env", "prod", "--smoke-only")
     check(code == 0 and "the newest nightly backup copy is 2 hour(s) old" in out, "the newest copy is the one dated", out)
+    # Review L5: a newest name that isn't a real date (month 13) doesn't hide the good copies older than it ...
+    bad_name = "carlink-nightly-20261399-000000.db"
+    w.set_nightly(30, 2, bad_name)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 0 and "the newest nightly backup copy is 2 hour(s) old" in out and bad_name not in out,
+          "a newest name that isn't a real date is passed over: the good copy older than it counts (review L5)", out)
+    # ... and a copy dated over an hour in the future is a WARN, not "0 hour(s) old".
+    w.set_nightly(30, -5)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 2 and "WARN  the newest nightly backup copy is dated " in out and "hour(s) in the FUTURE" in out
+          and "0 hour(s) old" not in out,
+          "production, the newest nightly copy dated 5 hours ahead: WARN, exit 2 (review L5)", out)
+    w.set_nightly(30, -0.5)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 0 and "the newest nightly backup copy is 0 hour(s) old" in out,
+          "... half an hour ahead (within an hour: a clock a little off) is still ok", out)
+    w.set_nightly(bad_name)
+    code, out = run("--env", "prod", "--smoke-only")
+    check(code == 2 and f"WARN  no nightly backup copy in {w.nightly.as_posix()}" in out,
+          "only a name that isn't a real date: no nightly copy, WARN, exit 2", out)
     w.set_nightly()
     code, out = run("--env", "prod", "--smoke-only")
     check(code == 2 and f"WARN  no nightly backup copy in {w.nightly.as_posix()}" in out,
@@ -2416,7 +2506,8 @@ def cert_and_nightly(w: World) -> None:
            if re.match(r"(certbot|crontab|nginx|service|systemctl (?!is-active --quiet ))", ln) or "letsencrypt" in ln
            or re.match(r"sudo (?!-n ls -1 \S+$|bash \S+/backup\.sh --kind predeploy$|cat |test |install |python3 -c )", ln)
            or (ln.startswith("openssl ") and not re.fullmatch(
-               r"openssl (s_client -connect 127\.0\.0\.1:443 -servername \S+|x509 -noout -enddate)", ln))]
+               r"openssl (s_client -connect 127\.0\.0\.1:443 -servername \S+|x509 -noout -(enddate|checkhost \S+))",
+               ln))]
     check(not bad, "never certbot, the host nginx, /etc/letsencrypt or the crontab; openssl only reads; sudo as before",
           "\n".join(bad))
     every = "\n".join(outs)
