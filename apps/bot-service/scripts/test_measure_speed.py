@@ -203,7 +203,7 @@ def check_dashboard_still_matches() -> None:
                    '"dmap-stage-slot"', "blueprint-3d-loading", '"intake-progress-row"', "intake-tile pending",
                    '"intake-upload-notes"', "Browse photos", 'accept="image/*', "Anything the next person should know",
                    "cover-field", '"Requested by"', "<h1>New case</h1>", ">Overview</h1>", ">Cases</h1>",
-                   '"intake-tile-reason"', '"Cover page"'):
+                   '"intake-tile-reason"', '"Cover page"', 'aria-label="Open menu"', 'href="/reports"'):
         assert needle in everything, f"{needle!r} is gone from the dashboard -- update measure_speed's selectors"
     assert "Uploading" in src["components/intake/UploadStep.tsx"] and "Uploaded" in src["components/intake/UploadStep.tsx"]
     models = {p.name: p.stat().st_size for p in (DASHBOARD / "public" / "assets" / "vehicles").glob("*.glb")}

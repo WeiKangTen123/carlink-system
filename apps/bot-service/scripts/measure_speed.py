@@ -399,9 +399,18 @@ def speed_draft(photos: int, parts: int) -> dict:
 def cmd_seed(args) -> int:
     """Made-up data for `local`: one admin, the big case (40 photos, 30
     parts, filed: its PDF rendered), and `--list-cases` small filed cases
-    so the Overview and the Cases list carry a realistic load."""
+    so the Overview and the Cases list carry a realistic load.
+
+    The admin's password comes from SPEED_SEED_PASSWORD (`local` makes a
+    new one for each run and keeps it in memory only); it is never
+    written anywhere. A state folder seeded before only gets the new
+    password."""
     state = Path(args.state)
+    password = os.environ.get("SPEED_SEED_PASSWORD", "")
+    if len(password) < 16:
+        raise SystemExit("seed: set SPEED_SEED_PASSWORD (16+ characters; never written anywhere)")
     _use_env(state)
+    os.environ.pop("SPEED_SEED_PASSWORD", None)
     install_fake_ai()
     from fastapi.testclient import TestClient
 
@@ -412,9 +421,14 @@ def cmd_seed(args) -> int:
     from app.reports.models import AppSetting, Report, User, gen_id
 
     init_db()
-    password = secrets.token_urlsafe(18)
     db = SessionLocal()
     try:
+        if (state / "seed.json").exists():
+            user = db.query(User).filter(User.username == "speed-admin").one()
+            user.password_hash = hash_password(password)
+            db.commit()
+            print("seed: already seeded; speed-admin has the new password")
+            return 0
         user = User(email="speed-admin@example.com", username="speed-admin", name="Speed Admin", role="admin",
                     password_hash=hash_password(password), sees_all_cases=True, ai_company_key_allowed=True,
                     may_sign_off=True, qualifications="Test qualification", license_number="TEST-0000",
@@ -427,12 +441,6 @@ def cmd_seed(args) -> int:
         user_id = user.id
     finally:
         db.close()
-    secret = state / "password.txt"
-    secret.write_text(f"speed-admin {password}\n", encoding="utf-8")
-    try:
-        os.chmod(secret, 0o600)
-    except OSError:
-        pass
 
     client = TestClient(main.app, base_url="http://localhost")
     client.cookies.set(SESSION_COOKIE, token)
@@ -666,10 +674,13 @@ def cmd_local(args) -> int:
         log = open(logs / f"{name}.log", "w", encoding="utf-8")
         procs.append(subprocess.Popen(cmd, cwd=cwd, env={**env, **(extra or {})}, stdout=log, stderr=subprocess.STDOUT))
 
+    # This run's password for the made-up admin: in memory and in the seed
+    # step's environment only, never in a file or a log.
+    password = secrets.token_urlsafe(24)
     try:
-        if not (state / "seed.json").exists():
-            subprocess.run(me + ["seed", "--state", str(state), "--photos", str(args.photos), "--parts", str(args.parts),
-                                 "--list-cases", str(args.list_cases)], cwd=ROOT, env=env, check=True)
+        subprocess.run(me + ["seed", "--state", str(state), "--photos", str(args.photos), "--parts", str(args.parts),
+                             "--list-cases", str(args.list_cases)], cwd=ROOT, env={**env, "SPEED_SEED_PASSWORD": password},
+                       check=True)
         seed = json.loads((state / "seed.json").read_text(encoding="utf-8"))
         start("api", me + ["serve-api", "--state", str(state), "--port", str(PORTS["api"])], ROOT)
         start("dashboard", ["node", str(DASHBOARD / "node_modules" / "next" / "dist" / "bin" / "next"), "start",
@@ -685,9 +696,8 @@ def cmd_local(args) -> int:
         _wait_http(f"http://127.0.0.1:{PORTS['front']}/api/health", 30)
         if args.fonts == "stand-in":
             _wait_http(f"https://127.0.0.1:{PORTS['fonts']}/css2", 30, verify=False)
-        user, password = (state / "password.txt").read_text(encoding="utf-8").split()
         result = run_measurements(
-            base=f"http://localhost:{PORTS['front']}", user=user, password=password, case_id=seed["case_id"],
+            base=f"http://localhost:{PORTS['front']}", user="speed-admin", password=password, case_id=seed["case_id"],
             out=Path(args.out), reps=args.reps, profiles=args.profiles, fonts=args.fonts, uploads=args.uploads,
             stack="local sandbox (Windows PC, fake AI)", seed=seed, cleanup=True)
         return 0 if result else 1
@@ -732,9 +742,12 @@ USABLE_JS = """
   const q = (s) => document.querySelector(s);
   const h1 = (t) => [...document.querySelectorAll("h1")].find((e) => e.textContent.trim().startsWith(t));
   const btn = (t) => [...document.querySelectorAll("button")].find((e) => e.textContent.includes(t));
+  // The way on to the cases: the side menu's link, or on a phone (the menu
+  // a drawer) the top bar's menu button.
+  const nav = () => { const link = q('a[href="/reports"]'); return shown(link) ? link : q('button[aria-label="Open menu"]'); };
   const sets = {
     login: () => [q('input[autocomplete="username"]'), q('input[autocomplete="current-password"]'), q('button[type="submit"]')],
-    overview: () => [h1("Overview"), q('a[href="/reports"]')],
+    overview: () => [h1("Overview"), nav()],
     cases: () => [h1("Cases"), q("table.triage-table tbody tr")],
     case_shell: () => [q("h1"), q(".case-tab-bar .case-tab")],
     case: () => [q("h1"), q(".case-tab-bar .case-tab"), q('select[aria-label^="Remarks for part"]')],
