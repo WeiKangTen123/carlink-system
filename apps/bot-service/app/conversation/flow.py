@@ -3354,7 +3354,12 @@ def build_draft(description: str, photo_paths: list[str], session=None, *, actor
 # typed in answer to "Fix the plate" -- or sent as a photo's "Vehicle
 # Plate:" caption then (caption_answers_fix, review of #129 L3) -- is the
 # reporter's answer: never asked about again, confirmed in the line if the
-# photos still differ (take_typed_plate, trial 20 Dec 2026).
+# photos still differ (take_typed_plate, trial 20 Dec 2026). With F4 on
+# (settings.telegram_plate_from_words), so is a plate the reporter's own
+# words give on a redraft once the chat has asked its plate question
+# ("sorry, plate salah, should be TST 4231" after a Yes, or the plate
+# alone): asked and confirmed, no second question (_words_gave_plate, trial
+# 23 Dec 2026). F4 off: as before, byte for byte.
 
 
 def plate_check_on() -> bool:
@@ -3409,7 +3414,12 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
 
     A plate the AI read that is another car's (a third party's) counts like
     any other: the check only asks to verify, it never says which is
-    right."""
+    right.
+
+    F4 on (settings.telegram_plate_from_words): a plate this draft took
+    from the reporter's words after the chat's plate question is their
+    answer, asked and confirmed (_words_gave_plate) -- nothing asked about
+    it. F4 off: as before."""
     check = session.plate_check
     read = _check_key(((ai_draft or {}).get("vehicle_info") or {}).get("plate_number"))
     was = _check_key(before)
@@ -3423,6 +3433,8 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
     if read and not echo and not from_words:
         check.reads.add(read)
     check.given |= {was, given_key} - {""}
+    if settings.telegram_plate_from_words == "on" and given_key and was != given_key:
+        _words_gave_plate(check, given_key)
     set_plate_check(session)
     draft = session.draft
     if draft.plate_check is None or given_key in check.asked:
@@ -3437,6 +3449,27 @@ def check_plate(session, ai_draft: Optional[dict], before=None, told: bool = Fal
     check.fix_waiting = False
     check.fix_reminded = False
     return draft.plate_check["plate"]
+
+
+def _words_gave_plate(check, given_key: str) -> None:
+    """F4 on (settings.telegram_plate_from_words; check_plate): the
+    reporter's plate changed on this draft, so their own words gave it
+    (build_draft: F4's _plate_from_words, or the AI's value when the words
+    give it). A caption or "Fix the plate" sets the plate before the draft,
+    never on it. Once the chat has asked its plate question (PlateCheck.
+    asked holds a plate), the words are the reporter's answer, as a plate
+    typed after "Fix the plate" is (take_typed_plate): asked and
+    confirmed. The redraft asks nothing about it, a later plate in words
+    neither, and if the photos still differ the PDF line says "...
+    Please verify. (reporter confirmed the plate given)" -- the reporter,
+    told the photos look different, stated the plate themselves (trial 23
+    Dec 2026: "sorry, plate salah, should be TST 4231" after a Yes asked
+    "Is TST 4231 right?" again). Before any question (the typed plate the
+    photos show, then words with another), nothing here: the case's one
+    question is asked, as before."""
+    if check.asked:
+        check.asked.add(given_key)
+        check.confirmed.add(given_key)
 
 
 def plate_question_live(session, token: str) -> bool:

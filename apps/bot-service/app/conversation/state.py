@@ -85,7 +85,9 @@ class PlateCheck:
     not the photos'). given: every plate the reporter's plate has held.
     asked / confirmed: the plates given (keys) asked about once, and the
     ones a "Yes, it's right" answered (a plate typed in answer to "Fix the
-    plate" is both: trial 20 Dec 2026) -- per plate given, not per plate
+    plate" is both: trial 20 Dec 2026; with F4 on, so is a plate the
+    reporter's words give after the question: trial 23 Dec 2026,
+    flow._words_gave_plate) -- per plate given, not per plate
     read (review M3: the question never names the read, so a new misread
     asks nothing new). The live question: its token (round, in its
     buttons), the plate given it asked about (asked_for, a key; asked_plate,

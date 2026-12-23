@@ -3873,7 +3873,9 @@ async def check_switches_off() -> None:
                 # M4's (flow and the chat's own).
                 "check_plate", "confirm_plate", "fix_plate", "plate_typed", "plate_question_live",
                 "plate_question_open", "set_plate_check", "take_typed_plate", "_check_key", "_plate_differs",
-                "plate_after_fix", "plate_only", "is_plate_given", "caption_answers_fix")
+                "plate_after_fix", "plate_only", "is_plate_given", "caption_answers_fix",
+                # F4 with M4 (trial 23 Dec 2026).
+                "_words_gave_plate")
     chat_code = ("check_plate", "confirm_plate", "fix_plate", "plate_question_live",
                  "plate_question_open", "take_typed_plate", "_ask_plate", "_plate_answer", "_plate_toast", "_plate_tap",
                  "_shown_plate", "_plate_text", "_said_plainly", "_edit_plate_question", "plate_after_fix",
