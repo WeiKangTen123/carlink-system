@@ -236,7 +236,7 @@ export function UploadStep({
           <div className="intake-upload-notes">
             {inFlight.length > 0 && (
               <span className="intake-muted">
-                {formatBytes(totals.sentBytes)} of {formatBytes(totals.totalBytes)} sent
+                {totals.sentBytes > 0 ? formatBytes(totals.sentBytes) : "0 KB"} of {formatBytes(totals.totalBytes)} sent
               </span>
             )}
             {retryable.length > 0 && (

@@ -370,7 +370,8 @@ check("the wizard paces by the measured link and feeds the bar with bytes", () =
   const step = code("../components/intake/UploadStep.tsx");
   assert.match(step, /const totals = uploadTotals\(uploads\);/);
   assert.match(step, /const pct = totals\.pct;/);
-  assert.match(step, /\{formatBytes\(totals\.sentBytes\)\} of \{formatBytes\(totals\.totalBytes\)\} sent/);
+  // formatBytes never says under 1 KB: nothing sent yet reads "0 KB".
+  assert.match(step, /\{totals\.sentBytes > 0 \? formatBytes\(totals\.sentBytes\) : "0 KB"\} of \{formatBytes\(totals\.totalBytes\)\} sent/);
   // measure_speed.py reads this line: "Uploading N / M".
   assert.match(step, /\{inFlight\.length > 0 \? "Uploading" : "Uploaded"\} \{finished\} \/ \{totals\.count\}/);
 });
