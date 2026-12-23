@@ -31,6 +31,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import struct
@@ -1156,4 +1157,8 @@ def summary(t0: float) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    # Made-up data only, but no reason to leave it behind (QA_KEEP_TMP=1 keeps it).
+    if not os.environ.get("QA_KEEP_TMP"):
+        shutil.rmtree(_tmp, ignore_errors=True)
+    sys.exit(code)
