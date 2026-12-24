@@ -134,17 +134,20 @@ def _open_path(chat_id: str) -> Path | None:
 
 
 def _mark_open(chat_id: str, session) -> None:
-    """A staff report's first photo is in: its marker (above). Never raises:
-    without it, a restart is only not told, as before."""
-    if getattr(session, "open_marker", None) or not session.photo_paths:
+    """A staff report's first photo is in, or its photo list was replaced:
+    its marker (above), written afresh with the first photo's name, always
+    (review L2 of PR #151: a marker naming a photo that's gone tells no
+    one). Never raises: without it, a restart is only not told, as before."""
+    if not session.photo_paths:
         return
     path = _open_path(chat_id)
     if path is None:
         return
     try:
         path.parent.mkdir(exist_ok=True)
-        path.write_text(Path(session.photo_paths[0]).name, encoding="utf-8")
-        session.open_marker = str(path)
+        name = Path(session.photo_paths[0]).name
+        path.write_text(name, encoding="utf-8")
+        session.open_marker, session.open_marker_photo = str(path), name
     except OSError as exc:
         logger.warning("Telegram: the open report's marker wasn't written (%s)", type(exc).__name__)
 
@@ -165,15 +168,17 @@ def _marked_photo(path: Path) -> Path | None:
 
 
 def _unmark_open(session) -> None:
-    """The report's marker, once its photos are gone: only if it is still
-    this report's (a newer report's is never touched)."""
+    """The report's marker, once its photos are gone: only if it still
+    names the photo this report wrote it with (a newer report's is never
+    touched)."""
     marker = getattr(session, "open_marker", None)
     if not marker:
         return
-    session.open_marker = None
+    name = getattr(session, "open_marker_photo", None)
+    session.open_marker = session.open_marker_photo = None
     path = Path(marker)
     try:
-        if session.photo_paths and path.read_text(encoding="utf-8").strip() != Path(session.photo_paths[0]).name:
+        if path.read_text(encoding="utf-8").strip() != name:
             return
         path.unlink(missing_ok=True)
     except FileNotFoundError:

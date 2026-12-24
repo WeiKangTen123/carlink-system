@@ -170,8 +170,10 @@ class Session:
     last_active: float = field(default_factory=time.monotonic)
     # Telegram (staff): the file that says this chat has a report open, so
     # the chat is told after a restart forgets it (channels/tg_common.
-    # _mark_open, QA-G2-4); deleted with the report's photos.
+    # _mark_open, QA-G2-4); deleted with the report's photos. And the photo
+    # name it was written with: it is deleted only while it still says that.
     open_marker: Optional[str] = None
+    open_marker_photo: Optional[str] = None
     # Telegram: the Carlink account the draft is being filed as. A draft
     # started for one account is thrown away, not filed, once the Telegram
     # is connected to another.

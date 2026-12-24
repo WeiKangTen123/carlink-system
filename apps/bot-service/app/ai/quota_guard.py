@@ -592,18 +592,23 @@ def day_counts(api_key: str | None = None) -> dict[str, dict[str, int]]:
 
 
 def lane_stop(api_key: str | None = None, model: str | None = None, fingerprint: str | None = None) -> str | None:
-    """Why acquire() would refuse a request to `model` now (its LaneRefused
-    reason), read without taking a slot or counting anything; None when it
-    wouldn't -- the production lane never is. For a word before anything is
-    sent (the Telegram bot's "today's AI allowance is used up" when a
+    """Why acquire() would refuse a request to `model` now for today's
+    counts -- staging's day cap, production's day, the model's reserve:
+    stops the day's reset ends -- read without taking a slot or counting
+    anything; None when it wouldn't, and for the set-up stops no reset ends
+    (no shared folder, no per-minute share, no known daily limit: review L5
+    of PR #151). The production lane never is. For a word before anything
+    is sent (the Telegram bot's "today's AI allowance is used up" when a
     report's photos arrive, QA-G3-3). Never raises: when it can't tell,
     None."""
     if lane() != "staging":
         return None
     try:
-        if shared_dir() is None:
-            return "no shared quota folder, so staging can't see production's use of the key"
-        return staging_stop(day_counts(api_key), model, model_limit(model, fingerprint))
+        limit = model_limit(model, fingerprint)
+        if (shared_dir() is None or (model and limit is None) or staging_minute_cap() <= 0
+                or settings.gemini_staging_window_share <= 0):
+            return None
+        return staging_stop(day_counts(api_key), model, limit)
     except Exception:
         return None
 

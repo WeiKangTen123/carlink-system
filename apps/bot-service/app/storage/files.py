@@ -314,24 +314,52 @@ def remove_incident_dirs(incident_id: str) -> None:
 SAVING_MARKER = ".saving"
 
 
+def incident_folders(incident_id: str) -> list[Path]:
+    """Every incidents/{year}/{month}/{incident_id}/ folder there is (none
+    for an id that isn't a plain name)."""
+    root = Path(settings.storage_dir) / "incidents"
+    if not incident_id or incident_id in (".", "..") or "/" in incident_id or "\\" in incident_id or not root.is_dir():
+        return []
+    return [month / incident_id for year in root.iterdir() if year.is_dir()
+            for month in year.iterdir() if month.is_dir() and (month / incident_id).is_dir()]
+
+
 def mark_saving(incident_id: str) -> None:
-    """Before a save writes the case's first file: its marker (above)."""
+    """Before a save writes the case's first file, and again once its
+    photos are in: its marker (above), made or its clock restarted -- the
+    sweep counts a marker's age from the last sign of life."""
     (incident_dir(incident_id) / SAVING_MARKER).touch()
+
+
+def save_intact(incident_id: str, paths: list[str | None]) -> bool:
+    """Right before a save writes the case's row (review M1 of PR #151):
+    True when everything the row will name is still there -- the case's
+    saving marker and every file in paths (photos, PDF; None skipped) --
+    with the marker's clock restarted then; False when anything is gone
+    (a clean-up took the save for a cut-off one): no row may name files
+    that aren't there. Never raises: False when it can't tell."""
+    try:
+        markers = [f / SAVING_MARKER for f in incident_folders(incident_id) if (f / SAVING_MARKER).is_file()]
+        if not markers:
+            return False
+        for name in paths:
+            if name is not None and not Path(settings.storage_dir, name).is_file():
+                return False
+        for marker in markers:
+            os.utime(marker)
+        return True
+    except OSError as exc:
+        logger.warning("The files of save %s couldn't be checked (%s)", incident_id, type(exc).__name__)
+        return False
 
 
 def unmark_saving(incident_id: str) -> None:
     """Once the case's row is saved: its marker gone, from every month's
     folder (remove_incident_dirs). Never raises: a marker left in a saved
     case's folder is only removed by the next sweep (its row is there)."""
-    root = Path(settings.storage_dir) / "incidents"
-    if not incident_id or incident_id in (".", "..") or "/" in incident_id or "\\" in incident_id or not root.is_dir():
-        return
     try:
-        for year in root.iterdir():
-            if year.is_dir():
-                for month in year.iterdir():
-                    if month.is_dir():
-                        (month / incident_id / SAVING_MARKER).unlink(missing_ok=True)
+        for folder in incident_folders(incident_id):
+            (folder / SAVING_MARKER).unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("The saving marker of %s wasn't removed (%s)", incident_id, type(exc).__name__)
 

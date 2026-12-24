@@ -371,6 +371,22 @@ def reset_words() -> None:
     check(tg._reset_words(datetime(2026, 12, 26, 8, 30, tzinfo=utc), datetime(2026, 12, 24, 3, tzinfo=utc))
           == "4:30 pm on Sat 26 Dec", "further off: the day named, minutes when there are any")
 
+    # The photos promised kept only when they will be (review L4 of PR #151):
+    # a report's photos go a day after its last message.
+    at = datetime(2026, 12, 24, 3, 0, tzinfo=utc)  # the reset 5 hours on
+    reset = allowance.next_reset(at)
+    ahead, after = tg._day_used_up_text(tg.DAY_USED_UP_AHEAD, reset, at), tg._day_used_up_text(tg.DAY_USED_UP, reset, at)
+    check(ahead.endswith(tg.PHOTOS_KEPT_AHEAD) and after.endswith(tg.PHOTOS_KEPT) and "4 pm today" in ahead,
+          "the reset 5 hours on: 'I'll keep your photos: send the details after that.' / 'Your photos are kept: "
+          "send your message again then.'", (ahead, after))
+    at = datetime(2026, 12, 24, 8, 30, tzinfo=utc)  # just after the reset: the next is 23.5 hours on
+    reset = allowance.next_reset(at)
+    ahead, after = tg._day_used_up_text(tg.DAY_USED_UP_AHEAD, reset, at), tg._day_used_up_text(tg.DAY_USED_UP, reset, at)
+    check(ahead.endswith(tg.PHOTOS_FOR_A_DAY) and after.endswith(tg.PHOTOS_FOR_A_DAY) and "4 pm tomorrow" in ahead
+          and "keep your photos:" not in ahead and "photos are kept" not in after,
+          "the reset 23.5 hours on, past the day photos are kept: no promise to keep them -- 'I keep photos for a day "
+          "after your last message, so if that has passed by then, send them again'", (ahead, after))
+
 
 def bot_day_cap() -> None:
     import app.channels.telegram as tg
@@ -395,8 +411,8 @@ def bot_day_cap() -> None:
               "the photos and the details at the cap: nothing sent to Google, nothing counted",
               (len(t.REQUESTS) - before, staging_sent() - sent_before))
         when = tg._reset_words(allowance.next_reset())
-        check(reply == tg.DAY_USED_UP.format(when=when) and plain(reply) and "photos are kept" in reply
-              and reply != tg.DRAFT_FAILED,
+        check(reply == tg._day_used_up_text(tg.DAY_USED_UP, allowance.next_reset()) and plain(reply)
+              and ("photos are kept" in reply or tg.PHOTOS_FOR_A_DAY in reply) and reply != tg.DRAFT_FAILED,
               "the bot answers plainly that it couldn't make the draft and the photos are kept", out.sent[said:])
         check(all(w in reply for w in ("used up", "resets", "Malaysia time")) and when.endswith(("today", "tomorrow"))
               and (" pm " in f"{when} " or " am " in f"{when} "),
@@ -425,7 +441,7 @@ def bot_day_cap() -> None:
         settings.gemini_staging_day_max = 0
         before, said, counted = len(t.REQUESTS), len(out.sent), staging_sent()
         await tg.handle_photo(update(out, photo=True), None)
-        ahead = tg.DAY_USED_UP_AHEAD.format(when=tg._reset_words(allowance.next_reset()))
+        ahead = tg._day_used_up_text(tg.DAY_USED_UP_AHEAD, allowance.next_reset())
         session = state.find_session(str(CHAT))
         check(out.sent[said:said + 1] == [ahead] and len(t.REQUESTS) == before and staging_sent() == counted
               and session is not None and len(session.photo_paths) == 1,
@@ -441,6 +457,25 @@ def bot_day_cap() -> None:
         await tg.handle_photo(update(out, photo=True), None)
         check(not any(s.startswith(ahead_head) for s in out.sent[said:]) and len(t.REQUESTS) == before,
               "the cap back: a new report's first photo gets no such word (and sends nothing)", out.sent[said:])
+
+        # Review L5 of PR #151: a staging set-up stop (no per-minute share)
+        # isn't the day used up -- no reset ends it: no "until 4 pm" word.
+        state.reset_session(str(CHAT))
+        share = settings.gemini_staging_window_share
+        settings.gemini_staging_window_share = 0
+        try:
+            before, said = len(t.REQUESTS), len(out.sent)
+            await tg.handle_photo(update(out, photo=True), None)
+            check(not any(s.startswith(ahead_head) for s in out.sent[said:]),
+                  "a staging set-up stop (no per-minute share): the first photo gets no 'used up' word",
+                  out.sent[said:])
+            said = len(out.sent)
+            await tg.handle_text(update(out, text=TEMPLATE), None)
+            check(out.sent[said:][-1:] == [tg.DRAFT_FAILED] and len(t.REQUESTS) == before,
+                  "...and its details: the plain 'couldn't make the draft', not 'used up until 4 pm' -- nothing sent",
+                  out.sent[said:])
+        finally:
+            settings.gemini_staging_window_share = share
 
     try:
         with t.Settings(**production(**staging_lane(300))), \

@@ -113,6 +113,7 @@ from app.channels.tg_common import (  # noqa: F401
     _stopped_by_restart,
     _telegram_name,
     _told_at,
+    _unmark_open,
     prune_open_markers,
 )
 from app.auth.chat_links import (
@@ -181,6 +182,7 @@ from app.storage.files import (
     photo_bomb,
     remove_incident_dirs,
     report_pdf_path,
+    save_intact,
     save_photo,
     shrink_oversized,
     unmark_saving,
@@ -338,11 +340,20 @@ BUTTON_FROM_EARLIER = ("That button is from an earlier report, so nothing was ch
 # use (QA-G3-3): said when a report's first photo arrives, with nothing
 # sent (_day_spent_until), and when a draft fails for it -- with when it
 # comes back in Malaysia time (Google's reset at midnight Pacific: 4 pm, or
-# 3 pm from mid-March to early November; allowance.next_reset).
+# 3 pm from mid-March to early November; allowance.next_reset). {photos}:
+# that the photos are kept only when they will be (review L4 of PR #151): a
+# report's photos go after SESSION_MAX_IDLE_SECONDS without a message, so
+# with the reset further off than that less PHOTOS_KEEP_MARGIN, it says
+# so instead (_day_used_up_text).
 DAY_USED_UP_AHEAD = ("⏳ Today's free AI allowance is used up, so I can't draft reports until {when} "
-                     "(Malaysia time), when Google resets it. I'll keep your photos: send the details after that.")
+                     "(Malaysia time), when Google resets it. {photos}")
 DAY_USED_UP = ("⏳ Today's free AI allowance is used up, so I couldn't make the draft. It works again after {when} "
-               "(Malaysia time), when Google resets it. Your photos are kept: send your message again then.")
+               "(Malaysia time), when Google resets it. {photos}")
+PHOTOS_KEPT_AHEAD = "I'll keep your photos: send the details after that."
+PHOTOS_KEPT = "Your photos are kept: send your message again then."
+PHOTOS_FOR_A_DAY = ("I keep photos for a day after your last message, so if that has passed by then, "
+                    "send them again with the details.")
+PHOTOS_KEEP_MARGIN = timedelta(hours=6)
 MYT = timezone(timedelta(hours=8))
 SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
 BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
@@ -380,7 +391,10 @@ REMOVE_STALE = "That list has changed – send it again if needed."
 # too, and used to file the report with the part still listed. A Yes is
 # PLATE_YES_WORDS (below), a No LIST_NO_WORDS; "confirm" still files. More
 # than one question open: which one is meant isn't known, nothing is done.
-LIST_NO_WORDS = frozenset({"no", "n", "nope", "nah", "tak", "tidak", "bukan", "keep", "keep it", "no keep it"})
+LIST_NO_WORDS = frozenset({"no", "n", "nope", "nah", "tak", "tidak", "bukan"})
+# A No to "Take X off the list?" only: to "Put X back on the list?" a
+# "keep it" could mean either, so it is asked to be tapped (review L3).
+LIST_KEEP_WORDS = frozenset({"keep", "keep it", "no keep it"})
 LIST_ANSWERED = "{answer}\nTap ✅ Confirm & save when you're ready to file the report."
 LIST_TAP_IT = "Tap Yes or No on each question above, or tap ✅ Confirm & save to file the report as it is."
 # settings.telegram_plate_check on (M4, owner decision 20 Dec 2026): the plate
@@ -1096,12 +1110,27 @@ def _day_spent_until(actor: AiActor) -> datetime | None:
         return None
 
 
-def _draft_failed_text(exc: BaseException) -> str:
+def _day_used_up_text(template: str, until: datetime, now: datetime | None = None) -> str:
+    """DAY_USED_UP_AHEAD or DAY_USED_UP for a reset at `until`: its time in
+    Malaysia, and the photos promised kept only when they will be -- a
+    reply soon after the reset still inside SESSION_MAX_IDLE_SECONDS
+    (PHOTOS_KEEP_MARGIN to spare); else PHOTOS_FOR_A_DAY (review L4)."""
+    now = now or datetime.now(timezone.utc)
+    near = until - now <= timedelta(seconds=SESSION_MAX_IDLE_SECONDS) - PHOTOS_KEEP_MARGIN
+    kept = PHOTOS_KEPT_AHEAD if template == DAY_USED_UP_AHEAD else PHOTOS_KEPT
+    return template.format(when=_reset_words(until, now), photos=kept if near else PHOTOS_FOR_A_DAY)
+
+
+def _draft_failed_text(exc: BaseException, actor: AiActor) -> str:
     """A draft that failed: DAY_USED_UP when today's AI allowance is why
     (allowance.day_spent_error: a resend can't work before the reset,
-    QA-G3-3), else DRAFT_FAILED."""
+    QA-G3-3) and the allowance store says until when (_day_spent_until --
+    not a staging set-up stop, which no reset ends: review L5); else
+    DRAFT_FAILED. Blocking (reads the stores); never raises."""
     if allowance.day_spent_error(exc):
-        return DAY_USED_UP.format(when=_reset_words(allowance.next_reset()))
+        until = _day_spent_until(actor)
+        if until is not None:
+            return _day_used_up_text(DAY_USED_UP, until)
     return DRAFT_FAILED
 
 
@@ -1116,7 +1145,7 @@ async def _first_photo_in(update: Update, chat_id: str, session, user: Linked) -
     _mark_open(chat_id, session)
     until = await asyncio.to_thread(_day_spent_until, user.actor)
     if until is not None:
-        await update.message.reply_text(DAY_USED_UP_AHEAD.format(when=_reset_words(until)))
+        await update.message.reply_text(_day_used_up_text(DAY_USED_UP_AHEAD, until))
 
 
 async def _photo_budget_spent(update: Update, user: Linked) -> bool:
@@ -2137,7 +2166,7 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
         logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
                      "".join(traceback.format_tb(exc.__traceback__)))
         if msg_target:
-            await msg_target.reply_text(_draft_failed_text(exc))
+            await msg_target.reply_text(await asyncio.to_thread(_draft_failed_text, exc, user.actor))
         return False
     finally:
         if claimed:
@@ -2412,7 +2441,8 @@ async def _list_text(update: Update, session, text: str, user: Linked) -> bool:
       the question edited in place, its buttons gone, and the answer said
       again below with how to file (Undo on it, after a Yes);
     * more than one open: LIST_TAP_IT, nothing else -- which one is meant
-      isn't known.
+      isn't known; the same for "keep it" to a "Put X back?" question,
+      which could mean either (LIST_KEEP_WORDS).
     "confirm" (not a Yes here) still files, as does the button. The words
     are read as the plate question reads them (lower case, marks as
     spaces), by its own code here: M4's runs only while its switch is on."""
@@ -2425,13 +2455,16 @@ async def _list_text(update: Update, session, text: str, user: Linked) -> bool:
         return False
     said = " ".join(re.sub(r"[.!,;:]+", " ", (text or "").lower().replace("’", "'")).split())
     yes = said in PLATE_YES_WORDS
-    if not yes and said not in LIST_NO_WORDS:
+    keep = said in LIST_KEEP_WORDS
+    if not yes and not keep and said not in LIST_NO_WORDS:
         return False
-    if len(open_now) > 1:
-        await update.message.reply_text(LIST_TAP_IT)
-        return True
     index = open_now[0]
     kind, key = questions[index]
+    # "keep it" is a No to "Take X off?" only; to "Put X back?" it could
+    # mean either (review L3 of PR #151).
+    if len(open_now) > 1 or (keep and kind != "off"):
+        await update.message.reply_text(LIST_TAP_IT)
+        return True
     answer = ("y" if yes else "n") if kind == "off" else ("b" if yes else "k")
     asked_in = (getattr(session, "removal_asked_in", None) or {}).get(index)
     said_back: dict = {}
@@ -2749,6 +2782,7 @@ async def _detect_and_reply(update: Update, session, *, user: Linked) -> None:
     # api's day-old cleanup, but if some are gone anyway, read what's left.
     present = [p for p in session.photo_paths if Path(p).exists()]
     if not present:
+        _unmark_open(session)  # nothing left for a restart to tell of (review L2)
         session.photo_paths = []
         await say("The photos for this report are no longer on the server. Please send them again.")
         return
@@ -3466,7 +3500,7 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
                      "".join(traceback.format_tb(exc.__traceback__)))
         if msg_target:
-            await msg_target.reply_text(_draft_failed_text(exc))
+            await msg_target.reply_text(await asyncio.to_thread(_draft_failed_text, exc, user.actor))
         return False
     finally:
         if claimed:
@@ -4218,10 +4252,13 @@ def _save_photos(report_id: str, photo_paths: list[str]) -> list[str]:
     """The chat's photos into the case as photo_01, photo_02... in order
     (storage/files.save_photo), the case's folder marked first as a save
     under way (storage/files.mark_saving): a restart before its row leaves
-    the marker, and the clean-up removes those files (QA-G2-6). Blocking:
-    run in a thread."""
+    the marker, and the clean-up removes those files (QA-G2-6) -- touched
+    again once they are in: the clean-up counts its age from the last sign
+    of life (review M1 of PR #151). Blocking: run in a thread."""
     mark_saving(report_id)
-    return [save_photo(report_id, p, i) for i, p in enumerate(photo_paths, start=1)]
+    stored = [save_photo(report_id, p, i) for i, p in enumerate(photo_paths, start=1)]
+    mark_saving(report_id)
+    return stored
 
 
 async def _say_saving(msg_target) -> None:
@@ -4275,6 +4312,7 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
             chat_id, len(session.photo_paths) - len(present), len(session.photo_paths),
         )
         session.photo_paths = present
+        _mark_open(chat_id, session)  # by a photo that is there (review L2 of PR #151)
     if not present:
         if msg_target:
             await msg_target.reply_text(
@@ -4322,6 +4360,17 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
             logger.error("Failed to render PDF for report %s in Telegram: %s", report_id, exc)
             pdf_path = None
 
+        # Everything the row will name still there, the marker touched (files.
+        # save_intact): a clean-up that took this save for a cut-off one (it
+        # outlived cleanup.UNFINISHED_SAVE_AGE) leaves it not saved -- said,
+        # the draft kept for another Confirm, which copies the photos again
+        # -- never a case without its photos (review M1 of PR #151).
+        if not await asyncio.to_thread(save_intact, report_id, [*stored_photos, pdf_path]):
+            logger.error("Telegram save %s: its files went before its row (a clean-up took it for a cut-off "
+                         "save); not saved, the draft kept", report_id)
+            await asyncio.to_thread(remove_incident_dirs, report_id)
+            await _send_quietly(msg_target, NOT_SAVED, about="a Confirm whose files went")
+            return
         try:
             still_linked, problem = await asyncio.to_thread(
                 _save_case, report_id, external_id, user.id, data, stored_photos, pdf_path, ai_draft
@@ -4343,12 +4392,14 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
         if msg_target:
             await msg_target.reply_text(problem)
         return
-    # The case row is saved: its files are a case's now (QA-G2-6).
-    await asyncio.to_thread(unmark_saving, report_id)
     # Saved: drop the draft before replying, so a reply that fails can't
-    # leave it there to be confirmed a second time.
+    # leave it there to be confirmed a second time -- and before anything
+    # else, with its open-report marker, so a restart from here on can't
+    # say the saved report was stopped (review L1 of PR #151).
     _discard_temp_files(session)
     reset_session(chat_id)
+    # The case row is saved: its files are a case's now (QA-G2-6).
+    await asyncio.to_thread(unmark_saving, report_id)
     await _say_saved(msg_target, report_id, data, pdf_path)
 
 

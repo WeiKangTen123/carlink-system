@@ -5,12 +5,13 @@ and a restart in the middle of a chat (QA Phase 1, agent Q4: plans/
     python scripts/test_telegram_prod_chat.py
 
 Production's settings: the detection profile production runs since 20 Dec
-2026 (PROD_PROFILE: id 12f2cc41edcb, read off the deployed stack by the QA
-lead; release 24abbe1bd829, v2026.12.20.1), put in the environment as the
-server's .env lines are, before the app is imported -- among them
-TELEGRAM_KEEP_UNNAMED_PARTS=on (F6), TELEGRAM_PLATE_CHECK=on (M4),
-GEMINI_SEED=photos, INTAKE_ZONE_SUGGEST_SCOPE=impact; F4 and F5
-(TELEGRAM_PLATE_FROM_WORDS, TELEGRAM_STORY_CLEAN) off -- plus
+2026 (PROD_PROFILE: read off the deployed stack by the QA lead as id
+12f2cc41edcb, release 24abbe1bd829, v2026.12.20.1; with
+TELEGRAM_PLATE_FROM_WORDS=on (F4) added for v2026.12.23.1, which makes its
+id f4820b3b0b5b), put in the environment as the server's .env lines are,
+before the app is imported -- among them TELEGRAM_KEEP_UNNAMED_PARTS=on
+(F6), TELEGRAM_PLATE_CHECK=on (M4), F4 on, GEMINI_SEED=photos,
+INTAKE_ZONE_SUGGEST_SCOPE=impact; F5 (TELEGRAM_STORY_CLEAN) off -- plus
 TELEGRAM_PDF_IN_CHAT=on (not a profile switch) and the light path
 (TELEGRAM_FULL_DETECTION=false). The test first checks that the app's own
 profile id is production's, so the rest really runs production's set.
@@ -31,7 +32,8 @@ profile id is production's, so the rest really runs production's set.
      only a "Take ... off the list?" question is open answers that question
      -- the part off, nothing filed (QA-G2-3, fixed; it used to file the
      case at once, the part still listed); "no" keeps the part; two open:
-     which one is meant isn't known, nothing is done.
+     which one is meant isn't known, nothing is done; "keep it" to a "Put
+     ... back on the list?" question could mean either: asked to tap.
   3. a restart (the bot's process ends; its chats' state is in memory
      only) after the draft is shown, while the AI reads, while Confirm &
      save renders, and after the save but before the answer: no half-filed
@@ -42,14 +44,18 @@ profile id is production's, so the rest really runs production's set.
      car-type button -- after a restart, or on a draft already saved --
      says nothing is open, with no AI call; it used to read no photos) and
      QA-G2-6 (a Confirm cut off in the render left the case's photo copies
-     on disk with no case row for ever: the clean-up now removes them, an
-     hour on, never a saved case's).
+     on disk with no case row for ever: the clean-up now removes them, 12
+     hours on, never a saved case's).
   4. the fixes' edges: no restart note after a report ended normally
      (/cancel, /start, saved); a marker for a chat told at start-up goes;
      the clean-up keeps a folder it didn't mark and a saved case's; an old
      button on photos with no draft yet; the photos of a draft gone from
-     the server (F3); today's AI allowance used up on the company key,
-     said when the photos come (QA-G3-3).
+     the server (F3), or only its first (the marker follows the photos
+     left); today's AI allowance used up on the company key, said when the
+     photos come (QA-G3-3); a save that outlives the clean-up's age (a
+     clean-up in the render deletes nothing; forced, the save says it
+     wasn't saved, never files a case without its photos); a bot killed
+     right after the case row is saved (no "stopped" note after it).
 
 "Pinned" checks (none left since the fixes of QA-G2-3 to -6) print
 "FINDING" and pass while the behaviour is as found; when a fix changes the
@@ -67,6 +73,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -84,7 +91,7 @@ _tmp = tempfile.mkdtemp(prefix="telegram-prod-chat-")
 
 # Production's detection profile, 23 Dec 2026 (`python -m app.ai.profile
 # --json` on the production stack; values only, no key, token or address).
-PROD_PROFILE_ID = "12f2cc41edcb"
+PROD_PROFILE_ID = "f4820b3b0b5b"
 PROD_PROFILE = {
     "gemini_check_chain": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
     "gemini_decision_model": "gemini-decision-1",
@@ -167,13 +174,14 @@ PROD_PROFILE = {
     "second_look_enabled": False,
     "telegram_full_detection": False,
     "telegram_keep_unnamed_parts": "on",
+    "telegram_plate_from_words": "on",
     "telegram_plate_check": "on",
 }
 # Production's other Telegram switches (not in the profile, or in it only
-# once on): the PDF in the chat on; F4, F5 and the chat-owned full reading
-# off; production's stack (not staging's test bot).
-PROD_EXTRA = {"TELEGRAM_PDF_IN_CHAT": "on", "TELEGRAM_PLATE_FROM_WORDS": "off", "TELEGRAM_STORY_CLEAN": "off",
-              "TELEGRAM_CHAT_FULL_DETECTION": "false"}
+# once on): the PDF in the chat on; F5 and the chat-owned full reading off;
+# production's stack (not staging's test bot). F4 is on since v2026.12.23.1
+# (in the profile above, which it joins once on).
+PROD_EXTRA = {"TELEGRAM_PDF_IN_CHAT": "on", "TELEGRAM_STORY_CLEAN": "off", "TELEGRAM_CHAT_FULL_DETECTION": "false"}
 
 # No switch from the calling shell: production's, as its .env writes them.
 for _name in list(os.environ):
@@ -526,9 +534,9 @@ def check_profile() -> None:
     check(profile.profile_id() == PROD_PROFILE_ID, f"the profile id: {PROD_PROFILE_ID} (production's)",
           profile.profile_id())
     check(tg_pdf.on() and flow.settings.telegram_plate_check == "on" and settings.telegram_keep_unnamed_parts == "on"
-          and settings.telegram_plate_from_words == "off" and settings.telegram_story_clean == "off"
+          and settings.telegram_plate_from_words == "on" and settings.telegram_story_clean == "off"
           and not settings.telegram_full_detection and not settings.telegram_chat_full_detection,
-          "the chat's switches: PDF in chat on, M4 on, F6 on, F4 off, F5 off, the light path")
+          "the chat's switches: PDF in chat on, M4 on, F6 on, F4 on, F5 off, the light path")
 
 
 # --- 1. the whole chat ----------------------------------------------------------------
@@ -734,6 +742,30 @@ async def confirm_words() -> None:
           out.sent[sent:])
     await command(out, tg.cancel_command, "/cancel")
 
+    # "keep it" to "Put Boot Lid back on the list?": either meaning (review
+    # L3 of PR #151) -- asked to tap, nothing changed.
+    out = Outbox(BEN_CHAT)
+    await draft_for(out, plate=READ_PLATE)
+    await text(out, "the boot lid is not damaged")
+    await text(out, "yes")
+    sent = len(out.sent)
+    await text(out, "put back the boot lid")
+    check(tg.RETURN_ASK.format(part="Boot Lid") in out.sent[sent:]
+          and "Boot Lid" not in summary_parts(state.find_session(str(BEN_CHAT))),
+          "(the Boot Lid taken off, words that seem to put it back: 'Put Boot Lid back on the list?')", out.sent[sent:])
+    before, sent, reads = len(cases(ben)), len(out.sent), len(Gemini.requests)
+    await text(out, "keep it")
+    check(out.sent[sent:] == [tg.LIST_TAP_IT] and "Boot Lid" not in summary_parts(state.find_session(str(BEN_CHAT)))
+          and len(cases(ben)) == before and len(Gemini.requests) == reads,
+          "'keep it' to 'Put Boot Lid back on the list?': 'Tap Yes or No...' -- not 'Left off' (it could mean "
+          "either), nothing changed, nothing filed, no AI call", out.sent[sent:])
+    sent = len(out.sent)
+    await text(out, "yes")
+    check(out.sent[sent:sent + 1] == [tg.LIST_ANSWERED.format(answer=tg.REMOVE_UNDONE.format(part="Boot Lid"))]
+          and "Boot Lid" in summary_parts(state.find_session(str(BEN_CHAT))) and len(cases(ben)) == before,
+          "...'yes' to it: put back, nothing filed", out.sent[sent:])
+    await command(out, tg.cancel_command, "/cancel")
+
     # Two questions open: which one a "yes" answers isn't known.
     out = Outbox(BEN_CHAT)
     await draft_for(out, plate=READ_PLATE)
@@ -919,13 +951,13 @@ async def restart_in_render() -> None:
     check(left and photos_left and all((f / files.SAVING_MARKER).is_file() for f in left),
           f"the cut-off save left its photo copies ({len(photos_left)} files) and its marker, no case row",
           [str(p.relative_to(settings.storage_dir)) for p in photos_left])
-    cleanup.sweep(datetime.now(timezone.utc) + timedelta(minutes=30))
-    check(all(p.exists() for p in photos_left),
-          "...a clean-up within the hour keeps them: a save may still be under way")
     cleanup.sweep(datetime.now(timezone.utc) + timedelta(hours=2))
+    check(all(p.exists() for p in photos_left),
+          "...a clean-up within 12 hours keeps them: a save may still be under way")
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(hours=13))
     check(not any(p.exists() for p in photos_left) and not incident_folders(report_id) and not cases(eve),
-          "QA-G2-6 fixed: the clean-up an hour on removes the cut-off save's folder, photos and all (they used to "
-          "stay for ever: nothing removed them, and retention starts from case rows)",
+          "QA-G2-6 fixed: the clean-up 12 hours on removes the cut-off save's folder, photos and all (they used "
+          "to stay for ever: nothing removed them, and retention starts from case rows)",
           [str(p.relative_to(settings.storage_dir)) for p in photos_left if p.exists()])
     sent = len(out.sent)
     await tap(out, "confirm")
@@ -1057,6 +1089,33 @@ async def old_buttons_and_gone_photos() -> None:
           out.sent[-1])
     await command(out, tg.cancel_command, "/cancel")
 
+    # Only the first photo gone at Confirm (review L2 of PR #151): the save
+    # goes on with the rest, and the report's marker follows them -- it
+    # named the photo that's gone, so a restart then told no one.
+    await photo(out)
+    await photo(out)
+    await text(out, TEMPLATE_REPLY)
+    session = state.find_session(str(GIL_CHAT))
+    gone, left = session.photo_paths
+    Path(gone).unlink()
+
+    def killed_in_render(html, output_path, slot_wait=None):
+        raise Killed()
+
+    with mock.patch.object(renderer, "html_to_pdf", killed_in_render):
+        try:
+            await tap(out, "confirm")
+        except Killed:
+            pass
+    check(marker(GIL_CHAT).read_text(encoding="utf-8") == Path(left).name,
+          "the first photo gone at Confirm: the report's marker names the photo left", marker(GIL_CHAT).read_text())
+    await restart()
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.CHAT_FULL_RESTARTED_DROPPED] and not cases(gil),
+          "...so a restart in that save is told at the next message (it used to tell no one)", out.sent[sent:])
+    await command(out, tg.cancel_command, "/cancel")
+
 
 async def day_used_up_company_key() -> None:
     print("4c. today's AI allowance used up on the company key's drafting models (QA-G3-3)")
@@ -1073,13 +1132,15 @@ async def day_used_up_company_key() -> None:
         await command(out, tg.start, "/start")
         reads, sent = len(Gemini.requests), len(out.sent)
         await photo(out)
-        check(out.sent[sent] == tg.DAY_USED_UP_AHEAD.format(when=when) and len(Gemini.requests) == reads,
+        check(out.sent[sent] == tg._day_used_up_text(tg.DAY_USED_UP_AHEAD, allowance.next_reset())
+              and len(Gemini.requests) == reads,
               f"the report's first photo: 'Today's free AI allowance is used up... until {when} (Malaysia time)' -- "
               "nothing sent", out.sent[sent:])
         sent = len(out.sent)
         await text(out, TEMPLATE_REPLY)
         session = state.find_session(str(GIL_CHAT))
-        check(out.sent[-1] == tg.DAY_USED_UP.format(when=when) and len(Gemini.requests) == reads
+        check(out.sent[-1] == tg._day_used_up_text(tg.DAY_USED_UP, allowance.next_reset())
+              and len(Gemini.requests) == reads
               and session.draft is None and len(session.photo_paths) == 1 and not cases(gil),
               "the details anyway: 'used up, so I couldn't make the draft... works again after ...' -- nothing sent, "
               "the photo kept, nothing filed", out.sent[sent:])
@@ -1089,6 +1150,76 @@ async def day_used_up_company_key() -> None:
     check(state.find_session(str(GIL_CHAT)).draft is not None and len(Gemini.requests) == reads + 1,
           "the allowance back: the same words make the draft")
     await command(out, tg.cancel_command, "/cancel")
+
+
+HAL_CHAT = 5108
+
+
+async def slow_save() -> None:
+    print("4e. a save that outlives the clean-up's age (review M1 of PR #151)")
+    hal = make_person("Hal Leakville", "halqa", HAL_CHAT)
+    out = Outbox(HAL_CHAT)
+
+    def swept_in_render(hours: int):
+        def render(html, output_path, slot_wait=None):
+            cleanup.sweep(datetime.now(timezone.utc) + timedelta(hours=hours))
+            keep_html(html, output_path, slot_wait)
+        return render
+
+    def on_disk(row) -> list:
+        return [p for p in row.photo_paths if Path(settings.storage_dir, p).is_file()]
+
+    await draft_for(out)
+    with mock.patch.object(renderer, "html_to_pdf", swept_in_render(2)):
+        await tap(out, "confirm")
+    rows = cases(hal)
+    check(len(rows) == 1 and rows[0].status == "confirmed" and len(rows[0].photo_paths) == 3
+          and len(on_disk(rows[0])) == 3 and rows[0].pdf_path and Path(rows[0].pdf_path).exists()
+          and out.sent[-1].startswith("✅ Your report is ready"),
+          "a clean-up 2 hours on, while the PDF renders (a render past the old 1-hour age): nothing deleted -- the "
+          "case filed with its 3 photos and its PDF", [(r.status, len(r.photo_paths), len(on_disk(r))) for r in rows])
+
+    await draft_for(out)
+    session = state.find_session(str(HAL_CHAT))
+    report_id = tg._case_id_for(session)
+    sent = len(out.sent)
+    with mock.patch.object(renderer, "html_to_pdf", swept_in_render(13)):
+        await tap(out, "confirm")
+    session = state.find_session(str(HAL_CHAT))
+    check(len(cases(hal)) == 1 and out.sent[sent:] == [tg.SAVING, tg.NOT_SAVED] and session.draft is not None
+          and len(session.photo_paths) == 3 and all(Path(p).exists() for p in session.photo_paths)
+          and not incident_folders(report_id),
+          "forced, a clean-up 13 hours on takes the save's files in the render: 'Sorry, the report wasn't saved. "
+          "Your draft is kept...' -- no case filed without its photos, the draft and its photos kept, nothing left "
+          "on disk", out.sent[sent:])
+    await tap(out, "confirm")
+    rows = [r for r in cases(hal) if r.id == report_id]
+    check(len(cases(hal)) == 2 and rows and len(on_disk(rows[0])) == 3 and out.sent[-1].startswith("✅ Your report"),
+          "...[Confirm & save] again: filed, its 3 photos copied again", [(r.status, len(on_disk(r))) for r in rows])
+
+
+async def killed_after_row() -> None:
+    print("4f. the bot killed right after the case row is saved (review L1 of PR #151)")
+    hal = cases_owner(HAL_CHAT)
+    out = Outbox(HAL_CHAT)
+    await draft_for(out)
+    before = len(cases(hal))
+
+    def killed(*_a, **_kw):
+        raise Killed()
+
+    with mock.patch.object(tg, "unmark_saving", killed):
+        try:
+            await tap(out, "confirm")
+        except Killed:
+            pass
+    await restart()
+    check(len(cases(hal)) == before + 1 and not marker(HAL_CHAT).exists(),
+          "the case saved, the chat's open-report marker gone with its photos before anything else")
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.PHOTO_FIRST],
+          "the next message: no 'the report you were working on was stopped' -- it was saved", out.sent[sent:])
 
 
 def sweep_safety() -> None:
@@ -1117,7 +1248,7 @@ def sweep_safety() -> None:
     (earlier / "photos").mkdir(parents=True)
     (earlier / "photos" / "photo_01.jpg").write_bytes(b"first try")
     (earlier / files.SAVING_MARKER).touch()
-    hours_ago = (now - timedelta(hours=3)).timestamp()
+    hours_ago = (now - timedelta(hours=14)).timestamp()
     os.utime(earlier / files.SAVING_MARKER, (hours_ago, hours_ago))
     files.mark_saving(retried)
     (files.incident_dir(retried) / "photos" / "photo_01.jpg").write_bytes(b"second try")
@@ -1126,9 +1257,36 @@ def sweep_safety() -> None:
     check(len(both) == 2 and all(p.exists() for p in both) and removed == 0,
           "a save under way now in this month's folder: neither month's files are touched, though the "
           "earlier month's marker is hours old", (removed, [str(p.relative_to(settings.storage_dir)) for p in both]))
-    removed = cleanup.sweep_unfinished_saves(now + timedelta(hours=2))
+    removed = cleanup.sweep_unfinished_saves(now + timedelta(hours=13))
     check(removed == 1 and not incident_folders(retried),
-          "...and an hour after the last try, still no case row: both folders go", removed)
+          "...and 12 hours after the last try, still no case row: both folders go", removed)
+
+    # A delete that fails part-way (review L6 of PR #151): the photos can't
+    # go this time, the rest can -- the marker must stay for the next pass.
+    stuck = "made-up-stuck-save"
+    files.mark_saving(stuck)
+    folder = files.incident_dir(stuck)
+    (folder / "photos" / "photo_01.jpg").write_bytes(b"stuck")
+    (folder / "report_v1.pdf").write_bytes(b"%PDF-1.4 stub")
+    os.utime(folder / files.SAVING_MARKER, (hours_ago, hours_ago))
+
+    def photos_stuck(path, ignore_errors=False, **kw):
+        # Deletes in directory order -- the marker and the PDF -- but not the photos.
+        for entry in sorted(Path(path).rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if "photos" in entry.parts[len(Path(path).parts) - 1:]:
+                continue
+            if entry.is_file():
+                entry.unlink()
+        if not ignore_errors:
+            raise PermissionError("photos stuck")
+
+    with mock.patch.object(shutil, "rmtree", photos_stuck):
+        cleanup.sweep_unfinished_saves(now)
+    left = [p for f in incident_folders(stuck) for p in f.rglob("*") if p.is_file()]
+    check((folder / "photos" / "photo_01.jpg").exists() and (folder / files.SAVING_MARKER).exists(),
+          "a delete that fails part-way: the photos stay, and so does the marker", [p.name for p in left])
+    removed = cleanup.sweep_unfinished_saves(now)
+    check(removed == 1 and not incident_folders(stuck), "...so the next clean-up removes them", removed)
 
 
 def cases_owner(chat: int) -> str:
@@ -1156,6 +1314,8 @@ async def run_all() -> None:
         await restart_markers()
         await old_buttons_and_gone_photos()
         await day_used_up_company_key()
+        await slow_save()
+        await killed_after_row()
     sweep_safety()
 
 
