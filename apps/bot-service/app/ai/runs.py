@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
+from app.ai import allowance
 from app.ai.keys import AiActor, AiUnavailable, scrub
 from app.config import settings
 from app.reports.models import AiRun, iso_utc
@@ -310,10 +311,28 @@ def status_for(exc: BaseException) -> str:
     return "failed" if isinstance(exc, Exception) else "aborted"
 
 
+def sent_failures(attempts: list[dict]) -> list[dict]:
+    """The failed tries a failure is told by (QA-G3-2): every one but a
+    model skipped for its spent day (never sent) and a 429 that said the
+    day is used up. error_code_for and zones.unread_reason read them."""
+    return [a for a in attempts or [] if a.get("outcome") != "ok"
+            and not (a.get("outcome") == "day_spent" or a.get("spent_until"))]
+
+
 def error_code_for(exc: BaseException, attempts: list[dict]) -> str:
     """The existing codes where there is one: AiUnavailable's; then what
     the last model try said (rate_limited, timeout, bad_answer, ai_error,
-    day_allowance_used); photo_missing; interrupted; else "error"."""
+    day_allowance_used); photo_missing; interrupted; else "error".
+
+    QA-G3-2: "the last try" is the last one that failed for anything but
+    the day's allowance, as call_structured's error and the intake's
+    message read it: a model skipped for its spent day (or a 429 that
+    said the day is used up) after a busy one doesn't make the run
+    day_allowance_used. That code only when every failed try was one, or
+    the failure itself says the day is used up (allowance.day_spent_error:
+    DayUsedUp, or -- a person's own key refused, then nothing sent on the
+    company key for its spent day -- call_structured's error chained from
+    that skip, review R1 of #155), as the intake's message reads it."""
     if isinstance(exc, AiUnavailable):
         return exc.code
     if isinstance(exc, FileNotFoundError):
@@ -322,9 +341,10 @@ def error_code_for(exc: BaseException, attempts: list[dict]) -> str:
         return "interrupted"
     failed = [a for a in attempts if a.get("outcome") != "ok"]
     if failed:
-        if failed[-1].get("outcome") == "day_spent" or failed[-1].get("spent_until"):
+        sent = sent_failures(failed)
+        if not sent or allowance.day_spent_error(exc):
             return DAY_ALLOWANCE_USED
-        return _OUTCOME_CODES.get(failed[-1].get("outcome"), "ai_error")
+        return _OUTCOME_CODES.get(sent[-1].get("outcome"), "ai_error")
     if isinstance(exc, TimeoutError):
         return "timeout"
     return "error"
