@@ -36,6 +36,8 @@ export const AI_OFF_CODES = ["ai_key_missing", "ai_quota_used", "ai_key_unreadab
 export const API_BASE_URL = "/api";
 export async function apiFetch() { throw new Error("no network in this check"); }
 export function refusalMessage(_code, detail) { return typeof detail === "string" ? detail : null; }
+// PR #147's lib/intake.ts imports it too (review M1 of PR #148).
+export async function noteSignedOut() {}
 `)}`;
 
 registerHooks({

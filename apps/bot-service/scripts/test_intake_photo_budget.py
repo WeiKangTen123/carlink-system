@@ -22,6 +22,11 @@ the 61st (429 rate_limited). With open sign-ups, that was up to 5 drafts x
   4. admins and ticked staff (company AI key, see all cases, may sign off)
      are never counted or refused, also past 60; an admin adding photos to
      a plain user's draft whose budget is used up is not refused;
+  4b. at the same time (review L3 of PR #148): 63 at once from 0 -> 60
+     kept, 3 refused, no stray file; 57 used + 6 at once -> 3 and 3; the
+     same photo 4 times at once -> 1 kept, 1 counted; a twin caught only by
+     the unique index, and a 503 busy, given back. A photo the draft
+     already has needs no slot, even at the limit (review L1);
   5. no Gemini call anywhere; and (so already before this fix) a fresh
      signup with no key of its own can't start an AI run on the company's
      key: Start answers 409 ai_key_missing.
@@ -37,6 +42,7 @@ import socket
 import sys
 import tempfile
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -384,6 +390,89 @@ def staff_not_counted() -> None:
     limits.photo_uploads.reset()
 
 
+def parallel(draft: str, payloads: list[bytes]) -> list[int]:
+    """Each photo sent at the same time from its own browser tab (its own
+    client and session), as the wizard sends a few at once. Status codes,
+    in order."""
+    clients = [signed_in(W.P) for _ in payloads]
+
+    def send(i: int) -> int:
+        return upload(clients[i], draft, payloads[i], f"PAR_{i:03d}.jpg").status_code
+
+    with ThreadPoolExecutor(max_workers=min(16, len(payloads))) as pool:
+        return list(pool.map(send, range(len(payloads))))
+
+
+def parallel_and_refunds() -> None:
+    # How many files one kept photo makes in its draft folder (the photo,
+    # its thumbnail and preview), to tell that a refused one left none.
+    limits.photo_uploads.reset()
+    one = new_draft(W.p)
+    upload(W.p, one)
+    per_photo = len(files_of(one))
+    delete_draft(W.p, one)
+    check(per_photo >= 1, f"(one kept photo makes {per_photo} files in its draft folder)")
+
+    limits.photo_uploads.reset()
+    d = new_draft(W.p)
+    codes = parallel(d, [jpeg() for _ in range(63)])
+    check(codes.count(200) == 60 and codes.count(429) == 3 and len(codes) == 63,
+          "63 photos at once from 0: 60 kept, 3 x 429", repr(sorted(set(codes))))
+    check(counted(W.P) == 60 and rows(d) == 60 and len(files_of(d)) == 60 * per_photo,
+          "...60 counted, 60 kept, no file left by a refused one", repr((counted(W.P), rows(d), len(files_of(d)))))
+    delete_draft(W.p, d)
+
+    limits.photo_uploads.reset()
+    limits.photo_uploads.take(W.P, 57)
+    d = new_draft(W.p)
+    codes = parallel(d, [jpeg() for _ in range(6)])
+    check(codes.count(200) == 3 and codes.count(429) == 3 and counted(W.P) == 60 and rows(d) == 3,
+          "57 used + 6 at once: 3 kept, 3 x 429, 60 counted", repr((codes, counted(W.P), rows(d))))
+    delete_draft(W.p, d)
+
+    limits.photo_uploads.reset()
+    d = new_draft(W.p)
+    same = jpeg()
+    codes = parallel(d, [same] * 4)
+    check(codes == [200] * 4 and rows(d) == 1 and counted(W.P) == 1 and len(files_of(d)) == per_photo,
+          "the same photo 4 times at once: 1 kept, 3 duplicates given back, 1 counted, no stray file",
+          repr((codes, rows(d), counted(W.P), len(files_of(d)))))
+
+    # The IntegrityError path (a twin committed between the checks and the
+    # commit), forced: both look-ups miss it, the unique index catches it.
+    with mock.patch.object(intake_api, "_same_photo", lambda *_a: None):
+        r = upload(W.p, d, same, "twin.jpg")
+    check(r.status_code == 200 and r.json().get("duplicate_of") and counted(W.P) == 1 and rows(d) == 1
+          and len(files_of(d)) == per_photo,
+          "a twin caught only by the database's unique index: duplicate, given back, its files removed",
+          repr((brief(r), counted(W.P), len(files_of(d)))))
+
+    # 503 busy (no decode slot in time): the browser sends it again later.
+    def busy(_path):
+        raise intake_api.PhotoNotStored("The server is busy. Try again in a moment.", 503)
+
+    with mock.patch.object(intake_api, "photo_bomb", busy):
+        r = upload(W.p, d)
+    check(r.status_code == 503 and counted(W.P) == 1 and rows(d) == 1 and len(files_of(d)) == per_photo,
+          "503 busy: given back, nothing left", brief(r))
+
+    # Review L1: a photo the draft already has never needs a slot -- also
+    # with the hour used up (a retry of a try that landed, a folder dropped
+    # again near the limit).
+    limits.photo_uploads.take(W.P, limits.PHOTOS_PER_HOUR - 1)
+    check(counted(W.P) == limits.PHOTOS_PER_HOUR, "(Pia's hour now used up)", repr(counted(W.P)))
+    r = upload(W.p, d, same, "again.jpg")
+    check(r.status_code == 200 and r.json().get("duplicate_of") and counted(W.P) == limits.PHOTOS_PER_HOUR,
+          "at the limit, a photo the draft already has: 200 duplicate, not 429, nothing counted", brief(r))
+    limits.photo_uploads.refund(W.P)  # 59 used
+    codes = parallel(d, [same, same, jpeg()])
+    check(codes == [200, 200, 200] and rows(d) == 2 and counted(W.P) == limits.PHOTOS_PER_HOUR,
+          "59 used + 2 copies of a kept photo + 1 new, at once: the new one is kept (copies hold no slot)",
+          repr((codes, rows(d), counted(W.P))))
+    delete_draft(W.p, d)
+    limits.photo_uploads.reset()
+
+
 def no_ai() -> None:
     # Already so before this fix (app/ai/keys.resolve_keys): an account
     # without the company-key tick reads its drafts with its own key only,
@@ -404,6 +493,7 @@ def main_() -> int:
         ("one count for the case form and New Intake", shared_count),
         ("a photo not kept is not counted", not_kept_not_counted),
         ("admins and ticked staff: never counted", staff_not_counted),
+        ("at the same time, and every refund", parallel_and_refunds),
         ("no AI", no_ai),
     ):
         run_section(name, fn)
