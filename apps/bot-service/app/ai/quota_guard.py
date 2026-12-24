@@ -604,11 +604,22 @@ def lane_stop(api_key: str | None = None, model: str | None = None, fingerprint:
     if lane() != "staging":
         return None
     try:
-        limit = model_limit(model, fingerprint)
-        if (shared_dir() is None or (model and limit is None) or staging_minute_cap() <= 0
-                or settings.gemini_staging_window_share <= 0):
+        if shared_dir() is None:
             return None
-        return staging_stop(day_counts(api_key), model, limit)
+        counts = day_counts(api_key)
+        limit = model_limit(model, fingerprint)
+        why = staging_stop(counts, model, limit)
+        if why is None:
+            return None
+        # The day's stops first, as staging_stop orders them (review R2-L3):
+        # a used-up staging day is said even for a model with no known limit.
+        totals = _totals(counts)
+        used = sum((counts.get(model) or {}).values()) if model else 0
+        if (totals["staging"] >= settings.gemini_staging_day_max
+                or totals["prod"] >= settings.gemini_staging_prod_busy
+                or (model and limit is not None and limit - used < settings.gemini_staging_model_reserve)):
+            return why
+        return None
     except Exception:
         return None
 

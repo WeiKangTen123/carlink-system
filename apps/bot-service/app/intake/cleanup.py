@@ -60,7 +60,7 @@ from app.reports import observations, retention
 from app.reports.case_delete import forget_case_rows
 from app.reports.db import SessionLocal
 from app.reports.models import IntakePhoto, IntakeSession, Report
-from app.storage.files import SAVING_MARKER, incident_folders, tmp_dir, unmark_saving
+from app.storage.files import SAVING_MARKER, incident_folders, linked, tmp_dir, unmark_saving
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +190,8 @@ def sweep_unfinished_saves(now: datetime | None = None) -> int:
         return 0
     for marker in markers:
         try:
-            if marker.is_symlink() or marker.parent.is_symlink():
+            # Nothing through a link: the marker, its case, month or year folder (review R2-L1).
+            if marker.is_symlink() or any(linked(folder) for folder in marker.parents[:3]):
                 continue
             (young if marker.stat().st_mtime >= cutoff else found).add(marker.parent.name)
         except OSError:
@@ -233,17 +234,21 @@ def _remove_cut_off_save(report_id: str) -> bool:
     later month's, the PDF's), then the marked ones, each one's marker last
     (review L6 of PR #151) -- a delete that fails part-way, or an api
     stopped in the middle, leaves the marker, and the next sweep tries
-    again. Never follows a link: one is deleted as a link. True when every
-    folder is gone."""
+    again. Never through a link: a case folder that is one is never listed
+    (files.incident_folders) and is checked again here, and a link inside
+    is deleted as a link (review R2-L1 of PR #151). True when every folder
+    is gone."""
     folders = sorted(incident_folders(report_id), key=lambda f: (f / SAVING_MARKER).is_file())
     for folder in folders:
+        if linked(folder):
+            continue
         marker = folder / SAVING_MARKER
         marked = marker.is_file()
         try:
             for entry in folder.iterdir():
                 if marked and entry.name == SAVING_MARKER:
                     continue
-                if entry.is_dir() and not entry.is_symlink():
+                if entry.is_dir() and not linked(entry):
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()

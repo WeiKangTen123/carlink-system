@@ -458,6 +458,18 @@ def bot_day_cap() -> None:
         check(not any(s.startswith(ahead_head) for s in out.sent[said:]) and len(t.REQUESTS) == before,
               "the cap back: a new report's first photo gets no such word (and sends nothing)", out.sent[said:])
 
+        # Review R2-L3 of PR #151: the day's stops come first, as acquire's
+        # do -- a used-up staging day is said even for a model with no known
+        # daily limit; with room, no known limit is a set-up stop: quiet.
+        made_up = "gemini-made-up-lite"
+        settings.gemini_staging_day_max = 0
+        stop = quota_guard.lane_stop(settings.gemini_api_key, made_up)
+        check(stop is not None and "cap" in stop,
+              "a used-up staging day, a model with no known daily limit: the day's stop (said up front)", stop)
+        settings.gemini_staging_day_max = 300
+        stop = quota_guard.lane_stop(settings.gemini_api_key, made_up)
+        check(stop is None, "...with room in the day: no known limit is a set-up stop, nothing said", stop)
+
         # Review L5 of PR #151: a staging set-up stop (no per-minute share)
         # isn't the day used up -- no reset ends it: no "until 4 pm" word.
         state.reset_session(str(CHAT))

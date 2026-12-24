@@ -314,14 +314,26 @@ def remove_incident_dirs(incident_id: str) -> None:
 SAVING_MARKER = ".saving"
 
 
+def linked(path: Path) -> bool:
+    """Whether path is a link (a symlink, or a Windows junction): a folder
+    that is one is never walked into nor deleted through (review R2-L1 of
+    PR #151). Never raises: True when it can't tell."""
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        return True
+
+
 def incident_folders(incident_id: str) -> list[Path]:
     """Every incidents/{year}/{month}/{incident_id}/ folder there is (none
-    for an id that isn't a plain name)."""
+    for an id that isn't a plain name) -- real folders only: a year, month
+    or case folder that is a link is skipped (linked)."""
     root = Path(settings.storage_dir) / "incidents"
     if not incident_id or incident_id in (".", "..") or "/" in incident_id or "\\" in incident_id or not root.is_dir():
         return []
-    return [month / incident_id for year in root.iterdir() if year.is_dir()
-            for month in year.iterdir() if month.is_dir() and (month / incident_id).is_dir()]
+    return [month / incident_id for year in root.iterdir() if year.is_dir() and not linked(year)
+            for month in year.iterdir() if month.is_dir() and not linked(month)
+            if (month / incident_id).is_dir() and not linked(month / incident_id)]
 
 
 def mark_saving(incident_id: str) -> None:
@@ -334,8 +346,9 @@ def mark_saving(incident_id: str) -> None:
 def save_intact(incident_id: str, paths: list[str | None]) -> bool:
     """Right before a save writes the case's row (review M1 of PR #151):
     True when everything the row will name is still there -- the case's
-    saving marker and every file in paths (photos, PDF; None skipped) --
-    with the marker's clock restarted then; False when anything is gone
+    saving marker and every file in paths (photos, PDF; None skipped; as
+    save_photo and report_pdf_path give them, STORAGE_DIR in them already)
+    -- with the marker's clock restarted then; False when anything is gone
     (a clean-up took the save for a cut-off one): no row may name files
     that aren't there. Never raises: False when it can't tell."""
     try:
@@ -343,7 +356,7 @@ def save_intact(incident_id: str, paths: list[str | None]) -> bool:
         if not markers:
             return False
         for name in paths:
-            if name is not None and not Path(settings.storage_dir, name).is_file():
+            if name is not None and not Path(name).is_file():
                 return False
         for marker in markers:
             os.utime(marker)

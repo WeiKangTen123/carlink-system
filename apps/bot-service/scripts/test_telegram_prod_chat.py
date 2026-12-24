@@ -54,8 +54,11 @@ profile id is production's, so the rest really runs production's set.
      left); today's AI allowance used up on the company key, said when the
      photos come (QA-G3-3); a save that outlives the clean-up's age (a
      clean-up in the render deletes nothing; forced, the save says it
-     wasn't saved, never files a case without its photos); a bot killed
-     right after the case row is saved (no "stopped" note after it).
+     wasn't saved, never files a case without its photos); a photo copy
+     slow enough to age the marker (it is touched once they are in); a bot
+     killed right after the case row is saved (no "stopped" note after
+     it); the clean-up's last look before each delete, a case folder that
+     is a link (never walked into), and a relative STORAGE_DIR.
 
 "Pinned" checks (none left since the fixes of QA-G2-3 to -6) print
 "FINDING" and pass while the behaviour is as found; when a fix changes the
@@ -1198,6 +1201,38 @@ async def slow_save() -> None:
           "...[Confirm & save] again: filed, its 3 photos copied again", [(r.status, len(on_disk(r))) for r in rows])
 
 
+async def slow_photo_copy() -> None:
+    print("4g. the saving marker touched once the photos are in (review R2-L2 of PR #151)")
+    hal = cases_owner(HAL_CHAT)
+    out = Outbox(HAL_CHAT)
+    await draft_for(out)
+    report_id = tg._case_id_for(state.find_session(str(HAL_CHAT)))
+    before = len(cases(hal))
+    real_save_photo = tg.save_photo
+
+    def slow_save_photo(report_id, source, index):
+        stored = real_save_photo(report_id, source, index)
+        if index == 1:  # a copy that took 14 hours, as the marker's clock sees it
+            old = (datetime.now(timezone.utc) - timedelta(hours=14)).timestamp()
+            os.utime(files.incident_dir(report_id) / files.SAVING_MARKER, (old, old))
+        return stored
+
+    def swept_in_render(html, output_path, slot_wait=None):
+        cleanup.sweep()
+        keep_html(html, output_path, slot_wait)
+
+    with mock.patch.object(tg, "save_photo", slow_save_photo), \
+            mock.patch.object(renderer, "html_to_pdf", swept_in_render):
+        await tap(out, "confirm")
+    rows = cases(hal)
+    newest = next((r for r in rows if r.id == report_id), None)
+    check(len(rows) == before + 1 and newest and len(
+        [p for p in newest.photo_paths if Path(settings.storage_dir, p).is_file()]) == 3
+          and out.sent[-1].startswith("✅ Your report"),
+          "photos that took 14 hours to copy (the marker's clock): the marker is touched once they are in, so a "
+          "clean-up in the render keeps them -- the case filed with its 3 photos", out.sent[-2:])
+
+
 async def killed_after_row() -> None:
     print("4f. the bot killed right after the case row is saved (review L1 of PR #151)")
     hal = cases_owner(HAL_CHAT)
@@ -1289,6 +1324,86 @@ def sweep_safety() -> None:
     check(removed == 1 and not incident_folders(stuck), "...so the next clean-up removes them", removed)
 
 
+def sweep_edges() -> None:
+    print("4h. the clean-up's last look before a delete, links, a relative STORAGE_DIR (review round 2 of PR #151)")
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(hours=14)).timestamp()
+
+    # A Confirm again landing between the sweep's first look and its delete.
+    late = "made-up-late-confirm"
+    files.mark_saving(late)
+    (files.incident_dir(late) / "photos" / "photo_01.jpg").write_bytes(b"retry")
+    os.utime(files.incident_dir(late) / files.SAVING_MARKER, (old, old))
+    real_session = cleanup.SessionLocal
+
+    class ConfirmAgainMeanwhile:
+        def __init__(self):
+            self.db = real_session()
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def get(self, model, key):
+            files.mark_saving(key)  # the save marks its folder again, as it starts
+            return self.db.get(model, key)
+
+    with mock.patch.object(cleanup, "SessionLocal", ConfirmAgainMeanwhile):
+        removed = cleanup.sweep_unfinished_saves(now)
+    check(removed == 0 and (files.incident_dir(late) / "photos" / "photo_01.jpg").exists(),
+          "a Confirm again marking the folder between the clean-up's first look and its delete: kept (the markers "
+          "are looked at again right before)", removed)
+    files.remove_incident_dirs(late)
+
+    # A case folder that is a link (review R2-L1): never walked into.
+    outside = Path(tempfile.mkdtemp(prefix="outside-storage-"))
+    (outside / "keep.txt").write_bytes(b"not storage's")
+    linkd = "made-up-linked-case"
+    files.mark_saving(linkd)
+    os.utime(files.incident_dir(linkd) / files.SAVING_MARKER, (old, old))
+    other_month = Path(settings.storage_dir, "incidents", f"{now.year:04d}", "01" if now.month != 1 else "02")
+    other_month.mkdir(parents=True, exist_ok=True)
+    link = other_month / linkd
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            os.symlink(outside, link, target_is_directory=True)
+    except (OSError, ImportError, AttributeError) as exc:
+        print(f"    skip a linked case folder: no link could be made here ({type(exc).__name__})")
+    else:
+        removed = cleanup.sweep_unfinished_saves(now)
+        check((outside / "keep.txt").exists() and files.linked(link),
+              "a cut-off save with a case folder in another month that is a link: what it points to is untouched",
+              (removed, sorted(p.name for p in outside.iterdir())))
+        try:
+            os.rmdir(link) if os.name == "nt" else link.unlink()
+        except FileNotFoundError:
+            pass
+    files.remove_incident_dirs(linkd)
+    shutil.rmtree(outside, ignore_errors=True)
+
+    # A relative STORAGE_DIR (review R2-L4): the save's own paths have it in them already.
+    base = Path(settings.storage_dir)
+    here = os.getcwd()
+    os.chdir(base.parent)
+    try:
+        with mock.patch.object(settings, "storage_dir", base.name):
+            rel = "made-up-relative-save"
+            files.mark_saving(rel)
+            photo_path = files.incident_dir(rel) / "photos" / "photo_01.jpg"
+            photo_path.write_bytes(b"relative")
+            pdf = files.report_pdf_path(rel)
+            Path(pdf).write_bytes(b"%PDF-1.4 stub")
+            intact = files.save_intact(rel, [str(photo_path), pdf])
+            check(intact and not photo_path.is_absolute(),
+                  "a relative STORAGE_DIR: a save's files are found where they are (it used to answer 'not saved' to "
+                  "every save)", (intact, str(photo_path)))
+            files.remove_incident_dirs(rel)
+    finally:
+        os.chdir(here)
+
+
 def cases_owner(chat: int) -> str:
     db = SessionLocal()
     try:
@@ -1315,8 +1430,10 @@ async def run_all() -> None:
         await old_buttons_and_gone_photos()
         await day_used_up_company_key()
         await slow_save()
+        await slow_photo_copy()
         await killed_after_row()
     sweep_safety()
+    sweep_edges()
 
 
 def main() -> int:
