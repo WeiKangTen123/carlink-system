@@ -20,7 +20,9 @@
  * confirmed.
  *
  * Pure (no React, no fetching), so scripts/check-prices-ui.mjs can check
- * it with Node alone. Type imports only: Node strips them. */
+ * it with Node alone. Type imports, which Node strips, and annexRows' money
+ * rule (the checks resolve the extensionless path). */
+import { toCents } from "./annexRows";
 import type { AnnexAInfo, AnnexAPartItem, AnnexCInfo } from "./api";
 import type { MustHaveItem } from "./review";
 
@@ -189,12 +191,14 @@ export function shortDate(iso: string | null | undefined, now: Date = new Date()
   return at.y === todayOf(now).y ? base : `${base} ${at.y}`;
 }
 
-/** "$400", "$1,250.50": a price as the screens write it. */
+/** "S$400", "S$1,250.50": a price as the screens write it -- S$ before
+ * every figure shown on its own, as the letter prints them (money labels,
+ * L1 / QA-G4-8; only the report's tables say "($)", in their heads). */
 export function priceText(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
   const whole = Math.abs(n - Math.round(n)) < 0.005;
   const digits = whole ? 0 : 2;
-  return `$${n.toLocaleString("en-SG", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  return `S$${n.toLocaleString("en-SG", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
 /** The price per unit of a line: its estimate over its quantity, to the cent. */
@@ -205,12 +209,21 @@ export function unitPriceOf(line: Pick<AnnexAPartItem, "workshop_est" | "qty">):
   return Math.round((est / qty) * 100) / 100;
 }
 
-/** A price as typed ("400", "$1,250.50", "RM 80"): the number, to the
- * cent, or null when it isn't a price above 0. */
+/** What a refused price says (review #149 L4): "RM 80" is a number above 0
+ * to the person typing it, so the words say it must be S$. */
+export const PRICE_REFUSED = "Type the price per unit in S$, a number above 0 (RM isn't accepted).";
+export const PROMOTE_PRICE_REFUSED = "Type the price per unit everyone should get, in S$ (a number above 0; RM isn't accepted).";
+
+/** A price as typed ("400", "$1,250.50", "S$80"): the number, to the
+ * cent, or null when it isn't a price above 0. All money is S$, so a
+ * ringgit figure ("RM 80") is no price here, never read as S$80 (L1 /
+ * QA-G4-8). */
 export function parseUnitPrice(text: string): number | null {
-  const t = text.trim().replace(/[,\s]/g, "").replace(/^(?:rm|s?\$)/i, "");
+  const t = text.trim().replace(/[,\s]/g, "").replace(/^s?\$/i, "");
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
-  const n = Math.round(Number(t) * 100) / 100;
+  // To the cent by the report's rule, half a cent up ("1.005" is 1.01, as
+  // in the Annex inputs; review #149 L5).
+  const n = toCents(Number(t));
   return n > 0 && n < 10_000_000 ? n : null;
 }
 
@@ -680,7 +693,7 @@ export function userPriceCarOptions(rows: ReadonlyArray<UserPriceRow>, make: str
  * (blank left out) -- or why it can't be sent (a price above 0). */
 export function promoteBody(row: Pick<UserPriceRow, "unit_price">, priceTyped: string, reason: string): PromoteBody | { error: string } {
   const price = parseUnitPrice(priceTyped);
-  if (price == null) return { error: "Type the price per unit everyone should get (a number above 0)." };
+  if (price == null) return { error: PROMOTE_PRICE_REFUSED };
   const body: PromoteBody = {};
   if (Math.abs(price - row.unit_price) >= 0.005) body.unit_price = price;
   const why = reason.trim();

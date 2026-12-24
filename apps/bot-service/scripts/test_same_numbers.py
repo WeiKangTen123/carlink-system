@@ -193,7 +193,7 @@ CASES = [
         "lines": [line("Rear bumper", 800.00)],
         "labour": [job("Towing to workshop", 0.0, 150.00)],
         "lump": 750.00, "days": 3,
-        "known": {"excel:annex_b": "QA-G4-3", "excel:sums": "QA-G4-3"},
+        "known": {},
     },
     {
         "key": "towing_only",
@@ -202,23 +202,17 @@ CASES = [
         "lines": [line("Rear bumper", 0.0)],
         "labour": [job("Towing to workshop", 0.0, 150.00)],
         "lump": 0, "days": 0,
-        "known": {
-            "excel:annex_b": "QA-G4-3, QA-G4-4", "pdf:annex_b": "QA-G4-4",
-            "excel:letter": "QA-G4-4", "pdf:letter": "QA-G4-4",
-        },
+        "known": {},
     },
     {
         "key": "typed_cents",
-        "why": "W/shop Est. typed with three decimals (the case page sends 33.333 as typed)",
+        "why": "W/shop Est. typed with three decimals (a page from before QA-G4-2 sent 33.333 as typed); "
+               "labour and the lump sum on an exact half cent (100.005, 90.005, 150.005)",
         "plate": "TST 2105 E",
         "lines": [line("Door trim clip A", 33.333), line("Door trim clip B", 33.333), line("Door trim clip C", 33.333)],
-        "labour": [job("To fit door trim", 100.00, 90.00)],
-        "lump": 150.00, "days": 1,
-        "known": {
-            "api:annex_a": "QA-G4-2", "api:annex_b": "QA-G4-2", "api:letter": "QA-G4-2",
-            "excel:annex_a": "QA-G4-2", "excel:annex_b": "QA-G4-2", "excel:letter": "QA-G4-2",
-            "pdf:annex_a": "QA-G4-2", "pdf:annex_b": "QA-G4-2", "pdf:letter": "QA-G4-2",
-        },
+        "labour": [job("To fit door trim", 100.005, 90.005)],
+        "lump": 150.005, "days": 1,
+        "known": {},
     },
     {
         "key": "half_cents",
@@ -233,11 +227,7 @@ CASES = [
         ],
         "labour": [job("To fit rear parts", 300.00, 250.00)],
         "lump": 600.00, "days": 2,
-        "known": {
-            "api:annex_a": "QA-G4-5", "api:annex_b": "QA-G4-5", "api:letter": "QA-G4-5",
-            "excel:annex_a": "QA-G4-5", "excel:annex_b": "QA-G4-5", "excel:letter": "QA-G4-5",
-            "pdf:annex_a": "QA-G4-5", "pdf:annex_b": "QA-G4-5", "pdf:letter": "QA-G4-5",
-        },
+        "known": {},
     },
     {
         "key": "nothing_priced",
@@ -256,8 +246,36 @@ CASES = [
         "labour": [job(f"To do test job {i}", 100.0 * i, 90.0 * i) for i in range(1, 7)],
         "lump": 40000.00, "days": 21,
         # 41 one-line parts or more and Annex A runs onto a second page;
-        # Chromium repeats a table's <tfoot> on every page it spans.
-        "known": {"pdf:annex_a": "QA-G4-6", "pdf:totals_once": "QA-G4-6"},
+        # Chromium repeated a table's <tfoot> on every page it spans
+        # (QA-G4-6, fixed: the total prints once, under the last line).
+        "known": {},
+    },
+    {
+        "key": "page_full_42",
+        "why": "42 one-line parts just fill Annex A's second page: its total stays with the last line (review #149 L1)",
+        "plate": "TST 2110 K",
+        "lines": [line(f"Fill part {i:02d}", 200.0 + i) for i in range(1, 43)],
+        "labour": [job("To fit test parts", 400.00, 350.00), job("To respray test panel", 600.00, 500.00)],
+        "lump": 9000.00, "days": 7,
+        "known": {},
+    },
+    {
+        "key": "page_full_43",
+        "why": "43 one-line parts: as page_full_42, one line more",
+        "plate": "TST 2111 L",
+        "lines": [line(f"Fill part {i:02d}", 200.0 + i) for i in range(1, 44)],
+        "labour": [job("To fit test parts", 400.00, 350.00), job("To respray test panel", 600.00, 500.00)],
+        "lump": 9000.00, "days": 7,
+        "known": {},
+    },
+    {
+        "key": "many_jobs",
+        "why": "50 labour lines: Annex B runs onto a second page, its total printed once under the table (QA-G4-6)",
+        "plate": "TST 2109 J",
+        "lines": [line("Rear bumper", 800.00)],
+        "labour": [job(f"To do test job {i:02d}", 10.0 * i, 9.0 * i) for i in range(1, 51)],
+        "lump": 9000.00, "days": 10,
+        "known": {},
     },
 ]
 
@@ -372,6 +390,7 @@ def pdf_sections(path: Path) -> dict:
         "letter_text": " ".join(sec_c),
         "sec_a": " ".join(sec_a), "sec_b": " ".join(sec_b),
         "all_text": " ".join(lines), "pages": len(pages),
+        "page_texts": [squash(" ".join(page)) for page in pages],
     }
 
 
@@ -449,6 +468,22 @@ def totals_once(case: dict, pdf: dict) -> None:
                 f"Total for Spare Parts {a} time(s) over {pdf['pages']} page(s); labour total {b} time(s)")
 
 
+def total_not_alone(case: dict, pdf: dict) -> None:
+    """A table's total sits on a page with at least one of its lines: a
+    total alone under a repeated header reads as a page of nothing (review
+    #149 L1: 42-43 one-line parts left page 3 holding only the total)."""
+    problems = []
+    for marker, names in ((squash("Total for Spare Parts :"), [r["part_name"] for r in case["lines"]]),
+                          (squash("TOTAL FOR LABOUR & SPRAY PAINTING :"), [j["description"] for j in case["labour"]])):
+        page = next((n for n, text in enumerate(pdf["page_texts"]) if marker in text), None)
+        if page is None or not names:
+            continue
+        if not any(squash(name) in pdf["page_texts"][page] for name in names):
+            problems.append(f"{marker} alone on page {page + 1}")
+    known_check(case, "pdf:total_not_alone", not problems, "each table's total shares its page with one of its lines",
+                "; ".join(problems))
+
+
 def labels(case: dict, excel: dict, pdf: dict | None) -> None:
     """L1: one money label per place, in both files."""
     book = excel["book"]
@@ -465,7 +500,10 @@ def labels(case: dict, excel: dict, pdf: dict | None) -> None:
     if pdf is None:
         return
     sec_a, sec_b = squash(pdf["sec_a"]), squash(pdf["sec_b"])
-    check("Est.($)" in sec_a and "Cost($)" in sec_a and sec_b.count("WorkshopEst.($)") == 2 and sec_b.count("AdjustedCost($)") == 2,
+    # Annex B's two tables (labour, Summary) each say it; the labour table's
+    # head again on each further page it spans (many_jobs).
+    check("Est.($)" in sec_a and "Cost($)" in sec_a and sec_b.count("WorkshopEst.($)") >= 2 and sec_b.count("AdjustedCost($)") >= 2
+          and sec_b.count("WorkshopEst.($)") == sec_b.count("AdjustedCost($)"),
           f"{case['key']}: PDF money columns say ($), as the workbook's")
     check(not BARE_FIGURE.search(squash(pdf["letter_text"])), f"{case['key']}: PDF letter: every figure has S$ before it",
           str(BARE_FIGURE.findall(squash(pdf["letter_text"]))))
@@ -564,6 +602,7 @@ def main() -> int:
                     for part in ("annex_a", "annex_b", "letter"):
                         same(case, f"pdf:{part}", pdf[part], want[part])
                     totals_once(case, pdf)
+                    total_not_alone(case, pdf)
                 else:
                     pdf = None
         labels(case, excel, pdf)

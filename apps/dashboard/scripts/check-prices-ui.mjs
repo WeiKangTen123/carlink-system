@@ -126,10 +126,10 @@ check("today is Malaysia's: 31 Dec 2026, 20:00 UTC is already 2027", () => {
   assert.equal(P.shortDate("2026-12-31", nye), "31 Dec 2026");
 });
 
-check('priceText: "$400", "$1,250.50", "—" for none', () => {
-  assert.equal(P.priceText(400), "$400");
-  assert.equal(P.priceText(1250.5), "$1,250.50");
-  assert.equal(P.priceText(80.004), "$80");
+check('priceText: "S$400", "S$1,250.50", "—" for none (L1: S$ before every figure)', () => {
+  assert.equal(P.priceText(400), "S$400");
+  assert.equal(P.priceText(1250.5), "S$1,250.50");
+  assert.equal(P.priceText(80.004), "S$80");
   assert.equal(P.priceText(null), "—");
   assert.equal(P.priceText(undefined), "—");
   assert.equal(P.priceText(Number.NaN), "—");
@@ -139,8 +139,8 @@ check("parseUnitPrice: a price above 0 as typed, to the cent; else null", () => 
   assert.equal(P.parseUnitPrice("400"), 400);
   assert.equal(P.parseUnitPrice(" $1,250.505 "), 1250.51);
   assert.equal(P.parseUnitPrice("S$80"), 80);
-  assert.equal(P.parseUnitPrice("RM 95.5"), 95.5);
-  for (const bad of ["", "0", "-5", "abc", "1e3", "12.3.4", "99999999"]) assert.equal(P.parseUnitPrice(bad), null, bad);
+  // All money is S$ (L1): a ringgit figure is no price, never read as S$95.50.
+  for (const bad of ["", "0", "-5", "abc", "1e3", "12.3.4", "99999999", "RM 95.5"]) assert.equal(P.parseUnitPrice(bad), null, bad);
 });
 
 check('vehicleKeyLabel: "Honda Vezel", "Honda CR-V", capitals kept', () => {
@@ -160,7 +160,7 @@ check('tag "Your price · 23 Nov", with the book price in the tooltip', () => {
   assert.equal(t.source, "mine");
   assert.equal(t.check, false);
   assert.equal(t.old, false);
-  assert.match(t.title, /Book price: \$380 per unit\./);
+  assert.match(t.title, /Book price: S\$380 per unit\./);
   assert.match(t.title, /Settings → My prices/);
 });
 
@@ -169,7 +169,7 @@ check('tag "Approved price", with the book price in the tooltip', () => {
   assert.equal(t.text, "Approved price");
   assert.match(t.title, /approved/);
   assert.match(t.title, /on 2 Nov/);
-  assert.match(t.title, /Book price: \$420 per unit\./);
+  assert.match(t.title, /Book price: S\$420 per unit\./);
 });
 
 check('tag "Book · 6 cases · 8 mo" (no "Book price:" line: it is the book)', () => {
@@ -347,10 +347,10 @@ check("parseRemembered: the save's `remembered`; [] from an older server; bad en
   assert.deepEqual(got, [REM(), { id: "a1", wording: "", make: "honda", model_key: "vezel", unit_price: 400, previous_unit_price: 380 }]);
 });
 
-check('toast: "Saved as your price for Honda Vezel · Rear bumper fascia ($400)."', () => {
-  assert.equal(P.rememberedToastText([REM()]), "Saved as your price for Honda Vezel · Rear bumper fascia ($400).");
-  assert.equal(P.rememberedToastText([REM({ make: "", model_key: "" })]), "Saved as your price for Rear bumper fascia ($400).");
-  assert.equal(P.rememberedToastText([REM({ unit_price: 1250.5 })]), "Saved as your price for Honda Vezel · Rear bumper fascia ($1,250.50).");
+check('toast: "Saved as your price for Honda Vezel · Rear bumper fascia (S$400)."', () => {
+  assert.equal(P.rememberedToastText([REM()]), "Saved as your price for Honda Vezel · Rear bumper fascia (S$400).");
+  assert.equal(P.rememberedToastText([REM({ make: "", model_key: "" })]), "Saved as your price for Rear bumper fascia (S$400).");
+  assert.equal(P.rememberedToastText([REM({ unit_price: 1250.5 })]), "Saved as your price for Honda Vezel · Rear bumper fascia (S$1,250.50).");
 });
 
 check('toast: several -> "Saved 3 prices as yours."; none -> ""', () => {
@@ -359,7 +359,7 @@ check('toast: several -> "Saved 3 prices as yours."; none -> ""', () => {
 });
 
 check("toast's Undo: back to the price before, or no longer remembered; failures said", () => {
-  assert.equal(P.undoneText([REM({ previous_unit_price: 380 })], 0), "Undone: your price is $380 again.");
+  assert.equal(P.undoneText([REM({ previous_unit_price: 380 })], 0), "Undone: your price is S$380 again.");
   assert.equal(P.undoneText([REM()], 0), "Undone: that price is no longer remembered.");
   assert.equal(P.undoneText([REM(), REM({ id: 8 })], 0), "Undone: 2 prices no longer remembered.");
   assert.match(P.undoneText([REM(), REM({ id: 8 })], 1), /1 of 2 couldn't be undone/);

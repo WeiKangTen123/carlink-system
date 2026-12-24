@@ -19,6 +19,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from playwright.sync_api import sync_playwright
 
 from app.config import settings
+from app.reports.synthesize_annexes import cents
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,8 @@ TOO_LARGE_IMAGE_DATA_URI = "data:image/svg+xml;base64," + base64.standard_b64enc
 
 # What the letter says in place of a figure the surveyor hasn't agreed yet.
 TO_BE_AGREED = "(to be agreed)"
+# ... and in place of a total nothing priced adds up to yet.
+NOT_ASSESSED = "(not yet assessed)"
 
 # TELEGRAM_PLATE_CHECK (M4, owner decision 20 Dec 2026): the one neutral line
 # under the registration number when the staff chat found the plate given
@@ -188,11 +191,14 @@ def report_view(report: dict) -> dict:
             "remarks": str(item.get("action") or "").strip(),
             "qty": _num(item.get("qty")) or 1.0,
             "qty_text": _qty_text(item),
-            "est": round(_num(item.get("workshop_est")), 2),
+            # To the cent, half a cent up (synthesize_annexes.cents), as the
+            # save stores it (QA-G4-2). The adjusted cost as stored, never
+            # worked out again here: a signed-off case prints what was signed.
+            "est": float(cents(item.get("workshop_est"))),
             # Blank for nett items (no discount applies) and for a row that
             # never had one recorded; 0.2 prints as 20%.
             "disc": None if nett or discount is None else _num(discount),
-            "adjusted": round(_num(item.get("adjusted_cost")), 2),
+            "adjusted": float(cents(item.get("adjusted_cost"))),
             "nett": nett,
         })
     list_rows = [r for r in rows if not r["nett"]]
@@ -211,14 +217,16 @@ def report_view(report: dict) -> dict:
         labour.append({
             "no": len(labour) + 1,
             "description": str(item.get("description") or "").strip(),
-            "est": round(_num(item.get("workshop_est")), 2),
-            "adjusted": round(_num(item.get("adjusted_cost")), 2),
+            "est": float(cents(item.get("workshop_est"))),
+            "adjusted": float(cents(item.get("adjusted_cost"))),
         })
 
-    a_est = round(sum(r["est"] for r in rows), 2)
-    a_adjusted = round(sum(r["adjusted"] for r in rows), 2)
-    b_est = round(sum(r["est"] for r in labour), 2)
-    b_adjusted = round(sum(r["adjusted"] for r in labour), 2)
+    a_est = cents(sum(r["est"] for r in rows))
+    a_adjusted = cents(sum(r["adjusted"] for r in rows))
+    b_est = cents(sum(r["est"] for r in labour))
+    b_adjusted = cents(sum(r["adjusted"] for r in labour))
+    c_est = cents(a_est + b_est)
+    c_adjusted = cents(a_adjusted + b_adjusted)
 
     tyres = vehicle.get("tyres") or {}
 
@@ -261,12 +269,16 @@ def report_view(report: dict) -> dict:
         "a_adjusted": a_adjusted,
         "b_est": b_est,
         "b_adjusted": b_adjusted,
-        "c_est": round(a_est + b_est, 2),
-        "c_adjusted": round(a_adjusted + b_adjusted, 2),
+        "c_est": c_est,
+        "c_adjusted": c_adjusted,
         # The letter's figures. Nothing priced yet: said so, not "S$0.00".
-        "c_est_text": f"S${money(a_est + b_est)}" if a_est + b_est else "(not yet assessed)",
-        "c_adjusted_text": f"S${money(a_adjusted + b_adjusted)}" if a_est + b_est else "(not yet assessed)",
-        "lump_sum_text": f"S${money(lump_sum)}" if _num(lump_sum) > 0 else TO_BE_AGREED,
+        # The adjusted total whenever either total isn't 0: a case whose only
+        # figure is an allowed towing line (adjusted, never quoted) has an
+        # adjusted total and no estimate (QA-G4-4). The case page's letter
+        # says the same (dashboard lib/annexRows.ts summaryFigures).
+        "c_est_text": f"S${money(c_est)}" if c_est else NOT_ASSESSED,
+        "c_adjusted_text": f"S${money(c_adjusted)}" if c_est or c_adjusted else NOT_ASSESSED,
+        "lump_sum_text": f"S${money(cents(lump_sum))}" if _num(lump_sum) > 0 else TO_BE_AGREED,
         "repair_days_text": str(int(_num(repair_days))) if _num(repair_days) > 0 else TO_BE_AGREED,
         "tyres": {"front": axle("front"), "rear": axle("rear")},
         "signed": signed,

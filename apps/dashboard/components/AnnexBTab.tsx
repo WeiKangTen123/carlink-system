@@ -8,7 +8,7 @@ import { getLabourSuggestionsAction, saveAnnexBAction, saveReportCheckedAction }
 import { formatAmount, formatSgd, sameLabourKey } from "@/lib/pastReports";
 import type { CaseStore } from "@/lib/caseState";
 import type { SaveOutcome } from "@/lib/saveAll";
-import { BLANK_LABOUR_LINE, fromLabourRow, isBadAmount, parseAmount, sumRows, toLabourRow, type LabourRow } from "@/lib/annexRows";
+import { BLANK_LABOUR_LINE, fromLabourRow, isBadAmount, parseAmount, sumRows, summaryFigures, toLabourRow, type LabourRow } from "@/lib/annexRows";
 import { LockedNote, SavedNote, UnsavedNote } from "./SaveNotes";
 import { ReviewBadge } from "./ReviewBadge";
 import { ReviewConfirmButton, ReviewUndoButton } from "./ReviewConfirmButton";
@@ -279,10 +279,9 @@ export function AnnexBTab({
 
   // The Summary block uses the tables as last saved -- what the PDF and the
   // workbook print.
-  const savedParts = sumRows(store.annexABaseline);
-  const savedLabour = sumRows(store.annexBBaseline);
-  const savedTotal = { est: Math.round((savedParts.est + savedLabour.est) * 100) / 100, adj: Math.round((savedParts.adj + savedLabour.adj) * 100) / 100 };
-  const anyPriced = savedTotal.est > 0 || savedTotal.adj > 0;
+  // Each figure shown or left blank ("—") as the PDF and the workbook do.
+  const summary = summaryFigures(sumRows(store.annexABaseline), sumRows(store.annexBBaseline));
+  const cell = (n: number | null) => (n == null ? "—" : amt(n));
 
   return (
     <div className="card-glass" style={{ padding: 20 }}>
@@ -519,20 +518,20 @@ export function AnnexBTab({
           <tbody>
             <tr>
               <td>TOTAL FOR SPARE PARTS :</td>
-              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{savedParts.est || savedParts.adj ? amt(savedParts.est) : "—"}</td>
-              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{savedParts.est || savedParts.adj ? amt(savedParts.adj) : "—"}</td>
+              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{cell(summary.parts.est)}</td>
+              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{cell(summary.parts.adj)}</td>
             </tr>
             <tr>
               <td>TOTAL FOR LABOUR &amp; SPRAY PAINTING :</td>
-              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{savedLabour.est || savedLabour.adj ? amt(savedLabour.est) : "—"}</td>
-              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{savedLabour.est || savedLabour.adj ? amt(savedLabour.adj) : "—"}</td>
+              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{cell(summary.labour.est)}</td>
+              <td style={{ textAlign: "right", fontFamily: "var(--font-mono)" }}>{cell(summary.labour.adj)}</td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
               <td>TOTAL REPAIR COSTS :</td>
-              <td style={{ textAlign: "right", color: "var(--text-secondary)" }}>{anyPriced ? amt(savedTotal.est) : "—"}</td>
-              <td style={{ textAlign: "right", color: "var(--accent-cyan)", fontSize: 13 }}>{anyPriced ? amt(savedTotal.adj) : "—"}</td>
+              <td style={{ textAlign: "right", color: "var(--text-secondary)" }}>{cell(summary.total.est)}</td>
+              <td style={{ textAlign: "right", color: "var(--accent-cyan)", fontSize: 13 }}>{cell(summary.total.adj)}</td>
             </tr>
           </tfoot>
         </table>
