@@ -302,9 +302,10 @@ def values(top: list[Directive], server: Directive) -> None:
           "CSP script-src: Next's inline page data, and WebAssembly for the 3D viewer's meshopt decoder",
           repr(d.get("script-src")))
     check("'unsafe-inline'" in d.get("style-src", [])
-          and https_hosts(d.get("style-src", [])) == {"fonts.googleapis.com"}
-          and https_hosts(d.get("font-src", [])) == {"fonts.gstatic.com"},
-          "CSP style-src / font-src: inline style attributes and the Google Fonts @import (its two hosts only)")
+          and not https_hosts(d.get("style-src", []))
+          and d.get("font-src") == ["'self'"],
+          "CSP style-src / font-src: inline style attributes; fonts from this site only (self-hosted since"
+          " QA-G12-12: no Google Fonts host)", f"style-src {d.get('style-src')!r}, font-src {d.get('font-src')!r}")
     check("blob:" in d.get("frame-src", []), "CSP frame-src blob: (the PDF preview)", repr(d.get("frame-src")))
     check(d.get("report-uri") == ["/api/csp-report"], "CSP reports to /api/csp-report", repr(d.get("report-uri")))
     every = [s for sources in d.values() for s in sources]

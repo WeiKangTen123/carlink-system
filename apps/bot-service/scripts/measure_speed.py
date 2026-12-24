@@ -784,7 +784,10 @@ METRICS_JS = """
     .map((r) => ({ path: new URL(r.name).pathname, start: r.startTime, end: r.responseEnd, transfer: r.transferSize }));
   const kinds = {};
   for (const r of res) kinds[r.initiatorType] = (kinds[r.initiatorType] || 0) + 1;
-  const fonts = res.filter((r) => /fonts\\.(googleapis|gstatic)\\.com/.test(r.name)).map((r) => ({ name: r.name.split("/").pop().slice(0, 40),
+  // Google Fonts' two hosts (the dashboard before QA-G12-12), and any web
+  // font file: since then the fonts come from the page's own host.
+  const fonts = res.filter((r) => /fonts\\.(googleapis|gstatic)\\.com|\\.woff2(\\?|$)/.test(r.name)).map((r) => ({
+    host: new URL(r.name).host, name: r.name.split("/").pop().slice(0, 40),
     start: r.startTime, end: r.responseEnd, blocking: r.renderBlockingStatus || null }));
   return {
     ttfb: nav.responseStart || null, dcl: nav.domContentLoadedEventEnd || null, load: nav.loadEventEnd || null,
