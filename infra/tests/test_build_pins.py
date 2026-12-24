@@ -134,6 +134,25 @@ def norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def lock_hashes(rel: str) -> dict[str, tuple[str, set[str]]]:
+    """{normalized name: (version, its sha256 hashes)} of a lock file."""
+    return hashes_in(text(rel))
+
+
+def hashes_in(lock_text: str) -> dict[str, tuple[str, set[str]]]:
+    """{normalized name: (version, its sha256 hashes)} of a lock's text."""
+    out: dict[str, tuple[str, set[str]]] = {}
+    current = None
+    for line in lock_text.splitlines():
+        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)", line)
+        if m:
+            current = norm(m.group(1))
+            out[current] = (m.group(2), set())
+        elif current and line.strip().startswith("--hash=sha256:"):
+            out[current][1].add(line.strip().split("sha256:", 1)[1].split()[0])
+    return out
+
+
 def lock_entries(rel: str) -> dict[str, tuple[str, int]]:
     """{normalized name: (version, number of sha256 hashes)}."""
     out: dict[str, tuple[str, int]] = {}
@@ -193,6 +212,20 @@ def lock_python(rel: str) -> str | None:
 def image_python(dockerfile: str) -> str | None:
     """X.Y of the Dockerfile's FROM python:X.Y-..."""
     return python_of(from_images(dockerfile))
+
+
+def image_lock_gaps(image: dict, tests: dict) -> list[str]:
+    """What a test lock lacks of an image's lock: a package, its version, or
+    one of its hashes (review L7: the same files, not only the number)."""
+    gaps = []
+    for name, (version, hashes) in sorted(image.items()):
+        if name not in tests:
+            gaps.append(f"{name}: not in the test lock")
+        elif tests[name][0] != version:
+            gaps.append(f"{name}: image {version}, tests {tests[name][0]}")
+        elif not hashes <= tests[name][1]:
+            gaps.append(f"{name}: {len(hashes - tests[name][1])} of the image's hashes not in the test lock")
+    return gaps
 
 
 def base_images() -> None:
@@ -295,16 +328,15 @@ def python_locks() -> None:
           "every pip install in CI is one of these locks, with --require-hashes (the tests run the image's versions)",
           repr(ci_installs))
 
-    # The worker's tests run the worker image's versions: every package the
-    # two locks share is at the image's version in the test lock.
+    # The worker's tests run the worker image's files: every package of the
+    # image's lock is in the test lock at the same version, and each of its
+    # hashes is there too (review L7: the same files, not only the number).
     worker, test = "tools/parts_mcp/requirements-worker.txt", "tools/parts_mcp/requirements-test.txt"
     if (REPO / test).is_file():
-        image, tests = lock_entries(worker), lock_entries(test)
-        off = sorted(f"{n}: image {v}, tests {tests[n][0]}" for n, (v, _) in image.items() if tests.get(n, (v,))[0] != v)
-        missing = sorted(set(image) - set(tests))
-        check(not off and not missing,
-              f"{test}: holds all {len(image)} packages of the worker image's lock, at the image's versions",
-              repr(off + [f"{n}: not in the test lock" for n in missing]))
+        image = lock_hashes(worker)
+        gaps = image_lock_gaps(image, lock_hashes(test))
+        check(not gaps, f"{test}: holds all {len(image)} packages of the worker image's lock, at the image's versions "
+              "and with all of their hashes", repr(gaps))
 
 
 def runtime() -> None:
@@ -367,6 +399,18 @@ def own_cases() -> None:
           "a workflow with no python-version: refused")
     check(ci_python_mismatch(ci_on(runs), "FROM node:22-alpine\n") is not None, "an image that isn't python:X.Y: refused")
 
+    # The worker-vs-test lock check (review L7), on copies of the worker's lock.
+    worker = text("tools/parts_mcp/requirements-worker.txt")
+    image = hashes_in(worker)
+    check(bool(image) and not image_lock_gaps(image, hashes_in(worker)), "the worker's lock against itself: no gap")
+    name, (version, hashes) = sorted(image.items())[0]
+    swapped = worker.replace(sorted(hashes)[0], "0" * 64)
+    check(image_lock_gaps(image, hashes_in(swapped)) == [f"{name}: 1 of the image's hashes not in the test lock"],
+          "a test lock with the same versions but one hash changed: a gap (a versions-only check passed it)")
+    bumped = re.sub(rf"(?m)^{re.escape(name)}=={re.escape(version)}\b", f"{name}==0.0.1", worker)
+    check(image_lock_gaps(image, hashes_in(bumped)) == [f"{name}: image {version}, tests 0.0.1"],
+          "a test lock with another version of a package: a gap")
+
 
 def ci_parts_worker() -> None:
     print("\n6. CI runs the catalogue worker's offline tests (QA-G5-2); every action pinned to a commit SHA")
@@ -380,7 +424,7 @@ def ci_parts_worker() -> None:
     found = None
     for name, job in jobs.items():
         steps = runs(job)
-        installs = any(re.search(r"pip install --require-hashes -r \S*requirements-test\.txt", r)
+        installs = any(re.search(r"pip install [^\n]*--require-hashes [^\n]*-r \S*requirements-test\.txt", r)
                        and (REPO / d / re.search(r"-r (\S+)", r).group(1)).resolve()
                        == (REPO / "tools/parts_mcp/requirements-test.txt").resolve() for d, r in steps)
         tests = any(re.search(r"python -m pytest (\S+)", r)
@@ -394,6 +438,8 @@ def ci_parts_worker() -> None:
         job = jobs[found]
         check("secrets." not in repr(job) and "GITHUB_TOKEN" not in repr(job),
               f"... ({found}) uses no secret", repr(job)[:400])
+        check(any(re.search(r"pip install [^\n]*--only-binary=:all:[^\n]*requirements-test\.txt", r) for _, r in runs(job)),
+              f"... ({found}) installs wheels only (--only-binary=:all:; review L6)")
         check(isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] <= 15,
               f"... ({found}) has a short time limit ({job.get('timeout-minutes')} minutes)")
         setup = [s.get("with", {}).get("python-version") for s in job.get("steps") or []

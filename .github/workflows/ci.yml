@@ -136,8 +136,11 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: tools/parts_mcp/requirements-test.txt
-      - name: Install the worker's test lock (the image's pins + pytest + mcp, hashed)
-        run: python -m pip install --require-hashes -r parts_mcp/requirements-test.txt
+      - name: Install the worker's test lock (the image's pins + pytest + mcp, hashed; wheels only)
+        # --only-binary: pip never builds a package from source here (a
+        # build's own tools would come unhashed); all 38 have wheels.
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r parts_mcp/requirements-test.txt
       - name: Offline tests (tools/parts_mcp/tests)
         env:
           # The tests use fakes; anything that still tries the network fails

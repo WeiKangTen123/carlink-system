@@ -272,7 +272,8 @@ def backup_kinds() -> None:
 
 
 def backup_integrity() -> None:
-    print("\n1b. backup.sh checks its copy with integrity_check, not quick_check (QA-G10-5)")
+    print("\n1b. backup.sh checks its copy with integrity_check, not quick_check (QA-G10-5); a failed copy is kept "
+          "in v2/failed/ (review M1)")
     w = BackupWorld()
     con = sqlite3.connect(w.vol / "carlink.db")
     con.execute("create index ix_reports_note on reports(note)")
@@ -299,12 +300,53 @@ def backup_integrity() -> None:
           "(the made-up damage: quick_check says ok, integrity_check finds it)", repr((quick, full[:2])))
     later = day + timedelta(days=1)
     code, out = w.run(MOCK_DATE=ts(later))
-    check(code == 1 and "integrity_check of the copy says: row " in out and "missing from index ix_reports_note" in out
-          and "the local copy failed" in out,
-          "an index that no longer matches its table: the copy is refused, exit 1 (a deploy stops; QA-G10-5)", out)
-    check(not (w.folder("nightly") / f"carlink-nightly-{ts(later)}.db").exists()
+    failed = w.pools / "failed"
+    kept = failed / f"carlink-nightly-{ts(later)}.db"
+    check(code == 1 and "integrity_check of the new copy says: row " in out and "missing from index ix_reports_note" in out
+          and "INTEGRITY CHECK FAILED" in out and "kept for a look in " in out and f"/v2/failed/{kept.name} (never" in out,
+          "an index that no longer matches its table: exit 1 (a deploy stops; QA-G10-5), loudly, naming the kept copy",
+          out)
+    # Review M1: the copy is kept (its rows are readable; it may be the only
+    # copy of what was written since), out of every pool and record.
+    check(kept.is_file() and count(kept) == 4 and not (w.folder("nightly") / kept.name).exists()
+          and w.names("weekly") == [f"carlink-weekly-{ts(day)}.db"]
           and (w.vol / ".last_backup").read_text(encoding="utf-8") == record_before,
-          "... no copy left behind, the previous record stays", repr(w.names("nightly")))
+          "... the copy is kept in v2/failed/ (its 4 cases readable), not in the nightly pool, no weekly made from it; "
+          "the previous record stays (review M1)", repr((w.names("failed"), w.names("nightly"), w.names("weekly"))))
+    if os.name != "nt":
+        check((kept.stat().st_mode & 0o777) == 0o600 and (failed.stat().st_mode & 0o777) == 0o700,
+              "... the copy 0600 in a 0700 folder, as the other copies", oct(kept.stat().st_mode))
+    for i, args in enumerate(((), (), ("--kind", "predeploy"), ())):
+        w.run(*args, MOCK_DATE=ts(later + timedelta(days=1 + i)))
+    newest3 = sorted(w.names("failed"))
+    check(newest3 == sorted([f"carlink-nightly-{ts(later + timedelta(days=2))}.db",
+                             f"carlink-predeploy-{ts(later + timedelta(days=3))}.db",
+                             f"carlink-nightly-{ts(later + timedelta(days=4))}.db"]),
+          "... five failed runs (one a pre-deploy copy): only the newest 3 are kept in v2/failed/ (the disk can't fill)",
+          repr(newest3))
+    # Repaired (the index's definition put back): a healthy run, and the
+    # retention never touches v2/failed/.
+    con = sqlite3.connect(w.vol / "carlink.db")
+    con.execute("pragma writable_schema=on")
+    con.execute("update sqlite_master set sql = 'CREATE INDEX ix_reports_note on reports(note)' "
+                "where name = 'ix_reports_note'")
+    con.commit()
+    con.close()
+    healed = later + timedelta(days=5)
+    code, out = w.run(MOCK_DATE=ts(healed), BACKUP_KEEP_NIGHTLY="1", BACKUP_KEEP_PREDEPLOY="1")
+    check(code == 0 and f"carlink-nightly-{ts(healed)}.db" in w.names("nightly") and sorted(w.names("failed")) == newest3
+          and f"carlink-nightly-{ts(healed)}.db" in (w.vol / ".last_backup").read_text(encoding="utf-8"),
+          "repaired: the next copy is made and recorded; the retention never touches v2/failed/", out)
+    # Any other failure (here: no reports table to count) leaves nothing.
+    w2 = BackupWorld()
+    con = sqlite3.connect(w2.vol / "carlink.db")
+    con.execute("drop table reports")
+    con.commit()
+    con.close()
+    code, out = w2.run(MOCK_DATE=ts(day))
+    check(code == 1 and "the local copy failed" in out and "INTEGRITY" not in out and w2.names("nightly") == []
+          and w2.names("failed") == [] and not (w2.vol / ".last_backup").exists(),
+          "a copy that fails for another reason (no reports table): removed, nothing kept or recorded", out)
 
 
 def backup_retention() -> None:
@@ -417,6 +459,8 @@ def newest_pick() -> None:
              "carlink-weekly-20261117-193000.db": folder / "v2" / "weekly",
              "carlink-predeploy-20261126-101500.db": folder / "v2" / "predeploy",
              "carlink-prerestore-20261127-000000.db": folder / "v2" / "prerestore",
+             # backup.sh's kept copies that failed integrity_check (review M1): never picked
+             "carlink-nightly-20261128-193000.db": folder / "v2" / "failed",
              "carlink-nightly-2026xx.db": folder / "v2" / "nightly"}
     for name, where in files.items():
         where.mkdir(parents=True, exist_ok=True)
@@ -431,7 +475,7 @@ def newest_pick() -> None:
         r = subprocess.run([BASH, "-c", snippet, "x", folder.as_posix()], capture_output=True, text=True)
         check(r.stdout.endswith("/v2/predeploy/carlink-predeploy-20261126-101500.db"),
               f"{script}: the newest is the pre-deploy copy of 26 Nov in its pool (not a weekly by name, "
-              "not a pre-restore copy)", r.stdout + r.stderr)
+              "not a pre-restore copy, not a failed copy in v2/failed/)", r.stdout + r.stderr)
         only_old = Path(tempfile.mkdtemp(prefix="newest-old-"))
         (only_old / "carlink-20261101-000000.db").write_bytes(b"x")
         r = subprocess.run([BASH, "-c", snippet, "x", only_old.as_posix()], capture_output=True, text=True)
@@ -449,6 +493,14 @@ GAPS: list[str] = []
 # restore_test.sh's mounts are "<host path>:<container path>[:ro]"; on Git
 # for Windows the host path (pwd, /tmp/...) is turned into one Python can
 # open (cygpath -m), as SHIMS["python3"] does for its arguments.
+# The clock restore_test.sh reads for the newest copy's age (MOCK_DATE, as
+# backup.sh's test); MOCK_DATE_BROKEN makes the throwaway volume's name
+# fail, a stop no message of its own covers (review L1: the EXIT trap's).
+RESTORE_DATE_SHIM = r'''#!/bin/bash
+if [ "$*" = "-u +%Y%m%d-%H%M%S" ] && [ -n "${MOCK_DATE:-}" ]; then echo "$MOCK_DATE"; exit 0; fi
+if [ "$*" = "-u +%Y%m%d%H%M%S" ] && [ -n "${MOCK_DATE_BROKEN:-}" ]; then echo "date: broken (test)" >&2; exit 1; fi
+exec /usr/bin/date "$@"
+'''
 FAKE_DOCKER_SHIM = r'''#!/bin/bash
 args=()
 for a in "$@"; do
@@ -539,7 +591,7 @@ class RestoreTestWorld:
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         shims = {"id": BACKUP_SHIMS["id"], "python3": SHIMS["python3"],
-                 "docker": FAKE_DOCKER_SHIM}
+                 "docker": FAKE_DOCKER_SHIM, "date": RESTORE_DATE_SHIM}
         for name, body in shims.items():
             p = self.bin / name
             p.write_text(body, encoding="utf-8", newline="\n")
@@ -709,15 +761,42 @@ def restore_test_e2e() -> None:
         for args, words in ((["--min-reports", "-1"], "--min-reports must be a whole number"),
                             (["--min-reports", "x"], "--min-reports must be a whole number"),
                             (["--env", "test"], "--env must be prod or staging"), (["--env"], "--env needs prod or staging"),
-                            (["--yes"], "unknown option"), ([posix(copy), posix(three)], "one copy at a time")):
+                            (["--yes"], "unknown option"), ([posix(copy), posix(three)], "one copy at a time"),
+                            ([posix(w.tmp / "no-such-dir" / "deeper" / "x.db")], "no such file")):
             code, out = w.run(*args)
             check(code == 1 and words in out and out.rstrip().endswith("restore-test: FAIL") and not w.calls(),
                   f"refused before any docker call: {' '.join(a.rsplit('/', 1)[-1] for a in args)}", out)
 
+        # Review L1: whatever stops it, the last line says FAIL.
+        code, out = w.run(posix(copy), MOCK_VOLUME_CREATE_FAIL="1")
+        check(code == 1 and "could not create the throwaway volume" in out and out.rstrip().endswith("restore-test: FAIL")
+              and not any(w.vols.iterdir()), "docker volume create fails: a FAIL line, exit 1 (review L1)", out)
+        code, out = w.run(posix(copy), MOCK_DATE_BROKEN="1")
+        check(code != 0 and "restore-test: PASS" not in out
+              and out.rstrip().endswith("restore-test: FAIL (stopped with exit 1: the lines above say where)")
+              and not any(w.vols.iterdir()),
+              "a stop no message of its own covers (here: date fails): the EXIT trap's FAIL line (review L1)", out)
+
+        # Review L2: the live api down (as during a restore).
+        code, out = w.run(posix(copy), MOCK_EXEC_FAIL="1")
+        check(code == 1 and "restore-test: FAIL: the live database's counts could not be read" in out
+              and "give --min-reports N" in out,
+              "the live database can't be read: FAIL by default (the cron run), saying --min-reports helps", out)
+        code, out = w.run("--min-reports", "3", posix(copy), MOCK_EXEC_FAIL="1")
+        check(code == 0 and "restore-test: PASS" in out and "(not needed: --min-reports given)" in out
+              and "reports = 6, at least the minimum 3 (--min-reports)" in out,
+              "... with --min-reports: a note, not a FAIL; the copy judged on its own (review L2)", out)
+        empty_live = w.tmp / "empty-live"
+        carlink_db(empty_live / "carlink.db", 0)
+        code, out = w.run(posix(copy), MOCK_LIVE_VOL=empty_live.as_posix())
+        check(code == 0 and "restore-test: PASS" in out
+              and "reports = 6, at least the minimum 0 (half of the 0 cases live has now, rounded up)" in out,
+              "live has no cases yet: the minimum is 0, PASS", out)
+
         # QA-G10-2: with no copy given, the newest NIGHTLY copy -- never the
         # week's weekly twin of the same moment (which sorted after it, so
-        # the record check was skipped), a newer pre-deploy copy, or a
-        # restore.sh safety copy.
+        # the record check was skipped), a newer pre-deploy copy, a
+        # restore.sh safety copy, or a copy backup.sh kept in v2/failed/.
         pools = w.home / "local" / "v2"
         newest = pools / "nightly" / "carlink-nightly-20261221-193000.db"
         online_copy(w.live / "carlink.db", newest)
@@ -725,14 +804,29 @@ def restore_test_e2e() -> None:
         online_copy(w.live / "carlink.db", pools / "weekly" / "carlink-weekly-20261221-193000.db")
         for planted in (pools / "predeploy" / "carlink-predeploy-20261222-101500.db",
                         pools / "prerestore" / "carlink-prerestore-20261223-000000.db",
+                        pools / "failed" / "carlink-nightly-20261222-193000.db",
                         pools / "nightly" / "carlink-nightly-2026xx.db", w.home / "local" / "carlink-20261224-000000.db"):
             planted.parent.mkdir(parents=True, exist_ok=True)
             planted.write_bytes(b"")  # picked, it would FAIL (no reports table)
         w.record(newest, 6)
-        code, out = w.run()
+        code, out = w.run(MOCK_DATE="20261222-120000")
         check(code == 0 and f"copy under test: {w.bash_path(newest)}\n" in out
-              and "reports = 6, as backup.sh recorded" in out and "restore-test: PASS" in out,
-              "no copy given: the newest nightly, by the time in its name; the record check applies (QA-G10-2)", out)
+              and "reports = 6, as backup.sh recorded" in out and "restore-test: PASS" in out
+              and "the newest copy is 16 hour(s) old" in out,
+              "no copy given: the newest nightly, by the time in its name; its age said; the record check applies "
+              "(QA-G10-2)", out)
+        # Review L3: a stopped nightly backup leaves an old newest copy.
+        code, out = w.run(MOCK_DATE="20261223-203000")
+        check(code == 1 and "is 49 hours old (more than 48): the nightly backup may have stopped" in out
+              and out.rstrip().endswith("restore-test: FAIL") and not w.calls(),
+              "no copy given and the newest nightly is over 48 hours old: FAIL before any docker call (review L3)", out)
+        code, out = w.run(posix(newest), MOCK_DATE="20261223-203000")
+        check(code == 0 and "restore-test: PASS" in out and "hour(s) old" not in out,
+              "... the same copy given by its path: tested whatever its age", out)
+        code, out = w.run(MOCK_DATE="20261221-120000")
+        check(code == 0 and "WARNING: the newest copy is dated 7 hour(s) in the FUTURE" in out
+              and "restore-test: PASS" in out,
+              "a newest copy dated in the future: a WARNING (the clock or the name is wrong), still tested", out)
         empty_home = w.tmp / "empty-home"
         empty_home.mkdir()
         code, out = w.run(CARLINK_BACKUP_HOME=w.bash_path(empty_home))
@@ -750,7 +844,7 @@ def restore_test_e2e() -> None:
         online_copy(w.live / "carlink.db", snaps / "carlink-staging-20261221-120000.db")
         (snaps / "carlink-staging-prerestore-20261223-000000.db").write_bytes(b"")  # a safety copy: never picked
         live_before = live_state()
-        code, out = w.run("--env", "staging", MOCK_STACK="staging")
+        code, out = w.run("--env", "staging", MOCK_STACK="staging", MOCK_DATE="20261222-123000")
         calls = w.calls()
         check(code == 0 and "restore-test: PASS" in out
               and "restore-test: stack staging (volume carlink-staging_bot_data, api carlink_staging_api," in out
@@ -767,7 +861,11 @@ def restore_test_e2e() -> None:
               "... every container without network, as root, and none mounts staging's live volume", "\n".join(runs))
         check(live_state() == live_before and not any(w.vols.iterdir()),
               "... staging's live volume byte for byte as before, the throwaway volume removed")
-        code, out = w.run(MOCK_STACK="staging")
+        code, out = w.run("--env", "staging", MOCK_STACK="staging", MOCK_DATE="20261225-120000")
+        check(code == 1 and "is 72 hours old (more than 48): make a fresh one as weika: "
+              "bash /opt/carlink-staging/infra/restore.sh --env staging --snapshot" in out and not w.calls(),
+              "--env staging with an old newest snapshot: FAIL, saying how to make a fresh one (review L3)", out)
+        code, out = w.run(MOCK_STACK="staging", MOCK_DATE="20261222-120000")
         check(code == 1 and "container carlink_api not found" in out,
               "no --env where only staging runs: production's names (the default is unchanged), so it stops", out)
     finally:

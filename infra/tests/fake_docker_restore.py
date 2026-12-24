@@ -19,7 +19,8 @@ found".
 Every call is appended to $MOCK_LOG, so the test can see what restore_test.sh
 asked Docker to do (and that it never stopped, restarted or removed a live
 container or volume). A write through a read-only mount (cp only) is
-refused, as Docker would. Anything else exits 2.
+refused, as Docker would. Anything else exits 2. MOCK_VOLUME_CREATE_FAIL and
+MOCK_EXEC_FAIL (the live api down) make those calls fail.
 """
 import os
 import re
@@ -158,6 +159,9 @@ def main(argv: list[str]) -> int:
         print(os.environ["MOCK_LIVE_VOL"])
         return 0
     if argv[:2] == ["volume", "create"]:
+        if os.environ.get("MOCK_VOLUME_CREATE_FAIL"):
+            print("Error response from daemon: no space left on device (test)", file=sys.stderr)
+            return 1
         name = argv[-1]
         (vols() / name).mkdir(parents=True)
         print(name)
@@ -171,6 +175,9 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["run"]:
         return docker_run(argv[1:])
+    if argv[:2] == ["exec", "-i"] and argv[2] == LIVE_API and os.environ.get("MOCK_EXEC_FAIL"):
+        print(f"Error response from daemon: container {LIVE_API} is not running (test)", file=sys.stderr)
+        return 1
     if argv[:2] == ["exec", "-i"] and argv[2] == LIVE_API and argv[3] == "python":
         to_host, scratch = mapper([("/app/storage", host(os.environ["MOCK_LIVE_VOL"]), False)])
         try:

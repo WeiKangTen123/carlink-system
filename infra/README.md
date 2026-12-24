@@ -517,6 +517,16 @@ Exit codes: 0 = local copy made and checked (and uploaded, when a bucket is
 set); 1 = anything else (no local copy, a refused volume, a bucket set
 without credentials, or a failed upload). Each error says which.
 
+**`INTEGRITY CHECK FAILED` in `~/carlink-backup.log` (or a deploy's
+backup step):** the new copy failed `PRAGMA integrity_check`, so the live
+database is damaged (often an index; its rows are usually still readable).
+That copy is kept in `local/v2/failed/` (the newest 3; retention, the restore
+test and the deploy's nightly check never look there; `restore.sh` refuses
+it), nothing is recorded, and every nightly and pre-deploy copy fails the
+same way, so deploys stop, until the live database is repaired. Tell the
+owner; the repair (e.g. a REINDEX on a copy, then a restore) is the owner's
+call.
+
 ### Test restore (changes nothing)
 
 ```bash
@@ -536,7 +546,11 @@ table with at least half as many cases as live has now (`--min-reports N`
 sets the minimum for an old copy; 0 = none), `init_db` works, and (for the
 copy `.last_backup` names) the case count is what `backup.sh` recorded. An
 empty file, a file that isn't a database or isn't Carlink's FAIL, each with
-a `restore-test: FAIL` line and exit 1. Rows changed since the backup are
+a `restore-test: FAIL` line and exit 1; so does anything else that stops
+it. With no copy given, the newest copy must be under 48 hours old (by the
+time in its name), or it FAILs: the nightly backup may have stopped. The
+live counts must be readable unless `--min-reports` is given (during a
+restore the live api may be down). Rows changed since the backup are
 listed, not failed. `--env staging` (run it from staging's checkout) uses
 staging's volume, api container and `/root/.carlink-backup/staging/`
 snapshots; staging has no nightly copies. Do it once after setting up
@@ -618,7 +632,9 @@ gcloud storage ls gs://$BUCKET/db/ --account=$ACCOUNT
 
 Then a test restore from the bucket copy: `gcloud storage cp` one
 `db/carlink-<kind>-<time>.db` to the server's `/tmp` and run
-`sudo bash infra/restore_test.sh /tmp/carlink-<kind>-<time>.db`.
+`sudo bash infra/restore_test.sh /tmp/carlink-<kind>-<time>.db` (an older
+copy, from before most of today's cases: add `--min-reports N`, 0 = no
+minimum).
 
 From then on a failed upload makes `backup.sh` exit 1, so deploys stop until
 it is fixed (`deploy.sh --no-backup` overrides, loudly). To go back to

@@ -405,6 +405,7 @@ sudo ls -lR /root/.carlink-backup/local/
 | `local/v2/nightly/carlink-nightly-<UTC time>.db` | the 03:30 (Malaysia) cron | the last 30 |
 | `local/v2/weekly/carlink-weekly-<UTC time>.db` | the first nightly of each week | 12 weeks |
 | `local/v2/prerestore/carlink-prerestore-<UTC time>.db` | `restore.sh`, before each restore | never deleted |
+| `local/v2/failed/carlink-<kind>-<UTC time>.db` | `backup.sh`, when its new copy FAILED `integrity_check` (kept for a look, never a restore source: `restore.sh` refuses it) | its newest 3 |
 | `local/carlink-<UTC time>.db` | before 26 Nov 2026 (and an older backup.sh) | the old rule: its newest 14 |
 
 The time is UTC (Malaysia is UTC+8). To undo a release's data step, take the
@@ -416,6 +417,11 @@ Not sure a copy is good? Test it first, changing nothing:
 ```bash
 sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/predeploy/<name>
 ```
+
+It FAILs a copy with fewer than half of the cases live has now. A copy from
+before most of today's cases: add `--min-reports N` (N = the cases you expect
+in it; 0 = no minimum). With `--min-reports` it also works while the live api
+is down.
 
 ### Restore production
 

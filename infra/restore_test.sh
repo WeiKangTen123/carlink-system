@@ -48,7 +48,12 @@
 #     minimum) to set it yourself;
 #   - init_db fails on it;
 #   - when the copy is the one .last_backup names (production): its case
-#     count differs from what backup.sh recorded.
+#     count differs from what backup.sh recorded;
+#   - with no copy given: the newest copy is more than 48 hours old (by the
+#     time in its name), as a stopped nightly backup would leave it;
+#   - the live database's counts can't be read (unless --min-reports is
+#     given: during a restore the live api may be down);
+#   - anything else that stops it (the last line then says so).
 # Other differences from the live counts are listed, not failed: people may
 # have worked since the backup.
 # ==============================================================================
@@ -59,13 +64,33 @@ set -euo pipefail
 HOME_DIR=${CARLINK_BACKUP_HOME:-/root/.carlink-backup}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 
+# Review L1: every way out but a PASS ends with a "restore-test: FAIL" line
+# (die's, the verdict's, or this trap's for anything else that stops the
+# script); the throwaway volume and work folder go whatever happens.
+TMPVOL=
+WORK=
+VERDICT=
+on_exit() {
+    local rc=$?
+    if [ -n "$TMPVOL" ]; then docker volume rm -f "$TMPVOL" >/dev/null 2>&1 || true; fi
+    if [ -n "$WORK" ]; then
+        if [ -f "$WORK/verdict" ]; then VERDICT=1; fi
+        rm -rf "$WORK"
+    fi
+    if [ "$rc" != 0 ] && [ -z "$VERDICT" ]; then
+        echo "restore-test: FAIL (stopped with exit $rc: the lines above say where)" >&2
+    fi
+}
+trap on_exit EXIT
 die() {
     echo "restore-test: ERROR: $*" >&2
     echo "restore-test: FAIL" >&2
+    VERDICT=1
     exit 1
 }
 usage() {
     sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+    VERDICT=1
     exit 1
 }
 
@@ -83,15 +108,18 @@ while [ "$#" -gt 0 ]; do
         *) [ -z "$GIVEN" ] || die "one copy at a time (got '$GIVEN' and '$1')"; GIVEN=$1; shift ;;
     esac
 done
+MAX_AGE_HOURS=48
 case "$ENV_NAME" in
     prod)
         VOLUME=infra_bot_data; API=carlink_api
         COPY_DIR="$HOME_DIR/local/v2/nightly"; COPY_PREFIX=carlink-nightly-
-        NONE_HINT="the nightly cron line makes them: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log" ;;
+        NONE_HINT="the nightly cron line makes them: crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log"
+        STALE_HINT="the nightly backup may have stopped (crontab -l | grep carlink; tail -n 20 ~/carlink-backup.log)" ;;
     staging)
         VOLUME=carlink-staging_bot_data; API=carlink_staging_api
         COPY_DIR="$HOME_DIR/staging"; COPY_PREFIX=carlink-staging-
-        NONE_HINT="make one as weika: bash /opt/carlink-staging/infra/restore.sh --env staging --snapshot" ;;
+        NONE_HINT="make one as weika: bash /opt/carlink-staging/infra/restore.sh --env staging --snapshot"
+        STALE_HINT="make a fresh one as weika: bash /opt/carlink-staging/infra/restore.sh --env staging --snapshot" ;;
     *) die "--env must be prod or staging, not '$ENV_NAME'" ;;
 esac
 [ -z "$MIN_REPORTS" ] || [[ "$MIN_REPORTS" =~ ^[0-9]+$ ]] || die "--min-reports must be a whole number >= 0, not '$MIN_REPORTS'"
@@ -99,7 +127,7 @@ esac
 [ "$(id -u)" = 0 ] || die "run as root: sudo bash $0"
 
 if [ -n "$GIVEN" ]; then
-    FILE=$(readlink -f "$GIVEN")
+    FILE=$(readlink -f -- "$GIVEN") || die "no such file: $GIVEN"
 else
     # The newest copy in the stack's folder by the time in its NAME
     # (<prefix><UTC>.db; e.g. carlink-staging-prerestore-<UTC>.db is not a
@@ -110,6 +138,24 @@ else
         sort | tail -n 1 | cut -d' ' -f2 || true)
     [ -z "$FILE" ] || FILE="$COPY_DIR/$FILE"
     [ -n "$FILE" ] || die "no ${COPY_PREFIX}<UTC time>.db copy in $COPY_DIR ($NONE_HINT), or give a copy's path"
+    # Review L3: the newest copy must be recent, or a stopped nightly backup
+    # would still PASS the monthly test on its last, weeks-old copy. A copy
+    # given by its path is tested whatever its age.
+    stamp=${FILE##*/}
+    stamp=${stamp#"$COPY_PREFIX"}
+    stamp=${stamp%.db}
+    to_epoch() { date -u -d "${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}" +%s; }
+    copy_s=$(to_epoch "$stamp" 2>/dev/null) || die "the time in the newest copy's name isn't a real time: $FILE"
+    now=$(date -u +%Y%m%d-%H%M%S)
+    now_s=$(to_epoch "$now") || die "date gave '$now', not a UTC time"
+    age_h=$(( (now_s - copy_s) / 3600 ))
+    if [ "$copy_s" -gt "$now_s" ]; then
+        echo "restore-test: WARNING: the newest copy is dated $(( (copy_s - now_s) / 3600 )) hour(s) in the FUTURE: this VM's clock or that copy's name is wrong"
+    elif [ $(( now_s - copy_s )) -gt $(( MAX_AGE_HOURS * 3600 )) ]; then
+        die "the newest copy, $FILE, is $age_h hours old (more than $MAX_AGE_HOURS): $STALE_HINT. To test that copy anyway, give its path"
+    else
+        echo "restore-test: the newest copy is $age_h hour(s) old (by the time in its name; at most $MAX_AGE_HOURS)"
+    fi
 fi
 [ -f "$FILE" ] || die "no such file: $FILE"
 echo "restore-test: stack $ENV_NAME (volume $VOLUME, api $API, code from $REPO)"
@@ -122,12 +168,7 @@ VOL=$(docker volume inspect "$VOLUME" --format '{{.Mountpoint}}') || die "docker
 # A run killed hard can leave one behind (it holds real data):
 #   docker volume ls -f label=carlink.restore-test=1   then: docker volume rm <name>
 TMPVOL="carlink_restore_test_$(date -u +%Y%m%d%H%M%S)_$$_$RANDOM"
-WORK=$(mktemp -d)
-cleanup() {
-    docker volume rm -f "$TMPVOL" >/dev/null 2>&1 || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
+WORK=$(mktemp -d) || die "mktemp -d failed (no room in the temp folder?)"
 
 # Per-table row counts + integrity, as JSON on stdout; fed to python on
 # stdin. argv: database path inside the container, "ro" to open it read-only.
@@ -152,7 +193,8 @@ print(json.dumps(out))
 PY
 
 # 1. Into a throwaway volume.
-docker volume create --label carlink.restore-test=1 "$TMPVOL" >/dev/null
+docker volume create --label carlink.restore-test=1 "$TMPVOL" >/dev/null ||
+    die "could not create the throwaway volume $TMPVOL (above)"
 docker run --rm --network none --user 0:0 --entrypoint cp \
     -v "$FILE:/backup/carlink.db:ro" -v "$TMPVOL:/restore" \
     "$IMAGE" /backup/carlink.db /restore/carlink.db ||
@@ -181,8 +223,9 @@ print("init_db ok")
 sed 's/^/restore-test:   init_db | /' "$WORK/init.log" | tail -n 20
 
 # 5. Compare and decide.
-python3 - "$WORK/restored.json" "$WORK/live.json" "$VOL/.last_backup" "$FILE" "$init_ok" "$MIN_REPORTS" <<'PY'
-import json, sys
+python3 - "$WORK/restored.json" "$WORK/live.json" "$VOL/.last_backup" "$FILE" "$init_ok" "$MIN_REPORTS" \
+    "$WORK" <<'PY'
+import json, os, sys
 
 
 def load(path):
@@ -194,7 +237,7 @@ def load(path):
 
 
 restored, live = load(sys.argv[1]), load(sys.argv[2])
-record_path, file, init_ok, min_arg = sys.argv[3], sys.argv[4], sys.argv[5] == "true", sys.argv[6]
+record_path, file, init_ok, min_arg, work = sys.argv[3], sys.argv[4], sys.argv[5] == "true", sys.argv[6], sys.argv[7]
 fails, notes = [], []
 if restored is None:
     fails.append("the restored copy could not be read (no result from step 2)")
@@ -204,7 +247,13 @@ elif restored.get("error"):
 elif restored["integrity"] != "ok":
     fails.append(f"integrity_check of the restored copy: {restored['integrity']}")
 if live is None or live.get("error"):
-    fails.append("the live database's counts could not be read" + (f": {live['error']}" if live else ""))
+    why = "the live database's counts could not be read" + (f": {live['error']}" if live else "")
+    if min_arg != "":
+        # Review L2: during a restore the live api may be down; with
+        # --min-reports the live count isn't needed for the verdict.
+        notes.append(why + " (not needed: --min-reports given)")
+    else:
+        fails.append(why + " (when the live api is down, e.g. during a restore: give --min-reports N)")
     live = {"tables": {}}
 if not init_ok:
     fails.append("init_db on the restored copy failed (output above)")
@@ -248,6 +297,7 @@ for n in notes:
     print("restore-test: " + n)
 for f in fails:
     print("restore-test: FAIL: " + f)
+open(os.path.join(work, "verdict"), "w").close()  # for the EXIT trap: a verdict was printed
 print("restore-test: " + ("FAIL" if fails else "PASS") + " (the throwaway volume is removed now)")
 sys.exit(1 if fails else 0)
 PY
