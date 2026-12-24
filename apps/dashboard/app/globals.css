@@ -8434,13 +8434,22 @@ html:has(.intake-footer) {
   }
 }
 
-/* Failed and retrying uploads say why on the tile, with Retry / Remove. */
+/* Failed, retrying and paused uploads say why on the tile, with Retry / Remove. */
 .intake-tile.pending.failed,
-.intake-tile.pending.retrying {
+.intake-tile.pending.retrying,
+.intake-tile.pending.paused {
   /* Grows past 4:3 rather than clip the reason and buttons. */
   overflow: visible;
   gap: 2px;
   padding: 6px 4px;
+}
+
+.intake-tile.pending.paused {
+  border-color: var(--badge-amber-border);
+}
+
+.intake-tile.pending.paused .intake-tile-reason {
+  color: var(--badge-amber-text);
 }
 
 .intake-tile.pending.failed.permanent {

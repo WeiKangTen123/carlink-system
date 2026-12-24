@@ -13,6 +13,7 @@ import {
   AI_OFF_CODES,
   API_BASE_URL,
   apiFetch,
+  noteSignedOut,
   refusalMessage,
   type CasePermissions,
   type DamageSummaryItem,
@@ -28,6 +29,15 @@ import type { ComponentsMap } from "./addComponent";
 import type { AiRead } from "./coverForm";
 import { POLICE_YES, policeFields, policeSectionAnswer } from "./policeReport";
 import type { Review } from "./review";
+import {
+  UPLOAD_ANSWER_MS,
+  UPLOAD_FLOOR_BYTES_PER_S,
+  UPLOAD_STALL_MS,
+  UploadWatch,
+  uploadCapMs,
+  type LinkMeter,
+  type WatchVerdict,
+} from "./uploadPacing";
 
 /** "finalizing": File case was pressed and the server is turning the draft
  * into a case (round 3, B1a). It normally lasts a second or two; a draft
@@ -187,11 +197,14 @@ export class IntakeRequestError extends Error {
   readonly timedOut: boolean;
   /** How long the server asked us to wait (Retry-After), in ms. */
   readonly retryAfterMs: number | null;
+  /** A photo upload stopped as too slow: the link's average then (bytes a
+   * second), which photos may still go at (review R2-L2). */
+  readonly linkBytesPerSec: number | null;
 
   constructor(
     message: string,
     status: number | null,
-    opts: { timedOut?: boolean; retryAfterMs?: number | null; code?: string | null } = {}
+    opts: { timedOut?: boolean; retryAfterMs?: number | null; code?: string | null; linkBytesPerSec?: number | null } = {}
   ) {
     super(message);
     this.name = "IntakeRequestError";
@@ -199,6 +212,7 @@ export class IntakeRequestError extends Error {
     this.code = opts.code ?? null;
     this.timedOut = Boolean(opts.timedOut);
     this.retryAfterMs = opts.retryAfterMs ?? null;
+    this.linkBytesPerSec = opts.linkBytesPerSec ?? null;
   }
 }
 
@@ -212,9 +226,28 @@ const PERMANENT_STATUSES = new Set([400, 404, 409, 413, 415, 422]);
 // is 507, not_allowed 403).
 const PERMANENT_CODES = new Set<string>([...AI_OFF_CODES, "draft_limit", "case_limit", "disk_full", "not_allowed"]);
 
-/** No answer, or an answer that says "try again later". */
+/** IntakeRequestError codes of a photo upload the page gave up
+ * (uploadIntakePhoto): nothing sent for UPLOAD_STALL_MS, or the link too
+ * slow for the photo (lib/uploadPacing.ts). Never the API's own codes. */
+const UPLOAD_STALLED = "upload_stalled";
+const UPLOAD_TOO_SLOW = "upload_too_slow";
+
+/** The upload was stopped because the link is too slow for the photo: the
+ * wizard then pauses it, and the waiting photos the link can't carry either
+ * (review M2, R2-M1). */
+export function isTooSlow(e: unknown): boolean {
+  return e instanceof IntakeRequestError && e.code === UPLOAD_TOO_SLOW;
+}
+
+/** No answer, or an answer that says "try again later". Not a photo that
+ * went too slowly to finish (UPLOAD_TOO_SLOW): sending it again by itself
+ * would only spend more mobile data; the person may press Retry. */
 export function isTransientFailure(e: unknown): boolean {
-  return e instanceof IntakeRequestError && (e.status === null || TRANSIENT_STATUSES.has(e.status));
+  return (
+    e instanceof IntakeRequestError &&
+    e.code !== UPLOAD_TOO_SLOW &&
+    (e.status === null || TRANSIENT_STATUSES.has(e.status))
+  );
 }
 
 /** The server refused the request itself; retrying it won't change that. */
@@ -226,6 +259,8 @@ export function isPermanentFailure(e: unknown): boolean {
 /** A few words for a failed upload's tile; the full message goes in its tooltip. */
 export function uploadFailureReason(e: unknown): string {
   if (!(e instanceof IntakeRequestError)) return "Upload failed";
+  if (e.code === UPLOAD_STALLED) return "Connection stalled";
+  if (e.code === UPLOAD_TOO_SLOW) return "Connection too slow";
   if (e.timedOut) return "Timed out";
   if (e.code === "disk_full") return "Server full";
   if (e.code === "not_allowed") return "Not allowed";
@@ -305,6 +340,11 @@ async function call<T>(path: string, init: RequestInit = {}, opts: { timeoutMs?:
   } finally {
     clearTimeout(timer);
   }
+  return readAnswer<T>(res);
+}
+
+/** The JSON of an answer, or the IntakeRequestError a refusal is. */
+async function readAnswer<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let detail: unknown;
     let code: string | null = null;
@@ -352,21 +392,137 @@ export async function fetchAiAllowed(): Promise<boolean | null> {
  * (see isTransientFailure): three retries after the first try. */
 export const UPLOAD_RETRY_DELAYS_MS = [2000, 5000, 12000];
 
-/** Per-request upload timeout: two minutes, stretched for big files so a
- * 25MB photo on a slow phone connection (~64 KB/s) isn't cut off midway. */
-function uploadTimeoutMs(bytes: number): number {
-  return Math.max(120_000, Math.round(bytes / 64));
+/** The error a photo upload the page gave up is (uploadIntakePhoto): its
+ * tile's words come from uploadFailureReason. */
+export function uploadGivenUp(verdict: WatchVerdict | null, bytes: number, linkBytesPerSec: number | null = null): IntakeRequestError {
+  switch (verdict) {
+    case "stalled":
+      return new IntakeRequestError(`Nothing sent for ${UPLOAD_STALL_MS / 1000}s: the connection stalled`, null, {
+        timedOut: true,
+        code: UPLOAD_STALLED,
+      });
+    case "no_answer":
+      return new IntakeRequestError(`Sent, but no answer from the server after ${UPLOAD_ANSWER_MS / 1000}s`, null, {
+        timedOut: true,
+      });
+    case "too_slow":
+      return new IntakeRequestError(
+        `The connection is too slow for this photo (under ${UPLOAD_FLOOR_BYTES_PER_S / 1024} KB/s on average; ` +
+          `it would take over ${Math.round(uploadCapMs(bytes) / 60_000)} min). Retry on a better connection (Wi-Fi)`,
+        null,
+        { timedOut: true, code: UPLOAD_TOO_SLOW, linkBytesPerSec }
+      );
+    default:
+      return new IntakeRequestError("The upload was stopped", null);
+  }
 }
 
+/** An XMLHttpRequest's answer as a fetch Response, so it is read the way
+ * every other call's is (readAnswer, the sign-in check). Throws for a
+ * status or status text the Response class refuses (the caller catches). */
+function responseOf(xhr: XMLHttpRequest): Response {
+  const headers = new Headers();
+  for (const line of xhr.getAllResponseHeaders().split(/\r?\n/)) {
+    const at = line.indexOf(":");
+    if (at <= 0) continue;
+    try {
+      headers.append(line.slice(0, at).trim(), line.slice(at + 1).trim());
+    } catch {
+      // a header the Headers class won't take: not one read here
+    }
+  }
+  // These statuses carry no body (the Response constructor refuses one).
+  const body = [204, 205, 304].includes(xhr.status) ? null : xhr.responseText;
+  return new Response(body, { status: xhr.status, statusText: xhr.statusText, headers });
+}
+
+export type UploadOptions = {
+  /** Bytes of this try sent so far (the form's own bytes included). */
+  onProgress?: (sent: number) => void;
+  /** Every byte of this try is sent; the server's answer is awaited. */
+  onSent?: () => void;
+  /** The link's meter, shared by every upload of the page: this try adds
+   * its bytes to it, and is judged "too slow" on the link as a whole. */
+  link?: LinkMeter;
+  /** A paused photo tried by itself to see whether the link is better:
+   * judged sooner (UploadWatch, review R3-L2). */
+  probe?: boolean;
+};
+
+/** POST /intake/{id}/photos: one photo, sent exactly as it is (the file's
+ * own bytes, in the same multipart form as before; never resized or
+ * re-encoded, so what is stored and what the AI later reads are unchanged).
+ *
+ * XMLHttpRequest rather than fetch, because only it tells how many bytes
+ * have gone. A try is given up when it stops moving, not after a flat two
+ * minutes (lib/uploadPacing.ts UploadWatch); the bytes feed the progress
+ * bar (QA-G12-10). The promise always settles, once. */
 export function uploadIntakePhoto(
   id: string,
   file: File,
-  position: number
+  position: number,
+  opts: UploadOptions = {}
 ): Promise<{ photo?: IntakePhoto; duplicate_of?: string }> {
   const form = new FormData();
   form.append("file", file, file.name);
   form.append("position", String(position));
-  return call(`/${id}/photos`, { method: "POST", body: form }, { timeoutMs: uploadTimeoutMs(file.size) });
+  return new Promise((resolve, reject) => {
+    const link = opts.link;
+    const xhr = new XMLHttpRequest();
+    const watch = new UploadWatch(file.size, Date.now(), link ? link.total : null, Boolean(opts.probe));
+    let verdict: WatchVerdict | null = null;
+    const checks: { timer?: ReturnType<typeof setInterval> } = {};
+    const stop = () => clearInterval(checks.timer);
+    xhr.upload.onprogress = (e) => {
+      const now = Date.now();
+      const moved = watch.progress(now, e.loaded);
+      if (moved <= 0) return;
+      link?.add(now, moved);
+      opts.onProgress?.(e.loaded);
+    };
+    xhr.upload.onload = () => {
+      watch.allSent(Date.now());
+      opts.onSent?.();
+    };
+    xhr.onload = () => {
+      stop();
+      let res: Response;
+      try {
+        res = responseOf(xhr);
+      } catch {
+        // A status or status text the Response class refuses (review L1).
+        reject(new IntakeRequestError(`The server's answer could not be read (${xhr.status})`, xhr.status >= 100 ? xhr.status : null));
+        return;
+      }
+      // As apiFetch does: a signed-out answer tells SessionGuard.
+      noteSignedOut(res)
+        .then(() => readAnswer<{ photo?: IntakePhoto; duplicate_of?: string }>(res))
+        .then(resolve, reject);
+    };
+    xhr.onerror = () => {
+      stop();
+      reject(new IntakeRequestError("Couldn't reach the server. Check the connection", null));
+    };
+    xhr.onabort = () => {
+      stop();
+      reject(uploadGivenUp(verdict, file.size, watch.tooSlowRate));
+    };
+    try {
+      xhr.open("POST", `${API_BASE_URL}/intake/${id}/photos`);
+      // As apiFetch's credentials "include" (local dev serves the API from
+      // another port; in production it is same-origin either way).
+      xhr.withCredentials = true;
+      xhr.send(form);
+    } catch {
+      reject(new IntakeRequestError("Couldn't start the upload. Check the connection", null));
+      return;
+    }
+    // Started only once the request is under way (review L1).
+    checks.timer = setInterval(() => {
+      verdict = watch.check(Date.now(), link ? link.total : null);
+      if (verdict) xhr.abort();
+    }, 1000);
+  });
 }
 
 export const updateIntakePhoto = (id: string, photoId: string, patch: { kind?: PhotoKind; excluded?: boolean }) =>
