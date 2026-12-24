@@ -245,15 +245,3 @@ jobs:
         # failed, as in the backend job.
         if: ${{ !cancelled() }}
         run: python3 ../../tools/lint/ratchet.py eslint
-
-  # TEMPORARY (review round 1 of PR #150): style-level shellcheck on the two
-  # changed scripts; dropped in the next commit.
-  shellcheck-style-temp:
-    name: shellcheck-style (temporary)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: shellcheck --version && shellcheck -s bash -S style infra/restore_test.sh infra/backup.sh && echo "SHELLCHECK-STYLE-CLEAN"
