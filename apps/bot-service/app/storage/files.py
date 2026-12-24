@@ -304,6 +304,79 @@ def remove_incident_dirs(incident_id: str) -> None:
                 shutil.rmtree(folder, ignore_errors=True)
 
 
+# A case's files written before its row (the Telegram bot's Confirm & save:
+# photos and PDF first, so no database lock is held while Chromium renders):
+# this empty file in the case's folder says so until the row is saved
+# (QA-G2-6). A restart in between leaves it -- the folder's photos with no
+# case row, which nothing else would ever remove -- for the clean-up
+# (intake/cleanup.sweep_unfinished_saves). A folder without it is never
+# that sweep's.
+SAVING_MARKER = ".saving"
+
+
+def linked(path: Path) -> bool:
+    """Whether path is a link (a symlink, or a Windows junction): a folder
+    that is one is never walked into nor deleted through (review R2-L1 of
+    PR #151). Never raises: True when it can't tell."""
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        return True
+
+
+def incident_folders(incident_id: str) -> list[Path]:
+    """Every incidents/{year}/{month}/{incident_id}/ folder there is (none
+    for an id that isn't a plain name) -- real folders only: a year, month
+    or case folder that is a link is skipped (linked)."""
+    root = Path(settings.storage_dir) / "incidents"
+    if not incident_id or incident_id in (".", "..") or "/" in incident_id or "\\" in incident_id or not root.is_dir():
+        return []
+    return [month / incident_id for year in root.iterdir() if year.is_dir() and not linked(year)
+            for month in year.iterdir() if month.is_dir() and not linked(month)
+            if (month / incident_id).is_dir() and not linked(month / incident_id)]
+
+
+def mark_saving(incident_id: str) -> None:
+    """Before a save writes the case's first file, and again once its
+    photos are in: its marker (above), made or its clock restarted -- the
+    sweep counts a marker's age from the last sign of life."""
+    (incident_dir(incident_id) / SAVING_MARKER).touch()
+
+
+def save_intact(incident_id: str, paths: list[str | None]) -> bool:
+    """Right before a save writes the case's row (review M1 of PR #151):
+    True when everything the row will name is still there -- the case's
+    saving marker and every file in paths (photos, PDF; None skipped; as
+    save_photo and report_pdf_path give them, STORAGE_DIR in them already)
+    -- with the marker's clock restarted then; False when anything is gone
+    (a clean-up took the save for a cut-off one): no row may name files
+    that aren't there. Never raises: False when it can't tell."""
+    try:
+        markers = [f / SAVING_MARKER for f in incident_folders(incident_id) if (f / SAVING_MARKER).is_file()]
+        if not markers:
+            return False
+        for name in paths:
+            if name is not None and not Path(name).is_file():
+                return False
+        for marker in markers:
+            os.utime(marker)
+        return True
+    except OSError as exc:
+        logger.warning("The files of save %s couldn't be checked (%s)", incident_id, type(exc).__name__)
+        return False
+
+
+def unmark_saving(incident_id: str) -> None:
+    """Once the case's row is saved: its marker gone, from every month's
+    folder (remove_incident_dirs). Never raises: a marker left in a saved
+    case's folder is only removed by the next sweep (its row is there)."""
+    try:
+        for folder in incident_folders(incident_id):
+            (folder / SAVING_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("The saving marker of %s wasn't removed (%s)", incident_id, type(exc).__name__)
+
+
 def case_id_for_file(rel_path: str) -> str | None:
     """The case a /files path (relative to storage_dir) belongs to, from
     where cases keep their files: incidents/{year}/{month}/{case id}/...

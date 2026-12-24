@@ -168,6 +168,12 @@ class Session:
     # api's cleanup has deleted its photos.
     finalizing: bool = False
     last_active: float = field(default_factory=time.monotonic)
+    # Telegram (staff): the file that says this chat has a report open, so
+    # the chat is told after a restart forgets it (channels/tg_common.
+    # _mark_open, QA-G2-4); deleted with the report's photos. And the photo
+    # name it was written with: it is deleted only while it still says that.
+    open_marker: Optional[str] = None
+    open_marker_photo: Optional[str] = None
     # Telegram: the Carlink account the draft is being filed as. A draft
     # started for one account is thrown away, not filed, once the Telegram
     # is connected to another.
@@ -212,6 +218,10 @@ class Session:
     asks_cut: bool = False
     removal_answers: dict = field(default_factory=dict)
     removal_round: str = ""
+    # Telegram: each question's message (index -> (chat_id, message_id)),
+    # so a typed Yes or No to the one open question edits it in place, as a
+    # tap does (channels/telegram._list_text, QA-G2-3).
+    removal_asked_in: dict = field(default_factory=dict)
     # Telegram: the message with the draft's summary and Confirm keyboard
     # (chat_id, message_id) and its "New from your photos" parts (new), so
     # a tap that changes the list edits it in place (round 4 L1).
