@@ -676,9 +676,9 @@ def main() -> int:
     t.init_db()
     for name, fn in (("1. the website on the staging lane at its day cap", website_day_cap),
                      ("2. the bot's light draft on the staging lane at its day cap", bot_day_cap),
-                     ("3. the website's message for each way Google fails a reading", website_messages),
-                     ("4. what the logs say: a used-up day is a WARNING, a real failure an ERROR", log_levels)):
+                     ("3. the website's message for each way Google fails a reading", website_messages)):
         run_section(name, fn)
+    run_section("4. what the logs say: a used-up day is a WARNING, a real failure an ERROR", log_levels)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed, {len(KNOWN)} known findings")
     for section, label in FAILURES:
         print(f"  FAIL [{section}] {label}")
