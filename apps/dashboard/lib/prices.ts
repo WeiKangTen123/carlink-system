@@ -189,12 +189,14 @@ export function shortDate(iso: string | null | undefined, now: Date = new Date()
   return at.y === todayOf(now).y ? base : `${base} ${at.y}`;
 }
 
-/** "$400", "$1,250.50": a price as the screens write it. */
+/** "S$400", "S$1,250.50": a price as the screens write it -- S$ before
+ * every figure shown on its own, as the letter prints them (money labels,
+ * L1 / QA-G4-8; only the report's tables say "($)", in their heads). */
 export function priceText(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
   const whole = Math.abs(n - Math.round(n)) < 0.005;
   const digits = whole ? 0 : 2;
-  return `$${n.toLocaleString("en-SG", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  return `S$${n.toLocaleString("en-SG", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
 /** The price per unit of a line: its estimate over its quantity, to the cent. */
@@ -205,10 +207,12 @@ export function unitPriceOf(line: Pick<AnnexAPartItem, "workshop_est" | "qty">):
   return Math.round((est / qty) * 100) / 100;
 }
 
-/** A price as typed ("400", "$1,250.50", "RM 80"): the number, to the
- * cent, or null when it isn't a price above 0. */
+/** A price as typed ("400", "$1,250.50", "S$80"): the number, to the
+ * cent, or null when it isn't a price above 0. All money is S$, so a
+ * ringgit figure ("RM 80") is no price here, never read as S$80 (L1 /
+ * QA-G4-8). */
 export function parseUnitPrice(text: string): number | null {
-  const t = text.trim().replace(/[,\s]/g, "").replace(/^(?:rm|s?\$)/i, "");
+  const t = text.trim().replace(/[,\s]/g, "").replace(/^s?\$/i, "");
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   const n = Math.round(Number(t) * 100) / 100;
   return n > 0 && n < 10_000_000 ? n : null;

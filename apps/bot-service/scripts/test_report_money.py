@@ -1,0 +1,191 @@
+"""Report money, the units under the QA report batch (plans/2026-12-20-qa/
+findings.md #3-#5, #11; the end-to-end side, API = Excel = PDF = by hand, is
+scripts/test_same_numbers.py; the case page's is apps/dashboard/scripts/
+check-report-money.mjs).
+
+    python scripts/test_report_money.py
+
+  QA-G4-2  money is kept to the cent, half a cent up, worked from the
+           figure's decimal text (synthesize_annexes.cents): a W/shop Est.
+           typed as 33.333 is stored and printed as 33.33, and the line's
+           adjusted cost is worked from 33.33; Annex B's figures and the
+           lump sum too; the PDF and the workbook round the same way
+           (renderer.report_view);
+  QA-G4-5  a line's adjusted cost rounds a half cent up: 128.70 at 15% is
+           109.40, not 109.39 -- over every estimate 0.01-999.99 at every
+           rate the case page offers, the same as by hand in whole numbers;
+           a signed-off case still prints the adjusted costs it was signed
+           with (report_view never works them out again);
+  QA-G4-4  a case whose only figure is an allowed towing line: the letter
+           says "(not yet assessed)" for the estimate and S$150.00 for the
+           adjusted total, and Total Repair Costs prints its adjusted cost
+           in the PDF and the workbook;
+  QA-G4-3  the workbook's Summary prints the labour's adjusted cost when the
+           labour has no estimate, so it adds up to Total Repair Costs;
+  QA-G4-6  the PDF's tables print their total once: no repeated <tfoot>.
+
+Offline: no database writes, no Chromium, no AI. Every figure is made up.
+"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+_tmp = Path(tempfile.mkdtemp(prefix="report-money-test-"))
+os.environ["STORAGE_DIR"] = str(_tmp)
+os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
+os.environ["SECRETS_DIR"] = str(_tmp / "secrets")
+os.environ.setdefault("GEMINI_API_KEY", "fake")
+
+from openpyxl import load_workbook  # noqa: E402
+
+from app.rendering import renderer  # noqa: E402
+from app.rendering.xlsx_export import render_xlsx  # noqa: E402
+from app.reports import synthesize_annexes as sa  # noqa: E402
+
+FAILS: list[str] = []
+RATES = (0.0, 0.1, 0.15, 0.2, 0.3, 1.0)  # the case page's (lib/annexRows.ts DISCOUNT_OPTIONS)
+
+
+def check(cond, label: str, detail="") -> None:
+    if cond:
+        print(f"  ok   {label}")
+    else:
+        FAILS.append(label)
+        print(f"  FAIL {label}" + (f"\n       {detail}" if detail else ""))
+
+
+def by_hand(cents: int, pct: int) -> float:
+    """`cents` at `pct`% off, to the cent, half a cent up, in whole numbers."""
+    return ((2 * cents * (100 - pct) + 100) // 200) / 100
+
+
+def line(name, est, disc=0.2, nett=False, adjusted=None):
+    row = {"part_name": name, "workshop_est": est, "discount_pct": 0.0 if nett else disc, "is_net_item": nett, "qty": 1.0}
+    if adjusted is not None:
+        row["adjusted_cost"] = adjusted
+    return row
+
+
+def job(description, est, adjusted):
+    return {"description": description, "workshop_est": est, "adjusted_cost": adjusted}
+
+
+def case(lines, labour, lump=None) -> dict:
+    return {
+        "report_id": "TST-MONEY-1", "vehicle_info": {"plate_number": "TST 3101 A", "make": "Testmake", "model": "Leakville"},
+        "insurance_details": {"workshop_assigned": "Leakville Test Motors"},
+        "annex_a": {"items": lines}, "annex_b": {"items": labour}, "annex_c": {"agreed_lump_sum": lump},
+    }
+
+
+def main() -> int:
+    print("QA-G4-2: to the cent, half a cent up")
+    cases = [(33.333, 33.33), (1.005, 1.01), (2.675, 2.68), (99.999, 100.0), (0.005, 0.01), (0.004, 0.0),
+             (-1.005, -1.01), (None, 0.0), ("", 0.0), ("abc", 0.0), (float("inf"), 0.0), (float("nan"), 0.0),
+             ("12.345", 12.35), (1e20, 1e20), (150, 150)]
+    cents = getattr(sa, "cents", None)
+    bad = [(v, cents(v), want) for v, want in cases if cents(v) != want] if cents else "no synthesize_annexes.cents"
+    check(not bad, "cents(): 33.333 -> 33.33, 1.005 -> 1.01, a whole number as it is, nothing / not a number -> 0", bad)
+
+    data = sa.synthesize_annexes_for_report(case(
+        [line("Door trim clip A", 33.333), line("Door trim clip B", 33.333), line("Door trim clip C", 33.333)],
+        [job("To fit door trim", 100.004, 90.005)], lump=150.005))
+    a, b, c = data["annex_a"], data["annex_b"], data["annex_c"]
+    check([r["workshop_est"] for r in a["items"]] == [33.33] * 3, "a 3-decimal W/shop Est. is stored to the cent",
+          [r["workshop_est"] for r in a["items"]])
+    check([r["adjusted_cost"] for r in a["items"]] == [26.66] * 3,
+          "its adjusted cost is worked from the estimate as stored (33.33 x 0.8 = 26.66, not 26.67)",
+          [r["adjusted_cost"] for r in a["items"]])
+    check((a["total_workshop_est"], a["total_adjusted_cost"]) == (99.99, 79.98),
+          "Annex A's totals add up the lines as stored: 99.99 / 79.98 (were 100.00 / 80.01)",
+          (a["total_workshop_est"], a["total_adjusted_cost"]))
+    check((b["items"][0]["workshop_est"], b["items"][0]["adjusted_cost"]) == (100.0, 90.01),
+          "Annex B's figures to the cent too (100.004 -> 100.00, 90.005 -> 90.01)", b["items"][0])
+    check((c["workshop_total"], c["adjusted_total"], c["agreed_lump_sum"]) == (199.99, 169.99, 150.01),
+          "Annex C: totals 199.99 / 169.99, the lump sum 150.005 -> 150.01", c)
+    odd = sa.synthesize_annexes_for_report(case([line("Bonnet", "120.505")], [job("To fit bonnet", None, 50)], lump="n/a"))
+    check(odd["annex_a"]["items"][0]["workshop_est"] == "120.505" and odd["annex_a"]["items"][0]["adjusted_cost"] == 96.41
+          and odd["annex_b"]["items"][0]["workshop_est"] is None and odd["annex_c"]["agreed_lump_sum"] == "n/a",
+          "a value that isn't a number is left as stored (its sums still read it to the cent)",
+          (odd["annex_a"]["items"][0], odd["annex_b"]["items"][0], odd["annex_c"]["agreed_lump_sum"]))
+
+    view = renderer.report_view(case([line("Wing mirror RH", 33.333, adjusted=26.67)], [job("To fit mirror", 2.675, 1.005)], lump=150.005))
+    check((view["list_rows"][0]["est"], view["list_rows"][0]["adjusted"]) == (33.33, 26.67),
+          "the PDF and the workbook print a stored 3-decimal estimate to the cent, the adjusted cost as stored",
+          view["list_rows"][0])
+    check((view["labour"][0]["est"], view["labour"][0]["adjusted"]) == (2.68, 1.01),
+          "labour figures half a cent up (2.675 -> 2.68, 1.005 -> 1.01; round() gave 2.67 and 1.0)", view["labour"][0])
+    check(view["lump_sum_text"] == "S$150.01", "the letter's lump sum half a cent up: S$150.01", view["lump_sum_text"])
+
+    print("\nQA-G4-5: half a cent up, as by hand")
+    halves = [(128.70, 0.15, 109.40), (250.10, 0.15, 212.59), (18.15, 0.3, 12.71), (24.45, 0.1, 22.01), (2.45, 0.1, 2.21)]
+    bad = [(est, disc, sa.adjusted_cost(est, disc), want) for est, disc, want in halves if sa.adjusted_cost(est, disc) != want]
+    check(not bad, "128.70 / 250.10 at 15%, 18.15 at 30%, 24.45 / 2.45 at 10%: 109.40, 212.59, 12.71, 22.01, 2.21", bad)
+    misses = []
+    for disc in RATES:
+        pct = round(disc * 100)
+        for c_ in range(1, 100_000):
+            got, want = sa.adjusted_cost(c_ / 100, disc), by_hand(c_, pct)
+            if got != want and len(misses) < 5:
+                misses.append(f"{c_ / 100} at {pct}%: {got} vs {want}")
+    check(not misses, "every estimate 0.01-999.99 at 0/10/15/20/30/100%: the same as by hand", misses)
+    check(sa.adjusted_cost(45.6, 0.2, True) == 45.6 and sa.adjusted_cost(0, 0.2) == 0.0 and sa.adjusted_cost(380, 1.0) == 0.0,
+          "a S/Nett line has no discount; unpriced 0; disallowed in full 0")
+    signed = renderer.report_view(case([line("Tail lamp RH", 128.70, 0.15, adjusted=109.39)], []))
+    check(signed["list_rows"][0]["adjusted"] == 109.39,
+          "a signed-off case prints the adjusted cost it was signed with (never worked out again at render)",
+          signed["list_rows"][0])
+
+    print("\nQA-G4-4 / QA-G4-3: towing only, and towing beside priced parts")
+    only = renderer.report_view(case([line("Rear bumper", 0.0)], [job("Towing to workshop", 0.0, 150.0)]))
+    check((only["c_est_text"], only["c_adjusted_text"]) == ("(not yet assessed)", "S$150.00"),
+          'towing only: the letter says "(not yet assessed)" ... adjusted it to S$150.00',
+          (only["c_est_text"], only["c_adjusted_text"]))
+    none = renderer.report_view(case([line("Rear bumper", 0.0)], []))
+    check((none["c_est_text"], none["c_adjusted_text"]) == ("(not yet assessed)", "(not yet assessed)"),
+          "nothing priced: both still say so", (none["c_est_text"], none["c_adjusted_text"]))
+
+    def summary(report: dict, name: str) -> dict:
+        path = _tmp / f"{name}.xlsx"
+        # As a stored case is: through the save's arithmetic first.
+        render_xlsx(sa.synthesize_annexes_for_report(report), str(path), report_id=name, unverified=False)
+        ws = load_workbook(path)["Annex B"]
+        labels = {ws[f"C{n}"].value: n for n in range(1, ws.max_row + 1) if ws[f"C{n}"].value}
+        # The Summary's rows: the last of each label (the labour total is
+        # also under the table).
+        rows = {label: max(n for n in range(1, ws.max_row + 1) if ws[f"C{n}"].value == label) for label in labels}
+        return {label: (ws[f"D{n}"].value, ws[f"E{n}"].value) for label, n in rows.items() if label.isupper()}
+
+    s = summary(case([line("Rear bumper", 0.0)], [job("Towing to workshop", 0.0, 150.0)]), "towing-only")
+    check(s.get("TOTAL REPAIR COSTS :") == (None, 150.0) and s.get("TOTAL FOR LABOUR & SPRAY PAINTING :") == (None, 150.0),
+          "workbook, towing only: Total Repair Costs and the labour line print the adjusted 150.00 on its own", s)
+    s = summary(case([line("Rear bumper", 800.0)], [job("Towing to workshop", 0.0, 150.0)]), "towing")
+    check(s.get("TOTAL FOR SPARE PARTS :") == (800.0, 640.0) and s.get("TOTAL FOR LABOUR & SPRAY PAINTING :") == (None, 150.0)
+          and s.get("TOTAL REPAIR COSTS :") == (800.0, 790.0),
+          "workbook, towing beside parts: 800.00 / 640.00 + labour adjusted 150.00 = 800.00 / 790.00 (QA-G4-3)", s)
+    s = summary(case([line("Front fender LH", 380.0, 1.0)], [job("To repair front fender LH", 120.0, 0.0)]), "disallowed")
+    check(s.get("TOTAL FOR SPARE PARTS :") == (380.0, 0.0) and s.get("TOTAL FOR LABOUR & SPRAY PAINTING :") == (120.0, None)
+          and s.get("TOTAL REPAIR COSTS :") == (500.0, 0.0),
+          "workbook, all disallowed: the adjusted 0.00 beside each estimate, the labour's left blank (as the PDF)", s)
+
+    html = (ROOT / "app" / "rendering" / "templates" / "security_incident.html").read_text(encoding="utf-8")
+    check("table.grid tfoot { display: table-row-group; }" in html,
+          "QA-G4-6: the tables' <tfoot> is an ordinary row group (Chromium no longer repeats it on every page)")
+    check("(view.c_adjusted | money) if view.c_est or view.c_adjusted else ''" in html,
+          "QA-G4-4: the PDF's Total Repair Costs prints its adjusted cost on its own too")
+
+    if FAILS:
+        print(f"\nFAILED: {len(FAILS)} check(s)")
+        for label in FAILS:
+            print(f"  {label}")
+        return 1
+    print("\nreport money: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

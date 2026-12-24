@@ -55,7 +55,7 @@ from app.reports.db import SessionLocal
 from app.reports.annex_lines import ensure_line_ids, pair_lines, table_signature
 from app.reports.models import PastAnnexLine, PastLabourLine, Report, User
 from app.reports.schema import AnnexAPartItem
-from app.reports.synthesize_annexes import adjusted_cost, synthesize_annexes_for_report
+from app.reports.synthesize_annexes import adjusted_cost, cents, synthesize_annexes_for_report
 from app.reports.taxonomy import unsided_part
 
 logger = logging.getLogger(__name__)
@@ -723,6 +723,9 @@ def save_annex_a(report_id: str, body: AnnexASave, user: CurrentUser = Depends(e
         typed = []
         for row, (item, before) in zip(items, sent):
             _qty_fields(row)
+            # To the cent as the PDF prints it (QA-G4-2), before anything is
+            # worked out or remembered from it.
+            row["workshop_est"] = cents(row.get("workshop_est"))
             row["adjusted_cost"] = adjusted_cost(row.get("workshop_est"), row.get("discount_pct"), bool(row.get("is_net_item")))
             row["origin"] = _origin_after_edit(row, before, damaged_parts)
             if _price_after_edit(row, item.model_fields_set, before):

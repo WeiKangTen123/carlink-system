@@ -34,7 +34,7 @@ from app.reports.db import SessionLocal
 from app.reports.models import Report
 from app.reports.review import review_state
 from app.reports.schema import AnnexBLabourItem, CoverPageInfo, InsuranceDetails, TyreCondition, VehicleInfo
-from app.reports.synthesize_annexes import synthesize_annexes_for_report
+from app.reports.synthesize_annexes import cents, synthesize_annexes_for_report
 from app.reports.taxonomy import body_type_for
 
 logger = logging.getLogger(__name__)
@@ -149,8 +149,9 @@ def save_annex_b(report_id: str, body: AnnexBSave, user: CurrentUser = Depends(e
             if not row["description"]:
                 continue
             row["item_no"] = f"{len(items) + 1}.0"
-            row["workshop_est"] = round(float(row.get("workshop_est") or 0.0), 2)
-            row["adjusted_cost"] = round(float(row.get("adjusted_cost") or 0.0), 2)
+            # To the cent, half a cent up, as every figure in the report.
+            row["workshop_est"] = cents(row.get("workshop_est"))
+            row["adjusted_cost"] = cents(row.get("adjusted_cost"))
             items.append(row)
         data = dict(r.data or {})
         data["annex_b"] = {"items": items}
@@ -187,8 +188,9 @@ def save_annex_c(report_id: str, body: AnnexCSave, user: CurrentUser = Depends(e
         data = synthesize_annexes_for_report(data)
         r.data = data
         r.pdf_path = None
-        lump = annex_c.get("agreed_lump_sum")
-        days = annex_c.get("repair_days")
+        # As saved: the lump sum to the cent (synthesize_annexes.cents).
+        lump = data["annex_c"].get("agreed_lump_sum")
+        days = data["annex_c"].get("repair_days")
         audit(db, user, "annex_c_edited", r.id, detail=", ".join(
             p for p in (f"lump sum S${lump:,.2f}" if lump is not None else "", f"{days} working days" if days is not None else "") if p
         ))

@@ -193,7 +193,7 @@ CASES = [
         "lines": [line("Rear bumper", 800.00)],
         "labour": [job("Towing to workshop", 0.0, 150.00)],
         "lump": 750.00, "days": 3,
-        "known": {"excel:annex_b": "QA-G4-3", "excel:sums": "QA-G4-3"},
+        "known": {},
     },
     {
         "key": "towing_only",
@@ -202,23 +202,17 @@ CASES = [
         "lines": [line("Rear bumper", 0.0)],
         "labour": [job("Towing to workshop", 0.0, 150.00)],
         "lump": 0, "days": 0,
-        "known": {
-            "excel:annex_b": "QA-G4-3, QA-G4-4", "pdf:annex_b": "QA-G4-4",
-            "excel:letter": "QA-G4-4", "pdf:letter": "QA-G4-4",
-        },
+        "known": {},
     },
     {
         "key": "typed_cents",
-        "why": "W/shop Est. typed with three decimals (the case page sends 33.333 as typed)",
+        "why": "W/shop Est. typed with three decimals (a page from before QA-G4-2 sent 33.333 as typed); "
+               "labour and the lump sum on an exact half cent (100.005, 90.005, 150.005)",
         "plate": "TST 2105 E",
         "lines": [line("Door trim clip A", 33.333), line("Door trim clip B", 33.333), line("Door trim clip C", 33.333)],
-        "labour": [job("To fit door trim", 100.00, 90.00)],
-        "lump": 150.00, "days": 1,
-        "known": {
-            "api:annex_a": "QA-G4-2", "api:annex_b": "QA-G4-2", "api:letter": "QA-G4-2",
-            "excel:annex_a": "QA-G4-2", "excel:annex_b": "QA-G4-2", "excel:letter": "QA-G4-2",
-            "pdf:annex_a": "QA-G4-2", "pdf:annex_b": "QA-G4-2", "pdf:letter": "QA-G4-2",
-        },
+        "labour": [job("To fit door trim", 100.005, 90.005)],
+        "lump": 150.005, "days": 1,
+        "known": {},
     },
     {
         "key": "half_cents",
@@ -233,11 +227,7 @@ CASES = [
         ],
         "labour": [job("To fit rear parts", 300.00, 250.00)],
         "lump": 600.00, "days": 2,
-        "known": {
-            "api:annex_a": "QA-G4-5", "api:annex_b": "QA-G4-5", "api:letter": "QA-G4-5",
-            "excel:annex_a": "QA-G4-5", "excel:annex_b": "QA-G4-5", "excel:letter": "QA-G4-5",
-            "pdf:annex_a": "QA-G4-5", "pdf:annex_b": "QA-G4-5", "pdf:letter": "QA-G4-5",
-        },
+        "known": {},
     },
     {
         "key": "nothing_priced",
@@ -256,8 +246,18 @@ CASES = [
         "labour": [job(f"To do test job {i}", 100.0 * i, 90.0 * i) for i in range(1, 7)],
         "lump": 40000.00, "days": 21,
         # 41 one-line parts or more and Annex A runs onto a second page;
-        # Chromium repeats a table's <tfoot> on every page it spans.
-        "known": {"pdf:annex_a": "QA-G4-6", "pdf:totals_once": "QA-G4-6"},
+        # Chromium repeated a table's <tfoot> on every page it spans
+        # (QA-G4-6, fixed: the total prints once, under the last line).
+        "known": {},
+    },
+    {
+        "key": "many_jobs",
+        "why": "50 labour lines: Annex B runs onto a second page, its total printed once under the table (QA-G4-6)",
+        "plate": "TST 2109 J",
+        "lines": [line("Rear bumper", 800.00)],
+        "labour": [job(f"To do test job {i:02d}", 10.0 * i, 9.0 * i) for i in range(1, 51)],
+        "lump": 9000.00, "days": 10,
+        "known": {},
     },
 ]
 
@@ -465,7 +465,10 @@ def labels(case: dict, excel: dict, pdf: dict | None) -> None:
     if pdf is None:
         return
     sec_a, sec_b = squash(pdf["sec_a"]), squash(pdf["sec_b"])
-    check("Est.($)" in sec_a and "Cost($)" in sec_a and sec_b.count("WorkshopEst.($)") == 2 and sec_b.count("AdjustedCost($)") == 2,
+    # Annex B's two tables (labour, Summary) each say it; the labour table's
+    # head again on each further page it spans (many_jobs).
+    check("Est.($)" in sec_a and "Cost($)" in sec_a and sec_b.count("WorkshopEst.($)") >= 2 and sec_b.count("AdjustedCost($)") >= 2
+          and sec_b.count("WorkshopEst.($)") == sec_b.count("AdjustedCost($)"),
           f"{case['key']}: PDF money columns say ($), as the workbook's")
     check(not BARE_FIGURE.search(squash(pdf["letter_text"])), f"{case['key']}: PDF letter: every figure has S$ before it",
           str(BARE_FIGURE.findall(squash(pdf["letter_text"]))))

@@ -9,7 +9,7 @@ import { useCurrentUser } from "@/components/CurrentUser";
 import { formatSgd } from "@/lib/pastReports";
 import { SECTIONS, SECTION_TITLES, annexCValues, type CaseStore } from "@/lib/caseState";
 import type { SaveOutcome } from "@/lib/saveAll";
-import { inSections, isBadAmount, sumRows } from "@/lib/annexRows";
+import { inSections, isBadAmount, NOT_ASSESSED, sumRows, summaryFigures } from "@/lib/annexRows";
 import { LockedNote, Missing, SavedNote, UnsavedNote, Var, fieldInputStyle } from "./SaveNotes";
 import { ReviewBadge } from "./ReviewBadge";
 import { ANNEX_C_KEYS, annexCFieldState, openItemsLabel, openSections, openTotal, type OpenSection, type OpenTarget } from "@/lib/reviewRows";
@@ -411,11 +411,10 @@ export function AnnexCTab({
     store.discard("annexC");
   };
 
-  // The letter uses the tables as last saved -- what the PDF prints.
-  const savedParts = sumRows(store.annexABaseline);
-  const savedLabour = sumRows(store.annexBBaseline);
-  const savedTotal = { est: Math.round((savedParts.est + savedLabour.est) * 100) / 100, adj: Math.round((savedParts.adj + savedLabour.adj) * 100) / 100 };
-  const anyPriced = savedTotal.est > 0 || savedTotal.adj > 0;
+  // The letter uses the tables as last saved -- what the PDF prints, and
+  // as it prints them: "(not yet assessed)" for a total that is 0, the
+  // adjusted total on its own when it is the only figure (QA-G4-4).
+  const letterTotal = summaryFigures(sumRows(store.annexABaseline), sumRows(store.annexBBaseline)).total;
 
   // ---- Sign-off -------------------------------------------------------------
   // Who signs is the signed-in user, with their own profile (Settings -> My
@@ -748,8 +747,8 @@ export function AnnexCTab({
         </p>
         <p>
           {workshopName ? <Var>{workshopName}</Var> : <Missing>(Workshop not recorded — see the cover page)</Missing>} estimated repair cost is{" "}
-          {anyPriced ? <Var>{formatSgd(savedTotal.est)}</Var> : <Missing>(not yet priced)</Missing>} and we have adjusted it to{" "}
-          {anyPriced ? <Var>{formatSgd(savedTotal.adj)}</Var> : <Missing>(not yet priced)</Missing>} on a part by part basis. However, taking into consideration the age of the
+          {letterTotal.est != null ? <Var>{formatSgd(letterTotal.est)}</Var> : <Missing>{NOT_ASSESSED}</Missing>} and we have adjusted it to{" "}
+          {letterTotal.adj != null ? <Var>{formatSgd(letterTotal.adj)}</Var> : <Missing>{NOT_ASSESSED}</Missing>} on a part by part basis. However, taking into consideration the age of the
           vehicle and the availability of used/recondition components. We, therefore recommend a contract lump sum repair cost.
         </p>
         <p>
