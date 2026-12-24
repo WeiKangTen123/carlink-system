@@ -152,31 +152,6 @@ jobs:
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
           python -m pytest parts_mcp/tests -q -p no:cacheprovider
 
-  # TEMPORARY (removed before review): makes tools/parts_mcp/requirements-test.txt
-  # on GitHub's runner and prints it, as the agent's PC may not reach PyPI.
-  make-parts-test-lock:
-    name: make-parts-test-lock
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    defaults:
-      run:
-        working-directory: tools/parts_mcp
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - run: python -m pip install uv==0.13.9
-      - run: |
-          cp requirements-worker.txt requirements-test.txt
-          uv pip compile requirements-test.in -o requirements-test.txt --generate-hashes --python-version 3.13 --python-platform x86_64-manylinux_2_39
-          sha256sum requirements-test.txt
-          echo "LOCK-GZ-B64:$(gzip -9cn requirements-test.txt | base64 -w0)"
-      - if: ${{ !cancelled() }}
-        run: shellcheck --version && shellcheck -s bash -S style ../../infra/restore_test.sh ../../infra/backup.sh || true
-
   browser-smoke:
     # A real browser through the website (QA 2026-12-20, Q2; tools/browser_smoke/
     # smoke.py): sign-up open and closed, a made-up case from upload to sign-off
