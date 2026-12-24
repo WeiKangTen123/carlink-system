@@ -27,6 +27,9 @@ the 61st (429 rate_limited). With open sign-ups, that was up to 5 drafts x
      same photo 4 times at once -> 1 kept, 1 counted; a twin caught only by
      the unique index, and a 503 busy, given back. A photo the draft
      already has needs no slot, even at the limit (review L1);
+  4c. over 25 MB (review R2-L3 of PR #148): 413 with nothing written and
+     nothing counted, also when the hour is used up (413, not 429);
+     exactly 25 MB is not "over" (a junk one: 400, given back);
   5. no Gemini call anywhere; and (so already before this fix) a fresh
      signup with no key of its own can't start an AI run on the company's
      key: Start answers 409 ai_key_missing.
@@ -473,6 +476,35 @@ def parallel_and_refunds() -> None:
     limits.photo_uploads.reset()
 
 
+def over_25mb() -> None:
+    # The size and hash are read first from FastAPI's copy (review L1), so
+    # an upload over the limit is refused before it is counted or written.
+    limit = intake_api.MAX_PHOTO_SIZE_BYTES
+    limits.photo_uploads.reset()
+    d = new_draft(W.p)
+    r = upload(W.p, d, jpeg(), "kept.jpg")
+    check(r.status_code == 200 and counted(W.P) == 1, "a photo kept first: counted 1", brief(r))
+    before = files_of(d)
+    big = b"\xff\xd8\xff" + b"\0" * (limit + 1 - 3)
+    r = upload(W.p, d, big, "huge.jpg")
+    check(r.status_code == 413 and "over the 25MB limit" in str(r.json().get("detail")),
+          "a photo of 25 MB + 1 byte: 413 'over the 25MB limit'", brief(r))
+    check(counted(W.P) == 1 and rows(d) == 1 and files_of(d) == before,
+          "...nothing counted, no row, no file written", repr((counted(W.P), rows(d), files_of(d) - before)))
+    limits.photo_uploads.take(W.P, limits.PHOTOS_PER_HOUR - 1)  # the hour used up
+    r = upload(W.p, d, big, "huge-again.jpg")
+    check(r.status_code == 413 and counted(W.P) == limits.PHOTOS_PER_HOUR and files_of(d) == before,
+          "...also with the hour used up: 413 (the real reason), not 429; nothing counted or written",
+          repr((r.status_code, counted(W.P), files_of(d) - before)))
+    limits.photo_uploads.reset()
+    r = upload(W.p, d, b"\0" * limit, "junk.jpg")
+    check(r.status_code == 400 and counted(W.P) == 0 and rows(d) == 1 and files_of(d) == before,
+          "exactly 25 MB of junk: not over the limit; 400 not a picture, given back, no file",
+          repr((r.status_code, counted(W.P), rows(d), files_of(d) - before)))
+    delete_draft(W.p, d)
+    limits.photo_uploads.reset()
+
+
 def no_ai() -> None:
     # Already so before this fix (app/ai/keys.resolve_keys): an account
     # without the company-key tick reads its drafts with its own key only,
@@ -494,6 +526,7 @@ def main_() -> int:
         ("a photo not kept is not counted", not_kept_not_counted),
         ("admins and ticked staff: never counted", staff_not_counted),
         ("at the same time, and every refund", parallel_and_refunds),
+        ("over 25 MB", over_25mb),
         ("no AI", no_ai),
     ):
         run_section(name, fn)

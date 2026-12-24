@@ -90,6 +90,9 @@ type Props = {
   onResume: () => void;
   /** Photos held for the hourly limit: one goes now, the rest once it is in. */
   onRetryHourly: () => void;
+  /** Photos held for the hourly limit: all removed, to carry on with the
+   * photos already in. */
+  onRemoveHeld: () => void;
   onRetryUpload: (key: string) => void;
   /** Drops a failed or waiting upload from the queue. */
   onRemoveUpload: (key: string) => void;
@@ -125,6 +128,7 @@ export function UploadStep({
   onRetryFailed,
   onResume,
   onRetryHourly,
+  onRemoveHeld,
   onRetryUpload,
   onRemoveUpload,
   onDismissRejected,
@@ -148,6 +152,7 @@ export function UploadStep({
   // Paused for a slow link; held for the hourly photo limit (both unsent).
   const paused = uploads.filter((u) => u.status === "paused" && !u.hourly);
   const held = uploads.filter((u) => u.status === "paused" && u.hourly);
+  const removeHeldText = held.length === 1 ? "Remove it" : `Remove these ${held.length}`;
   const failed = uploads.filter((u) => u.status === "failed");
   const retryable = failed.filter((u) => !u.permanent);
   const refused = failed.length - retryable.length;
@@ -325,6 +330,15 @@ export function UploadStep({
                 {held.length} waiting · {HOURLY_LINE} ·
                 <button type="button" className="intake-link" onClick={onRetryHourly}>
                   Retry
+                </button>
+                {" · "}
+                <button
+                  type="button"
+                  className="intake-link"
+                  onClick={onRemoveHeld}
+                  aria-label={`${removeHeldText}: the photo${held.length === 1 ? "" : "s"} waiting for the hourly limit`}
+                >
+                  {removeHeldText}
                 </button>
               </span>
             )}

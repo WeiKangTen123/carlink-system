@@ -721,10 +721,12 @@ class Run:
         """S-M2 (app/api/intake.py upload_intake_photo: 60 photos an hour for
         an account without staff access) and the wizard's side (review M2,
         L4 of PR #148: lib/hourlyHold.ts): after the first refusal nothing
-        more is sent, the rest wait, readably on a phone. Local only: on
-        staging it would use up staging-user's photo hour."""
+        more is sent, the rest wait, readably on a phone; "Remove these 18"
+        lets the person carry on with the photos already in (review R2-M1).
+        Local only: on staging it would use up staging-user's photo hour."""
         rid = "QA-G13-9"
-        what = "Hourly photo limit, plain account at phone width: 78 photos -> 60 in, at most 3 refused, 18 wait"
+        what = ("Hourly photo limit, plain account at phone width: 78 photos -> 60 in, at most 3 refused, 18 wait; "
+                "Remove these 18 -> carry on")
         if self.remote:
             self.skip(rid, what, "local only: on staging it would use up staging-user's photo hour")
             return
@@ -786,6 +788,17 @@ class Run:
                 r.need(len(answers) == before + 1 and answers[-1] == 429 and chip.inner_text().startswith("18 waiting"),
                        "Retry within the hour: one photo sent, refused, all 18 wait again",
                        f"after Retry: {len(answers) - before} sent ({answers[before:]}), chip {chip.inner_text()!r}")
+                sent = len(answers)
+                chip.get_by_role("button", name=re.compile(r"^Remove these 18")).click()
+                page.wait_for_timeout(1000)
+                r.need(chip.count() == 0 and page.locator(".intake-tile.pending").count() == 0,
+                       "Remove these 18: the waiting photos and the chip are gone",
+                       f"after Remove: chip {chip.count()}, waiting tiles {page.locator('.intake-tile.pending').count()}")
+                done = page.locator(".intake-tile:not(.pending)").count()
+                r.need(done == 60 and len(answers) == sent and save_exit.count() > 0 and save_exit.first.is_enabled(),
+                       "...the 60 in are kept, nothing more sent, and Save & exit is on: the person can carry on",
+                       f"after Remove: {done} photos shown, {len(answers) - sent} more sent, "
+                       f"Save & exit {'on' if save_exit.count() and save_exit.first.is_enabled() else 'off'}")
         finally:
             ctx.close()
 

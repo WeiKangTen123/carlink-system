@@ -152,8 +152,8 @@ const refusal = () => new I.IntakeRequestError(WORDS, 429, { code: "rate_limited
  * refuses the rest with the API's 429 rate_limited. hold false: the rule
  * before review M2 (the refusal fails that photo; the queue goes on). The
  * static check after it ties each step to the wizard's source. */
-function queue(n, { room, hold = true }) {
-  const st = { items: [], flight: [], room, sent: 0, refused: 0, holdOn: false, first: null, timer: false };
+function queue(n, { room, hold = true, resetLink = true, retryHeld = true }) {
+  const st = { items: [], flight: [], room, sent: 0, refused: 0, holdOn: false, first: null, timer: false, pausedRate: null };
   const patch = (key, p) => (st.items = st.items.map((u) => (u.key === key ? { ...u, ...p } : u)));
   function pump() {
     for (;;) {
@@ -161,6 +161,9 @@ function queue(n, { room, hold = true }) {
         if (st.items.some((u) => u.status === "queued")) st.items = H.holdForHour(st.items);
         break;
       }
+      // holdQueue: a photo the link (at its paused rate) can't carry pauses, unsent.
+      const rate = st.pausedRate;
+      if (rate !== null) st.items = st.items.map((u) => (u.status === "queued" && P.linkTooSlowFor(rate, u.size) ? { ...u, status: "paused", reason: "Paused" } : u));
       const next = st.items.find((u) => u.status === "queued");
       if (!next || st.flight.length >= 3) break;
       patch(next.key, { status: "uploading" });
@@ -177,6 +180,7 @@ function queue(n, { room, hold = true }) {
   function releaseHourly(key) {
     st.timer = false;
     st.holdOn = false;
+    if (resetLink) st.pausedRate = null; // review R2-L1
     const { items, first } = H.releaseOne(st.items, key);
     st.items = items;
     st.first = first;
@@ -222,12 +226,34 @@ function queue(n, { room, hold = true }) {
   }
   function add(count) {
     const from = st.items.length;
-    for (let i = 0; i < count; i++) st.items.push({ key: `p${from + i + 1}`, status: "queued", attempts: 0 });
+    for (let i = 0; i < count; i++) st.items.push({ key: `p${from + i + 1}`, status: "queued", attempts: 0, size: 2_000_000 });
     pump();
     settle();
   }
+  /** retryUploads: a tile's Retry (`key`) or Retry all. retryHeld false: the
+   * rule before review R2-L2 (the failed and paused photos go at once,
+   * alongside the first held one). */
+  function retry(key) {
+    const hourly = st.items.some((u) => H.isHeldForHour(u) && (key === undefined || u.key === key));
+    const retried = new Set(
+      st.items.filter((u) => ((u.status === "failed" && !u.permanent) || u.status === "paused") && !u.hourly && (key === undefined || u.key === key)).map((u) => u.key)
+    );
+    if (retryHeld && st.items.some(H.isHeldForHour)) {
+      if (retried.size) st.items = H.holdThese(st.items, retried);
+      if (hourly || retried.size) releaseHourly(key);
+    } else {
+      if (hourly) releaseHourly(key);
+      st.items = st.items.map((u) => (retried.has(u.key) ? { ...u, status: "queued", attempts: 0 } : u));
+      pump();
+    }
+    settle();
+  }
+  /** "Remove these" on the hourly chip (review R2-M1). */
+  function removeHeld() {
+    st.items = H.dropHeld(st.items);
+  }
   add(n);
-  return { st, wake, add, releaseHourly, settle, count: (s) => st.items.filter((u) => u.status === s).length };
+  return { st, wake, add, releaseHourly, settle, retry, removeHeld, count: (s) => st.items.filter((u) => u.status === s).length };
 }
 
 check("before (no hold): 78 photos, the server full from #61 -> all 18 left are sent in full and refused", () => {
@@ -279,12 +305,12 @@ check("after the hour (or Retry once there is room): one goes first, then the re
 check("the wizard is wired as that queue: the gate, the catch, the release paths (review M2)", () => {
   const wizard = code("../components/intake/IntakeWizard.tsx");
   // pump: while the hold is on, photos added are held and nothing starts.
-  assert.match(wizard, /for \(;;\) \{\s*if \(hourlyHoldRef\.current\) \{\s*if \(uploadsRef\.current\.some\(\(u\) => u\.status === "queued"\)\) \{\s*uploadsRef\.current = holdForHour\(uploadsRef\.current\);\s*syncUploads\(\);\s*\}\s*break;\s*\}/);
+  assert.match(wizard, /for \(;;\) \{\s*if \(hourlyHoldRef\.current\) \{\s*if \(uploadsRef\.current\.some\(\(u\) => u\.status === "queued"\)\) \{\s*uploadsRef\.current = holdForHour\(uploadsRef\.current\);\s*if \(uploadsRef\.current\.some\(\(u\) => u\.key === probeKeyRef\.current && isHeldForHour\(u\)\)\) probeKeyRef\.current = null;\s*syncUploads\(\);\s*\}\s*break;\s*\}/);
   // The answer: refused for the hour -> held, hold everything; before the slow-link rule.
   assert.match(wizard, /if \(isHourlyLimit\(e\)\) \{\s*if \(probeKeyRef\.current === next\.key\) probeKeyRef\.current = null;\s*patchUpload\(next\.key, \{ status: "paused", hourly: true, error, reason \}\);\s*holdHourly\(\);\s*\} else if \(isTooSlow\(e\)\) \{/);
   assert.match(wizard, /function holdHourly\(\) \{\s*if \(unmountedRef\.current\) return;\s*hourlyHoldRef\.current = true;\s*hourlyFirstRef\.current = null;\s*uploadsRef\.current = holdForHour\(uploadsRef\.current\);/);
   assert.match(wizard, /hourlyTimerRef\.current = setTimeout\(\(\) => \{\s*hourlyTimerRef\.current = null;\s*releaseHourly\(\);\s*\}, HOURLY_HOLD_MS\);/);
-  assert.match(wizard, /function releaseHourly\(key\?: string\) \{\s*if \(unmountedRef\.current\) return;[\s\S]*?hourlyHoldRef\.current = false;\s*const \{ items, first \} = releaseOne\(uploadsRef\.current, key\);/);
+  assert.match(wizard, /function releaseHourly\(key\?: string\) \{\s*if \(unmountedRef\.current\) return;[\s\S]*?hourlyHoldRef\.current = false;[\s\S]*?const \{ items, first \} = releaseOne\(uploadsRef\.current, key\);/);
   assert.match(wizard, /function hourlyFirstAnswered\(key: string\) \{\s*if \(hourlyFirstRef\.current !== key\) return;\s*hourlyFirstRef\.current = null;\s*uploadsRef\.current = releaseAll\(uploadsRef\.current\);/);
   // The first photo answered: in, paused for a slow link, or failed -> the rest go.
   assert.equal((wizard.match(/hourlyFirstAnswered\(next\.key\);/g) || []).length, 3);
@@ -298,7 +324,7 @@ check("the wizard is wired as that queue: the gate, the catch, the release paths
     "the function, the hour's timer, retryUploads, the chip, and removing the photo that was to go first");
   assert.match(wizard, /if \(wasHourlyFirst\) \{\s*hourlyFirstRef\.current = null;\s*if \(uploadsRef\.current\.some\(isHeldForHour\)\) releaseHourly\(\);\s*\}/);
   assert.match(wizard, /\.filter\(\(u\) => \(\(u\.status === "failed" && !u\.permanent\) \|\| u\.status === "paused"\) && !u\.hourly && \(key === undefined \|\| u\.key === key\)\)/);
-  assert.match(wizard, /if \(hourly\) releaseHourly\(key\);\s*if \(!retried\.size\) return;/);
+  assert.match(wizard, /if \(uploadsRef\.current\.some\(isHeldForHour\)\) \{\s*if \(retried\.size\) \{\s*uploadsRef\.current = holdThese\(uploadsRef\.current, retried\);\s*syncUploads\(\);\s*\}\s*if \(hourly \|\| retried\.size\) releaseHourly\(key\);\s*return;\s*\}\s*if \(!retried\.size\) return;/);
   assert.match(wizard, /onRetryHourly=\{\(\) => releaseHourly\(\)\}/);
   // Leaving the page clears the hour's timer.
   assert.match(wizard, /const hourly = hourlyTimerRef;\s*return \(\) => \{\s*if \(hourly\.current\) clearTimeout\(hourly\.current\);/);
@@ -320,6 +346,106 @@ check("L4: the chip says \"N waiting · Hourly limit: try again later · Retry\"
   assert.match(step, /<span>\{u\.reason \|\| "Upload failed"\}<\/span>/);
   // AI can't start while photos wait for the hour (as for paused ones).
   assert.match(step, /paused\.length === 0 && held\.length === 0 &&/);
+});
+
+// ---- Review round 2 of PR #148 ----------------------------------------------------------------
+
+check("R2-M1 hourlyHold: \"Remove these\" drops only the held photos; step 4's words; the footer says so", () => {
+  const items = [
+    ...H.holdForHour([{ key: "h1", status: "queued", attempts: 0 }, { key: "h2", status: "queued", attempts: 0 }]),
+    { key: "d", status: "done", attempts: 0 },
+    { key: "f", status: "failed", attempts: 0 },
+    { key: "u", status: "uploading", attempts: 0 },
+  ];
+  assert.deepEqual(H.dropHeld(items).map((u) => u.key), ["d", "f", "u"]);
+  // Held photos are the only ones not in yet -> their count; anything else on its way -> 0.
+  assert.equal(H.heldOnlyCount(items), 0, "one is still uploading");
+  assert.equal(H.heldOnlyCount(items.filter((u) => u.key !== "u")), 2);
+  assert.equal(H.heldOnlyCount([{ key: "d", status: "done" }]), 0);
+  assert.equal(H.heldOnlyCount([...items.filter((u) => u.key !== "u"), { key: "s", status: "paused" }]), 0, "a slow-paused photo is not the hour's");
+  assert.equal(H.hourlyStepLine(18), "Hourly limit: 18 photos are waiting. Try again later, or go back to Photos and remove them to file the case now.");
+  assert.equal(H.hourlyStepLine(1), "Hourly limit: 1 photo is waiting. Try again later, or go back to Photos and remove it to file the case now.");
+  assert.match(H.HOURLY_FOOTER, /Or remove them to carry on with the photos already in\.$/);
+});
+check("R2-M1: 78 photos, 18 held -> \"Remove these 18\": nothing left unsent (Save & exit, Start, File case on), the 60 kept", () => {
+  const q = queue(78, { room: 60 });
+  assert.equal(q.st.items.filter((u) => P.isUnsent(u.status)).length, 18, "before: 18 unsent (the draft is blocked)");
+  q.removeHeld();
+  assert.equal(q.st.items.filter((u) => P.isUnsent(u.status)).length, 0);
+  assert.equal(q.count("done"), 60);
+  assert.equal(H.heldOnlyCount(q.st.items), 0);
+  // Within the hour a photo added still waits (the server would refuse it); the hour's own release sends it.
+  const sent = q.st.sent;
+  q.add(1);
+  assert.equal(q.st.sent, sent);
+  assert.equal(q.st.items.filter(H.isHeldForHour).length, 1);
+  q.st.room = 100;
+  q.releaseHourly();
+  q.settle();
+  assert.equal(q.count("done"), 61);
+  return "18 removed, 60 in, nothing unsent";
+});
+check("R2-M1 wiring: the chip's \"Remove these N\", removeHeld, step 4's hourly words (the leave warning unchanged)", () => {
+  const wizard = code("../components/intake/IntakeWizard.tsx");
+  const step = code("../components/intake/UploadStep.tsx");
+  const parties = code("../components/intake/PartiesStep.tsx");
+  assert.match(wizard, /function removeHeld\(\) \{\s*if \(unmountedRef\.current\) return;[\s\S]*?uploadsRef\.current = dropHeld\(uploadsRef\.current\);\s*syncUploads\(\);\s*\}/);
+  assert.match(wizard, /onRemoveHeld=\{removeHeld\}/);
+  assert.match(step, /const removeHeldText = held\.length === 1 \? "Remove it" : `Remove these \$\{held\.length\}`;/);
+  const chip = step.slice(step.indexOf("{held.length > 0 && ("), step.indexOf("{retryable.length > 0 && ("));
+  assert.match(chip, /onClick=\{onRemoveHeld\}[\s\S]*?>\s*\{removeHeldText\}\s*<\/button>/, "the button is in the hourly chip, its words on screen");
+  // Step 4: the hour's words when only held photos are not in yet.
+  assert.match(wizard, /const heldOnly = heldOnlyCount\(uploads\);/);
+  assert.match(wizard, /uploading=\{uploading\}\s*heldForHour=\{heldOnly\}/);
+  assert.match(parties, /\{heldForHour \? hourlyStepLine\(heldForHour\) : "Waiting for photos to finish uploading…"\}/);
+  // Held photos still count as not sent: the leave warning stays on.
+  assert.match(wizard, /const uploading = uploads\.some\(\(u\) => isUnsent\(u\.status\)\);\s*const unsafeToLeave = uploading \|\| dirty;/);
+});
+
+check("R2-L1: after the hour, a slow-link reading from before the hold is forgotten: the first photo is sent, then the rest", () => {
+  const run = (resetLink) => {
+    const q = queue(78, { room: 60, resetLink });
+    q.st.pausedRate = 100; // bytes a second, measured before the hold
+    q.st.room = 100; // the hour is over
+    const sent = q.st.sent;
+    q.releaseHourly(); // the hour's own timer
+    q.settle();
+    return { q, sent };
+  };
+  const before = run(false);
+  assert.equal(before.q.st.sent, before.sent, "before: the first photo is paused as too slow, unsent");
+  assert.equal(before.q.st.items.filter(H.isHeldForHour).length, 17, "before: the rest wait on it");
+  const now = run(true);
+  assert.equal(now.q.count("done"), 78);
+  const wizard = code("../components/intake/IntakeWizard.tsx");
+  assert.match(wizard, /hourlyHoldRef\.current = false;\s*pausedRateRef\.current = null;\s*linkMeter\.restartAverage\(\);\s*timedResumeUsedRef\.current = false;\s*failedProbesRef\.current = 0;\s*const \{ items, first \} = releaseOne\(uploadsRef\.current, key\);/);
+  return `before: ${before.q.st.sent - before.sent} sent, 17 still held; now: all 78 in`;
+});
+
+check("R2-L2: Retry all within the hour sends one photo, not the failed and paused ones alongside it", () => {
+  const run = (retryHeld) => {
+    const q = queue(78, { room: 60, retryHeld });
+    // Two photos that failed for another reason, one paused for a slow link.
+    q.st.items.push({ key: "f1", status: "failed", attempts: 3, size: 2_000_000, permanent: false });
+    q.st.items.push({ key: "f2", status: "failed", attempts: 3, size: 2_000_000, permanent: false });
+    q.st.items.push({ key: "s1", status: "paused", attempts: 0, size: 2_000_000 });
+    const { sent } = q.st;
+    q.retry();
+    return { q, sent: q.st.sent - sent };
+  };
+  const before = run(false);
+  assert.equal(before.sent, 3, "before: 3 sent and refused");
+  const now = run(true);
+  assert.equal(now.sent, 1);
+  assert.equal(now.q.st.items.filter(H.isHeldForHour).length, 21, "all wait for the next Retry or the hour");
+  // A failed tile's own Retry within the hour: that photo goes first.
+  const one = queue(78, { room: 60 });
+  one.st.items.push({ key: "f1", status: "failed", attempts: 3, size: 2_000_000, permanent: false });
+  one.st.room = 100;
+  one.retry("f1");
+  assert.equal(one.st.items.find((u) => u.key === "f1").status, "done");
+  assert.equal(one.count("done"), 79);
+  return `before: ${before.sent} sent at once; now: 1`;
 });
 
 if (failed) {

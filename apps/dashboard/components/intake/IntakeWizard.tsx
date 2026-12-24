@@ -14,7 +14,7 @@ import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
 import { AUTO_RESUME_MS, LinkMeter, isUnsent, linkTooSlowFor, mayStartUpload, wakeGapMs } from "@/lib/uploadPacing";
-import { HOURLY_HOLD_MS, holdForHour, isHeldForHour, releaseAll, releaseOne } from "@/lib/hourlyHold";
+import { HOURLY_HOLD_MS, dropHeld, heldOnlyCount, holdForHour, holdThese, isHeldForHour, releaseAll, releaseOne } from "@/lib/hourlyHold";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -400,6 +400,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   const uploading = uploads.some((u) => isUnsent(u.status));
   const unsafeToLeave = uploading || dirty;
   useLeaveGuard(unsafeToLeave, `${uploading ? "Photos are still uploading" : "You have unsaved changes"}. Leave this page anyway?`);
+  // Only photos held for the hour are not in yet: step 4 says so, not
+  // "Waiting for photos to finish uploading" (review R2-M1 of PR #148).
+  const heldOnly = heldOnlyCount(uploads);
 
   // A hidden tab may be discarded or closed without warning; push unsaved
   // edits and deletes still inside their undo window out first. keepalive
@@ -603,6 +606,14 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     if (hourlyTimerRef.current) clearTimeout(hourlyTimerRef.current);
     hourlyTimerRef.current = null;
     hourlyHoldRef.current = false;
+    // A reading of the link from before the hold (up to an hour old) is
+    // forgotten, as Retry does: otherwise the first photo could be paused as
+    // too slow without being sent, and the rest wait on it (review R2-L1 of
+    // PR #148).
+    pausedRateRef.current = null;
+    linkMeter.restartAverage();
+    timedResumeUsedRef.current = false;
+    failedProbesRef.current = 0;
     const { items, first } = releaseOne(uploadsRef.current, key);
     uploadsRef.current = items;
     hourlyFirstRef.current = first;
@@ -632,6 +643,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
       if (hourlyHoldRef.current) {
         if (uploadsRef.current.some((u) => u.status === "queued")) {
           uploadsRef.current = holdForHour(uploadsRef.current);
+          // A slow-link probe held here is over too, as in holdHourly.
+          if (uploadsRef.current.some((u) => u.key === probeKeyRef.current && isHeldForHour(u))) probeKeyRef.current = null;
           syncUploads();
         }
         break;
@@ -818,7 +831,18 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
         .filter((u) => ((u.status === "failed" && !u.permanent) || u.status === "paused") && !u.hourly && (key === undefined || u.key === key))
         .map((u) => u.key)
     );
-    if (hourly) releaseHourly(key);
+    if (uploadsRef.current.some(isHeldForHour)) {
+      // Photos are held for the hour: the failed and paused photos retried
+      // wait with them, so one photo still goes first -- the tile pressed,
+      // else the first held -- and the rest once it is in (review R2-L2 of
+      // PR #148).
+      if (retried.size) {
+        uploadsRef.current = holdThese(uploadsRef.current, retried);
+        syncUploads();
+      }
+      if (hourly || retried.size) releaseHourly(key);
+      return;
+    }
     if (!retried.size) return;
     // Retry lifts a pause (too slow, review M2): the old average is forgotten.
     // One paused photo retried is tried as the probe: once it is in, the
@@ -861,6 +885,19 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
       hourlyFirstRef.current = null;
       if (uploadsRef.current.some(isHeldForHour)) releaseHourly();
     }
+  }
+
+  /** "Remove these" on the hourly chip: the photos held for the hour are
+   * dropped, so the person can carry on with the photos already in (review
+   * R2-M1 of PR #148). The hold and its timer stay: a photo added within
+   * the hour waits too. */
+  function removeHeld() {
+    if (unmountedRef.current) return;
+    const gone = new Set(uploadsRef.current.filter(isHeldForHour).map((u) => u.key));
+    if (!gone.size) return;
+    if (probeKeyRef.current && gone.has(probeKeyRef.current)) probeKeyRef.current = null;
+    uploadsRef.current = dropHeld(uploadsRef.current);
+    syncUploads();
   }
 
   function dismissRejected() {
@@ -1404,6 +1441,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           onRetryFailed={() => retryUploads()}
           onResume={() => resumePaused("all")}
           onRetryHourly={() => releaseHourly()}
+          onRemoveHeld={removeHeld}
           onRetryUpload={retryUploads}
           onRemoveUpload={removeUpload}
           onDismissRejected={dismissRejected}
@@ -1489,6 +1527,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           // mid-filing): File case stays disabled until the poll settles it.
           finalizing={busy === "finalizing" || filing}
           uploading={uploading}
+          heldForHour={heldOnly}
           onBack={() => goTo(3)}
           onFinalize={requestFinalize}
         />
