@@ -15,6 +15,7 @@ import {
   REMARK_OPTIONS,
   annexAdjustedCost,
   fromAnnexRow,
+  toCents,
   inSections,
   isBadAmount,
   originLabel,
@@ -160,9 +161,11 @@ export function AnnexATab({
         })
     : [];
   const catalogueClashes = clashingTargets(liveCataloguePicks.map((p) => p.target));
+  // Each line to the cent, as the Summary and the PDF add them up: a draft
+  // saved before QA-G4-2 may still hold 33.333 (review #149 L2).
   const liveParts = {
-    est: annexAItems.reduce((acc, it) => acc + (it.workshop_est || 0), 0),
-    adj: annexAItems.reduce((acc, it) => acc + rowAdjusted(it), 0),
+    est: toCents(annexAItems.reduce((acc, it) => acc + toCents(it.workshop_est || 0), 0)),
+    adj: toCents(annexAItems.reduce((acc, it) => acc + toCents(rowAdjusted(it)), 0)),
   };
   // Unpriced rows carry 0 -- a total over them is "—", not 0.00.
   const hasPricedParts = annexAItems.some((it) => it.workshop_est > 0);

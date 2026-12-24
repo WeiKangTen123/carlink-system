@@ -25,16 +25,41 @@ export function toAnnexRow(item: AnnexAPartItem): AnnexRow {
   };
 }
 
-/** The same sum the API does on save (PUT /reports/{id}/annex-a):
- * estimate x (1 - discount), no discount on nett lines, 0 with no estimate.
- * The estimate is the line total as the workshop quoted it (10 clips at 50
- * -> 40), so it is NOT multiplied by qty -- this used to, and so did the
- * API, which made every multi-piece line too big. */
+/** A money figure to the cent, half a cent up, worked from its decimal
+ * digits as a person or Excel works it: 33.333 -> 33.33, 1.005 -> 1.01
+ * (Math.round(1.005 * 100) gives 1.00: the float is 1.00499...). The API's
+ * rule (bot-service synthesize_annexes.cents), so the page shows what a save
+ * stores and the PDF prints (QA-G4-2). 0 for anything not a finite number. */
+export function toCents(n: number | null | undefined): number {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 0;
+  const text = String(Math.abs(x));
+  // Below a millionth or past 1e21 the text is in exponent form: float
+  // rounding (neither is a real amount).
+  if (/e/i.test(text)) return Math.round(x * 100) / 100;
+  const [whole, frac = ""] = text.split(".");
+  let cents = Number(whole) * 100 + Number((frac + "00").slice(0, 2));
+  if ((frac[2] ?? "0") >= "5") cents += 1;
+  return (x < 0 ? -cents : cents) / 100;
+}
+
+/** The same sum the API does on save (PUT /reports/{id}/annex-a,
+ * synthesize_annexes.adjusted_cost): estimate x (1 - discount), no discount
+ * on nett lines, 0 with no estimate. The estimate is the line total as the
+ * workshop quoted it (10 clips at 50 -> 40), so it is NOT multiplied by qty
+ * -- this used to, and so did the API, which made every multi-piece line too
+ * big. Worked in whole cents and millionths of the discount, so a half cent
+ * rounds up as by hand (QA-G4-5: 128.70 at 15% is 109.40, not 109.39). */
 export function annexAdjustedCost(it: Pick<AnnexAPartItem, "workshop_est" | "discount_pct" | "is_net_item">): number {
-  const est = it.workshop_est || 0;
+  const est = toCents(it.workshop_est || 0);
   if (!est) return 0;
-  const discount = it.is_net_item ? 0 : it.discount_pct || 0;
-  return Math.round(est * (1 - discount) * 100) / 100;
+  const discount = it.is_net_item ? 0 : Number(it.discount_pct) || 0;
+  const estCents = Math.round(est * 100);
+  const keep = 1_000_000 - Math.round(discount * 1_000_000);
+  const product = estCents * keep; // whole cents x millionths
+  if (!Number.isSafeInteger(2 * product)) return Math.round(est * (1 - discount) * 100) / 100;
+  const half = Math.floor((2 * Math.abs(product) + 1_000_000) / 2_000_000);
+  return (product < 0 ? -half : half) / 100;
 }
 
 /** Qty as typed: a plain number is the qty; anything else ("1set", "2 pcs")
@@ -102,10 +127,11 @@ export function annexSignature(items: AnnexAPartItem[]): string {
   );
 }
 
-/** "1,250.50", "S$80" or "12" as typed; anything else counts as 0. */
+/** "1,250.50", "S$80" or "12" as typed, to the cent (toCents: "33.333" is
+ * 33.33, what the save stores and the PDF prints); anything else counts as 0. */
 export function parseAmount(text: string): number {
   const n = parseFloat(text.replace(/[,\s]/g, "").replace(/^s?\$/i, ""));
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number.isFinite(n) && n > 0 ? toCents(n) : 0;
 }
 
 export function isBadAmount(text: string): boolean {
@@ -249,9 +275,34 @@ export const BLANK_LABOUR_LINE: AnnexBLabourItem = {
 };
 
 /** Both columns summed over saved rows; what the Summary block and the
- * Annex C letter show. */
+ * Annex C letter show. Each line to the cent first, as the PDF adds them
+ * up (bot-service renderer.report_view). */
 export function sumRows(rows: { workshop_est: number; adjusted_cost: number }[]): { est: number; adj: number } {
-  const est = rows.reduce((acc, r) => acc + (r.workshop_est || 0), 0);
-  const adj = rows.reduce((acc, r) => acc + (r.adjusted_cost || 0), 0);
-  return { est: Math.round(est * 100) / 100, adj: Math.round(adj * 100) / 100 };
+  const est = rows.reduce((acc, r) => acc + toCents(r.workshop_est || 0), 0);
+  const adj = rows.reduce((acc, r) => acc + toCents(r.adjusted_cost || 0), 0);
+  return { est: toCents(est), adj: toCents(adj) };
 }
+
+type Pair = { est: number; adj: number };
+type Shown = { est: number | null; adj: number | null };
+
+/** The Summary's figures and the letter's two, as the PDF and the workbook
+ * print them (bot-service renderer.report_view, security_incident.html,
+ * xlsx_export._annex_b_sheet): null where they leave a blank -- or, in the
+ * letter, "(not yet assessed)". A figure that is 0 is blank; the parts'
+ * adjusted cost shows beside their estimate; the labour's figures each on
+ * their own; the total's adjusted cost beside its estimate, or on its own
+ * when it is the only figure (towing allowed, never quoted: QA-G4-4 -- the
+ * page used to say "S$0.00", the PDF "(not yet assessed)" for both). */
+export function summaryFigures(parts: Pair, labour: Pair): { parts: Shown; labour: Shown; total: Shown } {
+  const total = { est: toCents(parts.est + labour.est), adj: toCents(parts.adj + labour.adj) };
+  return {
+    parts: { est: parts.est || null, adj: parts.est ? parts.adj : null },
+    labour: { est: labour.est || null, adj: labour.adj || null },
+    total: { est: total.est || null, adj: total.est || total.adj ? total.adj : null },
+  };
+}
+
+/** What the letter says in place of a total nothing priced adds up to yet
+ * (the PDF's words, renderer.NOT_ASSESSED). */
+export const NOT_ASSESSED = "(not yet assessed)";

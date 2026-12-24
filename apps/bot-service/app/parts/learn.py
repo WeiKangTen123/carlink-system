@@ -36,7 +36,7 @@ from app.config import settings
 from app.parts.history import LEARNED_PREFIX, PastCase, PastLine, _date, cl_ref, import_case, split_make_model
 from app.parts.prices import learned_as_confirmed
 from app.reports.models import PastAnnexLine, PastLabourLine, Report
-from app.reports.synthesize_annexes import adjusted_cost
+from app.reports.synthesize_annexes import adjusted_cost, cents
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,7 @@ def past_case_from(report: Report, hidden: set[str] | frozenset = frozenset()) -
     for number, row in enumerate(rows, start=1):
         nett = bool(row.get("is_net_item"))
         qty = _number(row.get("qty")) or 1.0
-        est = round(_number(row.get("workshop_est")), 2)
+        est = float(cents(row.get("workshop_est")))
         if est <= 0:
             continue
         discount = None if nett else _number(row.get("discount_pct"))

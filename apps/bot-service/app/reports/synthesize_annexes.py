@@ -24,6 +24,8 @@ tuff-coat / LTA-reseal labour lines on every case, an 85% lump sum, a BOLA
 liability finding, a reviewer name, and it overwrote the recorded estimated
 and approved repair costs. All of that read as findings nobody had made.
 """
+import math
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Dict, List
 
 from app.reports.annex_lines import ensure_line_ids
@@ -35,15 +37,66 @@ DEFAULT_DISCOUNT = 0.20  # the firm's standard trade discount on parts
 REPAIR_CONDITION = "Repair"
 REPAIR_DISCOUNT = 1.0
 
+_CENT = Decimal("0.01")
+# A discount is worked to the millionth, as the case page does
+# (dashboard lib/annexRows.ts annexAdjustedCost): every rate it offers has 2.
+_MILLIONTH = Decimal("0.000001")
+# Beyond this a figure keeps float rounding: Decimal's 28 digits would not
+# hold it to the cent (no real estimate comes near).
+_DECIMAL_LIMIT = 1e13
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _decimal(value) -> Decimal | None:
+    """value as its own decimal text ("1.005", not the float 1.00499...),
+    None when it isn't a finite number."""
+    try:
+        x = float(value or 0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    return Decimal(repr(x))
+
+
+def cents(value) -> float:
+    """A money figure to the cent, half a cent up, worked from its decimal
+    text as a person or Excel works it: 33.333 -> 33.33, 1.005 -> 1.01
+    (round() gives 1.0: the float 1.005 is 1.00499...). 0 for nothing or
+    something that isn't a number (QA-G4-2: a W/shop Est. typed with three
+    decimals was stored and summed as typed, while the PDF printed it to
+    the cent). A whole number comes back as it is, as round() gave it."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    d = _decimal(value)
+    if d is None:
+        return 0.0
+    if abs(d) >= _DECIMAL_LIMIT:
+        return round(float(d), 2)
+    return float(d.quantize(_CENT, rounding=ROUND_HALF_UP))
+
 
 def adjusted_cost(workshop_est, discount_pct, is_net_item: bool = False) -> float:
     """The one place the Annex A line arithmetic lives: est x (1 - disc),
-    no qty, discount 0 on a S/Nett item. 0 for an unpriced row."""
-    est = float(workshop_est or 0.0)
+    no qty, discount 0 on a S/Nett item. 0 for an unpriced row. The
+    estimate to the cent first (as printed), then the product to the cent,
+    half a cent up, in decimals (QA-G4-5: float round() made 128.70 at 15%
+    109.39, not 109.40)."""
+    est = cents(workshop_est)
     if not est:
         return 0.0
-    discount = 0.0 if is_net_item else float(discount_pct or 0.0)
-    return round(est * (1.0 - discount), 2)
+    discount = Decimal(0) if is_net_item else (_decimal(discount_pct) or Decimal(0))
+    try:
+        keep = 1 - discount.quantize(_MILLIONTH, rounding=ROUND_HALF_UP)
+        if abs(est) < _DECIMAL_LIMIT:
+            return float((Decimal(repr(float(est))) * keep).quantize(_CENT, rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        # A discount too far out for Decimal's 28 digits: no real one is.
+        pass
+    return round(float(est) * (1.0 - float(discount)), 2)
 
 
 def _annex_a_rows(data: Dict[str, Any], scaffold: bool = True) -> List[Dict[str, Any]]:
@@ -103,24 +156,35 @@ def synthesize_annexes_for_report(data: Dict[str, Any], *, scaffold_annex_a: boo
 
     items_a = _annex_a_rows(data, scaffold=scaffold_annex_a)
     for row in items_a:
+        # Money is kept to the cent (QA-G4-2), so the totals here, the case
+        # page and the PDF all add up the figures as printed.
+        if _is_number(row.get("workshop_est")):
+            row["workshop_est"] = cents(row["workshop_est"])
         # Always from the estimate, so a row saved under the old qty rule
         # comes right the next time its case is touched.
         row["adjusted_cost"] = adjusted_cost(row.get("workshop_est"), row.get("discount_pct"), bool(row.get("is_net_item")))
     # Every line its own id from its first write (Stage 1 review H2): what
     # a save matches the lines a page sends back by.
     ensure_line_ids(items_a)
-    total_est_a = round(sum(float(r.get("workshop_est") or 0) for r in items_a), 2)
-    total_adj_a = round(sum(float(r.get("adjusted_cost") or 0) for r in items_a), 2)
+    total_est_a = cents(sum(float(cents(r.get("workshop_est"))) for r in items_a))
+    total_adj_a = cents(sum(float(cents(r.get("adjusted_cost"))) for r in items_a))
     data["annex_a"] = {"items": items_a, "total_workshop_est": total_est_a, "total_adjusted_cost": total_adj_a}
 
     items_b = [dict(it) for it in ((data.get("annex_b") or {}).get("items") or [])]
-    total_est_b = round(sum(float(r.get("workshop_est") or 0) for r in items_b), 2)
-    total_adj_b = round(sum(float(r.get("adjusted_cost") or 0) for r in items_b), 2)
+    for row in items_b:
+        for key in ("workshop_est", "adjusted_cost"):
+            if _is_number(row.get(key)):
+                row[key] = cents(row[key])
+    total_est_b = cents(sum(float(cents(r.get("workshop_est"))) for r in items_b))
+    total_adj_b = cents(sum(float(cents(r.get("adjusted_cost"))) for r in items_b))
     data["annex_b"] = {"items": items_b, "total_workshop_est": total_est_b, "total_adjusted_cost": total_adj_b}
 
     annex_c = dict(data.get("annex_c") or {})
-    annex_c["workshop_total"] = round(total_est_a + total_est_b, 2)
-    annex_c["adjusted_total"] = round(total_adj_a + total_adj_b, 2)
+    annex_c["workshop_total"] = cents(total_est_a + total_est_b)
+    annex_c["adjusted_total"] = cents(total_adj_a + total_adj_b)
+    # The lump sum as typed, to the cent like every other figure.
+    if _is_number(annex_c.get("agreed_lump_sum")):
+        annex_c["agreed_lump_sum"] = cents(annex_c["agreed_lump_sum"])
     # Never computed again: a case signed off with GST figures loses them
     # the next time its annexes are touched, as the letter never prints them.
     annex_c["gst_amount"] = None

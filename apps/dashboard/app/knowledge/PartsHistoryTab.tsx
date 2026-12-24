@@ -43,7 +43,7 @@ function downloadCsv(rows: PartsHistoryLine[]) {
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const header = [
-    "Item", "Part family", "Make", "Model", "Cases", "Usual unit price (SGD)", "Lowest (SGD)", "Highest (SGD)", "Fitting",
+    "Item", "Part family", "Make", "Model", "Cases", "Usual unit price (S$)", "Lowest (S$)", "Highest (S$)", "Fitting",
     "Last seen", "Signed-off cases only (never priced)",
   ];
   const body = rows.map((r) => [

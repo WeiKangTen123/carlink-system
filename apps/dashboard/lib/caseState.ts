@@ -37,6 +37,7 @@ import {
   labourSignature,
   parseAmount,
   toAnnexRow,
+  toCents,
   toLabourRow,
   type AnnexRow,
   type LabourRow,
@@ -152,7 +153,10 @@ function isDirty(s: State, section: CaseSection, readOnly: boolean): boolean {
       return labourSignature(s.annexB.map(fromLabourRow)) !== labourSignature(s.annexBBaseline);
     case "annexC": {
       const { lumpValue, daysValue } = annexCValues(s.annexC);
-      return lumpValue !== (s.annexCBaseline.agreed_lump_sum ?? null) || daysValue !== (s.annexCBaseline.repair_days ?? null);
+      // In cents on both sides: a lump sum stored before QA-G4-2 (1234.567)
+      // reads back as 1234.57 and is no change (review #149 L3).
+      const lumpSaved = s.annexCBaseline.agreed_lump_sum == null ? null : toCents(s.annexCBaseline.agreed_lump_sum);
+      return lumpValue !== lumpSaved || daysValue !== (s.annexCBaseline.repair_days ?? null);
     }
   }
 }

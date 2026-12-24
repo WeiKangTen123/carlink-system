@@ -315,11 +315,17 @@ def _annex_b_sheet(ws, view: dict) -> None:
     s.put(s.row, 4, "Workshop Est. ($)", bold=True, align="center")
     s.put(s.row, 5, "Adjusted Cost ($)", bold=True, align="center")
     s.skip(2)
+    # Each figure as the PDF's Summary prints it (security_incident.html):
+    # None leaves its cell blank. The parts' adjusted cost beside their
+    # estimate; the labour's figures each on its own (towing allowed, never
+    # quoted, has an adjusted cost only: QA-G4-3); the total's adjusted cost
+    # beside its estimate, or on its own when it is the only figure (QA-G4-4).
+    a_est, b_est, c_est = view["a_est"], view["b_est"], view["c_est"]
     summary = [
-        ("TOTAL FOR SPARE PARTS :", view["a_est"], view["a_adjusted"], False),
-        ("TOTAL FOR LABOUR & SPRAY PAINTING :", view["b_est"], view["b_adjusted"], False),
+        ("TOTAL FOR SPARE PARTS :", a_est or None, view["a_adjusted"] if a_est else None, False),
+        ("TOTAL FOR LABOUR & SPRAY PAINTING :", b_est or None, view["b_adjusted"] or None, False),
         None,
-        ("TOTAL REPAIR COSTS :", view["c_est"], view["c_adjusted"], True),
+        ("TOTAL REPAIR COSTS :", c_est or None, view["c_adjusted"] if c_est or view["c_adjusted"] else None, True),
     ]
     for entry in summary:
         if entry is None:
@@ -327,8 +333,9 @@ def _annex_b_sheet(ws, view: dict) -> None:
             continue
         label, est, adjusted, bold = entry
         s.put(s.row, 3, label, bold=True)
-        if est:
+        if est is not None:
             s.put(s.row, 4, est, bold=bold, fmt=NUMBER_FORMAT)
+        if adjusted is not None:
             s.put(s.row, 5, adjusted, bold=bold, fmt=NUMBER_FORMAT)
         s.row += 1
 

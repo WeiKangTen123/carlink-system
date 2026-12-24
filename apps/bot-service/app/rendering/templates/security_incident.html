@@ -124,6 +124,13 @@
   }
   /* The header row again on every page a long Annex A spills onto. */
   table.grid thead { display: table-header-group; }
+  /* The total once, under the last line: Chromium repeats a <tfoot> at the
+     foot of every page the table spans, where it read as that page's total
+     (QA-G4-6). As the workbook prints it. */
+  table.grid tfoot { display: table-row-group; }
+  /* ... and never alone on a page: with the line above it (review #149 L1:
+     42-43 one-line parts left page 3 holding only the header and the total). */
+  table.grid tfoot tr { break-before: avoid; page-break-before: avoid; }
   table.grid tr { page-break-inside: avoid; break-inside: avoid; }
   table.grid td.num { text-align: right; white-space: nowrap; }
   table.grid td.ctr { text-align: center; }
@@ -473,7 +480,9 @@
       <tr class="total">
         <td>TOTAL REPAIR COSTS :</td>
         <td class="num">{{ (view.c_est | money) if view.c_est else '' }}</td>
-        <td class="num">{{ (view.c_adjusted | money) if view.c_est else '' }}</td>
+        {#- Beside an estimate, or on its own when the only figure is an
+            adjusted one (towing allowed, never quoted: QA-G4-4). -#}
+        <td class="num">{{ (view.c_adjusted | money) if view.c_est or view.c_adjusted else '' }}</td>
       </tr>
     </tbody>
   </table>

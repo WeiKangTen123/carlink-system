@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { Check, Pencil, Search, Tags, Trash2, X } from "lucide-react";
 import type { MyPrice } from "@/lib/api";
-import { filterMyPrices, makeModelOptions, parseUnitPrice, priceText, shortDate, vehicleKeyLabel } from "@/lib/prices";
+import { filterMyPrices, makeModelOptions, parseUnitPrice, PRICE_REFUSED, priceText, shortDate, vehicleKeyLabel } from "@/lib/prices";
 import { deleteMyPriceAction, listMyPricesAction, updateMyPriceAction } from "./actions";
 
 const selectStyle: React.CSSProperties = {
@@ -76,7 +76,7 @@ export function MyPricesClient({ initial, initialError }: { initial: MyPrice[] |
     const key = keyOf(p);
     const price = parseUnitPrice(editText);
     if (price == null) {
-      setRowError({ key, text: "Type the price per unit, a number above 0." });
+      setRowError({ key, text: PRICE_REFUSED });
       return;
     }
     if (price === p.unit_price) {
