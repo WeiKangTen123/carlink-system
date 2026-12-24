@@ -553,6 +553,34 @@ def website_messages() -> None:
                     lambda m: google_error(404, "NOT_FOUND", "models/x is not found for API version v1beta."),
                     words=("rejected the request", "please report this"), retry_helps=False)
 
+    # The same words for errors the fake above can't make, as call_structured
+    # chains them (structured._scrubbed's copy: the SDK's type name first).
+    from app.intake import pipeline
+
+    def every_model(cause):
+        exc = RuntimeError("All Gemini fallback models (a, b) failed across 1 configured API key(s).")
+        exc.__cause__ = cause
+        return exc
+
+    rejected = "Retrying won't help"
+    for label, exc, want in (
+            ("a 504 DEADLINE_EXCEEDED", every_model(RuntimeError("ServerError: 504 DEADLINE_EXCEEDED. {}")),
+             pipeline.TIMEOUT_MESSAGE),
+            ("a 502 from the interactions client", every_model(RuntimeError("InternalServerError: Error code: 502 - {}")),
+             pipeline.GOOGLE_FAULT_MESSAGE),
+            ("a 401 UNAUTHENTICATED", every_model(RuntimeError("ClientError: 401 UNAUTHENTICATED. {}")),
+             pipeline.KEY_REFUSED_MESSAGE),
+            ("a 403 for the key's project (SERVICE_DISABLED)",
+             every_model(RuntimeError("ClientError: 403 PERMISSION_DENIED. SERVICE_DISABLED")), pipeline.KEY_REFUSED_MESSAGE),
+            ("a 403 for one model, not the key",
+             every_model(RuntimeError("ClientError: 403 PERMISSION_DENIED. No access to model x.")), rejected),
+            ("a 400 that names a 'timeout' field (a refused request, not a time-out)",
+             every_model(RuntimeError("ClientError: 400 INVALID_ARGUMENT. Invalid value at 'timeout'.")), rejected),
+            ("a time box with nothing chained (TimeoutError itself)", TimeoutError("no answer within 300s"),
+             pipeline.TIMEOUT_MESSAGE)):
+        said = pipeline._friendly_error(exc)
+        check(said == want or (want == rejected and rejected in said), f"{label}: worded by its kind", said)
+
 
 # ------------------------------------ 4. what the logs say (QA-G3-5, fixed)
 

@@ -388,7 +388,9 @@ def _failure_message(cause: BaseException | None) -> str:
         return KEY_REFUSED_MESSAGE
     if status in (429, 503) or any(s in text for s in ("429", "RESOURCE_EXHAUSTED", "quota", "503", "high demand")):
         return BUSY_MESSAGE
-    if isinstance(cause, TimeoutError) or status == 504 or _TIMED_OUT.search(text):
+    # Words only on an error with no status (the SDK's own time-out): a 4xx
+    # that names a "timeout" field is a refused request.
+    if isinstance(cause, TimeoutError) or status == 504 or (status is None and _TIMED_OUT.search(text)):
         return TIMEOUT_MESSAGE
     if status is not None and status >= 500:
         return GOOGLE_FAULT_MESSAGE
