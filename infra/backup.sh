@@ -17,8 +17,12 @@
 #   1. SQLite online backup of the live database (safe while the app writes;
 #      a plain `cp carlink.db` misses whatever is still in the -wal file) to
 #      /root/.carlink-backup/local/v2/<kind>/carlink-<kind>-<UTC timestamp>.db,
-#      then checked (PRAGMA quick_check). This local copy is the must-have:
-#      any failure here exits non-zero, so a deploy stops.
+#      then checked (PRAGMA integrity_check: every page, and every index
+#      against its table -- QA-G10-5; about 4 ms per MB, so milliseconds for
+#      today's database). This local copy is the must-have: any failure here
+#      exits non-zero, so a deploy stops. A copy that fails the check is
+#      moved to /root/.carlink-backup/local/v2/failed/ (the newest 3 kept;
+#      nothing else reads that folder), not deleted, and nothing is recorded.
 #   2. Retention, three kinds in their own folders, so deploys never push
 #      the nightly copies out (they did when all shared one pool of 14):
 #        v2/nightly/carlink-nightly-<UTC>.db     the newest 30 (BACKUP_KEEP_NIGHTLY)
@@ -217,20 +221,54 @@ DEST="$POOLS/$KIND/$NAME"
 # --- 1. Local copy ----------------------------------------------------------
 # Prints the number of cases, for the record. A failure here stops the
 # script before anything is recorded: the last record stays, and ages.
+# Exit 3 = the copy was made but integrity_check found damage (its first
+# messages on stderr: table, index and row numbers, never a row's values).
+rc=0
 REPORTS=$(python3 - "$VOL/carlink.db" "$DEST" <<'PY'
 import sqlite3, sys
 src = sqlite3.connect(sys.argv[1])
 dst = sqlite3.connect(sys.argv[2])
 src.backup(dst)
-check = dst.execute("pragma quick_check").fetchone()[0]
+src.close()
+# integrity_check, not quick_check (QA-G10-5): quick_check never compares an
+# index with its table, so such damage was found only at restore time.
+rows = dst.execute("pragma integrity_check").fetchall()
+if rows != [("ok",)]:
+    dst.close()
+    print("backup: ERROR: integrity_check of the new copy says: "
+          + "; ".join(str(r[0]) for r in rows[:3])[:300], file=sys.stderr)
+    sys.exit(3)
 n = dst.execute("select count(*) from reports").fetchone()[0]
 dst.close()
-src.close()
-if check != "ok":
-    sys.exit(f"quick_check of the copy says: {check}")
 print(n)
 PY
-) || { rm -f "$DEST"; die "the local copy failed (nothing recorded; the previous record stays)"; }
+) || rc=$?
+if [ "$rc" = 3 ]; then
+    # Review M1: a copy that fails integrity_check is kept, not deleted --
+    # the live database's rows are usually still readable (index damage), and
+    # this may be the only copy of what was written since. It goes to
+    # v2/failed/, which retention, restore_test.sh, migration_check.sh and
+    # deploy.sh's nightly check never look in (restore.sh refuses it: it
+    # fails integrity_check); the newest 3 are kept there.
+    FAILED="$POOLS/failed"
+    mkdir -p "$FAILED"
+    chmod 700 "$FAILED"
+    if mv -f "$DEST" "$FAILED/$NAME" && chmod 600 "$FAILED/$NAME"; then
+        find "$FAILED" -maxdepth 1 -type f -name 'carlink-*.db' -printf '%f\n' |
+            sed -nE 's#^carlink-(nightly|predeploy)-([0-9]{8}-[0-9]{6})\.db$#\2 &#p' | sort -r |
+            tail -n +4 | cut -d' ' -f2 | while read -r old; do
+                [ "$old" = "$NAME" ] || rm -f "$FAILED/$old"
+            done || true
+        kept="kept for a look in $FAILED/$NAME (never restored or counted; the newest 3 are kept)"
+    else
+        rm -f "$DEST"
+        kept="it could not be kept in $FAILED (removed)"
+    fi
+    die "INTEGRITY CHECK FAILED on the new copy: the live database is damaged (the check's first lines: the line above); $kept. Nothing recorded; the previous record stays. Every nightly and pre-deploy copy fails the same way until the live database is repaired: tell the owner (infra/README.md, Backups)"
+elif [ "$rc" != 0 ]; then
+    rm -f "$DEST"
+    die "the local copy failed (nothing recorded; the previous record stays)"
+fi
 chmod 600 "$DEST"
 echo "backup: database copied and checked ($REPORTS reports) -> $DEST"
 

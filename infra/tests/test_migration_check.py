@@ -275,8 +275,10 @@ def main() -> int:
                'export PATH="$s:$PATH"; exec bash "$0" "$@"')
     r = subprocess.run([BASH, "-c", snippet, restore.as_posix()], env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=120)
-    check(r.returncode == 1 and "no local copy in /root/.carlink-backup/local" in (r.stdout + r.stderr),
-          "no /root/.carlink-backup/local: exits 1 WITH the message (it used to exit silently)", r.stdout + r.stderr)
+    check(r.returncode == 1
+          and "no carlink-nightly-<UTC time>.db copy in /root/.carlink-backup/local/v2/nightly" in (r.stdout + r.stderr),
+          "no /root/.carlink-backup/local/v2/nightly: exits 1 WITH the message (it used to exit silently)",
+          r.stdout + r.stderr)
     text = restore.read_text(encoding="utf-8")
     check('carlink_restore_test_$(date -u +%Y%m%d%H%M%S)_$$_$RANDOM' in text,
           "its throwaway volume's name is unique per run too (review L7)")

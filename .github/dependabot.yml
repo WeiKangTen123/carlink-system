@@ -6,7 +6,7 @@
 #
 # Security updates are a repository setting (on) and are separate: no
 # cooldown, not counted in the PR limits below, and they also cover files
-# not listed here (e.g. tools/parts_mcp/requirements-worker.txt).
+# not listed here (e.g. infra/tests/requirements.txt).
 #
 # Every Dependabot PR takes the normal path (CONTRIBUTING.md): CI green,
 # then staging. Base-image PRs are not built by CI yet: build them on staging.
@@ -66,6 +66,34 @@ updates:
       python-minor-patch:
         patterns: ["*"]
         exclude-patterns: ["google-genai"]
+        update-types: [minor, patch]
+
+  # Python: the catalogue worker (tools/parts_mcp; QA-G5-5). Two .in -> lock
+  # pairs in its folder, made with uv as above: requirements-worker.in ->
+  # requirements-worker.txt (the parts-worker image's lock) and
+  # requirements-test.in -> requirements-test.txt (CI's parts-worker job:
+  # the worker's pins plus pytest and mcp). The worker's .in pins exact
+  # versions, so an update moves the .in line and the locks.
+  # infra/tests/test_build_pins.py fails a PR that leaves the two locks at
+  # different versions of a package they share.
+  - package-ecosystem: pip
+    directory: /tools/parts_mcp
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Asia/Kuala_Lumpur
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase-if-necessary
+    open-pull-requests-limit: 2
+    labels: [dependencies, python]
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      parts-worker-minor-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
 
   # The dashboard (apps/dashboard/package.json + package-lock.json).
