@@ -520,20 +520,27 @@ without credentials, or a failed upload). Each error says which.
 ### Test restore (changes nothing)
 
 ```bash
-sudo bash /opt/carlink-system/infra/backup.sh          # a fresh copy, so the counts match
-sudo bash /opt/carlink-system/infra/restore_test.sh    # newest local copy (by the time in its name)
-sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/nightly/carlink-nightly-<time>.db   # or a given copy
+sudo bash /opt/carlink-system/infra/restore_test.sh    # production's newest NIGHTLY copy (by the time in its name)
+sudo bash /opt/carlink-system/infra/restore_test.sh /root/.carlink-backup/local/v2/predeploy/carlink-predeploy-<time>.db   # or a given copy
+sudo bash /opt/carlink-staging/infra/restore_test.sh --env staging   # staging's newest snapshot (restore.sh --env staging --snapshot makes them)
 ```
 
 It copies the backup into a new throwaway Docker volume (in a container with
 no network), runs `PRAGMA integrity_check`, counts the rows of every table,
 counts the live tables read-only, runs the app's `init_db()` on the copy in
 a throwaway container (no network, no ports, the checkout's code), prints
-restored vs live per table, and removes the volume. PASS = the copy is
-intact, `init_db` works, and (for the copy `.last_backup` names) the case
-count is what `backup.sh` recorded. Rows changed since the backup are
-listed, not failed. Do it once after setting up backups, and again now and
-then (e.g. monthly).
+restored vs live per table, and removes the volume. The throwaway containers
+run as root whatever the image's user (they get only the throwaway volume and
+read-only mounts). PASS = the copy is intact, it has Carlink's `reports`
+table with at least half as many cases as live has now (`--min-reports N`
+sets the minimum for an old copy; 0 = none), `init_db` works, and (for the
+copy `.last_backup` names) the case count is what `backup.sh` recorded. An
+empty file, a file that isn't a database or isn't Carlink's FAIL, each with
+a `restore-test: FAIL` line and exit 1. Rows changed since the backup are
+listed, not failed. `--env staging` (run it from staging's checkout) uses
+staging's volume, api container and `/root/.carlink-backup/staging/`
+snapshots; staging has no nightly copies. Do it once after setting up
+backups, and again now and then (e.g. monthly).
 
 ### Real restore (the owner's call: everything written since the copy is lost)
 

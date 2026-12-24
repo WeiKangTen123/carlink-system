@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """A stand-in for `docker`, just enough for infra/restore_test.sh to run end
 to end without Docker or root (infra/tests/test_backup_restore.py, section
-3b). Volumes are folders under $MOCK_VOLS; the live production volume
-(infra_bot_data) is the folder $MOCK_LIVE_VOL; a "container" is this
-machine's Python with the container's paths mapped to those folders.
+3b). Volumes are folders under $MOCK_VOLS; the live stack's volume is the
+folder $MOCK_LIVE_VOL; a "container" is this machine's Python with the
+container's paths mapped to those folders. $MOCK_STACK (prod, the default,
+or staging) says which stack is live here: only its names are known
+(production: infra_bot_data, carlink_api; staging: carlink-staging_bot_data,
+carlink_staging_api), so a script asking for the other stack's gets "not
+found".
 
-    inspect -f '{{.Config.Image}}' carlink_api     the live api's image name
-    volume inspect infra_bot_data --format ...      the live volume's folder
+    inspect -f '{{.Config.Image}}' <live api>       the live api's image name
+    volume inspect <live volume> --format ...       the live volume's folder
     volume create [--label x] NAME / volume rm -f NAME
-    run --rm [-i] [--network none] [--entrypoint cp|python] [-v SRC:DST[:ro]]...
-        [-e K=V]... IMAGE ARGS...                    cp, or python on stdin / -c
-    exec -i carlink_api python - ARGS...             python in the live api
+    run --rm [-i] [--network none] [--user U] [--entrypoint cp|python]
+        [-v SRC:DST[:ro]]... [-e K=V]... IMAGE ARGS...   cp, or python on stdin / -c
+    exec -i <live api> python - ARGS...              python in the live api
 
 Every call is appended to $MOCK_LOG, so the test can see what restore_test.sh
 asked Docker to do (and that it never stopped, restarted or removed a live
@@ -25,8 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-LIVE_VOLUME = "infra_bot_data"
-LIVE_API = "carlink_api"
+STACKS = {"prod": ("infra_bot_data", "carlink_api"), "staging": ("carlink-staging_bot_data", "carlink_staging_api")}
+LIVE_VOLUME, LIVE_API = STACKS[os.environ.get("MOCK_STACK") or "prod"]
 IMAGE = "carlink-api:restore-test"
 
 
@@ -94,6 +98,9 @@ def docker_run(args: list[str]) -> int:
                 print(f"fake docker: a network ({args[i + 1]}) for a restore-test container", file=sys.stderr)
                 return 2
             i += 2
+        elif a == "--user":
+            # Recorded in $MOCK_LOG; the fake's "container" is this user anyway.
+            i += 2
         elif a == "--entrypoint":
             entry, i = args[i + 1], i + 2
         elif a == "-v":
@@ -139,7 +146,10 @@ def docker_run(args: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     log(argv)
-    if argv[:1] == ["inspect"] and argv[-1] == LIVE_API:
+    if argv[:1] == ["inspect"]:
+        if argv[-1] != LIVE_API:
+            print(f"Error: No such object: {argv[-1]}", file=sys.stderr)
+            return 1
         print(IMAGE)
         return 0
     if argv[:2] == ["volume", "inspect"]:

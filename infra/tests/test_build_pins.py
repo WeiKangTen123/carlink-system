@@ -12,8 +12,9 @@ base images pinned. Checked, offline, from the repo's files only:
    on an even (LTS) Node line no older than 22, and CI builds and checks on
    that same line.
 2. PYTHON LOCKS. apps/bot-service/requirements.txt,
-   tools/parts_mcp/requirements-worker.txt, infra/tests/requirements.txt and
-   tools/lint/requirements.txt are locks made from their .in files: only
+   tools/parts_mcp/requirements-worker.txt, tools/parts_mcp/requirements-test.txt,
+   infra/tests/requirements.txt and tools/lint/requirements.txt are locks
+   made from their .in files (an .in's "-r other.in" included): only
    "name==version" lines (no URL, VCS, extras, ranges or pip options), each
    with at least one sha256; every direct dependency of the .in in it at a
    version its range allows; made for the Python the image runs (the lock's
@@ -21,15 +22,22 @@ base images pinned. Checked, offline, from the repo's files only:
    .python-version; CI's for the infra tests' and the lint ratchet's). CI's
    setup-python is the api image's Python too, so the tests run on the
    Python production runs. The Dockerfiles install them with
-   --require-hashes, and every pip install in CI is a hashed lock.
+   --require-hashes, and every pip install in CI is a hashed lock (its path
+   read from the job's working directory). The worker's test lock holds the
+   worker image's version of every package the two share.
 3. RUN-TIME HARDENING. The dashboard runs as the image's "node" user, owning
    only .next; the api/bot image writes no .pyc, and production mounts its
    code read-only.
 4. DEPENDABOT watches each Dockerfile folder (docker), the compose folder
-   (docker-compose) and the api's lock (pip).
+   (docker-compose), the api's lock and the catalogue worker's locks (pip;
+   QA-G5-5).
 5. THE CHECKS' OWN CASES, on made-up file texts: the CI-vs-image Python
    check fails when they differ (deps batch 3 review L1: CI moved to 3.12
    with the CI-only locks re-labelled 3.12 passed every check above).
+6. CI RUNS THE CATALOGUE WORKER'S TESTS (QA-G5-2): a job installs the
+   worker's test lock with --require-hashes and runs pytest on
+   tools/parts_mcp/tests, with no secrets; every action in CI is pinned to a
+   full commit SHA.
 """
 import re
 import sys
@@ -46,6 +54,8 @@ API_DOCKERFILE = "apps/bot-service/Dockerfile"
 LOCKS = (
     ("apps/bot-service/requirements.txt", "apps/bot-service/requirements.in", "apps/bot-service/Dockerfile"),
     ("tools/parts_mcp/requirements-worker.txt", "tools/parts_mcp/requirements-worker.in", "tools/parts_mcp/Dockerfile"),
+    # The worker's pins + pytest + mcp: CI's parts-worker job (QA-G5-2).
+    ("tools/parts_mcp/requirements-test.txt", "tools/parts_mcp/requirements-test.in", None),
     ("infra/tests/requirements.txt", "infra/tests/requirements.in", None),
     ("tools/lint/requirements.txt", "tools/lint/requirements.in", None),  # ruff, CI's lint ratchet
 )
@@ -140,13 +150,29 @@ def lock_entries(rel: str) -> dict[str, tuple[str, int]]:
 
 
 def in_requirements(rel: str) -> dict[str, Requirement]:
-    """{normalized name: its Requirement} of an .in file's lines."""
+    """{normalized name: its Requirement} of an .in file's lines, those of
+    an ".in" it includes ("-r other.in", beside it) too."""
     out: dict[str, Requirement] = {}
     for raw in text(rel).splitlines():
         line = raw.split("#", 1)[0].strip()
-        if line:
+        if line.startswith(("-r ", "--requirement ")):
+            out.update(in_requirements((Path(rel).parent / line.split(None, 1)[1]).as_posix()))
+        elif line:
             req = Requirement(line)
             out[norm(req.name)] = req
+    return out
+
+
+def ci_pip_installs(ci_text: str) -> list[tuple[str, str]]:
+    """(working directory, line) of each pip install in a workflow's run
+    steps: the step's working-directory, else its job's default, else the
+    repository's root."""
+    out = []
+    for job in (yaml.safe_load(ci_text).get("jobs") or {}).values():
+        default = ((job.get("defaults") or {}).get("run") or {}).get("working-directory", ".")
+        for step in job.get("steps") or []:
+            for line in re.findall(r"pip install[^\n]*", step.get("run") or ""):
+                out.append((step.get("working-directory", default), line))
     return out
 
 
@@ -213,6 +239,8 @@ def base_images() -> None:
 def python_locks() -> None:
     print("\n2. Python locks with hashes, installed with --require-hashes")
     for lock, source, dockerfile in LOCKS:
+        if not check((REPO / lock).is_file() and (REPO / source).is_file(), f"{lock} and {Path(source).name} exist"):
+            continue
         entries = lock_entries(lock)
         head = text(lock).splitlines()[:3]
         check(any(Path(source).name in line for line in head), f"{lock}: made from {Path(source).name} (its header)",
@@ -253,18 +281,30 @@ def python_locks() -> None:
     check(off is None, f"CI's setup-python is the api image's Python ({API_DOCKERFILE}: "
           f"python:{image_python(API_DOCKERFILE)})", off or "")
 
-    ci_installs = re.findall(r"pip install[^\n]*", text(CI_FILE))
+    ci_installs = ci_pip_installs(text(CI_FILE))
     locks = {Path(lock).as_posix() for lock, _, _ in LOCKS}
 
-    def hashed_lock(line: str) -> bool:
+    def hashed_lock(folder: str, line: str) -> bool:
         m = re.search(r"-r\s+(\S+)", line)
-        target = (REPO / "apps/bot-service" / m.group(1)).resolve() if m else None
-        return ("--require-hashes" in line and target is not None
+        target = (REPO / folder / m.group(1)).resolve() if m else None
+        return ("--require-hashes" in line and target is not None and target.is_relative_to(REPO.resolve())
                 and target.relative_to(REPO.resolve()).as_posix() in locks)
 
-    check(ci_installs and all(hashed_lock(i) for i in ci_installs),
+    check(ci_installs and len(ci_installs) == len(re.findall(r"pip install", text(CI_FILE)))
+          and all(hashed_lock(folder, line) for folder, line in ci_installs),
           "every pip install in CI is one of these locks, with --require-hashes (the tests run the image's versions)",
           repr(ci_installs))
+
+    # The worker's tests run the worker image's versions: every package the
+    # two locks share is at the image's version in the test lock.
+    worker, test = "tools/parts_mcp/requirements-worker.txt", "tools/parts_mcp/requirements-test.txt"
+    if (REPO / test).is_file():
+        image, tests = lock_entries(worker), lock_entries(test)
+        off = sorted(f"{n}: image {v}, tests {tests[n][0]}" for n, (v, _) in image.items() if tests.get(n, (v,))[0] != v)
+        missing = sorted(set(image) - set(tests))
+        check(not off and not missing,
+              f"{test}: holds all {len(image)} packages of the worker image's lock, at the image's versions",
+              repr(off + [f"{n}: not in the test lock" for n in missing]))
 
 
 def runtime() -> None:
@@ -297,6 +337,8 @@ def dependabot() -> None:
     check(want_docker <= by.get("docker", set()), "docker: every Dockerfile's folder", repr(by.get("docker")))
     check("/infra" in by.get("docker-compose", set()), "docker-compose: infra/ (nginx's pin)", repr(by.get("docker-compose")))
     check("/apps/bot-service" in by.get("pip", set()), "pip: apps/bot-service (requirements.in -> the lock)")
+    check("/tools/parts_mcp" in by.get("pip", set()),
+          "pip: tools/parts_mcp (the worker image's lock and CI's test lock; QA-G5-5)", repr(by.get("pip")))
 
 
 def own_cases() -> None:
@@ -326,11 +368,48 @@ def own_cases() -> None:
     check(ci_python_mismatch(ci_on(runs), "FROM node:22-alpine\n") is not None, "an image that isn't python:X.Y: refused")
 
 
+def ci_parts_worker() -> None:
+    print("\n6. CI runs the catalogue worker's offline tests (QA-G5-2); every action pinned to a commit SHA")
+    ci = text(CI_FILE)
+    jobs = yaml.safe_load(ci).get("jobs") or {}
+
+    def runs(job: dict) -> list[tuple[str, str]]:
+        default = ((job.get("defaults") or {}).get("run") or {}).get("working-directory", ".")
+        return [(step.get("working-directory", default), step.get("run") or "") for step in job.get("steps") or []]
+
+    found = None
+    for name, job in jobs.items():
+        steps = runs(job)
+        installs = any(re.search(r"pip install --require-hashes -r \S*requirements-test\.txt", r)
+                       and (REPO / d / re.search(r"-r (\S+)", r).group(1)).resolve()
+                       == (REPO / "tools/parts_mcp/requirements-test.txt").resolve() for d, r in steps)
+        tests = any(re.search(r"python -m pytest (\S+)", r)
+                    and (REPO / d / re.search(r"python -m pytest (\S+)", r).group(1)).resolve()
+                    == (REPO / "tools/parts_mcp/tests").resolve() for d, r in steps)
+        if installs and tests:
+            found = name
+    check(found is not None, "a CI job installs tools/parts_mcp/requirements-test.txt (hashed) and runs pytest on "
+          "tools/parts_mcp/tests", repr(sorted(jobs)))
+    if found:
+        job = jobs[found]
+        check("secrets." not in repr(job) and "GITHUB_TOKEN" not in repr(job),
+              f"... ({found}) uses no secret", repr(job)[:400])
+        check(isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] <= 15,
+              f"... ({found}) has a short time limit ({job.get('timeout-minutes')} minutes)")
+        setup = [s.get("with", {}).get("python-version") for s in job.get("steps") or []
+                 if str(s.get("uses", "")).startswith("actions/setup-python@")]
+        worker_python = image_python("tools/parts_mcp/Dockerfile")
+        check(setup == [worker_python], f"... ({found}) on the worker image's Python ({worker_python})", repr(setup))
+    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)", ci, re.M)
+    loose = [u for u in uses if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", u)]
+    check(uses and not loose, f"every action CI uses ({len(uses)}) is pinned to a full commit SHA", repr(loose))
+
+
 def main() -> int:
     if yaml is None:
         print("FAIL: PyYAML is not installed (pip install pyyaml)")
         return 1
-    for section in (base_images, python_locks, runtime, dependabot, own_cases):
+    for section in (base_images, python_locks, runtime, dependabot, own_cases, ci_parts_worker):
         try:
             section()
         except Exception as exc:  # a crash is a failure, not a pass

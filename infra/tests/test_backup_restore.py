@@ -11,8 +11,10 @@ small shims for id (root), docker (the volume's folder and label) and date
 kept; one weekly per ISO week; older names, other files, folders and names
 that aren't a real time never touched; the copy just made and the newest of
 each kind kept whatever the clock says; two runs in one second; the
-refusals; the settings. Also: restore_test.sh and migration_check.sh pick
-the newest copy by the time in its name.
+refusals; the settings; the copy checked with integrity_check, which
+catches an index that no longer matches its table (QA-G10-5: quick_check
+passed it). Also: migration_check.sh picks the newest copy by the time in
+its name.
 
 restore.sh runs in test_deploy's World (real git clones; docker, sudo, curl
 are shims; python3 is real), on real SQLite files (A7): production refused
@@ -34,8 +36,14 @@ Python) and the app's real init_db: a good copy passes with its count
 checked against .last_backup; a wrong count and a damaged copy fail; the
 live volume's files stay byte for byte the same, the live api is only
 exec'd into to read with mode=ro, never stopped or restarted, every
-container has no network, and the throwaway volume is removed. Two gaps
-are checked as such (QA-G10-1, QA-G10-2).
+container has no network and runs as root (whatever the image's user), and
+the throwaway volume is removed. QA-G10-1: an empty file, a SQLite file
+without Carlink's tables, a file that isn't a database, and a copy with
+fewer cases than half of live's FAIL (--min-reports sets the minimum).
+QA-G10-2: with no copy given it tests the newest NIGHTLY copy (not its
+weekly twin, a newer pre-deploy or a restore safety copy). QA-G10-6:
+--env staging uses staging's volume, api and snapshot folder; the default
+is production's.
 """
 import hashlib
 import json
@@ -263,6 +271,42 @@ def backup_kinds() -> None:
           "no lock file yet: no wait, and root never creates weika's lock file", out)
 
 
+def backup_integrity() -> None:
+    print("\n1b. backup.sh checks its copy with integrity_check, not quick_check (QA-G10-5)")
+    w = BackupWorld()
+    con = sqlite3.connect(w.vol / "carlink.db")
+    con.execute("create index ix_reports_note on reports(note)")
+    con.commit()
+    con.close()
+    day = datetime(2026, 12, 21, 19, 30, 0)
+    code, out = w.run(MOCK_DATE=ts(day))
+    check(code == 0 and "database copied and checked (4 reports)" in out,
+          "a sound database with an index: copied and checked", out)
+    record_before = (w.vol / ".last_backup").read_text(encoding="utf-8")
+    # Made-up damage: the index's definition now names another column, so
+    # its stored entries no longer match the table. quick_check never
+    # compares an index with its table and says ok; integrity_check doesn't.
+    con = sqlite3.connect(w.vol / "carlink.db")
+    con.execute("pragma writable_schema=on")
+    con.execute("update sqlite_master set sql = 'CREATE INDEX ix_reports_note on reports(id)' "
+                "where name = 'ix_reports_note'")
+    con.commit()
+    con.close()
+    con = sqlite3.connect(w.vol / "carlink.db")
+    quick, full = con.execute("pragma quick_check").fetchall(), con.execute("pragma integrity_check").fetchall()
+    con.close()
+    check(quick == [("ok",)] and full != [("ok",)],
+          "(the made-up damage: quick_check says ok, integrity_check finds it)", repr((quick, full[:2])))
+    later = day + timedelta(days=1)
+    code, out = w.run(MOCK_DATE=ts(later))
+    check(code == 1 and "integrity_check of the copy says: row " in out and "missing from index ix_reports_note" in out
+          and "the local copy failed" in out,
+          "an index that no longer matches its table: the copy is refused, exit 1 (a deploy stops; QA-G10-5)", out)
+    check(not (w.folder("nightly") / f"carlink-nightly-{ts(later)}.db").exists()
+          and (w.vol / ".last_backup").read_text(encoding="utf-8") == record_before,
+          "... no copy left behind, the previous record stays", repr(w.names("nightly")))
+
+
 def backup_retention() -> None:
     print("\n2. backup.sh: 30 nightly, 12 weekly (one per ISO week), 20 pre-deploy; nothing else touched")
     w = BackupWorld()
@@ -367,7 +411,7 @@ def old_backup_over_new_pools() -> None:
 
 
 def newest_pick() -> None:
-    print("\n3. restore_test.sh / migration_check.sh: the newest copy by the time in its name")
+    print("\n3. migration_check.sh: the newest copy by the time in its name (restore_test.sh's own pick: 3b)")
     folder = Path(tempfile.mkdtemp(prefix="newest-"))
     files = {"carlink-20261101-000000.db": folder, "carlink-nightly-20261120-193000.db": folder / "v2" / "nightly",
              "carlink-weekly-20261117-193000.db": folder / "v2" / "weekly",
@@ -377,7 +421,7 @@ def newest_pick() -> None:
     for name, where in files.items():
         where.mkdir(parents=True, exist_ok=True)
         (where / name).write_bytes(b"x")
-    for script in ("restore_test.sh", "migration_check.sh"):
+    for script in ("migration_check.sh",):
         text = (REPO / "infra" / script).read_text(encoding="utf-8").replace("\r\n", "\n")
         m = re.search(r"    FILE=\$\(find \"\$LOCAL_DIR\".*?\n    \[ -z \"\$FILE\" \] \|\| FILE=\"\$LOCAL_DIR/\$FILE\"\n", text, re.S)
         check(m is not None, f"{script}: picks the newest with the name-time selector")
@@ -504,6 +548,7 @@ class RestoreTestWorld:
         self.vols = self.tmp / "volumes"
         self.vols.mkdir()
         self.backups = self.tmp / "backups"
+        self.home = self.tmp / "backup-home"  # CARLINK_BACKUP_HOME: never the real /root/.carlink-backup
         self.log = self.tmp / "docker.log"
         carlink_db(self.live / "carlink.db", 5)
 
@@ -518,12 +563,14 @@ class RestoreTestWorld:
             "at": "2026-12-22T19:30:00Z", "reports": reports, "local_path": self.bash_path(copy),
             "uploaded": False, "bucket": None}), encoding="utf-8")
 
-    def run(self, *args) -> tuple[int, str]:
+    def run(self, *args, **extra) -> tuple[int, str]:
         self.log.write_text("", encoding="utf-8")
+        self.home.mkdir(exist_ok=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BACKUP_", "MOCK_", "CARLINK_", "SUDO_"))}
         env.update({"SHIMS": str(self.bin), "MOCK_LOG": str(self.log), "MOCK_PY": Path(sys.executable).as_posix(),
                     "MOCK_FAKE_DOCKER": FAKE_DOCKER_RESTORE.as_posix(), "MOCK_VOLS": self.vols.as_posix(),
-                    "MOCK_LIVE_VOL": self.live.as_posix()})
+                    "MOCK_LIVE_VOL": self.live.as_posix(), "CARLINK_BACKUP_HOME": self.bash_path(self.home)})
+        env.update(extra)
         snippet = ('s="$SHIMS"; command -v cygpath >/dev/null 2>&1 && s=$(cygpath -u "$s"); '
                    'export PATH="$s:$PATH"; exec bash "$0" "$@"')
         r = subprocess.run([BASH, "-c", snippet, str(self.script), *args], env=env, capture_output=True, text=True,
@@ -575,10 +622,17 @@ def restore_test_e2e() -> None:
         runs = [c for c in calls if c.startswith("docker run")]
         check(runs and all("--network none" in c for c in runs), "every container it starts has no network",
               "\n".join(runs))
+        # QA-G10-6: the throwaway volume is created root-owned; a non-root
+        # image (S-M7) could not write it, so its containers run as root.
+        check(len(runs) == 3 and all(" --user 0:0 " in c for c in runs),
+              "every throwaway container runs as root (--user 0:0), whatever user the image has (QA-G10-6)",
+              "\n".join(runs))
         check(not any(w.live.as_posix() in c or "infra_bot_data:" in c for c in runs),
               "no container mounts the live volume", "\n".join(runs))
         check(all("volume rm" not in c or "carlink_restore_test_" in c for c in calls),
               "the only volume it removes is its own throwaway one", "\n".join(calls))
+        check("restore-test: stack prod (volume infra_bot_data, api carlink_api," in out,
+              "no --env: production's stack, as before (the cron line's)", out)
 
         w.record(copy, 7)
         live_before = live_state()
@@ -594,53 +648,131 @@ def restore_test_e2e() -> None:
         blob[len(blob) // 2:len(blob) // 2 + 4096] = b"\x00" * 4096
         damaged.write_bytes(bytes(blob))
         code, out = w.run(posix(damaged))
-        check(code != 0 and "PASS" not in out, "a damaged copy: not a PASS (exit non-zero)", out)
+        check(code == 1 and "PASS" not in out and out.rstrip().endswith("restore-test: FAIL (the throwaway volume is removed now)"),
+              "a damaged copy: FAIL (exit 1), said on its last line", out)
         check(not any(w.vols.iterdir()) and live_state() == live_before,
               "... the throwaway volume removed, the live volume as before")
 
-        # QA-G10-1 (a gap, written down by QA): PASS needs only "integrity ok"
-        # and init_db working; the case count is checked only for the copy
-        # .last_backup names. An empty file, or a SQLite file that is not
-        # Carlink's, is then a PASS -- init_db builds an empty schema on it.
-        w.record(copy, 6)
+        # QA-G10-1: a copy that isn't a backup of this stack FAILs, although
+        # its integrity is ok and init_db builds a fresh schema on it.
+        def fails(path: Path, words: str, label: str) -> None:
+            before = live_state()
+            code, out = w.run(posix(path))
+            check(code == 1 and f"restore-test: FAIL: {words}" in out and "restore-test: PASS" not in out
+                  and out.rstrip().endswith("restore-test: FAIL (the throwaway volume is removed now)"),
+                  label, out)
+            check(not any(w.vols.iterdir()) and live_state() == before,
+                  "... the throwaway volume removed, the live volume as before")
+
         empty = w.backups / "carlink-nightly-20261220-193000.db"
         empty.write_bytes(b"")
-        code, out = w.run(posix(empty))
-        known_gap(code == 0 and "restore-test: PASS" in out, "QA-G10-1",
-                  "restore_test.sh gives PASS for an EMPTY (0-byte) copy that .last_backup doesn't name", out)
+        fails(empty, "the copy has no reports table", "an EMPTY (0-byte) copy: FAIL, no reports table (QA-G10-1)")
         other = w.backups / "carlink-nightly-20261219-193000.db"
         con = sqlite3.connect(other)
         con.execute("create table notes (id integer primary key, text text)")
         con.commit()
         con.close()
-        code, out = w.run(posix(other))
-        known_gap(code == 0 and "restore-test: PASS" in out, "QA-G10-1",
-                  "... and for a SQLite file with no reports table (not a Carlink database)", out)
+        fails(other, "the copy has no reports table",
+              "a SQLite file with no reports table (not Carlink's): FAIL (QA-G10-1)")
+        junk = w.backups / "carlink-nightly-20261218-193000.db"
+        junk.write_bytes(b"not a database, made up for the test\n" * 200)
+        fails(junk, "the copy is not a readable SQLite database",
+              "a file that isn't a database: a FAIL line and exit 1, not a bare traceback (QA-G10-1)")
+        # Live has 6 cases: the minimum is 3 (half, rounded up).
+        none = w.backups / "carlink-nightly-20261217-193000.db"
+        carlink_db(none, 0)
+        fails(none, "the copy has 0 cases, fewer than the minimum 3 (half of the 6 cases live has now",
+              "Carlink's schema but 0 cases while live has 6: FAIL (QA-G10-1)")
+        two = w.backups / "carlink-nightly-20261216-193000.db"
+        shutil.copyfile(none, two)
+        con = sqlite3.connect(two)
+        insert_reports(con, ["qa-copy-1", "qa-copy-2"])
+        con.commit()
+        con.close()
+        fails(two, "the copy has 2 cases, fewer than the minimum 3",
+              "2 cases while live has 6: under half, FAIL (QA-G10-1)")
+        code, out = w.run("--min-reports", "2", posix(two))
+        check(code == 0 and "restore-test: PASS" in out and "reports = 2, at least the minimum 2 (--min-reports)" in out,
+              "... --min-reports 2 (an older copy, said by the person running it): PASS", out)
+        code, out = w.run("--min-reports=0", posix(none))
+        check(code == 0 and "restore-test: PASS" in out, "... --min-reports=0: no minimum, PASS", out)
+        three = w.backups / "carlink-nightly-20261215-193000.db"
+        shutil.copyfile(two, three)
+        con = sqlite3.connect(three)
+        insert_reports(con, ["qa-copy-3"])
+        con.commit()
+        con.close()
+        code, out = w.run(posix(three))
+        check(code == 0 and "restore-test: PASS" in out
+              and "reports = 3, at least the minimum 3 (half of the 6 cases live has now, rounded up)" in out,
+              "3 cases while live has 6: the minimum, PASS", out)
+        for args, words in ((["--min-reports", "-1"], "--min-reports must be a whole number"),
+                            (["--min-reports", "x"], "--min-reports must be a whole number"),
+                            (["--env", "test"], "--env must be prod or staging"), (["--env"], "--env needs prod or staging"),
+                            (["--yes"], "unknown option"), ([posix(copy), posix(three)], "one copy at a time")):
+            code, out = w.run(*args)
+            check(code == 1 and words in out and out.rstrip().endswith("restore-test: FAIL") and not w.calls(),
+                  f"refused before any docker call: {' '.join(a.rsplit('/', 1)[-1] for a in args)}", out)
+
+        # QA-G10-2: with no copy given, the newest NIGHTLY copy -- never the
+        # week's weekly twin of the same moment (which sorted after it, so
+        # the record check was skipped), a newer pre-deploy copy, or a
+        # restore.sh safety copy.
+        pools = w.home / "local" / "v2"
+        newest = pools / "nightly" / "carlink-nightly-20261221-193000.db"
+        online_copy(w.live / "carlink.db", newest)
+        online_copy(w.live / "carlink.db", pools / "nightly" / "carlink-nightly-20261220-193000.db")
+        online_copy(w.live / "carlink.db", pools / "weekly" / "carlink-weekly-20261221-193000.db")
+        for planted in (pools / "predeploy" / "carlink-predeploy-20261222-101500.db",
+                        pools / "prerestore" / "carlink-prerestore-20261223-000000.db",
+                        pools / "nightly" / "carlink-nightly-2026xx.db", w.home / "local" / "carlink-20261224-000000.db"):
+            planted.parent.mkdir(parents=True, exist_ok=True)
+            planted.write_bytes(b"")  # picked, it would FAIL (no reports table)
+        w.record(newest, 6)
+        code, out = w.run()
+        check(code == 0 and f"copy under test: {w.bash_path(newest)}\n" in out
+              and "reports = 6, as backup.sh recorded" in out and "restore-test: PASS" in out,
+              "no copy given: the newest nightly, by the time in its name; the record check applies (QA-G10-2)", out)
+        empty_home = w.tmp / "empty-home"
+        empty_home.mkdir()
+        code, out = w.run(CARLINK_BACKUP_HOME=w.bash_path(empty_home))
+        check(code == 1 and "no carlink-nightly-<UTC time>.db copy in" in out and "/local/v2/nightly" in out
+              and out.rstrip().endswith("restore-test: FAIL") and not w.calls(),
+              "no nightly copy at all: FAIL, says where it looked (never falls back to another kind)", out)
+
+        # QA-G10-6: --env staging -- staging's volume, api and snapshot folder
+        # (restore.sh --env staging --snapshot's copies; staging has no
+        # nightly ones). Here the fake docker knows only staging's names.
+        (w.live / ".last_backup").unlink()  # backup.sh never writes one for staging
+        snaps = w.home / "staging"
+        snap = snaps / "carlink-staging-20261222-120000.db"
+        online_copy(w.live / "carlink.db", snap)
+        online_copy(w.live / "carlink.db", snaps / "carlink-staging-20261221-120000.db")
+        (snaps / "carlink-staging-prerestore-20261223-000000.db").write_bytes(b"")  # a safety copy: never picked
+        live_before = live_state()
+        code, out = w.run("--env", "staging", MOCK_STACK="staging")
+        calls = w.calls()
+        check(code == 0 and "restore-test: PASS" in out
+              and "restore-test: stack staging (volume carlink-staging_bot_data, api carlink_staging_api," in out
+              and f"copy under test: {w.bash_path(snap)}\n" in out,
+              "--env staging: staging's newest snapshot (not its pre-restore safety copy), PASS (QA-G10-6)", out)
+        execs = [c for c in calls if c.startswith("docker exec")]
+        check(len(execs) == 1 and execs[0].startswith("docker exec -i carlink_staging_api python - ")
+              and execs[0].endswith(" ro") and not any("carlink_api" in c or "infra_bot_data" in c for c in calls),
+              "... reads staging's live database through carlink_staging_api (mode=ro); production's names never used",
+              "\n".join(calls))
+        runs = [c for c in calls if c.startswith("docker run")]
+        check(runs and all("--network none" in c and " --user 0:0 " in c for c in runs)
+              and not any("carlink-staging_bot_data" in c for c in runs),
+              "... every container without network, as root, and none mounts staging's live volume", "\n".join(runs))
+        check(live_state() == live_before and not any(w.vols.iterdir()),
+              "... staging's live volume byte for byte as before, the throwaway volume removed")
+        code, out = w.run(MOCK_STACK="staging")
+        check(code == 1 and "container carlink_api not found" in out,
+              "no --env where only staging runs: production's names (the default is unchanged), so it stops", out)
     finally:
         holder.close()
         shutil.rmtree(w.tmp, ignore_errors=True)
-
-    # QA-G10-2: with no argument it tests the newest copy by the time in its
-    # name -- and the week's first nightly has a weekly twin of the same
-    # time, which sorts after it: the twin is picked, and the count check
-    # against .last_backup (which names the nightly) is skipped.
-    folder = Path(tempfile.mkdtemp(prefix="twin-"))
-    try:
-        for where, name in (("nightly", "carlink-nightly-20261221-193000.db"),
-                            ("weekly", "carlink-weekly-20261221-193000.db")):
-            (folder / "v2" / where).mkdir(parents=True, exist_ok=True)
-            (folder / "v2" / where / name).write_bytes(b"x")
-        text = (REPO / "infra" / "restore_test.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
-        m = re.search(r"    FILE=\$\(find \"\$LOCAL_DIR\".*?\n    \[ -z \"\$FILE\" \] \|\| FILE=\"\$LOCAL_DIR/\$FILE\"\n", text, re.S)
-        check(m is not None, "restore_test.sh: its newest-copy selector found")
-        if m:
-            snippet = f'set -euo pipefail\nLOCAL_DIR="$1"\n{m.group(0)}printf "%s" "$FILE"\n'
-            r = subprocess.run([BASH, "-c", snippet, "x", folder.as_posix()], capture_output=True, text=True)
-            known_gap(r.stdout.endswith("/v2/weekly/carlink-weekly-20261221-193000.db"), "QA-G10-2",
-                      "on the week's first nightly, the default pick is its weekly twin: the record check is skipped "
-                      "(give the nightly's path to restore_test.sh)", r.stdout + r.stderr)
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
 
 
 # ================================================================== restore.sh
@@ -914,7 +1046,8 @@ def restore_guard(w: World) -> None:
 
 
 def main() -> int:
-    for section in (backup_kinds, backup_retention, old_backup_over_new_pools, newest_pick, restore_test_e2e):
+    for section in (backup_kinds, backup_integrity, backup_retention, old_backup_over_new_pools, newest_pick,
+                    restore_test_e2e):
         try:
             section()
         except Exception as exc:

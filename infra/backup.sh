@@ -17,8 +17,10 @@
 #   1. SQLite online backup of the live database (safe while the app writes;
 #      a plain `cp carlink.db` misses whatever is still in the -wal file) to
 #      /root/.carlink-backup/local/v2/<kind>/carlink-<kind>-<UTC timestamp>.db,
-#      then checked (PRAGMA quick_check). This local copy is the must-have:
-#      any failure here exits non-zero, so a deploy stops.
+#      then checked (PRAGMA integrity_check: every page, and every index
+#      against its table -- QA-G10-5; about 4 ms per MB, so milliseconds for
+#      today's database). This local copy is the must-have: any failure here
+#      exits non-zero, so a deploy stops.
 #   2. Retention, three kinds in their own folders, so deploys never push
 #      the nightly copies out (they did when all shared one pool of 14):
 #        v2/nightly/carlink-nightly-<UTC>.db     the newest 30 (BACKUP_KEEP_NIGHTLY)
@@ -222,12 +224,15 @@ import sqlite3, sys
 src = sqlite3.connect(sys.argv[1])
 dst = sqlite3.connect(sys.argv[2])
 src.backup(dst)
-check = dst.execute("pragma quick_check").fetchone()[0]
+# integrity_check, not quick_check (QA-G10-5): quick_check never compares an
+# index with its table, so such damage was found only at restore time.
+rows = dst.execute("pragma integrity_check").fetchall()
+check = "ok" if rows == [("ok",)] else "; ".join(str(r[0]) for r in rows[:3])
 n = dst.execute("select count(*) from reports").fetchone()[0]
 dst.close()
 src.close()
 if check != "ok":
-    sys.exit(f"quick_check of the copy says: {check}")
+    sys.exit(f"integrity_check of the copy says: {check}")
 print(n)
 PY
 ) || { rm -f "$DEST"; die "the local copy failed (nothing recorded; the previous record stays)"; }

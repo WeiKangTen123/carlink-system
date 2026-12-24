@@ -1,0 +1,22 @@
+# The catalogue worker's TEST dependencies, for CI's parts-worker job
+# (.github/workflows/ci.yml; QA-G5-2): the worker's own pins (the image's,
+# requirements-worker.in) plus pytest and the MCP SDK, which
+# tests/test_server_stdio.py uses to start server.py through the official
+# MCP client. Never installed in the image. pytest and mcp at the versions
+# the parts venv runs (README "On a PC").
+#
+# requirements-test.txt next to it is the LOCK CI installs with
+# --require-hashes. Never edit it by hand; after changing this file or
+# requirements-worker.in, from tools/parts_mcp:
+#
+#   uv pip compile requirements-test.in -o requirements-test.txt \
+#       --generate-hashes --python-version 3.13 \
+#       --python-platform x86_64-manylinux_2_39
+#
+# uv keeps the versions already in requirements-test.txt where it can, so
+# the packages both locks hold stay at the image's versions
+# (infra/tests/test_build_pins.py checks it). To make it anew, copy
+# requirements-worker.txt to requirements-test.txt first.
+-r requirements-worker.in
+pytest==9.1.1
+mcp==2.3.0

@@ -299,6 +299,11 @@ Offline, no network, from the `tools` folder:
 C:\Users\weika\carlink-worktrees\venv-parts\Scripts\python.exe -m pytest parts_mcp/tests -q
 ```
 
+CI runs them on every pull request (the `parts-worker` job in
+`.github/workflows/ci.yml`), from `requirements-test.txt`: the hashed lock of
+`requirements-test.in` (the worker's pins plus pytest and mcp; its header
+says how to re-make it).
+
 The pages in `tests/fixtures/microfiches` were saved from the sites and cut
 down to what the parsers read (a few list entries, rows and hotspots each).
 The sites' terms forbid reproducing their catalogue: keep new fixtures as
