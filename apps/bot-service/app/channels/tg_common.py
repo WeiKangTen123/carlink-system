@@ -91,12 +91,138 @@ def _new_temp_path(ext: str) -> Path:
 
 def _discard_temp_files(session) -> None:
     """Deletes a session's downloads from storage/tmp once its case is saved
-    or its draft is dropped, rather than leaving them there for a day."""
+    or its draft is dropped, rather than leaving them there for a day --
+    and its open-report marker with them (_mark_open)."""
     for path in session.photo_paths:
         try:
             Path(path).unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("Could not delete temp file %s: %s", path, exc)
+    _unmark_open(session)
+
+
+# A staff chat's open report, marked on disk while it is open (QA-G2-4): a
+# chat's state lives in memory, so a restart (every deploy) forgets every
+# report people were making, and nothing told them. One small file per chat
+# with a report open, in storage/tmp/OPEN_FOLDER, named by the chat's id
+# (the bot works in private chats only, so it is the person's Telegram id:
+# for staff, what chat_links.external_id holds already), holding only the
+# name of the report's first photo in storage/tmp (a random tg-<hex> name).
+# Nothing else: no name, plate, words or photo. It counts only while that
+# photo is still there. Every normal end of a report -- saved, /cancel,
+# /start, expired, filed as another account -- deletes the report's photos
+# and this file (_discard_temp_files), so after a restart a file whose
+# photo is still there is a report the restart stopped: the chat's next
+# message is told so once (telegram._current_session), and the file goes.
+# The api's day-old clean-up of storage/tmp takes the photo; the bot's
+# start-up deletes files whose photo has gone (prune_open_markers). Not a
+# photo the api's temp_photo_paths can take: those must be directly in
+# storage/tmp, never in a folder below it.
+OPEN_FOLDER = "telegram-open"
+
+
+def _open_path(chat_id: str) -> Path | None:
+    """The chat's marker, or None for an id that isn't a plain number (or
+    no storage folder to put it in)."""
+    chat_id = str(chat_id)
+    if not chat_id.lstrip("-").isdigit():
+        return None
+    try:
+        return tmp_dir() / OPEN_FOLDER / chat_id
+    except OSError:
+        return None
+
+
+def _mark_open(chat_id: str, session) -> None:
+    """A staff report's first photo is in: its marker (above). Never raises:
+    without it, a restart is only not told, as before."""
+    if getattr(session, "open_marker", None) or not session.photo_paths:
+        return
+    path = _open_path(chat_id)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(Path(session.photo_paths[0]).name, encoding="utf-8")
+        session.open_marker = str(path)
+    except OSError as exc:
+        logger.warning("Telegram: the open report's marker wasn't written (%s)", type(exc).__name__)
+
+
+def _marked_photo(path: Path) -> Path | None:
+    """The first photo a marker names, if it is still in storage/tmp."""
+    try:
+        name = path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    if not name.startswith("tg-") or Path(name).name != name:
+        return None
+    try:
+        photo = tmp_dir() / name
+        return photo if photo.is_file() else None
+    except OSError:
+        return None
+
+
+def _unmark_open(session) -> None:
+    """The report's marker, once its photos are gone: only if it is still
+    this report's (a newer report's is never touched)."""
+    marker = getattr(session, "open_marker", None)
+    if not marker:
+        return
+    session.open_marker = None
+    path = Path(marker)
+    try:
+        if session.photo_paths and path.read_text(encoding="utf-8").strip() != Path(session.photo_paths[0]).name:
+            return
+        path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        logger.warning("Telegram: the open report's marker wasn't deleted (%s)", type(exc).__name__)
+
+
+def _forget_open(chat_id: str) -> None:
+    """The chat's marker, gone: a new report starts (/start, /cancel), or
+    the chat was told at start-up already."""
+    path = _open_path(chat_id)
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Telegram: the open report's marker wasn't deleted (%s)", type(exc).__name__)
+
+
+def _stopped_by_restart(chat_id: str) -> bool:
+    """Whether this chat had a report open that a restart stopped (a marker
+    whose photo is still there). Asked only when the chat has no state in
+    memory; the marker is gone afterwards either way. Never raises."""
+    path = _open_path(chat_id)
+    if path is None or not path.is_file():
+        return False
+    stopped = _marked_photo(path) is not None
+    _forget_open(chat_id)
+    return stopped
+
+
+def prune_open_markers() -> int:
+    """At start-up: the markers whose photo has gone (the report ended, or
+    the api's clean-up took it after a day) -- nothing left to tell. Returns
+    how many went. Never raises."""
+    gone = 0
+    try:
+        folder = tmp_dir() / OPEN_FOLDER
+        markers = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()] if folder.is_dir() else []
+    except OSError:
+        return 0
+    for path in markers:
+        if _marked_photo(path) is None:
+            try:
+                path.unlink(missing_ok=True)
+                gone += 1
+            except OSError:
+                continue
+    return gone
 
 
 def _keep_temp_files(session) -> None:
@@ -120,8 +246,10 @@ def _stop_public(session) -> None:
 
 
 def _drop(chat_id: str) -> None:
-    """Forgets the chat's session and its downloads, keeping nothing."""
+    """Forgets the chat's session and its downloads, keeping nothing -- the
+    open-report marker of one a restart stopped too (_forget_open)."""
     session = drop_session(chat_id)
     if session is not None:
         _stop_public(session)
         _discard_temp_files(session)
+    _forget_open(chat_id)

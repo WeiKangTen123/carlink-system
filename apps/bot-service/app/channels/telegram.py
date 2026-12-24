@@ -71,7 +71,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -84,7 +84,9 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from telegram.helpers import escape_markdown
 
 from app.config import settings
-from app.ai import runs
+from app.ai import allowance, quota_guard, runs
+# The drafting call's model chain (flow.build_draft -> extraction.draft_report).
+from app.ai.extraction import _model_chain as drafting_models
 from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready, resolve_keys
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
@@ -100,14 +102,18 @@ from app.channels.tg_common import (  # noqa: F401
     _discard_temp_files,
     _drop,
     _first_in,
+    _forget_open,
     _forwarded,
     _keep_temp_files,
     _lock_for,
+    _mark_open,
     _new_temp_path,
     _reply_target,
     _stop_public,
+    _stopped_by_restart,
     _telegram_name,
     _told_at,
+    prune_open_markers,
 )
 from app.auth.chat_links import (
     CHANNEL,
@@ -171,11 +177,13 @@ from app.storage.files import (
     PHOTO_TOO_LARGE,
     PhotoNotStored,
     disk_space_low,
+    mark_saving,
     photo_bomb,
     remove_incident_dirs,
     report_pdf_path,
     save_photo,
     shrink_oversized,
+    unmark_saving,
 )
 from app.storage.photo_metadata import strip_metadata
 
@@ -319,6 +327,23 @@ SAVING = "💾 Saving your report… this can take a few minutes. I'll send it h
 # error): nothing was filed, and the draft is kept for another Confirm --
 # said, rather than leave the promise above unanswered (review M1).
 NOT_SAVED = "⚠️ Sorry, the report wasn't saved. Your draft is kept: tap ✅ Confirm & save again."
+# An old summary's side, insurer or car-type button with no draft under
+# review (after a save, /cancel or a restart; QA-G2-5): answered with no AI
+# call. It used to redraft from no photos at all, on the shared day
+# allowance, and show a draft made of nothing.
+NOTHING_OPEN = "Nothing open to change. Send photos to start a report."
+BUTTON_FROM_EARLIER = ("That button is from an earlier report, so nothing was changed. "
+                       "Tell me what happened, and I'll draft this one.")
+# Today's free AI allowance used up on every key and model the draft could
+# use (QA-G3-3): said when a report's first photo arrives, with nothing
+# sent (_day_spent_until), and when a draft fails for it -- with when it
+# comes back in Malaysia time (Google's reset at midnight Pacific: 4 pm, or
+# 3 pm from mid-March to early November; allowance.next_reset).
+DAY_USED_UP_AHEAD = ("⏳ Today's free AI allowance is used up, so I can't draft reports until {when} "
+                     "(Malaysia time), when Google resets it. I'll keep your photos: send the details after that.")
+DAY_USED_UP = ("⏳ Today's free AI allowance is used up, so I couldn't make the draft. It works again after {when} "
+               "(Malaysia time), when Google resets it. Your photos are kept: send your message again then.")
+MYT = timezone(timedelta(hours=8))
 SIDE_BUTTONS = (("⬅ Left", "side_left"), ("➡ Right", "side_right"), ("⬆ Front", "side_front"), ("⬇ Rear", "side_rear"))
 BODY_BUTTONS = (("SUV", "body_SUV"), ("Sedan", "body_Sedan"), ("Van", "body_Van"), ("MPV", "body_MPV"),
                 ("Hatchback", "body_Hatchback"))
@@ -350,6 +375,14 @@ RETURN_LEFT = "Left off: {part}"
 # Which parts are asked is unchanged; the note names none of the rest.
 ASKS_CUT = "I can only ask about {count} parts at a time. Send the rest again after these."
 REMOVE_STALE = "That list has changed – send it again if needed."
+# A typed Yes or No while one of the draft's list questions is open
+# (QA-G2-3): its answer, as a tap is -- "yes" and "ok" are Confirm words
+# too, and used to file the report with the part still listed. A Yes is
+# PLATE_YES_WORDS (below), a No LIST_NO_WORDS; "confirm" still files. More
+# than one question open: which one is meant isn't known, nothing is done.
+LIST_NO_WORDS = frozenset({"no", "n", "nope", "nah", "tak", "tidak", "bukan", "keep", "keep it", "no keep it"})
+LIST_ANSWERED = "{answer}\nTap ✅ Confirm & save when you're ready to file the report."
+LIST_TAP_IT = "Tap Yes or No on each question above, or tap ✅ Confirm & save to file the report as it is."
 # settings.telegram_plate_check on (M4, owner decision 20 Dec 2026): the plate
 # the reporter gave differs from the plate the AI read off the photos
 # (flow.check_plate). Asked once per (given, read) pair, neutral, plain
@@ -921,6 +954,8 @@ def _reset(chat_id: str) -> None:
     _forget_full_draft(session)
     _discard_temp_files(session)
     reset_session(chat_id)
+    # A report a restart stopped: nothing to tell now, a new one starts.
+    _forget_open(chat_id)
 
 
 async def _current_session(update: Update, chat_id: str, user: Linked):
@@ -931,7 +966,14 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
     find its photos already deleted.
 
     A public report form from before this Telegram was connected is thrown
-    away first, with its photos: they never join a staff draft (P6)."""
+    away first, with its photos: they never join a staff draft (P6).
+
+    A chat with no state in memory had its report stopped by a restart
+    when its open-report marker says so (tg_common._stopped_by_restart,
+    QA-G2-4): told once, CHAT_FULL_RESTARTED_DROPPED, and the update is
+    stale as for an expired draft -- words and taps meant for the report
+    the restart forgot do nothing more; a photo starts the new report."""
+    restarted = find_session(chat_id) is None and await asyncio.to_thread(_stopped_by_restart, chat_id)
     session = get_session(chat_id)
     now = time.monotonic()
     if session.public is not None:
@@ -968,6 +1010,10 @@ async def _current_session(update: Update, chat_id: str, user: Linked):
             await update.effective_message.reply_text(DRAFT_EXPIRED)
     else:
         _keep_temp_files(session)
+    if restarted:
+        stale = True
+        if update.effective_message:
+            await update.effective_message.reply_text(CHAT_FULL_RESTARTED_DROPPED)
     session.carlink_user_id = user.id
     session.last_active = now
     return session, stale
@@ -1005,6 +1051,72 @@ async def _ai_ready(update: Update, chat_id: str, user: Linked) -> bool:
         if _first_in(f"ai-off:{chat_id}", AI_OFF_EVERY_SECONDS):
             await update.message.reply_text(_ai_off_text(exc), link_preview_options=NO_PREVIEW)
         return False
+
+
+def _reset_words(until: datetime, now: datetime | None = None) -> str:
+    """When the AI allowance comes back, as someone in Malaysia reads it:
+    "4 pm today", "4 pm tomorrow" (3 pm while the US keeps summer time),
+    or "4 pm on Fri 25 Dec" further off."""
+    local = until.astimezone(MYT)
+    today = (now or datetime.now(timezone.utc)).astimezone(MYT).date()
+    hour = local.hour % 12 or 12
+    clock = (f"{hour}:{local.minute:02d}" if local.minute else f"{hour}") + (" am" if local.hour < 12 else " pm")
+    if local.date() == today:
+        return f"{clock} today"
+    if local.date() == today + timedelta(days=1):
+        return f"{clock} tomorrow"
+    return f"{clock} on {local.strftime('%a %d %b')}"
+
+
+def _day_spent_until(actor: AiActor) -> datetime | None:
+    """When today's AI allowance comes back, if a draft could send nothing
+    now: every key the person's AI may use (keys.resolve_keys) used up for
+    the day on every model of the drafting chain (ai/allowance.py), or held
+    back by the staging lane's cap (quota_guard.lane_stop) -- each try
+    call_structured would skip with nothing sent. None when any try could
+    be sent, or when it can't tell (nothing is said then, as before).
+    Blocking (reads the stores); never raises."""
+    try:
+        keys = resolve_keys(actor)
+    except Exception:
+        return None  # no key at all: _ai_ready says so
+    try:
+        back = []
+        for key in keys:
+            for model in drafting_models():
+                until = allowance.spent_until(key.fingerprint, model)
+                if until is None and quota_guard.lane_stop(key.rate_limit_id, model, key.fingerprint):
+                    until = allowance.next_reset()
+                if until is None:
+                    return None
+                back.append(until)
+        return min(back) if back else None
+    except Exception as exc:
+        logger.warning("Telegram: today's AI allowance couldn't be read (%s)", type(exc).__name__)
+        return None
+
+
+def _draft_failed_text(exc: BaseException) -> str:
+    """A draft that failed: DAY_USED_UP when today's AI allowance is why
+    (allowance.day_spent_error: a resend can't work before the reset,
+    QA-G3-3), else DRAFT_FAILED."""
+    if allowance.day_spent_error(exc):
+        return DAY_USED_UP.format(when=_reset_words(allowance.next_reset()))
+    return DRAFT_FAILED
+
+
+async def _first_photo_in(update: Update, chat_id: str, session, user: Linked) -> None:
+    """A staff report's photo is kept. On its first: the report's open
+    marker (tg_common._mark_open: a restart tells the chat, QA-G2-4), and,
+    when today's AI allowance is used up already, that said now with when
+    it comes back -- before anything is sent, not after the details
+    (QA-G3-3). The photo is kept either way."""
+    if len(session.photo_paths) != 1:
+        return
+    _mark_open(chat_id, session)
+    until = await asyncio.to_thread(_day_spent_until, user.actor)
+    if until is not None:
+        await update.message.reply_text(DAY_USED_UP_AHEAD.format(when=_reset_words(until)))
 
 
 async def _photo_budget_spent(update: Update, user: Linked) -> bool:
@@ -1391,6 +1503,7 @@ async def _handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # D7, review M4): this file is what Gemini reads and what is filed.
     dest = await asyncio.to_thread(strip_metadata, dest)
     session.photo_paths.append(str(dest))
+    await _first_photo_in(update, chat_id, session, user)
 
     caption = (update.message.caption or "").strip()
     if caption:
@@ -1783,6 +1896,7 @@ async def _add_document(update: Update, session, chat_id: str, user: Linked, doc
     # review M4) -- this file is what Gemini reads and what is filed.
     dest = await asyncio.to_thread(strip_metadata, dest)
     session.photo_paths.append(str(dest))
+    await _first_photo_in(update, chat_id, session, user)
 
     caption = (update.message.caption or "").strip()
     if caption:
@@ -1855,6 +1969,8 @@ async def _handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if session.stage == Stage.AWAITING_CONFIRMATION:
         if plate_check_on() and await _plate_text(update, session, text, user):
             return  # the plate question's (M4): a typed Yes, or the plate after "Fix the plate"
+        if await _list_text(update, session, text, user):
+            return  # a typed Yes or No to the open list question (QA-G2-3), never a Confirm
         if text.lower() in CONFIRM_WORDS:
             if await _ready_to_confirm(session, update.message, update, user):
                 await finalize_report(update, session, chat_id, user)
@@ -2021,7 +2137,7 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
         logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
                      "".join(traceback.format_tb(exc.__traceback__)))
         if msg_target:
-            await msg_target.reply_text(DRAFT_FAILED)
+            await msg_target.reply_text(_draft_failed_text(exc))
         return False
     finally:
         if claimed:
@@ -2141,9 +2257,11 @@ async def _ask_removals(msg_target, session) -> None:
     (its error's type only) and counts as answered No: the draft is stored
     either way, and the list stays as it is. Words that asked about more
     parts than that (session.asks_cut): a plain note after them, ASKS_CUT
-    (small batch 11)."""
+    (small batch 11). Each question's message is kept
+    (session.removal_asked_in): a typed answer edits it (_list_text)."""
     if plate_check_on() and _questions(session):
         session.plate_check.latest = False  # a newer question than the plate question (M4)
+    session.removal_asked_in = {}
     for index, (kind, key) in enumerate(_questions(session)):
         tap = f"{REMOVE_TAP}{session.removal_round}:{index}:"
         if kind == "off":
@@ -2153,7 +2271,10 @@ async def _ask_removals(msg_target, session) -> None:
         markup = InlineKeyboardMarkup([[InlineKeyboardButton(yes[0], callback_data=tap + yes[1]),
                                         InlineKeyboardButton(no[0], callback_data=tap + no[1])]])
         try:
-            await msg_target.reply_text(ask.format(part=_asked_part(session, key)), reply_markup=markup)
+            sent = await msg_target.reply_text(ask.format(part=_asked_part(session, key)), reply_markup=markup)
+            where = (getattr(sent, "chat_id", None), getattr(sent, "message_id", None))
+            if None not in where:
+                session.removal_asked_in[index] = where
         except Exception as exc:
             logger.warning("A question about the list wasn't sent (%s)", type(exc).__name__)
             session.removal_answers = {**(getattr(session, "removal_answers", None) or {}), index: no[1]}
@@ -2243,6 +2364,18 @@ async def _removal_tap(update: Update, session, data: str, user: Linked) -> None
         if msg_target:
             await msg_target.reply_text(REMOVE_STALE)
         return
+
+    async def edit(text: str, markup=None) -> None:
+        await _edit_question(query, text, markup)
+
+    await _answer_question(session, question, edit, query, msg_target, user)
+
+
+async def _answer_question(session, question, edit, bot_from, msg_target, user: Linked) -> None:
+    """One answer to one of the draft's questions, (index, kind, key,
+    answer) as _removal_question gives it, by _removal_tap's rules: the
+    answer said through edit(text, markup); the summary edited in place
+    through bot_from's bot (a tap, or the typed message: _list_text)."""
     index, _, key, answer = question
     answers = session.removal_answers = dict(getattr(session, "removal_answers", None) or {})
     if (answers.get(index), answer) not in _REMOVE_MOVES:
@@ -2250,23 +2383,75 @@ async def _removal_tap(update: Update, session, data: str, user: Linked) -> None
     part = _asked_part(session, key)
     if answer == "y":
         if not take_off(session, key):
-            await _edit_question(query, REMOVE_STALE)
+            await edit(REMOVE_STALE)
             return
         answers[index] = answer
         undo = f"{REMOVE_TAP}{session.removal_round}:{index}:u"
-        await _edit_question(query, REMOVE_DONE.format(part=part),
-                             InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_UNDO, callback_data=undo)]]))
+        await edit(REMOVE_DONE.format(part=part),
+                   InlineKeyboardMarkup([[InlineKeyboardButton(REMOVE_UNDO, callback_data=undo)]]))
     elif answer in ("u", "b"):
         if not put_back(session, key):
-            await _edit_question(query, REMOVE_STALE)
+            await edit(REMOVE_STALE)
             return
         answers[index] = answer
-        await _edit_question(query, REMOVE_UNDONE.format(part=part))
+        await edit(REMOVE_UNDONE.format(part=part))
     else:
         answers[index] = answer
-        await _edit_question(query, (REMOVE_KEPT if answer == "n" else RETURN_LEFT).format(part=part))
+        await edit((REMOVE_KEPT if answer == "n" else RETURN_LEFT).format(part=part))
         return  # the list is as the summary shows it
-    await _refresh_summary(query, msg_target, session, user)
+    await _refresh_summary(bot_from, msg_target, session, user)
+
+
+async def _list_text(update: Update, session, text: str, user: Linked) -> bool:
+    """A message under review, after the plate question's (_plate_text) and
+    before a Confirm word: True when it was a typed Yes or No while the
+    draft's list questions are open, and was taken here (QA-G2-3) -- "yes"
+    and "ok" are Confirm words too, and used to file the report with the
+    part still listed.
+    * one question open: its answer, as its tap would be (_answer_question):
+      the question edited in place, its buttons gone, and the answer said
+      again below with how to file (Undo on it, after a Yes);
+    * more than one open: LIST_TAP_IT, nothing else -- which one is meant
+      isn't known.
+    "confirm" (not a Yes here) still files, as does the button. The words
+    are read as the plate question reads them (lower case, marks as
+    spaces), by its own code here: M4's runs only while its switch is on."""
+    if session.draft is None or getattr(session, "full_draft_id", None):
+        return False
+    questions = _questions(session)
+    answers = getattr(session, "removal_answers", None) or {}
+    open_now = [index for index in range(len(questions)) if answers.get(index) is None]
+    if not open_now:
+        return False
+    said = " ".join(re.sub(r"[.!,;:]+", " ", (text or "").lower().replace("’", "'")).split())
+    yes = said in PLATE_YES_WORDS
+    if not yes and said not in LIST_NO_WORDS:
+        return False
+    if len(open_now) > 1:
+        await update.message.reply_text(LIST_TAP_IT)
+        return True
+    index = open_now[0]
+    kind, key = questions[index]
+    answer = ("y" if yes else "n") if kind == "off" else ("b" if yes else "k")
+    asked_in = (getattr(session, "removal_asked_in", None) or {}).get(index)
+    said_back: dict = {}
+
+    async def edit(words: str, markup=None) -> None:
+        said_back.update(words=words, markup=markup)
+        if not asked_in:
+            return
+        try:
+            await update.message.get_bot().edit_message_text(words, chat_id=asked_in[0], message_id=asked_in[1],
+                                                             reply_markup=None)
+        except Exception as exc:
+            logger.warning("A question about the list wasn't edited (%s)", type(exc).__name__)
+
+    await _answer_question(session, (index, kind, key, answer), edit, update.message, update.message, user)
+    if said_back:
+        words = said_back["words"]
+        await update.message.reply_text(words if words == REMOVE_STALE else LIST_ANSWERED.format(answer=words),
+                                        reply_markup=said_back["markup"])
+    return True
 
 
 def _shown_plate(plate) -> str:
@@ -3281,7 +3466,7 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
                      "".join(traceback.format_tb(exc.__traceback__)))
         if msg_target:
-            await msg_target.reply_text(DRAFT_FAILED)
+            await msg_target.reply_text(_draft_failed_text(exc))
         return False
     finally:
         if claimed:
@@ -3679,6 +3864,26 @@ async def _sweep_chat_drafts(bot) -> None:
         except Exception as exc:
             logger.warning("Telegram draft %s: its person wasn't told about the restart (%s)", report_id,
                            type(exc).__name__)
+            continue
+        _forget_open(str(chat))  # told now: not again at their next message (QA-G2-4)
+
+
+async def _after_restart(bot) -> None:
+    """At start-up, what a restart left of the chats: the chat-owned drafts
+    (_sweep_chat_drafts: let go, their people told), then the open-report
+    markers with nothing left to tell (tg_common.prune_open_markers). The
+    other markers tell their chat at its next message (QA-G2-4)."""
+    try:
+        await _sweep_chat_drafts(bot)
+    except Exception as exc:
+        logger.warning("Telegram drafts left by the restart weren't checked (%s)", type(exc).__name__)
+    try:
+        pruned = await asyncio.to_thread(prune_open_markers)
+    except Exception as exc:
+        logger.warning("Telegram: the open-report markers weren't checked (%s)", type(exc).__name__)
+        return
+    if pruned:
+        logger.info("Telegram: %d open-report marker(s) with nothing left to tell removed", pruned)
 
 
 # ------------------------------------------- the PDF in the chat (tg_pdf)
@@ -3975,6 +4180,12 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         # A chat-owned draft: the tap is applied at once, no AI call.
         await _chat_full_tap(update, session, data, user=user)
         return
+    if redraws and session.draft is None:
+        # An old summary's button with no draft under review -- after a
+        # save, /cancel or a restart (QA-G2-5): said so, no AI call. It used
+        # to redraft from no photos, on the shared day allowance.
+        await query.message.reply_text(BUTTON_FROM_EARLIER if session.photo_paths else NOTHING_OPEN)
+        return
 
     if confirming:
         if not session.draft:
@@ -4005,7 +4216,11 @@ async def _handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 def _save_photos(report_id: str, photo_paths: list[str]) -> list[str]:
     """The chat's photos into the case as photo_01, photo_02... in order
-    (storage/files.save_photo). Blocking: run in a thread."""
+    (storage/files.save_photo), the case's folder marked first as a save
+    under way (storage/files.mark_saving): a restart before its row leaves
+    the marker, and the clean-up removes those files (QA-G2-6). Blocking:
+    run in a thread."""
+    mark_saving(report_id)
     return [save_photo(report_id, p, i) for i, p in enumerate(photo_paths, start=1)]
 
 
@@ -4128,6 +4343,8 @@ async def _finalize_report(update: Update, session, chat_id: str, user: Linked) 
         if msg_target:
             await msg_target.reply_text(problem)
         return
+    # The case row is saved: its files are a case's now (QA-G2-6).
+    await asyncio.to_thread(unmark_saving, report_id)
     # Saved: drop the draft before replying, so a reply that fails can't
     # leave it there to be confirmed a second time.
     _discard_temp_files(session)
@@ -4216,11 +4433,9 @@ async def _post_init(app: Application) -> None:
     tg_public.start_pruning()
     # Drafts the chats held before this start (settings.
     # telegram_chat_full_detection; none while it was off): let go, and
-    # their people told.
-    try:
-        await _sweep_chat_drafts(app.bot)
-    except Exception as exc:
-        logger.warning("Telegram drafts left by the restart weren't checked (%s)", type(exc).__name__)
+    # their people told; the reports a restart stopped, kept for their
+    # chat's next message (QA-G2-4).
+    await _after_restart(app.bot)
     # Settings > My Telegram's "Open Telegram" deep link needs the bot's
     # @username, which only the bot knows (initialize() ran getMe).
     try:

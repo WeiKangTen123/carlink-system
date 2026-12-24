@@ -27,23 +27,33 @@ profile id is production's, so the rest really runs production's set.
      no ERROR line; every AI run and the filed case carry production's
      profile id; the story is the AI's own (F5 off).
   2. typed words that look like a Confirm in the wrong state: "yes" while
-     the plate question is open answers it (no case). FINDING QA-G2-3 is
-     pinned here: "yes" typed while only a "Take ... off the list?"
-     question is open files the case at once, the part still listed.
+     the plate question is open answers it (no case); "yes" typed while
+     only a "Take ... off the list?" question is open answers that question
+     -- the part off, nothing filed (QA-G2-3, fixed; it used to file the
+     case at once, the part still listed); "no" keeps the part; two open:
+     which one is meant isn't known, nothing is done.
   3. a restart (the bot's process ends; its chats' state is in memory
      only) after the draft is shown, while the AI reads, while Confirm &
      save renders, and after the save but before the answer: no half-filed
-     case ever; what the person is told; what is left on disk. FINDINGS
-     QA-G2-4 (nobody is told; the old buttons and words get "nothing to
-     confirm" / "send a photo first"), QA-G2-5 (an old car-type button --
-     after a restart, or on a draft already saved -- starts an AI request
-     on no photos) and QA-G2-6 (a
-     Confirm cut off in the render leaves the case's photo copies on disk
-     with no case row; no clean-up ever removes them) are pinned as they
-     are today: a fix changes these checks on purpose.
+     case ever; what the person is told; what is left on disk. Fixed:
+     QA-G2-4 (the chat's next message after a restart is told once that
+     the bot restarted and to send the photos again; it used to get
+     "nothing to confirm" / "send a photo first"), QA-G2-5 (an old
+     car-type button -- after a restart, or on a draft already saved --
+     says nothing is open, with no AI call; it used to read no photos) and
+     QA-G2-6 (a Confirm cut off in the render left the case's photo copies
+     on disk with no case row for ever: the clean-up now removes them, an
+     hour on, never a saved case's).
+  4. the fixes' edges: no restart note after a report ended normally
+     (/cancel, /start, saved); a marker for a chat told at start-up goes;
+     the clean-up keeps a folder it didn't mark and a saved case's; an old
+     button on photos with no draft yet; the photos of a draft gone from
+     the server (F3); today's AI allowance used up on the company key,
+     said when the photos come (QA-G3-3).
 
-"Pinned" checks print "FINDING" and pass while the behaviour is as found;
-when a fix changes the behaviour they fail, so the fix's PR updates them.
+"Pinned" checks (none left since the fixes of QA-G2-3 to -6) print
+"FINDING" and pass while the behaviour is as found; when a fix changes the
+behaviour they fail, so the fix's PR updates them.
 
 Offline: fake Telegram updates (the handlers are called as the dispatcher
 calls them), Gemini replaced by a fake client at app/ai/structured's
@@ -197,6 +207,7 @@ from app.config import settings  # noqa: E402
 from app.conversation import flow, state  # noqa: E402
 from app.intake import cleanup  # noqa: E402
 from app.rendering import renderer  # noqa: E402
+from app.storage import files  # noqa: E402
 from app.reports.db import SessionLocal, init_db  # noqa: E402
 from app.reports.models import AiRun, AuditEntry, ChatLink, Report, User  # noqa: E402
 
@@ -646,10 +657,10 @@ async def whole_chat_steps(ann: str, out: Outbox) -> None:
           "...'Nothing to confirm yet' -- the case is not filed twice", out.sent[-1])
     reads, sent = len(Gemini.requests), len(out.sent)
     await tap(out, "body_SUV")
-    pinned(len(Gemini.requests) == reads + 1 and Gemini.requests[-1]["images"] == 0
-           and out.sent[sent].startswith("✍️ Updating the draft (0 photos)") and len(cases(ann)) == 1,
-           "QA-G2-5", "the filed draft's old [SUV] button, tapped after the save: an AI request on NO photos and a new "
-           "draft made of nothing (not filed)", out.sent[sent:sent + 1])
+    check(len(Gemini.requests) == reads and out.sent[sent:] == [tg.NOTHING_OPEN] and len(cases(ann)) == 1
+          and state.find_session(str(ANN_CHAT)).draft is None,
+          "QA-G2-5 fixed: the filed draft's old [SUV] button, tapped after the save: 'Nothing open to change. Send "
+          "photos to start a report.' -- no AI request, no draft made of nothing", out.sent[sent:])
     await command(out, tg.cancel_command, "/cancel")
 
 
@@ -686,15 +697,60 @@ async def confirm_words() -> None:
     asked = [s for s in out.sent[sent:] if s == tg.REMOVE_ASK.format(part="Boot Lid")]
     check(asked and "Boot Lid" in summary_parts(state.find_session(str(BEN_CHAT))),
           "'the boot lid is not damaged', the re-read keeping it: 'Take Boot Lid off the list?'", out.sent[sent:])
-    before = len(cases(ben))
+    question_id = out.ids[out.sent.index(tg.REMOVE_ASK.format(part="Boot Lid"), sent)]
+    before, sent, reads = len(cases(ben)), len(out.sent), len(Gemini.requests)
     await text(out, "yes")
-    rows = cases(ben)
-    filed_now = len(rows) == before + 1 and rows and any(
-        "Boot Lid" in [d["part"] for d in r.data["damage_summary"]] for r in rows)
-    pinned(filed_now, "QA-G2-3",
-           "'yes' typed while 'Take Boot Lid off the list?' is open (no plate question) files the case at once, "
-           "the Boot Lid still listed -- the question's own [Yes, remove] button was meant",
-           [r.status for r in rows])
+    session = state.find_session(str(BEN_CHAT))
+    check(len(cases(ben)) == before and "Boot Lid" not in summary_parts(session) and len(Gemini.requests) == reads,
+          "QA-G2-3 fixed: 'yes' typed while 'Take Boot Lid off the list?' is open (no plate question) answers the "
+          "question -- the Boot Lid off the draft, nothing filed, no AI call", [r.status for r in cases(ben)])
+    undo = out.buttons(sent)
+    check(out.sent[sent:] == [tg.LIST_ANSWERED.format(answer=tg.REMOVE_DONE.format(part="Boot Lid"))]
+          and list(undo) == [tg.REMOVE_UNDO],
+          "...said below: 'Removed: Boot Lid', how to file, and [↩ Undo]", out.sent[sent:])
+    edits = {mid: (words, markup) for mid, words, markup in out.summary_edits}
+    check(edits.get(question_id) == (tg.REMOVE_DONE.format(part="Boot Lid"), None)
+          and any("Boot Lid" not in words and "Rear Bumper" in words for _, words, _ in out.summary_edits),
+          "...the question edited in place (its buttons gone, as a tap leaves it) and the summary without the Boot Lid",
+          out.summary_edits[-2:])
+    await tap(out, undo[tg.REMOVE_UNDO])
+    check("Boot Lid" in summary_parts(state.find_session(str(BEN_CHAT))), "...[↩ Undo] puts it back")
+    sent = len(out.sent)
+    await text(out, "yes")
+    check(len(cases(ben)) == before + 1 and out.sent[sent] == tg.SAVING,
+          "...answered, a 'yes' is a Confirm again, as before: the case is filed", out.sent[sent:sent + 1])
+
+    # "no" to the one open question: kept, nothing filed, no AI call.
+    tg._told_at.clear()
+    out = Outbox(BEN_CHAT)
+    await draft_for(out, plate=READ_PLATE)
+    await text(out, "the boot lid is not damaged")
+    before, sent, reads = len(cases(ben)), len(out.sent), len(Gemini.requests)
+    await text(out, "No")
+    check(out.sent[sent:] == [tg.LIST_ANSWERED.format(answer=tg.REMOVE_KEPT.format(part="Boot Lid"))]
+          and "Boot Lid" in summary_parts(state.find_session(str(BEN_CHAT))) and len(cases(ben)) == before
+          and len(Gemini.requests) == reads,
+          "'No' typed to the open question: 'Kept: Boot Lid' -- not read as words (no redraft), nothing filed",
+          out.sent[sent:])
+    await command(out, tg.cancel_command, "/cancel")
+
+    # Two questions open: which one a "yes" answers isn't known.
+    out = Outbox(BEN_CHAT)
+    await draft_for(out, plate=READ_PLATE)
+    sent = len(out.sent)
+    await text(out, "the boot lid is not damaged and the left tail lamp is not damaged")
+    asked = [s for s in out.sent[sent:] if s.startswith("Take ")]
+    before, sent = len(cases(ben)), len(out.sent)
+    await text(out, "ok")
+    session = state.find_session(str(BEN_CHAT))
+    check(len(asked) == 2 and out.sent[sent:] == [tg.LIST_TAP_IT] and len(cases(ben)) == before
+          and {"Boot Lid", "Left Tail Lamp"} <= set(summary_parts(session)),
+          "two questions open, 'ok' typed: 'Tap Yes or No on each question above...' -- nothing changed, nothing "
+          "filed", (asked, out.sent[sent:]))
+    sent = len(out.sent)
+    await text(out, "confirm")
+    check(len(cases(ben)) == before + 1 and out.sent[sent] == tg.SAVING,
+          "...while 'confirm' still files it as it is", out.sent[sent:sent + 1])
 
 
 # --- 3. a restart in the middle of a chat ---------------------------------------------
@@ -705,7 +761,7 @@ class Killed(BaseException):
 
 
 class StartupBot:
-    """The bot at start-up: what it sends by itself (_sweep_chat_drafts)."""
+    """The bot at start-up: what it sends by itself (_after_restart)."""
 
     def __init__(self):
         self.sent: list = []
@@ -718,7 +774,7 @@ async def restart() -> StartupBot:
     """What a restart leaves: the database and the storage folder (the
     server's volumes); every chat's state, lock, timer and budget in memory
     gone. Then the bot's own start-up step for the chats
-    (telegram._post_init's _sweep_chat_drafts)."""
+    (telegram._post_init's _after_restart)."""
     for session in list(state._sessions.values()):
         task = getattr(session, "album_ack", None)
         if task is not None and not task.done():
@@ -731,8 +787,13 @@ async def restart() -> StartupBot:
     tg._buckets.reset()
     tg_pdf._recent.clear()
     bot = StartupBot()
-    await tg._sweep_chat_drafts(bot)
+    await tg._after_restart(bot)
     return bot
+
+
+def marker(chat: int) -> Path:
+    """The chat's open-report marker (tg_common._mark_open, QA-G2-4)."""
+    return Path(settings.storage_dir, "tmp", tg_common.OPEN_FOLDER, str(chat))
 
 
 CAL_CHAT, DOT_CHAT, EVE_CHAT, FAY_CHAT = 5103, 5104, 5105, 5106
@@ -749,34 +810,36 @@ async def restart_after_draft() -> None:
     check(tg.CONFIRM_BUTTON in old and tg.PLATE_YES in old and "SUV" in old,
           "(the draft's [Confirm & save], its car-type row and the plate question's buttons are in the chat)", list(old))
     reads = len(Gemini.requests)
+    check(marker(CAL_CHAT).is_file() and marker(CAL_CHAT).read_text() == Path(temp_photos[0]).name,
+          "(the open report's marker: the chat's id, holding only its first photo's random temp name)",
+          marker(CAL_CHAT).is_file() and marker(CAL_CHAT).read_text())
     bot = await restart()
-    pinned(bot.sent == [], "QA-G2-4", "at start-up the bot tells nobody that their open draft is gone (the light "
-           "path keeps none; the chat-owned full path's restart message never runs with it off)", bot.sent)
+    check(bot.sent == [] and marker(CAL_CHAT).is_file(),
+          "at start-up: nothing sent (the light path tells the chat at its next message, QA-G2-4); its marker kept",
+          bot.sent)
 
+    sent = len(out.sent)
     await tap(out, "confirm")
-    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and not cases(cal),
-          "the old [Confirm & save]: 'Nothing to confirm yet. Send photos to start.' -- nothing filed", out.sent[-1])
+    check(out.sent[sent:] == [tg.CHAT_FULL_RESTARTED_DROPPED] and not cases(cal) and not marker(CAL_CHAT).exists(),
+          "QA-G2-4 fixed: the old [Confirm & save], the chat's first update since the restart: 'The Carlink bot was "
+          "restarted, so the report you were working on here was stopped. Please send its photos again' -- nothing "
+          "filed, the marker gone", out.sent[sent:])
     await tap(out, old[tg.PLATE_YES])
     check(out.sent[-1] == tg.PLATE_STALE and not cases(cal),
           "the old plate question's Yes: 'That question is out of date – nothing was changed.'", out.sent[-1])
     await text(out, "the boot lid is dented too")
     check(out.sent[-1] == tg.PHOTO_FIRST and not cases(cal) and len(Gemini.requests) == reads,
-          "a correction typed after the restart: 'Send a photo of the damage first...' -- no AI request", out.sent[-1])
-    pinned(not any("restart" in s.lower() or "no longer" in s.lower() or "lost" in s.lower() for s in out.sent),
-           "QA-G2-4", "nothing in the chat says the draft was lost to a restart: the person reads 'Nothing to confirm "
-           "yet' and 'Send a photo first' right after sending 3 photos and the details")
+          "a correction typed after that: 'Send a photo of the damage first...' -- no AI request", out.sent[-1])
+    check(out.sent.count(tg.CHAT_FULL_RESTARTED_DROPPED) == 1, "...the restart said once, not at every message")
 
     sent = len(out.sent)
     await tap(out, old["SUV"])
-    spent = len(Gemini.requests) - reads
-    pinned(spent == 1 and Gemini.requests[-1]["images"] == 0 and out.sent[sent].startswith("✍️ Updating the draft (0 photos)"),
-           "QA-G2-5", "the old [SUV] button after the restart starts an AI request on NO photos ('Updating the draft "
-           "(0 photos)') and shows a draft made of nothing",
-           (spent, out.sent[sent:sent + 1]))
+    check(len(Gemini.requests) == reads and out.sent[sent:] == [tg.NOTHING_OPEN],
+          "QA-G2-5 fixed: the old [SUV] button after the restart: 'Nothing open to change...' -- no AI request, no "
+          "draft made of nothing", out.sent[sent:])
     await tap(out, "confirm")
-    check(not cases(cal), "...its [Confirm & save]: nothing filed (no photos)", out.sent[-1])
-    check(out.sent[-1] == "The photos for this draft are no longer on the server. Please send them again, then confirm.",
-          "...'The photos for this draft are no longer on the server. Please send them again'", out.sent[-1])
+    check(not cases(cal) and out.sent[-1] == tg.NOTHING_TO_CONFIRM,
+          "...and [Confirm & save]: 'Nothing to confirm yet' -- nothing filed", out.sent[-1])
 
     await tap(out, "noop")  # an unknown button: nothing
     sent = len(out.sent)
@@ -819,11 +882,14 @@ async def restart_while_reading() -> None:
     while not runs_of(report_id) or any(r.status == "running" for r in runs_of(report_id)):
         assert time.monotonic() < end, "the old read's thread never ended"
         await asyncio.sleep(0.01)
-    check(not cases(dot) and len(out.sent) == shown, "no case, and no draft ever reaches the chat")
-    pinned(bot.sent == [] and out.sent[-1].startswith("✍️ Reading"),
-           "QA-G2-4", "the last thing the person saw is 'Reading 3 photos… about 1 min'; no answer ever comes")
+    check(not cases(dot) and len(out.sent) == shown and bot.sent == [],
+          "no case, and no draft ever reaches the chat (the last thing shown: 'Reading 3 photos…')")
     await text(out, "hello? is it done")
-    check(out.sent[-1] == tg.PHOTO_FIRST and not cases(dot), "their next message: 'Send a photo of the damage first'",
+    check(out.sent[shown:] == [tg.CHAT_FULL_RESTARTED_DROPPED] and not cases(dot),
+          "QA-G2-4 fixed: their next message is told the bot was restarted and to send the photos again (it used to "
+          "get 'Send a photo of the damage first', the wait unexplained)", out.sent[shown:])
+    await text(out, "ok")
+    check(out.sent[-1] == tg.PHOTO_FIRST and not cases(dot), "...and the one after: 'Send a photo of the damage first'",
           out.sent[-1])
 
 
@@ -850,16 +916,25 @@ async def restart_in_render() -> None:
           "no case row (not even a half-filed 'intake' one) and no 'created' history entry")
     left = incident_folders(report_id)
     photos_left = [p for f in left for p in (f / "photos").glob("photo_*")]
-    cleanup.sweep(datetime.now(timezone.utc) + timedelta(days=40))
-    still = [p for p in photos_left if p.exists()]
-    pinned(left and photos_left and still == photos_left, "QA-G2-6",
-           f"the case's photo copies stay on disk under incidents/.../{{id}}/photos with no case row ({len(photos_left)} "
-           "files: the 3 photos and their smaller copies), still there after a clean-up sweep 40 days on: nothing "
-           "ever removes them, and retention never sees them (it starts from case rows)",
-           [str(p.relative_to(settings.storage_dir)) for p in photos_left])
+    check(left and photos_left and all((f / files.SAVING_MARKER).is_file() for f in left),
+          f"the cut-off save left its photo copies ({len(photos_left)} files) and its marker, no case row",
+          [str(p.relative_to(settings.storage_dir)) for p in photos_left])
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(minutes=30))
+    check(all(p.exists() for p in photos_left),
+          "...a clean-up within the hour keeps them: a save may still be under way")
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(hours=2))
+    check(not any(p.exists() for p in photos_left) and not incident_folders(report_id) and not cases(eve),
+          "QA-G2-6 fixed: the clean-up an hour on removes the cut-off save's folder, photos and all (they used to "
+          "stay for ever: nothing removed them, and retention starts from case rows)",
+          [str(p.relative_to(settings.storage_dir)) for p in photos_left if p.exists()])
+    sent = len(out.sent)
     await tap(out, "confirm")
-    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and not cases(eve),
-          "after the restart, [Confirm & save]: 'Nothing to confirm yet' -- the report must be sent again", out.sent[-1])
+    check(out.sent[sent:] == [tg.CHAT_FULL_RESTARTED_DROPPED] and not cases(eve),
+          "after the restart, [Confirm & save]: told the bot was restarted -- the report must be sent again "
+          "(QA-G2-4; nothing filed)", out.sent[sent:])
+    await tap(out, "confirm")
+    check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and not cases(eve), "...and again: 'Nothing to confirm yet'",
+          out.sent[-1])
 
 
 async def restart_after_save() -> None:
@@ -883,13 +958,185 @@ async def restart_after_save() -> None:
           and Path(rows[0].pdf_path).exists(),
           "the case is filed whole: confirmed, its 3 photos and its PDF (never half)", [r.status for r in rows])
     check(out.sent[sent:] == [tg.SAVING], "the person saw only 'Saving your report…'", out.sent[sent:])
+    folders = incident_folders(rows[0].id) if rows else []
+    kept = [p for f in folders for p in f.rglob("*") if p.is_file()]
+    cleanup.sweep(datetime.now(timezone.utc) + timedelta(days=2))
+    check(folders and not any((f / files.SAVING_MARKER).exists() for f in folders) and kept
+          and all(p.exists() for p in kept),
+          "its folder: no saving marker once the row is saved, and every file kept by the clean-up (QA-G2-6 never "
+          "touches a saved case)", len(kept))
     await tap(out, "confirm")
     check(out.sent[-1] == tg.NOTHING_TO_CONFIRM and len(cases(fay)) == 1,
-          "the old [Confirm & save]: 'Nothing to confirm yet' -- not filed twice", out.sent[-1])
+          "the old [Confirm & save]: 'Nothing to confirm yet' -- not filed twice (it was saved: no restart note)",
+          out.sent[-1])
     await command(out, tg.myreports_command, "/myreports")
     listed = out.buttons(len(out.sent) - 1)
     check(out.sent[-1].startswith("Your last 1 report") and any(d == tg_pdf.tap_data(rows[0].id) for d in listed.values()),
           "/myreports lists it with its PDF button: the person can find what was saved", out.sent[-1])
+
+
+# --- 4. the fixes' edges -----------------------------------------------------------
+
+GIL_CHAT = 5107
+F3 = "The photos for this draft are no longer on the server. Please send them again, then confirm."
+
+
+async def restart_markers() -> None:
+    print("4a. the restart note: only for a report a restart stopped (QA-G2-4)")
+    make_person("Gil Leakville", "gilqa", GIL_CHAT)
+    out = Outbox(GIL_CHAT)
+    await command(out, tg.start, "/start")
+    await photo(out)
+    check(marker(GIL_CHAT).is_file(), "(one photo sent: the report's marker)")
+    await command(out, tg.cancel_command, "/cancel")
+    check(not marker(GIL_CHAT).exists(), "/cancel: the report ends, and its marker with its photos")
+    await restart()
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.PHOTO_FIRST], "a restart after /cancel: no restart note, as before", out.sent[sent:])
+
+    await photo(out)
+    await restart()
+    await command(out, tg.start, "/start")
+    check(not marker(GIL_CHAT).exists(), "a restart, then /start first: the stopped report's marker goes")
+    await restart()
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.PHOTO_FIRST], "...so a later restart tells nothing", out.sent[sent:])
+
+    await photo(out)
+    await restart()
+    sent = len(out.sent)
+    await photo(out)
+    check(out.sent[sent:] == [tg.CHAT_FULL_RESTARTED_DROPPED, "📸 Got 1 photo. Send more, or tell me what happened.",
+                              flow.TEMPLATE_PROMPT] and marker(GIL_CHAT).is_file(),
+          "a photo first after a restart: told, then it starts the new report, with its own marker", out.sent[sent:])
+
+    Path(state.find_session(str(GIL_CHAT)).photo_paths[0]).unlink()  # as the api's day-old clean-up does
+    await restart()
+    check(not marker(GIL_CHAT).exists(), "a marker whose photo has gone: removed at start-up, nothing left to tell")
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.PHOTO_FIRST], "...and the chat isn't told", out.sent[sent:])
+
+    await photo(out)
+    with mock.patch("app.intake.telegram_bridge.sweep_orphans",
+                    return_value=[("made-up-draft", "dropped", str(GIL_CHAT))]):
+        bot = await restart()
+    check(bot.sent == [(str(GIL_CHAT), tg.CHAT_FULL_RESTARTED_DROPPED)] and not marker(GIL_CHAT).exists(),
+          "a chat told at start-up (a chat-owned draft let go): its marker goes", bot.sent)
+    sent = len(out.sent)
+    await text(out, "hello")
+    check(out.sent[sent:] == [tg.PHOTO_FIRST], "...so it isn't told twice", out.sent[sent:])
+
+
+async def old_buttons_and_gone_photos() -> None:
+    print("4b. an old button on photos with no draft yet (QA-G2-5); a draft's photos gone (F3)")
+    gil = cases_owner(GIL_CHAT)
+    out = Outbox(GIL_CHAT)
+    await command(out, tg.start, "/start")
+    await photo(out)
+    reads = len(Gemini.requests)
+    for data in ("side_left", "ins_aig", "body_Van"):
+        sent = len(out.sent)
+        await tap(out, data)
+        check(out.sent[sent:] == [tg.BUTTON_FROM_EARLIER] and len(Gemini.requests) == reads,
+              f"photos, no draft yet, an old [{data}]: 'That button is from an earlier report...' -- no AI request",
+              out.sent[sent:])
+    session = state.find_session(str(GIL_CHAT))
+    check(session.vehicle_body_type is None and session.damaged_side is None and session.insurer_name is None
+          and not session.pending_edits, "...and nothing of it kept for the new report")
+    await text(out, TEMPLATE_REPLY)
+    session = state.find_session(str(GIL_CHAT))
+    check(session.draft is not None and len(Gemini.requests) == reads + 1, "(the details: the draft, one request)")
+    for path in session.photo_paths:
+        Path(path).unlink()
+    await tap(out, "confirm")
+    check(out.sent[-1] == F3 and not cases(gil),
+          "a draft whose photos are gone from the server: 'The photos for this draft are no longer on the server...'",
+          out.sent[-1])
+    await command(out, tg.cancel_command, "/cancel")
+
+
+async def day_used_up_company_key() -> None:
+    print("4c. today's AI allowance used up on the company key's drafting models (QA-G3-3)")
+    from app.ai import allowance
+    from app.ai.keys import AiActor, resolve_keys
+
+    gil = cases_owner(GIL_CHAT)
+    out = Outbox(GIL_CHAT)
+    fingerprint = resolve_keys(AiActor.cli())[0].fingerprint
+    for model in PROD_PROFILE["gemini_model_chain"].split(","):
+        allowance.mark_spent(fingerprint, model)
+    try:
+        when = tg._reset_words(allowance.next_reset())
+        await command(out, tg.start, "/start")
+        reads, sent = len(Gemini.requests), len(out.sent)
+        await photo(out)
+        check(out.sent[sent] == tg.DAY_USED_UP_AHEAD.format(when=when) and len(Gemini.requests) == reads,
+              f"the report's first photo: 'Today's free AI allowance is used up... until {when} (Malaysia time)' -- "
+              "nothing sent", out.sent[sent:])
+        sent = len(out.sent)
+        await text(out, TEMPLATE_REPLY)
+        session = state.find_session(str(GIL_CHAT))
+        check(out.sent[-1] == tg.DAY_USED_UP.format(when=when) and len(Gemini.requests) == reads
+              and session.draft is None and len(session.photo_paths) == 1 and not cases(gil),
+              "the details anyway: 'used up, so I couldn't make the draft... works again after ...' -- nothing sent, "
+              "the photo kept, nothing filed", out.sent[sent:])
+    finally:
+        allowance.clear()
+    await text(out, TEMPLATE_REPLY)
+    check(state.find_session(str(GIL_CHAT)).draft is not None and len(Gemini.requests) == reads + 1,
+          "the allowance back: the same words make the draft")
+    await command(out, tg.cancel_command, "/cancel")
+
+
+def sweep_safety() -> None:
+    print("4d. the clean-up of cut-off saves never touches what it didn't mark, nor a saved case (QA-G2-6)")
+    later = datetime.now(timezone.utc) + timedelta(days=40)
+    stranger = files.incident_dir("made-up-unmarked-case")
+    (stranger / "photos" / "photo_01.jpg").write_bytes(b"not ours")
+    saved = cases(cases_owner(ANN_CHAT))[0]
+    files.mark_saving(saved.id)
+    kept = [p for f in incident_folders(saved.id) for p in f.rglob("*") if p.is_file() and p.name != files.SAVING_MARKER]
+    cleanup.sweep(later)
+    check((stranger / "photos" / "photo_01.jpg").exists(), "a folder with no case row and no marker: kept")
+    check(kept and all(p.exists() for p in kept) and not any(
+        (f / files.SAVING_MARKER).exists() for f in incident_folders(saved.id)),
+        "a marker left in a saved case's folder: the marker goes, every file kept")
+    files.mark_saving(saved.id)
+    removed = cleanup.sweep_unfinished_saves(later)
+    check(removed == 0 and kept and all(p.exists() for p in kept),
+          "...and the clean-up counts nothing removed for it", removed)
+    # A failed save, an hour and more ago, in an earlier month's folder, and
+    # a Confirm again under way now, in this month's: the same id, no row.
+    now = datetime.now(timezone.utc)
+    retried = "made-up-retried-save"
+    first_month = 1 if now.month != 1 else 2
+    earlier = Path(settings.storage_dir) / "incidents" / f"{now.year:04d}" / f"{first_month:02d}" / retried
+    (earlier / "photos").mkdir(parents=True)
+    (earlier / "photos" / "photo_01.jpg").write_bytes(b"first try")
+    (earlier / files.SAVING_MARKER).touch()
+    hours_ago = (now - timedelta(hours=3)).timestamp()
+    os.utime(earlier / files.SAVING_MARKER, (hours_ago, hours_ago))
+    files.mark_saving(retried)
+    (files.incident_dir(retried) / "photos" / "photo_01.jpg").write_bytes(b"second try")
+    both = [p for f in incident_folders(retried) for p in (f / "photos").glob("photo_*")]
+    removed = cleanup.sweep_unfinished_saves(now)
+    check(len(both) == 2 and all(p.exists() for p in both) and removed == 0,
+          "a save under way now in this month's folder: neither month's files are touched, though the "
+          "earlier month's marker is hours old", (removed, [str(p.relative_to(settings.storage_dir)) for p in both]))
+    removed = cleanup.sweep_unfinished_saves(now + timedelta(hours=2))
+    check(removed == 1 and not incident_folders(retried),
+          "...and an hour after the last try, still no case row: both folders go", removed)
+
+
+def cases_owner(chat: int) -> str:
+    db = SessionLocal()
+    try:
+        return db.query(ChatLink).filter(ChatLink.external_id == str(chat)).one().user_id
+    finally:
+        db.close()
 
 
 def make_ready() -> None:
@@ -906,6 +1153,10 @@ async def run_all() -> None:
         await restart_while_reading()
         await restart_in_render()
         await restart_after_save()
+        await restart_markers()
+        await old_buttons_and_gone_photos()
+        await day_used_up_company_key()
+    sweep_safety()
 
 
 def main() -> int:

@@ -591,6 +591,23 @@ def day_counts(api_key: str | None = None) -> dict[str, dict[str, int]]:
     return _read_day(safe_dir(root, "day") / f"{FILE_VERSION}-{key_tag(api_key)}.json")["counts"]
 
 
+def lane_stop(api_key: str | None = None, model: str | None = None, fingerprint: str | None = None) -> str | None:
+    """Why acquire() would refuse a request to `model` now (its LaneRefused
+    reason), read without taking a slot or counting anything; None when it
+    wouldn't -- the production lane never is. For a word before anything is
+    sent (the Telegram bot's "today's AI allowance is used up" when a
+    report's photos arrive, QA-G3-3). Never raises: when it can't tell,
+    None."""
+    if lane() != "staging":
+        return None
+    try:
+        if shared_dir() is None:
+            return "no shared quota folder, so staging can't see production's use of the key"
+        return staging_stop(day_counts(api_key), model, model_limit(model, fingerprint))
+    except Exception:
+        return None
+
+
 def extras_state(api_key: str | None = None, model: str | None = None, fingerprint: str | None = None) -> dict:
     """Production's extras tier and what it is worked out from:
     {"tier", "model", "limit", "used", "left", "known"}. RICH when the

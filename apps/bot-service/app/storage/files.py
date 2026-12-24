@@ -304,6 +304,38 @@ def remove_incident_dirs(incident_id: str) -> None:
                 shutil.rmtree(folder, ignore_errors=True)
 
 
+# A case's files written before its row (the Telegram bot's Confirm & save:
+# photos and PDF first, so no database lock is held while Chromium renders):
+# this empty file in the case's folder says so until the row is saved
+# (QA-G2-6). A restart in between leaves it -- the folder's photos with no
+# case row, which nothing else would ever remove -- for the clean-up
+# (intake/cleanup.sweep_unfinished_saves). A folder without it is never
+# that sweep's.
+SAVING_MARKER = ".saving"
+
+
+def mark_saving(incident_id: str) -> None:
+    """Before a save writes the case's first file: its marker (above)."""
+    (incident_dir(incident_id) / SAVING_MARKER).touch()
+
+
+def unmark_saving(incident_id: str) -> None:
+    """Once the case's row is saved: its marker gone, from every month's
+    folder (remove_incident_dirs). Never raises: a marker left in a saved
+    case's folder is only removed by the next sweep (its row is there)."""
+    root = Path(settings.storage_dir) / "incidents"
+    if not incident_id or incident_id in (".", "..") or "/" in incident_id or "\\" in incident_id or not root.is_dir():
+        return
+    try:
+        for year in root.iterdir():
+            if year.is_dir():
+                for month in year.iterdir():
+                    if month.is_dir():
+                        (month / incident_id / SAVING_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("The saving marker of %s wasn't removed (%s)", incident_id, type(exc).__name__)
+
+
 def case_id_for_file(rel_path: str) -> str | None:
     """The case a /files path (relative to storage_dir) belongs to, from
     where cases keep their files: incidents/{year}/{month}/{case id}/...

@@ -13,6 +13,9 @@
 - Public reports' leftovers: submission rows whose report is gone, spam
   blocks that have run out, and intake/ folders with no draft behind them
   (a finalize or save stopped half-way) once ORPHAN_FOLDER_AGE old.
+- A Telegram Confirm & save a restart cut off after its photos were copied
+  into the case's incidents/ folder and before its case row (QA-G2-6):
+  those folders, marked while the save ran, once UNFINISHED_SAVE_AGE old.
 - STORAGE_DIR/ai_derived/ files (the reading's close-ups; the zone calls'
   grid copies of before their retirement, Dec 2026) unchanged for
   DRAFT_MAX_IDLE (contract 9).
@@ -57,7 +60,7 @@ from app.reports import observations, retention
 from app.reports.case_delete import forget_case_rows
 from app.reports.db import SessionLocal
 from app.reports.models import IntakePhoto, IntakeSession, Report
-from app.storage.files import tmp_dir
+from app.storage.files import SAVING_MARKER, remove_incident_dirs, tmp_dir, unmark_saving
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +70,11 @@ SWEEP_EVERY = timedelta(hours=6)
 # An intake/ folder with no draft is left this long: public.save_submission
 # writes the files before the rows that go with them.
 ORPHAN_FOLDER_AGE = timedelta(hours=24)
+# A Telegram Confirm & save's files with no case row are left this long
+# after their marker (storage/files.SAVING_MARKER) was made: a save takes
+# minutes at most (photos, up to a 2-minute wait for a render slot, then
+# the render's own time limit), so one older than this was cut off.
+UNFINISHED_SAVE_AGE = timedelta(hours=1)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -146,6 +154,55 @@ def _sweep_intake_folders(now: datetime) -> int:
                 removed += 1
             except OSError:
                 continue
+        return removed
+    finally:
+        db.close()
+
+
+def sweep_unfinished_saves(now: datetime | None = None) -> int:
+    """incidents/{year}/{month}/{id}/ folders holding SAVING_MARKER -- the
+    files a Telegram Confirm & save wrote before its case row -- whose row
+    never came: a restart cut the save off (QA-G2-6). Those folders (every
+    month's of that id) are removed, the photos with them: there is no case
+    to keep them for, and retention starts from case rows, so nothing else
+    ever would. Never a folder without the marker, never one whose id has a
+    case row (whatever its status; a marker left there just goes), and
+    never an id with a marker touched in the last UNFINISHED_SAVE_AGE in
+    any month's folder: a save may still be under way (a Confirm again
+    after a failed save, in a new month, marks the new month's folder).
+    Returns how many cases' folders were removed."""
+    now = now or datetime.now(timezone.utc)
+    root = Path(settings.storage_dir) / "incidents"
+    if not root.is_dir():
+        return 0
+    cutoff = (now - UNFINISHED_SAVE_AGE).timestamp()
+    found: set[str] = set()
+    young: set[str] = set()
+    try:
+        markers = list(root.glob(f"*/*/*/{SAVING_MARKER}"))
+    except OSError:
+        return 0
+    for marker in markers:
+        try:
+            if marker.is_symlink() or marker.parent.is_symlink():
+                continue
+            (young if marker.stat().st_mtime >= cutoff else found).add(marker.parent.name)
+        except OSError:
+            young.add(marker.parent.name)  # can't tell its age: left alone
+    found -= young
+    if not found:
+        return 0
+    db = SessionLocal()
+    try:
+        saved = {rid for (rid,) in db.query(Report.id).filter(Report.id.in_(sorted(found)))}
+        removed = 0
+        for report_id in sorted(found):
+            # Asked again, one by one, right before: never a saved case's.
+            if report_id in saved or db.get(Report, report_id) is not None:
+                unmark_saving(report_id)
+                continue
+            remove_incident_dirs(report_id)
+            removed += 1
         return removed
     finally:
         db.close()
@@ -250,6 +307,15 @@ def sweep(now: datetime | None = None) -> dict:
     finally:
         db.close()
     orphan_folders = _sweep_intake_folders(now)
+    unfinished_saves = 0
+    try:
+        unfinished_saves = sweep_unfinished_saves(now)
+    except Exception as exc:
+        # Its kind only; the next pass tries again.
+        logger.error("Cleanup: couldn't sweep the unfinished Telegram saves (%s)", type(exc).__name__)
+    if unfinished_saves:
+        logger.info("Cleanup removed the files of %d Telegram save(s) a restart cut off (no case row)",
+                    unfinished_saves)
 
     removed_tmp = 0
     cutoff = (now - TMP_MAX_AGE).timestamp()

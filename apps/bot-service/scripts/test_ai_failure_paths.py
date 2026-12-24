@@ -20,9 +20,12 @@ routes and the bot through them. Here:
      notice. GEMINI_STAGING_DAY_MAX=0 stops staging on a day with no
      request yet (the 0-call way to run the staging test);
   2. the bot's light draft (production's TELEGRAM_FULL_DETECTION=false) on
-     the staging lane at its day cap: the photos and the details -> a reply,
-     the photos kept in the chat, nothing filed, nothing sent; the cap back
-     -> the same words again make the draft;
+     the staging lane at its day cap: the photos and the details -> a reply
+     that says the day's allowance is used up and when it comes back, in
+     Malaysia time (QA-G3-3, fixed), the photos kept in the chat, nothing
+     filed, nothing sent; the cap back -> the same words again make the
+     draft. A report's first photo at the cap is told so at once, with
+     nothing sent (QA-G3-3); the reset in Malaysia time;
   3. the website's message for each way Google can fail a reading -- busy
      (503) on every model, the day's allowance used up (429 per day), every
      model timing out, the first model busy and the last one's day spent,
@@ -343,6 +346,32 @@ def filed_count() -> int:
         db.close()
 
 
+def reset_words() -> None:
+    """The reset as the bot says it (QA-G3-3): Google's day ends at
+    midnight Pacific -- 08:00 UTC, 4 pm Malaysia time, in winter; 3 pm
+    while the US keeps summer time."""
+    from datetime import datetime, timezone
+
+    import app.channels.telegram as tg
+
+    utc = timezone.utc
+    at = datetime(2026, 12, 24, 3, 0, tzinfo=utc)  # 11 am in Malaysia
+    reset = allowance.next_reset(at)
+    check(reset == datetime(2026, 12, 24, 8, 0, tzinfo=utc) and tg._reset_words(reset, at) == "4 pm today",
+          "24 Dec, 11 am Malaysia time: the day comes back at 08:00 UTC, said '4 pm today'",
+          (reset, tg._reset_words(reset, at)))
+    at = datetime(2026, 12, 24, 9, 30, tzinfo=utc)  # 5:30 pm in Malaysia, after the reset
+    reset = allowance.next_reset(at)
+    check(tg._reset_words(reset, at) == "4 pm tomorrow", "after the reset: '4 pm tomorrow'",
+          tg._reset_words(reset, at))
+    at = datetime(2026, 7, 1, 2, 0, tzinfo=utc)
+    reset = allowance.next_reset(at)
+    check(tg._reset_words(reset, at) == "3 pm today", "in July (US summer time): '3 pm today'",
+          tg._reset_words(reset, at))
+    check(tg._reset_words(datetime(2026, 12, 26, 8, 30, tzinfo=utc), datetime(2026, 12, 24, 3, tzinfo=utc))
+          == "4:30 pm on Sat 26 Dec", "further off: the day named, minutes when there are any")
+
+
 def bot_day_cap() -> None:
     import app.channels.telegram as tg
     from app.conversation import state
@@ -365,11 +394,14 @@ def bot_day_cap() -> None:
         check(len(t.REQUESTS) == before and staging_sent() == sent_before,
               "the photos and the details at the cap: nothing sent to Google, nothing counted",
               (len(t.REQUESTS) - before, staging_sent() - sent_before))
-        check(reply == tg.DRAFT_FAILED and plain(reply) and "photos are kept" in reply,
+        when = tg._reset_words(allowance.next_reset())
+        check(reply == tg.DAY_USED_UP.format(when=when) and plain(reply) and "photos are kept" in reply
+              and reply != tg.DRAFT_FAILED,
               "the bot answers plainly that it couldn't make the draft and the photos are kept", out.sent[said:])
-        known("QA-G3-3", not any(w in reply for w in ("used up", "4 pm", "reset")),
-              "the bot doesn't say the day's AI allowance is used up or when it comes back (the website does): "
-              "'send your message again' can't work before the reset", reply)
+        check(all(w in reply for w in ("used up", "resets", "Malaysia time")) and when.endswith(("today", "tomorrow"))
+              and (" pm " in f"{when} " or " am " in f"{when} "),
+              f"QA-G3-3 fixed: ... and that today's AI allowance is used up, back after {when} (Malaysia time) -- "
+              "not 'send your message again', which can't work before the reset", reply)
         check(session is not None and len(session.photo_paths) == 3 and all(Path(p).exists() for p in session.photo_paths)
               and session.draft is None and filed_count() == filed,
               "the 3 photos are kept in the chat, no draft is made and nothing is filed",
@@ -383,6 +415,32 @@ def bot_day_cap() -> None:
               and session.draft.damage_summary and len(t.REQUESTS) > before and filed_count() == filed,
               "the cap back: the same words again make the draft (under review, nothing filed)",
               (session and session.stage, out.sent[said:]))
+        ahead_head = tg.DAY_USED_UP_AHEAD.split("{when}")[0]
+        check(not any(s.startswith(ahead_head) for s in out.sent),
+              "the report's photos came while the day had room: no word about the allowance then", out.sent[:3])
+
+        # QA-G3-3: a report's first photo when the day is used up already --
+        # said at once, before the details, with nothing sent.
+        state.reset_session(str(CHAT))
+        settings.gemini_staging_day_max = 0
+        before, said, counted = len(t.REQUESTS), len(out.sent), staging_sent()
+        await tg.handle_photo(update(out, photo=True), None)
+        ahead = tg.DAY_USED_UP_AHEAD.format(when=tg._reset_words(allowance.next_reset()))
+        session = state.find_session(str(CHAT))
+        check(out.sent[said:said + 1] == [ahead] and len(t.REQUESTS) == before and staging_sent() == counted
+              and session is not None and len(session.photo_paths) == 1,
+              "QA-G3-3 fixed: the first photo at the cap is told at once that today's AI allowance is used up and "
+              "when it comes back -- nothing sent, the photo kept", out.sent[said:])
+        said = len(out.sent)
+        await tg.handle_photo(update(out, photo=True), None)
+        check(ahead not in out.sent[said:] and len(session.photo_paths) == 2,
+              "... once per report: not again for its next photo", out.sent[said:])
+        settings.gemini_staging_day_max = 300
+        state.reset_session(str(CHAT))
+        said = len(out.sent)
+        await tg.handle_photo(update(out, photo=True), None)
+        check(not any(s.startswith(ahead_head) for s in out.sent[said:]) and len(t.REQUESTS) == before,
+              "the cap back: a new report's first photo gets no such word (and sends nothing)", out.sent[said:])
 
     try:
         with t.Settings(**production(**staging_lane(300))), \
@@ -516,6 +574,7 @@ def main() -> int:
     t.init_db()
     for name, fn in (("1. the website on the staging lane at its day cap", website_day_cap),
                      ("2. the bot's light draft on the staging lane at its day cap", bot_day_cap),
+                     ("2b. the bot's words for the reset, in Malaysia time", reset_words),
                      ("3. the website's message for each way Google fails a reading", website_messages)):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed, {len(KNOWN)} known findings")
