@@ -13,7 +13,7 @@ import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
-import { AUTO_RESUME_GAP_MS, AUTO_RESUME_MS, LinkMeter, isUnsent, linkTooSlowFor, mayStartUpload } from "@/lib/uploadPacing";
+import { AUTO_RESUME_MS, LinkMeter, isUnsent, linkTooSlowFor, mayStartUpload, wakeGapMs } from "@/lib/uploadPacing";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -195,6 +195,14 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   const timedResumeUsedRef = useRef(false);
   // The paused photo tried by itself; the rest follow once it is in.
   const probeKeyRef = useRef<string | null>(null);
+  // The probe was started by a wake or the timer (not a Retry press): it is
+  // judged sooner (R3-L2).
+  const probeByItselfRef = useRef(false);
+  // Probes in a row that did not get their photo in: wakes back off (R3-L2).
+  const failedProbesRef = useRef(0);
+  // The page is gone (an in-app link after the leave warning): an upload
+  // still running then starts, pauses or resumes nothing (review R3-L3).
+  const unmountedRef = useRef(false);
   const resumeRef = useRef<(mode: "probe" | "all") => void>(() => {});
   // The link's speed measured once: then a fast link takes 3 at once.
   const measuredRef = useRef(false);
@@ -414,11 +422,13 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
 
   // Paused photos are tried again by themselves when the connection may be
   // better: back online, a new kind of connection, the tab shown again
-  // (review R2-M1). Not just after the pause, so a flapping connection
-  // can't burn data try after try.
+  // (review R2-M1). Not within wakeGapMs of the pause (1 min, backing off to
+  // 15 min after probes that fail), so a flapping connection can't burn data
+  // try after try (R3-L2).
   useEffect(() => {
+    unmountedRef.current = false;
     const wake = () => {
-      if (Date.now() - pausedAtRef.current >= AUTO_RESUME_GAP_MS) resumeRef.current("probe");
+      if (Date.now() - pausedAtRef.current >= wakeGapMs(failedProbesRef.current)) resumeRef.current("probe");
     };
     const shown = () => {
       if (document.visibilityState === "visible") wake();
@@ -431,7 +441,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     document.addEventListener("visibilitychange", shown);
     conn?.addEventListener("change", changed);
     const timers = resumeTimerRef;
+    const gone = unmountedRef;
     return () => {
+      gone.current = true;
       window.removeEventListener("online", wake);
       document.removeEventListener("visibilitychange", shown);
       conn?.removeEventListener("change", changed);
@@ -485,6 +497,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   /** The link proved too slow at `rate` (bytes a second): photos it can't
    * carry wait, paused. The first pause also sets up the one timed try. */
   function pauseAt(rate: number) {
+    if (unmountedRef.current) return;
     const was = pausedRateRef.current;
     pausedRateRef.current = was === null ? rate : Math.min(was, rate);
     if (was !== null) return;
@@ -500,11 +513,15 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
 
   /** Photos waiting to start that the link can't carry at the paused rate
    * become "paused": kept, no data spent on them; smaller ones go on
-   * (review R2-L2). */
+   * (review R2-L2). A probe held before it started has failed (R3-L1). */
   function holdQueue() {
     const rate = pausedRateRef.current;
     const held = (u: UploadItem) => rate !== null && u.status === "queued" && linkTooSlowFor(rate, u.size);
     if (!uploadsRef.current.some(held)) return;
+    if (uploadsRef.current.some((u) => u.key === probeKeyRef.current && held(u))) {
+      probeKeyRef.current = null;
+      failedProbesRef.current += 1;
+    }
     uploadsRef.current = uploadsRef.current.map((u) =>
       held(u) ? { ...u, status: "paused", reason: PAUSED_REASON, error: PAUSED_MESSAGE } : u
     );
@@ -515,14 +532,24 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
    * "probe": by themselves (the connection may be better): one photo first,
    * the rest once it is in. Either way the old average is forgotten. */
   function resumePaused(mode: "probe" | "all") {
+    if (unmountedRef.current) return;
     const paused = uploadsRef.current.filter((u) => u.status === "paused");
+    // A probe whose photo is no longer on its way is over (review R3-L1).
+    const probe = probeKeyRef.current;
+    if (probe && !uploadsRef.current.some((u) => u.key === probe && (u.status === "queued" || u.status === "uploading" || u.status === "retrying"))) {
+      probeKeyRef.current = null;
+    }
     if (mode === "probe" && (!paused.length || probeKeyRef.current)) return;
     if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
     resumeTimerRef.current = null;
     pausedRateRef.current = null;
     linkMeter.restartAverage();
-    if (mode === "all") timedResumeUsedRef.current = false;
+    // One timed try per pause, whatever started the probe; it comes back
+    // once a photo is in or the person presses something.
+    timedResumeUsedRef.current = mode === "probe";
+    if (mode === "all") failedProbesRef.current = 0;
     probeKeyRef.current = mode === "probe" ? paused[0].key : null;
+    probeByItselfRef.current = mode === "probe";
     const back = new Set((mode === "probe" ? paused.slice(0, 1) : paused).map((u) => u.key));
     if (!back.size) return;
     uploadsRef.current = uploadsRef.current.map((u) =>
@@ -535,7 +562,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
 
   function pump() {
     const id = draftIdRef.current;
-    if (!id) return;
+    if (!id || unmountedRef.current) return;
     // How many go up at once: three keeps a 70-photo case moving (the server
     // does thumbnail work per upload); one at a time until the link is
     // measured, and while it is too slow for the next photo
@@ -562,6 +589,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
       patchUpload(next.key, { status: "uploading", sent: 0, waiting: false });
       uploadIntakePhoto(id, next.file, next.position, {
         link: linkMeter,
+        probe: probeKeyRef.current === next.key && probeByItselfRef.current,
         onProgress: (sent) => {
           noteSent(next.key, sent);
           // The link's speed just measured: a fast one takes 3 at once (R2-L1).
@@ -601,8 +629,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
               prev && !prev.photos.some((p) => p.id === shown.id) ? { ...prev, photos: [...prev.photos, shown].sort(byPosition) } : prev
             );
           }
-          // The paused photo tried by itself is in: the link carries photos
-          // again, so the rest go too.
+          // A photo is in: wakes stop backing off. The paused photo tried by
+          // itself is in: the link carries photos again, so the rest go too.
+          failedProbesRef.current = 0;
           if (probeKeyRef.current === next.key) resumePaused("all");
         })
         .catch((e: unknown) => {
@@ -611,7 +640,10 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           if (isTooSlow(e)) {
             // The link can't carry this photo now: it waits, paused, with the
             // waiting photos too big for the link (review M2, R2-M1).
-            if (probeKeyRef.current === next.key) probeKeyRef.current = null;
+            if (probeKeyRef.current === next.key) {
+              probeKeyRef.current = null;
+              failedProbesRef.current += 1;
+            }
             patchUpload(next.key, { status: "paused", error, reason });
             pauseAt(e instanceof IntakeRequestError && e.linkBytesPerSec !== null ? e.linkBytesPerSec : 0);
           } else if (isTransientFailure(e) && next.attempts < UPLOAD_RETRY_DELAYS_MS.length) {
@@ -625,7 +657,10 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
               pump();
             }, wait);
           } else {
-            if (probeKeyRef.current === next.key) probeKeyRef.current = null;
+            if (probeKeyRef.current === next.key) {
+              probeKeyRef.current = null;
+              failedProbesRef.current += 1;
+            }
             patchUpload(next.key, { status: "failed", error, reason, permanent: isPermanentFailure(e) });
           }
         })
@@ -710,7 +745,9 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     resumeTimerRef.current = null;
     pausedRateRef.current = null;
     probeKeyRef.current = key !== undefined && uploadsRef.current.some((u) => u.key === key && u.status === "paused") ? key : null;
+    probeByItselfRef.current = false;
     timedResumeUsedRef.current = false;
+    failedProbesRef.current = 0;
     linkMeter.restartAverage();
     uploadsRef.current = uploadsRef.current.map((u) =>
       retried.has(u.key) ? { ...u, status: "queued", attempts: 0, error: undefined, reason: undefined } : u

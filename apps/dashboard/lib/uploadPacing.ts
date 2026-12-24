@@ -39,6 +39,14 @@ export function uploadCapMs(bytes: number): number {
  * doesn't count, short enough that a hopeless link spends little data. */
 export const UPLOAD_JUDGE_MS = 3 * 60_000;
 
+/** A probe (a paused photo tried by itself, to see whether the link is
+ * better) is judged sooner: from UPLOAD_PROBE_JUDGE_MS, on the link's
+ * average since UPLOAD_PROBE_BASE_MS into the try (after the first burst the
+ * browser hands to the socket at once). A link still hopeless then costs
+ * well under a minute of it, not three (review R3-L2). */
+export const UPLOAD_PROBE_JUDGE_MS = 45_000;
+export const UPLOAD_PROBE_BASE_MS = 10_000;
+
 /** Checks run about every second. A gap longer than this between two means
  * the tab was frozen or throttled (a phone's screen locked, another app in
  * front): the first check after it judges nothing, so progress the browser
@@ -69,15 +77,18 @@ export class UploadWatch {
   private frozenMs = 0;
   private loaded = 0;
   private sentAt: number | null = null;
+  private readonly probe: boolean;
+  private base: { ran: number; sent: number } | null = null;
   /** The link's average (bytes a second) when the try was judged too slow. */
   tooSlowRate: number | null = null;
 
-  constructor(bytes: number, now: number, linkTotal: number | null = null) {
+  constructor(bytes: number, now: number, linkTotal: number | null = null, probe = false) {
     this.bytes = bytes;
     this.startedAt = now;
     this.lastMoveAt = now;
     this.lastCheckAt = now;
     this.linkAtStart = linkTotal;
+    this.probe = probe;
   }
 
   /** Bytes sent so far (the browser's upload progress, `loaded`). Returns
@@ -110,20 +121,26 @@ export class UploadWatch {
     if (this.sentAt !== null) return now - this.sentAt > UPLOAD_ANSWER_MS ? "no_answer" : null;
     if (now - this.lastMoveAt > UPLOAD_STALL_MS) return "stalled";
     const ran = now - this.startedAt - this.frozenMs;
-    if (ran >= UPLOAD_JUDGE_MS) {
-      const sent = this.linkAtStart !== null && linkTotal !== null ? linkTotal - this.linkAtStart : this.loaded;
-      const perMs = sent / ran;
-      // At the link's average so far, this photo alone would take longer
-      // than its cap (for a 4 MB photo, under UPLOAD_FLOOR_BYTES_PER_S), and
-      // the rest of it would not arrive within UPLOAD_JUDGE_MS even so: a
-      // photo nearly sent is let finish (review R2-L1).
-      const restMs = perMs > 0 ? (this.bytes - this.loaded) / perMs : Infinity;
-      if (perMs * uploadCapMs(this.bytes) < this.bytes && restMs > UPLOAD_JUDGE_MS) {
-        this.tooSlowRate = perMs * 1000;
+    const sent = this.linkAtStart !== null && linkTotal !== null ? linkTotal - this.linkAtStart : this.loaded;
+    if (this.probe) {
+      if (this.base === null && ran >= UPLOAD_PROBE_BASE_MS) this.base = { ran, sent };
+      if (this.base !== null && ran >= UPLOAD_PROBE_JUDGE_MS && this.tooSlowAt((sent - this.base.sent) / (ran - this.base.ran))) {
         return "too_slow";
       }
     }
+    if (ran >= UPLOAD_JUDGE_MS && this.tooSlowAt(sent / ran)) return "too_slow";
     return null;
+  }
+
+  /** At this link rate (bytes a ms), this photo alone would take longer
+   * than its cap (for a 4 MB photo, under UPLOAD_FLOOR_BYTES_PER_S), and the
+   * rest of it would not arrive within UPLOAD_JUDGE_MS even so: a photo
+   * nearly sent is let finish (review R2-L1). */
+  private tooSlowAt(perMs: number): boolean {
+    const restMs = perMs > 0 ? (this.bytes - this.loaded) / perMs : Infinity;
+    if (perMs * uploadCapMs(this.bytes) >= this.bytes || restMs <= UPLOAD_JUDGE_MS) return false;
+    this.tooSlowRate = perMs * 1000;
+    return true;
   }
 }
 
@@ -169,13 +186,23 @@ export function isUnsent(status: string): boolean {
 }
 
 /** Paused photos (the link too slow for them) are tried again by
- * themselves: one photo first, the rest once it is in. When: the browser
- * goes online, the connection type changes, the tab is shown again (each
- * not within AUTO_RESUME_GAP_MS of the pause), and once AUTO_RESUME_MS after
- * a pause (review R2-M1). At under 4 KB/s each such try costs at most about
- * 3 min of the link (under 0.7 MB). */
+ * themselves: one photo first (a probe), the rest once it is in. When: the
+ * browser goes online, the connection type changes, the tab is shown again
+ * (each not within wakeGapMs of the pause), and once AUTO_RESUME_MS after a
+ * pause unless a wake came first (review R2-M1). A probe on a link still
+ * under 4 KB/s costs under a minute of it (UPLOAD_PROBE_JUDGE_MS). */
 export const AUTO_RESUME_MS = 5 * 60_000;
 export const AUTO_RESUME_GAP_MS = 60_000;
+export const AUTO_RESUME_MAX_GAP_MS = 15 * 60_000;
+
+/** How long after a pause a wake may start a probe: 1 min, then 2, 4, 8
+ * and at most 15 min after each probe in a row that did not get its photo
+ * in, so frequent wakes on a hopeless link spend little data (review
+ * R3-L2). Back to 1 min once a photo arrives or the person presses Resume,
+ * Retry or adds photos. */
+export function wakeGapMs(failedProbes: number): number {
+  return Math.min(AUTO_RESUME_MAX_GAP_MS, AUTO_RESUME_GAP_MS * 2 ** Math.max(0, failedProbes));
+}
 
 /** Whether the link's average (LinkMeter.averageBytesPerSec) is too slow for
  * a photo of nextBytes: what UploadWatch would give up as "too slow" (for a 4

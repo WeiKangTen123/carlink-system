@@ -444,6 +444,9 @@ export type UploadOptions = {
   /** The link's meter, shared by every upload of the page: this try adds
    * its bytes to it, and is judged "too slow" on the link as a whole. */
   link?: LinkMeter;
+  /** A paused photo tried by itself to see whether the link is better:
+   * judged sooner (UploadWatch, review R3-L2). */
+  probe?: boolean;
 };
 
 /** POST /intake/{id}/photos: one photo, sent exactly as it is (the file's
@@ -466,7 +469,7 @@ export function uploadIntakePhoto(
   return new Promise((resolve, reject) => {
     const link = opts.link;
     const xhr = new XMLHttpRequest();
-    const watch = new UploadWatch(file.size, Date.now(), link ? link.total : null);
+    const watch = new UploadWatch(file.size, Date.now(), link ? link.total : null, Boolean(opts.probe));
     let verdict: WatchVerdict | null = null;
     const checks: { timer?: ReturnType<typeof setInterval> } = {};
     const stop = () => clearInterval(checks.timer);
