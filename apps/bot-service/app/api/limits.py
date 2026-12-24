@@ -135,8 +135,10 @@ rendering_now = _OneAtATime()
 
 # --------------------------------------------------------------- photos
 
-# Photos added on the report form (POST /reports/{id}/upload-photos), for
-# unvetted accounts. Each can be 25 MB of the shared
+# Photos added on the report form (POST /reports/{id}/upload-photos), to a
+# New Intake draft (POST /intake/{id}/photos, S-M2) and through the Telegram
+# bot (its own process, its own count), for unvetted accounts: one count per
+# account across the api's two routes. Each can be 25 MB of the shared
 # disk in storage/tmp until the case is saved (or the day-old sweep), and a
 # case rarely gets more than a few dozen: 60 an hour leaves room for a big
 # one while stopping a script filling the disk.

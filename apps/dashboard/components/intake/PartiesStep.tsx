@@ -6,6 +6,7 @@ import type { InsuranceDetails, PersonInvolved, PoliceReportDetails, ReportData,
 import { useCurrentUser } from "@/components/CurrentUser";
 import { ConfirmAiButton, FieldReviewControls } from "@/components/FieldReviewControls";
 import { dropNaFor, keysInState, markChecked, partyViews, PARTY_REVIEW_KEYS as K, type FieldView, type ReviewAction } from "@/lib/fieldReview";
+import { hourlyStepLine } from "@/lib/hourlyHold";
 import { POLICE_ANSWERS, POLICE_NOT_KNOWN, policeFields, policeSectionAnswer, type PoliceAnswer } from "@/lib/policeReport";
 import type { Review } from "@/lib/review";
 
@@ -15,6 +16,9 @@ type Props = {
   finalizing: boolean;
   /** Photos still uploading: filing the case now would leave them out. */
   uploading: boolean;
+  /** How many photos are held for the account's hourly photo limit when
+   * they are the only ones not in yet (lib/hourlyHold.ts), else 0. */
+  heldForHour?: number;
   onBack: () => void;
   onFinalize: () => void;
   /** Field review (IntakeState.review): absent from an older API. */
@@ -60,7 +64,7 @@ function ReviewedField({
 /** Step 4. Everything here stays on the Case Record (the case page's
  * drawer); none of it is printed on the report. Type of claim is asked on
  * step 3 with the other Cover Page facts. */
-export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onFinalize, review, savedData }: Props) {
+export function PartiesStep({ data, onChange, finalizing, uploading, heldForHour = 0, onBack, onFinalize, review, savedData }: Props) {
   const user = useCurrentUser();
   const people = data.people_involved || [];
   const witnesses = data.witnesses || [];
@@ -237,7 +241,11 @@ export function PartiesStep({ data, onChange, finalizing, uploading, onBack, onF
         <button type="button" className="btn-secondary-modern" onClick={onBack} disabled={finalizing}>
           <ArrowLeft style={{ width: 14, height: 14 }} /> Back
         </button>
-        {uploading && <span className="intake-muted">Waiting for photos to finish uploading…</span>}
+        {uploading && (
+          <span className="intake-muted" role="status">
+            {heldForHour ? hourlyStepLine(heldForHour) : "Waiting for photos to finish uploading…"}
+          </span>
+        )}
         <button type="button" className="btn-primary-modern" onClick={onFinalize} disabled={finalizing || uploading}>
           {finalizing ? <Loader2 className="spin" style={{ width: 15, height: 15 }} /> : <CheckCircle2 style={{ width: 15, height: 15 }} />}
           {finalizing ? "Filing case…" : "File case"}

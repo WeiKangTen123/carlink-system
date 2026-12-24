@@ -225,6 +225,11 @@ const PERMANENT_STATUSES = new Set([400, 404, 409, 413, 415, 422]);
 // Refusals that sending again won't fix, whatever their status (disk_full
 // is 507, not_allowed 403).
 const PERMANENT_CODES = new Set<string>([...AI_OFF_CODES, "draft_limit", "case_limit", "disk_full", "not_allowed"]);
+// The hourly photo budget of an account without staff access (429
+// rate_limited, the API's words in the tooltip; system check S-M2): not
+// sent again by itself -- it won't clear in seconds -- but not permanent
+// either, so the person can press Retry later.
+const HOURLY_LIMIT_CODE = "rate_limited";
 
 /** IntakeRequestError codes of a photo upload the page gave up
  * (uploadIntakePhoto): nothing sent for UPLOAD_STALL_MS, or the link too
@@ -239,12 +244,20 @@ export function isTooSlow(e: unknown): boolean {
   return e instanceof IntakeRequestError && e.code === UPLOAD_TOO_SLOW;
 }
 
+/** The photo was refused for the account's hourly photo limit: the wizard
+ * then holds every photo still waiting (lib/hourlyHold.ts; review M2 of
+ * PR #148). */
+export function isHourlyLimit(e: unknown): boolean {
+  return e instanceof IntakeRequestError && e.code === HOURLY_LIMIT_CODE;
+}
+
 /** No answer, or an answer that says "try again later". Not a photo that
  * went too slowly to finish (UPLOAD_TOO_SLOW): sending it again by itself
  * would only spend more mobile data; the person may press Retry. */
 export function isTransientFailure(e: unknown): boolean {
   return (
     e instanceof IntakeRequestError &&
+    e.code !== HOURLY_LIMIT_CODE &&
     e.code !== UPLOAD_TOO_SLOW &&
     (e.status === null || TRANSIENT_STATUSES.has(e.status))
   );
@@ -264,6 +277,7 @@ export function uploadFailureReason(e: unknown): string {
   if (e.timedOut) return "Timed out";
   if (e.code === "disk_full") return "Server full";
   if (e.code === "not_allowed") return "Not allowed";
+  if (e.code === HOURLY_LIMIT_CODE) return "Hourly limit";
   switch (e.status) {
     case null:
       return "No connection";

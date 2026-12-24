@@ -372,6 +372,11 @@ def get_intake(report_id: str, user: CurrentUser = Depends(visible_case)) -> dic
         db.close()
 
 
+def _same_photo(db, report_id: str, sha: str) -> IntakePhoto | None:
+    """The draft's photo with these uploaded bytes (IntakePhoto.sha256), if any."""
+    return db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id, IntakePhoto.sha256 == sha).first()
+
+
 @router.post("/{report_id}/photos")
 def upload_intake_photo(
     report_id: str,
@@ -385,6 +390,16 @@ def upload_intake_photo(
 
     Plain `def`: FastAPI runs it in its threadpool, which keeps the hashing
     and thumbnail/preview generation off the event loop.
+
+    An account without staff access (limits._unvetted) is held to the
+    case form's hourly photo budget (limits.PHOTOS_PER_HOUR; 429
+    rate_limited), one count per account for the case form and New Intake
+    (the Telegram bot, its own process, keeps its own): counted before
+    anything is written -- after a photo the draft already has is answered
+    as a duplicate -- and given back for a photo not kept (refused, failed,
+    or a duplicate sent at the same time). Before, this route took any
+    number an hour, up to 5 drafts x MAX_DRAFT_BYTES of the shared disk
+    (system check S-M2).
     """
     ext = Path(file.filename or "").suffix.lower() or ".jpg"
     if ext not in ALLOWED_PHOTO_EXTENSIONS:
@@ -395,6 +410,7 @@ def upload_intake_photo(
     limits.require_disk_space()
 
     db = SessionLocal()
+    counted = kept = False
     try:
         _load_draft(db, report_id, mutating=True)
         if db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).count() >= MAX_PHOTOS_PER_CASE:
@@ -402,21 +418,39 @@ def upload_intake_photo(
         used = db.query(func.coalesce(func.sum(IntakePhoto.size_bytes), 0)).filter(IntakePhoto.report_id == report_id).scalar()
         if used >= MAX_DRAFT_BYTES:
             raise HTTPException(status_code=409, detail="This intake has reached its storage limit.")
+        # Its size and hash first, from the copy FastAPI already holds (the
+        # whole body is read before this runs): over 25MB is refused with
+        # nothing written, and a photo the draft already has -- a retry of
+        # a try that did land, a folder dropped again -- is answered before
+        # it is counted, so it never takes one of the hour's slots, not
+        # even at the limit (review L1 of PR #148).
+        digest = hashlib.sha256()
+        size = 0
+        while chunk := file.file.read(_CHUNK):
+            size += len(chunk)
+            if size > MAX_PHOTO_SIZE_BYTES:
+                break
+            digest.update(chunk)
+        if size > MAX_PHOTO_SIZE_BYTES:
+            raise HTTPException(status_code=413, detail=f"'{file.filename}' is over the 25MB limit.")
+        sha = digest.hexdigest()
+        duplicate = _same_photo(db, report_id, sha)
+        if duplicate:
+            # The same file dropped twice (common when adding a second batch
+            # from the same folder). Not an error -- the browser shows it as
+            # skipped.
+            return {"duplicate_of": duplicate.id}
+        # After the checks above (nothing counted for a 409, a 413 or a
+        # duplicate), before a byte is written; whoever uploads is charged,
+        # not the draft's owner.
+        counted = limits.charge_photo_uploads(user, 1)
 
         photo_id = gen_id()
         dest = intake_dir(report_id) / f"{photo_id}{ext}"
-        digest = hashlib.sha256()
-        size = 0
+        file.file.seek(0)
         with open(dest, "wb") as out:
             while chunk := file.file.read(_CHUNK):
-                size += len(chunk)
-                if size > MAX_PHOTO_SIZE_BYTES:
-                    break
-                digest.update(chunk)
                 out.write(chunk)
-        if size > MAX_PHOTO_SIZE_BYTES:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=413, detail=f"'{file.filename}' is over the 25MB limit.")
         # A bomb (storage/files.photo_bomb: a picture no camera makes, or a
         # tiny file claiming a huge one), by its header, before anything
         # decodes it (review H1). 413: the browser doesn't send it again. A
@@ -430,16 +464,10 @@ def upload_intake_photo(
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=413, detail=f"'{file.filename}': {PHOTO_TOO_LARGE}")
 
-        sha = digest.hexdigest()
-        duplicate = (
-            db.query(IntakePhoto)
-            .filter(IntakePhoto.report_id == report_id, IntakePhoto.sha256 == sha)
-            .first()
-        )
+        # Again: the same file sent at the same time may have landed since
+        # (the browser sends a few at once). Given back (finally below).
+        duplicate = _same_photo(db, report_id, sha)
         if duplicate:
-            # The same file dropped twice (common when adding a second batch
-            # from the same folder). Not an error -- the browser shows it as
-            # skipped.
             dest.unlink(missing_ok=True)
             return {"duplicate_of": duplicate.id}
 
@@ -521,10 +549,15 @@ def upload_intake_photo(
                 .first()
             )
             return {"duplicate_of": duplicate.id if duplicate else None}
+        kept = True
         # "note" only for a photo made smaller (owner, 29 Nov): the browser
         # may show it; nothing else changes.
         return {"photo": serialize_photo(photo, ""), **({"note": PHOTO_RESIZED} if shrunk is not None else {})}
     finally:
+        # A photo not kept -- refused (400/413/503), a duplicate, an error --
+        # goes back to the hourly count, as on the case form.
+        if counted and not kept:
+            limits.photo_uploads.refund(user.id)
         db.close()
 
 

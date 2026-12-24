@@ -22,8 +22,9 @@ documentation ranges (as nginx sets it in production).
 
 Each check prints ok/FAIL and the run goes on; exit 1 if any failed.
 "KNOWN-OPEN <id>" lines record findings that are already on the owner's
-list (system check S-M2, S-L4): they print what was seen and never fail the
-run, so the fix that closes one only has to flip its line here.
+list (system check S-L4; S-M2 was one until its fix): they print what was
+seen and never fail the run, so the fix that closes one only has to flip its
+line here.
 """
 from __future__ import annotations
 
@@ -1072,23 +1073,22 @@ def intake_budget() -> None:
     need(r.status_code == 200, "C (fresh signup, unvetted) starts a draft", brief(r))
     draft = jd(r)["id"]
     t = time.time()
-    codes = [upload_intake(C, draft, jpeg(), f"IMG_{i:04d}.jpg", position=i).status_code for i in range(61)]
+    answers = [upload_intake(C, draft, jpeg(), f"IMG_{i:04d}.jpg", position=i) for i in range(61)]
     took = time.time() - t
-    accepted = codes.count(200)
-    known_open("S-M2", accepted == 61,
-               "New Intake uploads are not counted in the unvetted hourly photo budget (60 an hour)",
-               f"{accepted} of 61 photos accepted in {took:.0f} s; refusals {sorted(set(c for c in codes if c != 200))}")
-    # The case form's upload, for comparison: the same 61 in one go are over the budget.
+    codes = [a.status_code for a in answers]
+    # S-M2, closed: New Intake is held to the hourly photo budget the case
+    # form has (app/api/limits.charge_photo_uploads), one count for both.
+    check(codes[:60] == [200] * 60, f"C's first 60 New Intake photos in an hour: 200 ({took:.0f} s for 61)",
+          f"refusals {sorted(set(c for c in codes[:60] if c != 200))}")
+    check(codes[60] == 429 and jd(answers[60]).get("code") == "rate_limited",
+          "the 61st: 429 rate_limited (S-M2: the unvetted hourly photo budget, 60 an hour)", brief(answers[60]))
     r = call("POST", "/reports", C, json={"draft": case_data("QA budget case", "TST2002B"), "temp_photo_paths": []})
     need(r.status_code == 200 and jd(r).get("id"), "C files a manual case", brief(r))
     case_id = jd(r)["id"]
     r = call("POST", f"/reports/{case_id}/upload-photos", C,
-             files=[("photos", (f"IMG_{i:04d}.jpg", jpeg(), "image/jpeg")) for i in range(61)])
-    check(r.status_code == 429 and jd(r).get("code") == "rate_limited",
-          "the case form's upload of 61 photos: 429 rate_limited (its 60-an-hour budget works)", brief(r))
-    r = call("POST", f"/reports/{case_id}/upload-photos", C,
              files=[("photos", (f"IMG_{i:04d}.jpg", jpeg(), "image/jpeg")) for i in range(3)])
-    check(r.status_code == 200, "while 3 photos there are fine", brief(r))
+    check(r.status_code == 429 and jd(r).get("code") == "rate_limited",
+          "the case form shares that hour's count: 3 more photos there -> 429 rate_limited", brief(r))
 
 
 def logs_and_ai() -> None:

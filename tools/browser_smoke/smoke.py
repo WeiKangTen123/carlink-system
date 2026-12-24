@@ -34,6 +34,10 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
            the admin API routes answer 403
   QA-G1-6  case actions: the Cases list's stage tab, Preview PDF, Reopen,
            Delete (a seeded case)
+  QA-G13-9 the hourly photo limit (S-M2; review M2/L4 of PR #148), local
+           only: a plain account drops 78 photos at phone width; 60 go in, at
+           most 3 are sent and refused, the rest wait ("Hourly limit: try
+           again later" on screen), Save & exit stays off, Retry sends one
   QA-G1-5  a clean run: no ERROR in the api's log or next start's, every AI
            call answered by the fake
 
@@ -713,6 +717,91 @@ class Run:
             finally:
                 ctx.close()
 
+    def hourly_limit(self, browser) -> None:
+        """S-M2 (app/api/intake.py upload_intake_photo: 60 photos an hour for
+        an account without staff access) and the wizard's side (review M2,
+        L4 of PR #148: lib/hourlyHold.ts): after the first refusal nothing
+        more is sent, the rest wait, readably on a phone; "Remove these 18"
+        lets the person carry on with the photos already in (review R2-M1).
+        Local only: on staging it would use up staging-user's photo hour."""
+        rid = "QA-G13-9"
+        what = ("Hourly photo limit, plain account at phone width: 78 photos -> 60 in, at most 3 refused, 18 wait; "
+                "Remove these 18 -> carry on")
+        if self.remote:
+            self.skip(rid, what, "local only: on staging it would use up staging-user's photo hour")
+            return
+        from PIL import Image
+        from seed_staging import placeholder_photo
+
+        photos = []
+        for i in range(1, 79):
+            small = io.BytesIO()
+            Image.open(io.BytesIO(placeholder_photo(i, 31, damage=i % 2 == 0))).resize((400, 300)).save(small, "JPEG")
+            f = self.st.tmp / f"smoke-hourly-{i:02d}.jpg"
+            f.write_bytes(small.getvalue())
+            photos.append(str(f))
+        ctx, page = self.context(browser, "user")
+        answers: list[int] = []
+
+        def note(res):
+            if res.request.method == "POST" and re.search(r"/intake/[^/?]+/photos$", res.url):
+                answers.append(res.status)
+
+        page.on("response", note)
+        try:
+            with self.check(rid, what) as r:
+                page.set_viewport_size({"width": 390, "height": 844})
+                v = self.visit(page, "/reports/new")
+                r.need(not v["problems"], "/reports/new opened cleanly at 390 px", f"/reports/new: {v['problems']}")
+                page.locator("input[type=file]").first.set_input_files(photos)
+                chip = page.locator(".intake-chip", has_text="Hourly limit: try again later")
+                chip.wait_for(timeout=180000)
+                # The photos already on their way when the first refusal came are answered too.
+                seen = -1
+                for _ in range(20):
+                    if len(answers) == seen:
+                        break
+                    seen = len(answers)
+                    page.wait_for_timeout(1000)
+                kept, refused = answers.count(200), answers.count(429)
+                r.need(kept == 60 and 1 <= refused <= 3 and len(answers) == kept + refused,
+                       f"{kept} kept, {refused} refused: {len(answers)} of 78 sent",
+                       f"answers: {kept} x 200, {refused} x 429, {len(answers)} in all")
+                text = chip.inner_text()
+                r.need(text.startswith("18 waiting"), f"chip: {text!r}", f"chip says {text!r}")
+                chip.scroll_into_view_if_needed()
+                box = chip.bounding_box()
+                r.need(chip.is_visible() and box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 391,
+                       "the words are on screen within the phone's width", f"chip box {box}")
+                r.need(page.locator(".intake-tile", has_text="Hourly limit").count() == 18,
+                       "18 tiles say \"Hourly limit\"", "the held tiles don't say Hourly limit")
+                save_exit = page.get_by_role("button", name=re.compile(r"Save & exit"))
+                r.need(save_exit.count() == 0 or save_exit.first.is_disabled(),
+                       "Save & exit stays off while photos wait", "Save & exit is on with photos waiting")
+                before = len(answers)
+                chip.get_by_role("button", name="Retry").click()
+                for _ in range(20):
+                    page.wait_for_timeout(500)
+                    if len(answers) > before:
+                        break
+                page.wait_for_timeout(2000)
+                r.need(len(answers) == before + 1 and answers[-1] == 429 and chip.inner_text().startswith("18 waiting"),
+                       "Retry within the hour: one photo sent, refused, all 18 wait again",
+                       f"after Retry: {len(answers) - before} sent ({answers[before:]}), chip {chip.inner_text()!r}")
+                sent = len(answers)
+                chip.get_by_role("button", name=re.compile(r"^Remove these 18")).click()
+                page.wait_for_timeout(1000)
+                r.need(chip.count() == 0 and page.locator(".intake-tile.pending").count() == 0,
+                       "Remove these 18: the waiting photos and the chip are gone",
+                       f"after Remove: chip {chip.count()}, waiting tiles {page.locator('.intake-tile.pending').count()}")
+                done = page.locator(".intake-tile:not(.pending)").count()
+                r.need(done == 60 and len(answers) == sent and save_exit.count() > 0 and save_exit.first.is_enabled(),
+                       "...the 60 in are kept, nothing more sent, and Save & exit is on: the person can carry on",
+                       f"after Remove: {done} photos shown, {len(answers) - sent} more sent, "
+                       f"Save & exit {'on' if save_exit.count() and save_exit.first.is_enabled() else 'off'}")
+        finally:
+            ctx.close()
+
     def clean_run(self) -> None:
         if self.remote:
             self.skip("QA-G1-5", "Clean run (logs, AI calls)",
@@ -872,6 +961,7 @@ def main(argv=None) -> int:
                 run.all_pages(browser)
                 run.case_actions(browser)
                 run.settings_pages(browser)
+                run.hourly_limit(browser)
                 run.signup_closed(browser)
             finally:
                 browser.close()
