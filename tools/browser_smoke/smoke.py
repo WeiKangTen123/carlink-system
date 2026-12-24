@@ -26,7 +26,8 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
   QA-G1-2  a made-up case: upload 6 photos -> AI sort and read (fake) -> review
            -> parties -> File case -> prices, labour, lump sum -> sign off ->
            PDF and Excel download (valid files; the Excel's 4 sheets)
-  QA-G1-3  the 3D damage map on all 5 body types (each model fetched, drawn)
+  QA-G1-3  the 3D damage map on all 5 body types (each model fetched, drawn);
+           a case page preloads its own model only, fetched once (QA-G12-5)
   QA-G1-4  the leave guard keeps unsaved typing (in-app link, Back, reload)
   QA-G1-1  every page opens with 0 console errors (admin; case tabs; inbox)
   QA-G8-1  every Settings page opens as an admin
@@ -40,6 +41,8 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
            again later" on screen), Save & exit stays off, Retry sends one
   QA-G1-5  a clean run: no ERROR in the api's log or next start's, every AI
            call answered by the fake
+  QA-G12-12 no request to any other site on any page (the web fonts are
+           self-hosted: no visitor's address goes to Google; QA-G1-8)
 
 On STAGING (the QA plan's 28 Dec walkthrough, run by the lead; never
 production -- refused):
@@ -82,6 +85,11 @@ PROD_HOST = "carlink.34-16-92-98.sslip.io"
 
 BODY_TYPES = ["Sedan", "Hatchback", "SUV", "MPV", "Van"]
 GLB = {"Sedan": "sedan", "Hatchback": "hatchback", "SUV": "suv", "MPV": "mpv", "Van": "van"}
+# The 3D map's "drawn" signal: its canvas is there and no "Loading" placeholder
+# or overlay is left on the stage (DamageMapPanel MapStage, VehicleBlueprint3D
+# ModelReady; scripts/measure_speed.py waits on the same).
+MODEL_SHOWN_JS = """() => { const s = document.querySelector(".dmap-stage-slot");
+  return !!s && !!s.querySelector("canvas") && !s.querySelector(".blueprint-3d-loading"); }"""
 ADMIN_PAGES = ["/settings/company", "/settings/users", "/settings/ai-usage", "/settings/ai-accuracy"]
 SETTINGS_PAGES = ["/settings", *ADMIN_PAGES, "/settings/my-prices"]
 # Admin-only API routes (require_admin) a plain user must get 403 from.
@@ -119,6 +127,9 @@ class Run:
         self.external: set[str] = set()
         self.case_id: str | None = None
         self.glb: dict[str, int] = {}
+        # How many times each model file came over the network (a preload
+        # three's fetch didn't take would show as 2).
+        self.glb_hits: dict[str, int] = {}
         self.seeded: dict[str, str] = {}
 
     # ------------------------------------------------------------ browser
@@ -144,6 +155,7 @@ class Run:
         m = re.search(r"/assets/vehicles/(\w+)\.v\d+\.glb", response.url)
         if m:
             self.glb[m.group(1)] = response.status
+            self.glb_hits[m.group(1)] = self.glb_hits.get(m.group(1), 0) + 1
 
     def sign_in(self, page, role: str) -> None:
         acct = self.st.accounts[role]
@@ -317,17 +329,42 @@ class Run:
             ctx.close()
 
     def canvas_drawn(self, page, body: str, mark: int, r) -> list[int]:
-        """Waits for `body`'s model, lets software WebGL draw, and checks the
-        3D canvas: the model answered 200, the drawing has the car's light
-        pixels, no console error. Returns the small grey picture."""
+        """Waits for `body`'s model, then for the map's own "drawn" signal,
+        lets software WebGL draw, and checks the 3D canvas: the model
+        answered 200, the drawing has the car's light pixels, no console
+        error. Returns the small grey picture."""
         from PIL import Image
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
         end = time.time() + 30
         while GLB[body] not in self.glb and time.time() < end:
             page.wait_for_timeout(250)
-        page.wait_for_timeout(2500)
-        canvas = page.locator("canvas").first
-        img = Image.open(io.BytesIO(canvas.screenshot())).convert("L").resize((160, 90))
+        # The model is showing: the stage's "Loading 3D asset…" overlay is
+        # gone (it goes when ModelReady, inside the model's Suspense, mounts).
+        # Before, a fixed 2.5 s after the file arrived: on GitHub's slower
+        # runner the parse could still be going (the CI flake of 23-24 Dec).
+        try:
+            page.wait_for_function(MODEL_SHOWN_JS, polling=100, timeout=60000)
+        except PlaywrightTimeout:
+            r.need(False, "", f"{body}: the map still says it is loading the model after 60 s")
+        page.wait_for_timeout(2500)  # software WebGL's first frames (as before)
+        canvas = page.locator(".dmap-stage-slot canvas").first
+        try:
+            png = canvas.screenshot(timeout=45000)
+        except PlaywrightTimeout:
+            # Seen on GitHub's runner only: Playwright waited 30 s for the
+            # canvas to be "stable" (the same box two animation frames
+            # running) while software WebGL was drawing. The same picture,
+            # taken once more as a clip of the page (no stability wait); the
+            # pixels are judged exactly as before.
+            r.info(f"{body}: the canvas screenshot waited 45 s for the element to settle; taken again as a page clip")
+            canvas.evaluate("el => el.scrollIntoView({ block: 'center' })")
+            page.wait_for_timeout(1000)
+            box = canvas.bounding_box()
+            if not box:
+                raise
+            png = page.screenshot(clip=box, timeout=45000)
+        img = Image.open(io.BytesIO(png)).convert("L").resize((160, 90))
         pixels = list(img.getdata())
         bright = sum(1 for p in pixels if p > 110) / len(pixels)
         status = self.glb.get(GLB[body])
@@ -341,16 +378,21 @@ class Run:
         select = page.get_by_label("Body type (picks the 3D model)")
         r.need(select.count() == 1, "the Body type picker is on the review step", "no Body type picker on the review step")
         pictures = {}
-        for body in BODY_TYPES:
-            mark = page.watch.mark()
-            select.select_option(label=body)
-            pictures[body] = self.canvas_drawn(page, body, mark, r)
+        try:
+            for body in BODY_TYPES:
+                mark = page.watch.mark()
+                select.select_option(label=body)
+                pictures[body] = self.canvas_drawn(page, body, mark, r)
+        finally:
+            # Back to Sedan even when a model above failed: the case is filed
+            # next, and QA-G1-3b opens it as the sedan (a failure here used to
+            # fail that check too).
+            select.select_option(label="Sedan")
+            page.wait_for_timeout(1500)  # the wizard saves the choice
         names = list(pictures)
         same = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]
                 if sum(abs(x - y) for x, y in zip(pictures[a], pictures[b])) / len(pictures[a]) < 1.0]
         r.need(not same, "each body type draws a different car", f"identical drawings: {same}")
-        select.select_option(label="Sedan")
-        page.wait_for_timeout(1500)  # the wizard saves the choice
 
     def three_d_cases(self, browser) -> None:
         """The case page of five filed cases, one per body type (the main
@@ -362,6 +404,7 @@ class Run:
             else:
                 cases.update(self.seed_cases([b for b in BODY_TYPES if b not in cases]))
             self.glb.clear()  # a new browser context: each model must load again
+            self.glb_hits.clear()
             ctx, page = self.context(browser, "admin")
             try:
                 for body in BODY_TYPES:
@@ -377,6 +420,17 @@ class Run:
                     r.need(shown and not v["problems"], f"{body} case: the map says {body} ({v['seconds']}s)",
                            f"{body} case: body shown {shown}, problems {v['problems']}")
                     self.canvas_drawn(page, body, mark, r)
+                    # QA-G12-5: the page asked for this case's model (and only
+                    # this one) early, with its first data; three's own fetch
+                    # then took that download instead of making a second.
+                    want = f"/assets/vehicles/{GLB[body]}.v2.glb"
+                    preloads = page.locator('link[rel="preload"][as="fetch"]').evaluate_all(
+                        "els => els.map(e => e.getAttribute('href'))")
+                    r.need(preloads == [want], f"{body} case: the page preloads its own model only ({want})",
+                           f"{body} case: model preloads {preloads}, want [{want!r}]")
+                    hits = self.glb_hits.get(GLB[body], 0)
+                    r.need(hits == 1, f"{body} case: the model came over the network once (the preload was used)",
+                           f"{body} case: {GLB[body]}.v2.glb fetched {hits} times")
             finally:
                 ctx.close()
 
@@ -817,8 +871,15 @@ class Run:
                    f"fake AI answered {sum(calls.values())} calls {calls}; 0 real", f"fake AI calls: {calls}")
             warnings = [w for w in self.st.logs.warnings() if w.startswith("WARNING app")]
             r.info(f"info: {len(warnings)} WARNING lines from the app in the api log {warnings[:3]}")
-            if self.external:
-                r.info(f"info: requests to other sites blocked: {sorted(self.external)}")
+
+    def own_site_only(self) -> None:
+        """QA-G12-12 / QA-G1-8: every page visited above asked only this site
+        for its files. Each request to another site was blocked and noted
+        (context()); the web fonts used to come from Google Fonts, which sent
+        each visitor's address to Google and held up every first paint."""
+        with self.check("QA-G12-12", "No request to another site on any page (web fonts self-hosted)") as r:
+            r.need(not self.external, "the browser asked no other site for anything (fonts from this site)",
+                   f"requests to other sites (blocked here): {sorted(self.external)}")
 
 
 class Remote:
@@ -963,6 +1024,7 @@ def main(argv=None) -> int:
                 run.settings_pages(browser)
                 run.hourly_limit(browser)
                 run.signup_closed(browser)
+                run.own_site_only()
             finally:
                 browser.close()
         run.clean_run()

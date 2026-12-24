@@ -24,6 +24,7 @@ import {
 import type { AddComponentResult, ComponentsMap } from "@/lib/addComponent";
 import { componentNote } from "@/lib/componentQueue";
 import { ComponentNote } from "./MergedNote";
+import { LazyThumb } from "./LazyThumb";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
@@ -635,8 +636,8 @@ export function DetectedPartsTable({
                       <div className="detected-photo-cell">
                         {hasPhoto ? (
                           <button type="button" className="detected-photo-thumb" onClick={() => onSelectPhoto(photoIdx)} title={`Show ${item.photo_reference}`}>
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={fileUrl(photoThumbs?.[photoIdx] || photos[photoIdx])} alt={item.photo_reference || ""} loading="lazy" decoding="async" />
+                            {/* Asked for only once on screen and the page interactive (QA-G12-4). */}
+                            <LazyThumb src={fileUrl(photoThumbs?.[photoIdx] || photos[photoIdx])} alt={item.photo_reference || ""} />
                             <span>{item.photo_reference}</span>
                           </button>
                         ) : (

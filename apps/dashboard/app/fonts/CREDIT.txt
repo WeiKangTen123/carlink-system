@@ -1,0 +1,36 @@
+Web fonts served from our own site (app/globals.css @font-face; QA-G12-12 / QA-G1-8)
+==================================================================================
+
+The pages used to load these two families from Google Fonts. They are now
+served by the dashboard itself, so a visitor's browser asks no one else for
+them (and the first paint no longer waits on a stylesheet from another host).
+
+1. Plus Jakarta Sans (Google Fonts version v12), variable weight axis
+   Copyright 2020 The Plus Jakarta Sans Project Authors
+   (https://github.com/tokotype/PlusJakartaSans)
+   License: SIL Open Font License 1.1 -- full text in OFL-PlusJakartaSans.txt
+   Files: plus-jakarta-sans-{cyrillic-ext,vietnamese,latin-ext,latin}-wght-normal.woff2
+
+2. JetBrains Mono (Google Fonts version v24), variable weight axis
+   Copyright 2020 The JetBrains Mono Project Authors
+   (https://github.com/JetBrains/JetBrainsMono)
+   License: SIL Open Font License 1.1 -- full text in OFL-JetBrainsMono.txt
+   Files: jetbrains-mono-{cyrillic-ext,cyrillic,greek,vietnamese,latin-ext,latin}-wght-normal.woff2
+
+Where the files come from: Google Fonts' own woff2 subsets (the same files and
+unicode ranges the Google stylesheet served), as published on npm in
+@fontsource-variable/plus-jakarta-sans 5.3.1 and
+@fontsource-variable/jetbrains-mono 5.3.1 (package files/ folders, copied
+unchanged; normal style only, as before: no italic was ever loaded). Package
+integrity (npm, sha512):
+  plus-jakarta-sans-5.3.1.tgz  gAU0yNCltN+rvUKNdc5KkVfI8fli4yNd9LFvxQd+EQ7qArbV9CmcfrrDQMZvKYQat6XDqpQSOVZr0OKOJopqEg==
+  jetbrains-mono-5.3.1.tgz     vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==
+
+The OFL lets these fonts be used, bundled and redistributed with this software
+as long as the copyright notices and the licence stay with them (these files)
+and the fonts are not sold on their own. The font names are unchanged (the
+files are not modified), so the stylesheet keeps the families' own names.
+
+A new version of a file: copy it in under the same name; the build gives each
+file a content-hashed address (/_next/static/media/...), so browsers never
+keep an old copy.

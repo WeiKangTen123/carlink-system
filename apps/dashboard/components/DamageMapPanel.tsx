@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { Component, memo, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { preload } from "react-dom";
 import { AlertTriangle, ChevronDown, ChevronRight, Maximize2, Move3d, Plus, RotateCcw, X } from "lucide-react";
 import type { DecideAction, DecideResult } from "@/lib/api";
 import {
@@ -16,6 +17,7 @@ import {
   type PhotoLookup,
   type Selection,
 } from "@/lib/findings";
+import { LazyThumb } from "@/components/LazyThumb";
 import { PhotoBoxes, type BoxMark } from "@/components/PhotoBoxes";
 import {
   AREA_LABELS,
@@ -42,6 +44,7 @@ import {
   zoneMarks,
   type DamageLinks,
 } from "@/lib/damageLinks";
+import { MODEL_PATHS } from "@/lib/vehicleModels";
 import type { BlueprintView, CameraRequest } from "./VehicleBlueprint3D";
 
 // Three.js/WebGL only exists client-side, and is heavy: loaded after mount,
@@ -158,10 +161,20 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** Lazy mount: the 3D model is fetched and drawn only once the map has
  * been scrolled near the screen; then it stays (a later scroll away only
- * stops its frames). */
-function MapStage({ children }: { children: ReactNode }) {
+ * stops its frames).
+ *
+ * From then on it asks for the model it is about to draw (QA-G12-5): its
+ * download starts alongside the three.js chunk, not after it. A filed case's
+ * page has usually asked for it already, sooner (app/reports/[id]/page.tsx);
+ * the same preload twice is one request. This one covers a body type picked
+ * on the page and the new-case wizard. Called while rendering, before the
+ * map below asks for the file itself, so three's own fetch of the same URL
+ * (CORS mode, credentials same-origin: what the preload asks for) takes the
+ * preloaded file: one download. */
+function MapStage({ children, modelUrl }: { children: ReactNode; modelUrl: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
+  if (seen) preload(modelUrl, { as: "fetch", crossOrigin: "anonymous" });
   useEffect(() => {
     const el = ref.current;
     if (!el || seen) return;
@@ -428,7 +441,7 @@ export function DamageMapPanel({
       {!collapsed && (
         <div className="dmap-grid">
           <div className="dmap-stage">
-            <MapStage>
+            <MapStage modelUrl={MODEL_PATHS[archetype]}>
               <BlueprintErrorBoundary>
                 <DamageBlueprint3D
                   archetype={archetype}
@@ -864,8 +877,8 @@ const StripThumb = memo(function StripThumb({
       title={label}
     >
       {info && !info.deleted ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img src={info.thumb} alt="" loading="lazy" decoding="async" />
+        // Asked for only once on screen and the page interactive (QA-G12-4).
+        <LazyThumb src={info.thumb} alt="" />
       ) : (
         <span className="dmap-thumb-gone">{info?.deleted ? "deleted" : "?"}</span>
       )}

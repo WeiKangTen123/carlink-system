@@ -19,6 +19,7 @@ import { Grid, Html, OrbitControls, useGLTF } from "@react-three/drei";
 import { clone as cloneWithSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { marksSignature, STATUS_GLYPHS, zoneMarks, type ZoneMark } from "@/lib/damageLinks";
 import { detectBodyType, zoneLabel, type VehicleArchetype } from "@/lib/vehicleZones";
+import { MODEL_PATHS } from "@/lib/vehicleModels";
 import {
   CAR_PARTS_REAL,
   MODEL_YAW,
@@ -113,19 +114,10 @@ function measureVisible(root: THREE.Object3D): THREE.Box3 {
   return boxOfMeshes(shown);
 }
 
-// Geometry-only, meshopt-compressed copies of the original models (about
-// 67MB -> 4.8MB for all five; see scripts/optimize-vehicle-models.mjs).
-// drei's useGLTF turns the meshopt decoder on by default. /assets/* is
-// served `immutable`, so a changed model needs a new file name (bump the
-// .vN), never an in-place replacement -- browsers that cached the old URL
-// would keep using the old file.
-export const MODEL_PATHS: Record<VehicleArchetype, string> = {
-  suv: "/assets/vehicles/suv.v2.glb",
-  sedan: "/assets/vehicles/sedan.v2.glb",
-  van: "/assets/vehicles/van.v2.glb",
-  mpv: "/assets/vehicles/mpv.v2.glb",
-  hatchback: "/assets/vehicles/hatchback.v2.glb",
-};
+// The five model files moved to lib/vehicleModels.ts, so the case page and
+// the map's wrapper can start the model's download without loading this
+// file first (QA-G12-5). Re-exported for importers.
+export { MODEL_PATHS };
 
 // Real length, in metres, each model is scaled to. The files use whatever
 // unit their author exported -- measured bumper to bumper: sedan 4.98
@@ -664,7 +656,9 @@ function VehicleModel({
 }
 // No useGLTF.preload() here: a case shows one model, and useGLTF(modelUrl)
 // above fetches just that one. Preloading at module load downloaded all of
-// them on the first case page.
+// them on the first case page. That one model is asked for early instead
+// (preload() in app/reports/[id]/page.tsx and DamageMapPanel's MapStage);
+// three's fetch here then takes the file the preload already has.
 
 /** One marker per zone: the status's glyph, the row number when one listed
  * part is on it (else how many), "+n" for suggestions beside listed parts,
