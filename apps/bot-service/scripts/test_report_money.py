@@ -22,9 +22,14 @@ check-report-money.mjs).
            in the PDF and the workbook;
   QA-G4-3  the workbook's Summary prints the labour's adjusted cost when the
            labour has no estimate, so it adds up to Total Repair Costs;
-  QA-G4-6  the PDF's tables print their total once: no repeated <tfoot>.
+  QA-G4-6  the PDF's tables print their total once: no repeated <tfoot>,
+           and the total row never starts a page alone (review #149 L1);
+  #149 M1  an Annex A save of a draft from before QA-G4-2, its 2.675 line
+           sent back untouched, remembers no price and keeps the line's
+           price fields (the save and its comparison round the same way).
 
-Offline: no database writes, no Chromium, no AI. Every figure is made up.
+Offline: a scratch database and storage, no Chromium; Gemini replaced by a
+stub that fails the test if called. Every plate, name and figure is made up.
 """
 import os
 import sys
@@ -42,20 +47,36 @@ os.environ.setdefault("GEMINI_API_KEY", "fake")
 
 from openpyxl import load_workbook  # noqa: E402
 
+import app.ai.structured as structured  # noqa: E402
+
+
+def _no_gemini(key=None):
+    raise AssertionError("Gemini was called")
+
+
+structured.get_client = _no_gemini
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.api.main import app  # noqa: E402
 from app.rendering import renderer  # noqa: E402
 from app.rendering.xlsx_export import render_xlsx  # noqa: E402
 from app.reports import synthesize_annexes as sa  # noqa: E402
+from app.reports.db import SessionLocal  # noqa: E402
+from app.reports.models import Report  # noqa: E402
+from auth_helpers import sign_in  # noqa: E402
 
 FAILS: list[str] = []
 RATES = (0.0, 0.1, 0.15, 0.2, 0.3, 1.0)  # the case page's (lib/annexRows.ts DISCOUNT_OPTIONS)
 
 
-def check(cond, label: str, detail="") -> None:
+def check(cond, label: str, detail="") -> bool:
     if cond:
         print(f"  ok   {label}")
     else:
         FAILS.append(label)
         print(f"  FAIL {label}" + (f"\n       {detail}" if detail else ""))
+    return bool(cond)
 
 
 def by_hand(cents: int, pct: int) -> float:
@@ -80,6 +101,51 @@ def case(lines, labour, lump=None) -> dict:
         "insurance_details": {"workshop_assigned": "Leakville Test Motors"},
         "annex_a": {"items": lines}, "annex_b": {"items": labour}, "annex_c": {"agreed_lump_sum": lump},
     }
+
+
+def untouched_old_line() -> None:
+    """A draft saved before QA-G4-2 holds W/shop Est. 2.675 as typed (the
+    x.xx5 values are where half up and round() part: 2.68 against 2.67).
+    The page sends that line back as it is while another line is renamed:
+    nothing is remembered as the person's price, and the line keeps its
+    price fields (review #149 M1: it was marked typed, confirmed, and saved
+    to My prices)."""
+    client = TestClient(app)
+    sign_in(client, role="admin", name="Test Surveyor")
+    r = client.post("/reports", json={"draft": {
+        "category": ["Vehicle Collision or Damage"], "description": "Made-up case for the report money test",
+        "vehicle_info": {"plate_number": "TST 3102 B", "make": "Testmake", "model": "Leakville"},
+    }})
+    if not check(r.status_code == 200, "case created", r.text[:300]):
+        return
+    rid = r.json()["id"]
+    db = SessionLocal()
+    try:
+        report = db.get(Report, rid)
+        data = dict(report.data or {})
+        data["annex_a"] = {"items": [
+            {**line("Test clip", 2.675, nett=True), "adjusted_cost": 2.68, "line_id": "tstline0001", "origin": "history",
+             "price_source": "book", "price_confirmed": True},
+            {**line("Test bracket", 40.0), "adjusted_cost": 32.0, "line_id": "tstline0002", "origin": "typed",
+             "price_source": "typed", "price_confirmed": True},
+        ]}
+        report.data = data
+        db.commit()
+    finally:
+        db.close()
+    items = client.get(f"/reports/{rid}").json()["data"]["annex_a"]["items"]
+    sent = [dict(it) for it in items]
+    sent[1]["part_name"] = "Test bracket LH"  # another line renamed; the clip untouched
+    r = client.put(f"/reports/{rid}/annex-a", json={"items": sent})
+    if not check(r.status_code == 200, "PUT annex-a with the old line sent back as it was", r.text[:300]):
+        return
+    body = r.json()
+    check(body.get("remembered") == [], "nothing remembered as the person's price", body.get("remembered"))
+    clip = next((it for it in body["annex_a"]["items"] if it["part_name"] == "Test clip"), {})
+    check((clip.get("price_source"), clip.get("price_confirmed"), clip.get("origin")) == ("book", True, "history"),
+          "the untouched line keeps its price source, its confirm and its origin",
+          (clip.get("price_source"), clip.get("price_confirmed"), clip.get("origin")))
+    check(clip.get("workshop_est") == 2.68, "and is stored to the cent now (2.675 -> 2.68)", clip.get("workshop_est"))
 
 
 def main() -> int:
@@ -137,7 +203,7 @@ def main() -> int:
           "a S/Nett line has no discount; unpriced 0; disallowed in full 0")
     signed = renderer.report_view(case([line("Tail lamp RH", 128.70, 0.15, adjusted=109.39)], []))
     check(signed["list_rows"][0]["adjusted"] == 109.39,
-          "a signed-off case prints the adjusted cost it was signed with (never worked out again at render)",
+          "the PDF and the workbook print the stored adjusted cost, never working it out again",
           signed["list_rows"][0])
 
     print("\nQA-G4-4 / QA-G4-3: towing only, and towing beside priced parts")
@@ -172,9 +238,14 @@ def main() -> int:
           and s.get("TOTAL REPAIR COSTS :") == (500.0, 0.0),
           "workbook, all disallowed: the adjusted 0.00 beside each estimate, the labour's left blank (as the PDF)", s)
 
+    print("\nreview #149 M1: an untouched line from before QA-G4-2 is no price change")
+    untouched_old_line()
+
     html = (ROOT / "app" / "rendering" / "templates" / "security_incident.html").read_text(encoding="utf-8")
     check("table.grid tfoot { display: table-row-group; }" in html,
           "QA-G4-6: the tables' <tfoot> is an ordinary row group (Chromium no longer repeats it on every page)")
+    check("table.grid tfoot tr { break-before: avoid; page-break-before: avoid; }" in html,
+          "review #149 L1: the total row stays with the line above it (never alone on a page)")
     check("(view.c_adjusted | money) if view.c_est or view.c_adjusted else ''" in html,
           "QA-G4-4: the PDF's Total Repair Costs prints its adjusted cost on its own too")
 

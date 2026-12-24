@@ -128,6 +128,9 @@
      foot of every page the table spans, where it read as that page's total
      (QA-G4-6). As the workbook prints it. */
   table.grid tfoot { display: table-row-group; }
+  /* ... and never alone on a page: with the line above it (review #149 L1:
+     42-43 one-line parts left page 3 holding only the header and the total). */
+  table.grid tfoot tr { break-before: avoid; page-break-before: avoid; }
   table.grid tr { page-break-inside: avoid; break-inside: avoid; }
   table.grid td.num { text-align: right; white-space: nowrap; }
   table.grid td.ctr { text-align: center; }

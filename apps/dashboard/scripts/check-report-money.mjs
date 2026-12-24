@@ -206,6 +206,38 @@ check('the report\'s tables on screen keep "($)" in their heads, as the PDF and 
   assert.equal((b.match(/Adjusted Cost \(\$\)/g) || []).length, 2);
 });
 
+// ---- review round 1 of PR #149 ----------------------------------------------------------------
+
+check("L2: the Annex A tab's own total adds each line to the cent (an old draft's 3 x 33.333 is 99.99, as the Summary)", () => {
+  const tab = code("../components/AnnexATab.tsx");
+  assert.match(tab, /est: toCents\(annexAItems\.reduce\(\(acc, it\) => acc \+ toCents\(it\.workshop_est \|\| 0\), 0\)\)/);
+  assert.match(tab, /adj: toCents\(annexAItems\.reduce\(\(acc, it\) => acc \+ toCents\(rowAdjusted\(it\)\), 0\)\)/);
+});
+
+check("L3: an old draft's lump sum of 1234.567 is no unsaved change (compared in cents)", () => {
+  const state = code("../lib/caseState.ts");
+  assert.match(state, /const lumpSaved = s\.annexCBaseline\.agreed_lump_sum == null \? null : toCents\(s\.annexCBaseline\.agreed_lump_sum\);/);
+  assert.match(state, /return lumpValue !== lumpSaved \|\|/);
+  // What the comparison sees on open: the text shown for the stored figure, read back, against it in cents.
+  assert.equal(AR.parseAmount(String(1234.567)), AR.toCents(1234.567));
+});
+
+check('L4: a refused price says why ("in S$", "RM isn\'t accepted"), on My prices and "Use for everyone"', () => {
+  assert.match(P.PRICE_REFUSED, /in S\$/);
+  assert.match(P.PRICE_REFUSED, /RM isn't accepted/);
+  assert.equal(P.promoteBody({ unit_price: 400 }, "RM 80", "").error, P.PROMOTE_PRICE_REFUSED);
+  assert.match(P.PROMOTE_PRICE_REFUSED, /in S\$/);
+  assert.match(P.PROMOTE_PRICE_REFUSED, /RM isn't accepted/);
+  const page = code("../app/settings/MyPricesClient.tsx");
+  assert.match(page, /setRowError\(\{ key, text: PRICE_REFUSED \}\)/);
+});
+
+check('L5: a price typed in My prices rounds as the Annex inputs do ("1.005" is 1.01)', () => {
+  assert.equal(P.parseUnitPrice("1.005"), 1.01);
+  assert.equal(P.parseUnitPrice("2.675"), 2.68);
+  assert.equal(P.parseUnitPrice("1.005"), AR.parseAmount("1.005"));
+});
+
 if (failed) {
   console.log(`\n${failed} check(s) failed`);
   process.exit(1);

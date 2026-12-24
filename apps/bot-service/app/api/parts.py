@@ -491,7 +491,7 @@ def _row_facts(row: dict, other: dict | None = None) -> tuple:
         str(row.get("action") or "").strip(),
         float(row.get("qty") or 1.0),
         (row.get("qty_text") or None),
-        round(float(row.get("workshop_est") or 0), 2),
+        _money(row.get("workshop_est")),  # the save's rounding (review #149 M1)
         round(float(row.get("discount_pct") or 0), 4),
         bool(row.get("is_net_item")),
         number,
@@ -539,10 +539,12 @@ def _origin_after_edit(row: dict, before: dict | None, damaged_parts: set[str]) 
 
 
 def _money(value) -> float:
-    try:
-        return round(float(value or 0), 2)
-    except (TypeError, ValueError):
-        return 0.0
+    """To the cent by the save's own rule (synthesize_annexes.cents, half a
+    cent up), on both sides of a comparison: float round() said a stored
+    2.675 was 2.67 while the save makes it 2.68, so an untouched line read
+    as a price change and was remembered as the person's own (review #149
+    M1)."""
+    return float(cents(value))
 
 
 def _price_after_edit(row: dict, sent: set, before: dict | None, *, allow_confirm: bool = True) -> bool:

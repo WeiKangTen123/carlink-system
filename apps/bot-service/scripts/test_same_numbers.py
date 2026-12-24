@@ -251,6 +251,24 @@ CASES = [
         "known": {},
     },
     {
+        "key": "page_full_42",
+        "why": "42 one-line parts just fill Annex A's second page: its total stays with the last line (review #149 L1)",
+        "plate": "TST 2110 K",
+        "lines": [line(f"Fill part {i:02d}", 200.0 + i) for i in range(1, 43)],
+        "labour": [job("To fit test parts", 400.00, 350.00), job("To respray test panel", 600.00, 500.00)],
+        "lump": 9000.00, "days": 7,
+        "known": {},
+    },
+    {
+        "key": "page_full_43",
+        "why": "43 one-line parts: as page_full_42, one line more",
+        "plate": "TST 2111 L",
+        "lines": [line(f"Fill part {i:02d}", 200.0 + i) for i in range(1, 44)],
+        "labour": [job("To fit test parts", 400.00, 350.00), job("To respray test panel", 600.00, 500.00)],
+        "lump": 9000.00, "days": 7,
+        "known": {},
+    },
+    {
         "key": "many_jobs",
         "why": "50 labour lines: Annex B runs onto a second page, its total printed once under the table (QA-G4-6)",
         "plate": "TST 2109 J",
@@ -372,6 +390,7 @@ def pdf_sections(path: Path) -> dict:
         "letter_text": " ".join(sec_c),
         "sec_a": " ".join(sec_a), "sec_b": " ".join(sec_b),
         "all_text": " ".join(lines), "pages": len(pages),
+        "page_texts": [squash(" ".join(page)) for page in pages],
     }
 
 
@@ -447,6 +466,22 @@ def totals_once(case: dict, pdf: dict) -> None:
     known_check(case, "pdf:totals_once", a == 1 and b == 2,
                 f"Total for Spare Parts printed once, the labour total twice (table, Summary): {a}, {b}",
                 f"Total for Spare Parts {a} time(s) over {pdf['pages']} page(s); labour total {b} time(s)")
+
+
+def total_not_alone(case: dict, pdf: dict) -> None:
+    """A table's total sits on a page with at least one of its lines: a
+    total alone under a repeated header reads as a page of nothing (review
+    #149 L1: 42-43 one-line parts left page 3 holding only the total)."""
+    problems = []
+    for marker, names in ((squash("Total for Spare Parts :"), [r["part_name"] for r in case["lines"]]),
+                          (squash("TOTAL FOR LABOUR & SPRAY PAINTING :"), [j["description"] for j in case["labour"]])):
+        page = next((n for n, text in enumerate(pdf["page_texts"]) if marker in text), None)
+        if page is None or not names:
+            continue
+        if not any(squash(name) in pdf["page_texts"][page] for name in names):
+            problems.append(f"{marker} alone on page {page + 1}")
+    known_check(case, "pdf:total_not_alone", not problems, "each table's total shares its page with one of its lines",
+                "; ".join(problems))
 
 
 def labels(case: dict, excel: dict, pdf: dict | None) -> None:
@@ -567,6 +602,7 @@ def main() -> int:
                     for part in ("annex_a", "annex_b", "letter"):
                         same(case, f"pdf:{part}", pdf[part], want[part])
                     totals_once(case, pdf)
+                    total_not_alone(case, pdf)
                 else:
                     pdf = None
         labels(case, excel, pdf)
