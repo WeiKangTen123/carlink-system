@@ -114,6 +114,47 @@ jobs:
           python ../../tools/lint/test_ratchet.py
           python ../../tools/lint/ratchet.py ruff
 
+  parts-worker:
+    # The catalogue worker's own offline tests (tools/parts_mcp/tests, about
+    # 340 in ~30 s; QA-G5-2): every parts site is a fake or a saved, trimmed
+    # page, the catalogue is made up, and the MCP server is started over
+    # stdio. Its lock is tools/parts_mcp/requirements-test.txt: the worker
+    # image's pins plus pytest and the MCP SDK, hashed. No secrets.
+    name: parts-worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The worker image's version (tools/parts_mcp/Dockerfile: python:3.13-slim).
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: tools/parts_mcp/requirements-test.txt
+      - name: Install the worker's test lock (the image's pins + pytest + mcp, hashed; wheels only)
+        # --only-binary: pip never builds a package from source here (a
+        # build's own tools would come unhashed); all 38 have wheels.
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r parts_mcp/requirements-test.txt
+      - name: Offline tests (tools/parts_mcp/tests)
+        env:
+          # The tests use fakes; anything that still tries the network fails
+          # at once (as scripts/run_ci_tests.py does for the api's tests). The
+          # lower-case names are set in the script: a workflow's env keys
+          # can't differ by case only.
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          python -m pytest parts_mcp/tests -q -p no:cacheprovider
+
   browser-smoke:
     # A real browser through the website (QA 2026-12-20, Q2; tools/browser_smoke/
     # smoke.py): sign-up open and closed, a made-up case from upload to sign-off
