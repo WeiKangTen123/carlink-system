@@ -621,6 +621,30 @@ def own_key() -> None:
               "...the run's code: day_allowance_used", runs.error_code_for(result, attempts))
         check(row_of(W.B).status == "invalid", "...his key is stored invalid", row_of(W.B).status)
 
+    # Review R2-1 of #155: the same, but the company key's day is found used
+    # up just now -- each model sent and answering Google's 429 per day, the
+    # first time today. Google's words, cut to 200 characters, lose their
+    # "PerDay": the cause is our own day-spent words for the last model.
+    print("  his key 401, the company key's models answering 429 per day for the first time today")
+    reset()
+    set_row(W.B, status="ok", last_error=None)
+    BEHAVIOUR[W.B_KEY] = raises(lambda m: refused_401)
+    BEHAVIOUR[COMPANY_KEY] = raises(lambda m: day_429())
+    result, attempts = call(b)
+    said = pipeline._friendly_error(result) if isinstance(result, Exception) else repr(result)
+    check(CALLS == [(W.B_KEY, "model-a")] + [(COMPANY_KEY, m) for m in MODELS] and type(result) is RuntimeError,
+          "one request on his key, one per model on the company's: the usual RuntimeError", f"{result!r} {CALLS}")
+    check(said == pipeline.DAY_USED_UP_MESSAGE, "...the message is the day's allowance used up, not 'busy'", said)
+    check(runs.error_code_for(result, attempts) == runs.DAY_ALLOWANCE_USED,
+          "...the run's code: day_allowance_used", runs.error_code_for(result, attempts))
+    check(quota_guard.day_stopped(result), "...an expected stop: logged as a warning (day_stopped)")
+    check(isinstance(result.__cause__, allowance.DaySpent) and "model-c" in str(result.__cause__)
+          and "no request sent" not in str(result.__cause__),
+          "...the cause: model-c's day spent, as Google said (not 'no request sent')", repr(result.__cause__))
+    check(all(allowance.spent_until(W.company.fingerprint, m) for m in MODELS),
+          "...the company key's day is remembered as spent on every model")
+    check(row_of(W.B).status == "invalid", "...his key is stored invalid", row_of(W.B).status)
+
     print("  his key refused, the company key failing for itself (a 500 on every model)")
     reset()
     set_row(W.B, status="ok", last_error=None)

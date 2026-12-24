@@ -375,6 +375,7 @@ _TIMED_OUT = re.compile(r"time ?out|timed out|no answer within|DEADLINE_EXCEEDED
 # A 400 about a photo Google couldn't take ("Unable to process input image",
 # "Unsupported MIME type"), not about the rest of the request.
 _PHOTO_WORDS = re.compile(r"\bimage\b|mime.?type|inline.?data", re.IGNORECASE)
+_HTML_PAGE = re.compile(r"<!doctype|<html", re.IGNORECASE)
 
 
 def _failure_message(cause: BaseException | None) -> str:
@@ -396,6 +397,10 @@ def _failure_message(cause: BaseException | None) -> str:
         return GOOGLE_FAULT_MESSAGE
     if status == 400 and _PHOTO_WORDS.search(text):
         return PHOTO_REFUSED_MESSAGE
+    # An error page (a 404 sent as HTML) is no words to show: its code only
+    # (review R2-2 of #155).
+    if _HTML_PAGE.search(text):
+        return REJECTED_MESSAGE.format(cause=f"Error code: {status}" if status is not None else "no detail")
     # Google's words, shown to the surveyor: scrubbed of anything key-like.
     return REJECTED_MESSAGE.format(cause=scrub(text) or "no detail")
 

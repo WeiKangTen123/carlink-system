@@ -383,8 +383,13 @@ def call_structured(
     # an own key Google refused (review R1 of #155): that is kept on the
     # person's key row (record_result) and, when it was their only key, said
     # by AiUnavailable; with the company key after it, the failure is the
-    # company key's -- its spent day too (last_error, then).
+    # company key's -- its spent day too (last_day_error, then).
     last_sent_error: Exception | None = None
+    # The day-spent error of the last model whose day ran out (a skip, the
+    # staging lane, or Google's 429 per day): the cause when the only other
+    # failure was that refused own key -- our own words, as Google's are cut
+    # to 200 characters and can lose their "PerDay" (review R2-1 of #155).
+    last_day_error: Exception | None = None
     # Whether every model that was asked answered "busy" (is_overloaded):
     # then the whole chain is asked once more after CHAIN_BUSY_RETRY_SECONDS.
     # None until a model answers; a model skipped for its spent day leaves it
@@ -437,7 +442,7 @@ def call_structured(
                 )
                 _note_attempt(key, model_id, "day_spent", 0.0, time.monotonic(), None, spent_until=spent_until)
                 verdicts.append("no_allowance" if allowance.limit(key.fingerprint, model_id) == 0 else "quota")
-                last_error = allowance.DaySpent(model_id)
+                last_error = last_day_error = allowance.DaySpent(model_id)
                 continue
             if no_more():
                 stopped = True
@@ -460,7 +465,7 @@ def call_structured(
                 # spent day -- no fault of the key.
                 _lane_refused(key, model_id, exc)
                 verdicts.append(None)
-                last_error = exc
+                last_error = last_day_error = exc
                 continue
             if no_more():
                 # The wait for a slot ran past the deadline.
@@ -491,7 +496,7 @@ def call_structured(
                         break
                     except LaneRefused as exc:
                         _lane_refused(key, model_id, exc)
-                        last_error = exc
+                        last_error = last_day_error = exc
                         break
                     if extra_wait > 0:
                         waited += extra_wait
@@ -549,6 +554,7 @@ def call_structured(
                     spent_until = None
                     if said in DAY_VERDICTS:
                         spent_until = allowance.mark_spent(key.fingerprint, model_id, allowance.limit_from(exc))
+                        last_day_error = allowance.DaySpent(model_id, sent=True)
                     _note_attempt(
                         key, model_id, _outcome(exc, interaction), waited, started, interaction, spent_until=spent_until,
                         busy=interaction is None and is_overloaded(exc), sent=sent, seed=sent_seed,
@@ -621,10 +627,14 @@ def call_structured(
             parse=parse, models=models, actor=actor, timeout=timeout, judge_key=judge_key, tools_note=tools_note,
             deadline=deadline, _busy_round=1,
         )
+    if all_day or (last_sent_error is None and last_day_error is None):
+        cause = last_error
+    else:
+        cause = last_sent_error if last_sent_error is not None else last_day_error
     raise (allowance.DayUsedUp if all_day and last_error is not None else RuntimeError)(
         f"All Gemini fallback models ({', '.join(models)}) failed "
         f"across {len(keys)} configured API key(s)."
-    ) from _scrubbed(last_error if all_day or last_sent_error is None else last_sent_error, keys)
+    ) from _scrubbed(cause, keys)
 
 
 def _without_fences(text: str | None) -> str:

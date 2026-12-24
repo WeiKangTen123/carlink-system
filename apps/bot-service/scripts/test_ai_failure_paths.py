@@ -449,6 +449,18 @@ def html_502():
     return compat_errors.InternalServerError(page, response=response, body=None)
 
 
+def html_404():
+    """The same for a 404: an error page as the whole message."""
+    import httpx
+    from google.genai._gaos.lib import compat_errors
+
+    page = ("<!DOCTYPE html><html lang=en><title>Error 404 (Not Found)</title>"
+            "<p><b>404.</b> That's an error.<p>The requested URL was not found on this server.</html>")
+    response = httpx.Response(404, text=page,
+                              request=httpx.Request("POST", "https://generativelanguage.invalid/v1beta/interactions"))
+    return compat_errors.NotFoundError(page, response=response, body=None)
+
+
 def company_fingerprint() -> str:
     return resolve_keys(AiActor.cli())[0].fingerprint
 
@@ -574,6 +586,13 @@ def website_messages() -> None:
         one_failure(client, "a 404 for a retired model on every model",
                     lambda m: google_error(404, "NOT_FOUND", "models/x is not found for API version v1beta."),
                     words=("rejected the request", "please report this"), retry_helps=False)
+        # Review R2-2 of #155: a 404 sent as an error page -- the message
+        # showed the raw HTML; now its code only.
+        error = one_failure(client, "a 404 error page (HTML) on every model", lambda m: html_404(),
+                            words=("rejected the request", "(Error code: 404)", "please report this"),
+                            retry_helps=False)
+        check(not any(w in error.lower() for w in ("<html", "<!doctype", "<p>", "that's an error")),
+              "... and no HTML in the message, its code only (review R2-2 of #155)", error)
 
     # The same words for errors the fake above can't make, as call_structured
     # chains them (structured._scrubbed's copy: the SDK's type name first).
@@ -602,6 +621,13 @@ def website_messages() -> None:
              pipeline.TIMEOUT_MESSAGE)):
         said = pipeline._friendly_error(exc)
         check(said == want or (want == rejected and rejected in said), f"{label}: worded by its kind", said)
+    # Review R2-2 of #155: a 400 or 403 sent as an error page -- its code
+    # only, never the page.
+    for status, name in ((400, "BadRequestError"), (403, "PermissionDeniedError")):
+        page = f"<!DOCTYPE html><html><title>Error {status}</title><p>That's an error.</html>"
+        said = pipeline._friendly_error(every_model(RuntimeError(f"{name}: Error code: {status} - {page}")))
+        check(said == pipeline.REJECTED_MESSAGE.format(cause=f"Error code: {status}"),
+              f"a {status} error page (HTML): 'rejected ... (Error code: {status})', no HTML", said)
 
     # Review R3 of #155: a zone read busy, then its last model skipped for
     # its spent day -- the review step's "Areas not checked" says Google was
