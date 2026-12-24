@@ -13,6 +13,7 @@ import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
+import { AUTO_RESUME_MS, LinkMeter, isUnsent, linkTooSlowFor, mayStartUpload, wakeGapMs } from "@/lib/uploadPacing";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -27,6 +28,7 @@ import {
   getIntake,
   isFilingInterrupted,
   isPermanentFailure,
+  isTooSlow,
   isTransientFailure,
   processIntake,
   saveIntakeData,
@@ -55,9 +57,23 @@ const STEPS: { n: Step; label: string }[] = [
   { n: 4, label: "Parties" },
 ];
 
-// Three at a time keeps a 70-photo case moving without one slow phone
-// connection starving the rest; the server does thumbnail work per upload.
-const UPLOAD_CONCURRENCY = 3;
+// Photos the link is too slow for wait, paused (review M2, R2-M1): kept, not
+// tried, still "uploading" for the leave warning, and tried again by
+// themselves when the connection may be better.
+const PAUSED_REASON = "Paused: too slow";
+const PAUSED_MESSAGE =
+  "Not sent yet: the connection is too slow for this photo right now (under 4 KB/s). It is sent by itself when the connection is better, or press Resume";
+
+type NetInfo = EventTarget & { type?: string; effectiveType?: string };
+/** The connection's kind (Chrome on Android: cellular or wifi, and 2g..4g),
+ * to tell a real change from a passing one. */
+function connectionKind(): string {
+  const c = typeof navigator === "undefined" ? undefined : (navigator as unknown as { connection?: NetInfo }).connection;
+  return c ? `${c.type ?? ""}/${c.effectiveType ?? ""}` : "";
+}
+// Repaint the bytes-sent progress at most this often (the browser reports
+// it many times a second, and each repaint renders the wizard).
+const PROGRESS_PAINT_MS = 500;
 // A server's Retry-After can ask for a longer wait before an automatic
 // upload retry than UPLOAD_RETRY_DELAYS_MS, up to this.
 const MAX_RETRY_AFTER_MS = 60_000;
@@ -163,6 +179,33 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // see stale snapshots. `uploads` is just the rendered copy.
   const uploadsRef = useRef<UploadItem[]>([]);
   const activeRef = useRef(0);
+  // The upload link's measured speed, which sets how many go up at once.
+  const [linkMeter] = useState(() => new LinkMeter());
+  const progressPaintRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Uploads still sending bytes (the others in flight await the answer).
+  const sendingRef = useRef<Set<string>>(new Set());
+  // The link's average (bytes a second) photos are paused at: set when a
+  // photo is stopped as too slow, or the link averaged too little for one.
+  // Photos it can't carry wait, smaller ones go on (review M2, R2-L2).
+  const pausedRateRef = useRef<number | null>(null);
+  const pausedAtRef = useRef(0);
+  const connAtPauseRef = useRef("");
+  // The one try after AUTO_RESUME_MS (once per pause, until a photo is in).
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timedResumeUsedRef = useRef(false);
+  // The paused photo tried by itself; the rest follow once it is in.
+  const probeKeyRef = useRef<string | null>(null);
+  // The probe was started by a wake or the timer (not a Retry press): it is
+  // judged sooner (R3-L2).
+  const probeByItselfRef = useRef(false);
+  // Probes in a row that did not get their photo in: wakes back off (R3-L2).
+  const failedProbesRef = useRef(0);
+  // The page is gone (an in-app link after the leave warning): an upload
+  // still running then starts, pauses or resumes nothing (review R3-L3).
+  const unmountedRef = useRef(false);
+  const resumeRef = useRef<(mode: "probe" | "all") => void>(() => {});
+  // The link's speed measured once: then a fast link takes 3 at once.
+  const measuredRef = useRef(false);
   const draftIdRef = useRef<string | null>(initialDraftId);
   const creatingRef = useRef<Promise<string> | null>(null);
   const stageRef = useRef<IntakeStage | null>(null);
@@ -344,7 +387,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // (sidebar, breadcrumbs, "Back to cases") never fire beforeunload, so
   // those clicks are caught too (lib/leaveGuard.ts, shared with the case
   // page).
-  const uploading = uploads.some((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying");
+  // Paused photos count: not sent yet (review R2-M1).
+  const uploading = uploads.some((u) => isUnsent(u.status));
   const unsafeToLeave = uploading || dirty;
   useLeaveGuard(unsafeToLeave, `${uploading ? "Photos are still uploading" : "You have unsaved changes"}. Leave this page anyway?`);
 
@@ -376,6 +420,37 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     };
   }, []);
 
+  // Paused photos are tried again by themselves when the connection may be
+  // better: back online, a new kind of connection, the tab shown again
+  // (review R2-M1). Not within wakeGapMs of the pause (1 min, backing off to
+  // 15 min after probes that fail), so a flapping connection can't burn data
+  // try after try (R3-L2).
+  useEffect(() => {
+    unmountedRef.current = false;
+    const wake = () => {
+      if (Date.now() - pausedAtRef.current >= wakeGapMs(failedProbesRef.current)) resumeRef.current("probe");
+    };
+    const shown = () => {
+      if (document.visibilityState === "visible") wake();
+    };
+    const changed = () => {
+      if (connectionKind() !== connAtPauseRef.current) wake();
+    };
+    const conn = (navigator as unknown as { connection?: NetInfo }).connection;
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", shown);
+    conn?.addEventListener("change", changed);
+    const timers = resumeTimerRef;
+    const gone = unmountedRef;
+    return () => {
+      gone.current = true;
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", shown);
+      conn?.removeEventListener("change", changed);
+      if (timers.current) clearTimeout(timers.current);
+    };
+  }, []);
+
   async function ensureDraft(): Promise<string> {
     if (draftIdRef.current) return draftIdRef.current;
     if (!creatingRef.current) {
@@ -404,20 +479,136 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     syncUploads();
   }
 
+  /** Bytes sent of an upload's current try: kept now, painted soon. */
+  function noteSent(key: string, sent: number) {
+    uploadsRef.current = uploadsRef.current.map((u) => (u.key === key && u.status === "uploading" ? { ...u, sent } : u));
+    if (progressPaintRef.current) return;
+    progressPaintRef.current = setTimeout(() => {
+      progressPaintRef.current = null;
+      syncUploads();
+    }, PROGRESS_PAINT_MS);
+  }
+
   function noteChanged(photoId: string) {
     const at = Date.now();
     setChangedAt((prev) => new Map(prev).set(photoId, at));
   }
 
+  /** The link proved too slow at `rate` (bytes a second): photos it can't
+   * carry wait, paused. The first pause also sets up the one timed try. */
+  function pauseAt(rate: number) {
+    if (unmountedRef.current) return;
+    const was = pausedRateRef.current;
+    pausedRateRef.current = was === null ? rate : Math.min(was, rate);
+    if (was !== null) return;
+    pausedAtRef.current = Date.now();
+    connAtPauseRef.current = connectionKind();
+    if (timedResumeUsedRef.current || resumeTimerRef.current) return;
+    resumeTimerRef.current = setTimeout(() => {
+      resumeTimerRef.current = null;
+      timedResumeUsedRef.current = true;
+      resumeRef.current("probe");
+    }, AUTO_RESUME_MS);
+  }
+
+  /** Photos waiting to start that the link can't carry at the paused rate
+   * become "paused": kept, no data spent on them; smaller ones go on
+   * (review R2-L2). A probe held before it started has failed (R3-L1). */
+  function holdQueue() {
+    const rate = pausedRateRef.current;
+    const held = (u: UploadItem) => rate !== null && u.status === "queued" && linkTooSlowFor(rate, u.size);
+    if (!uploadsRef.current.some(held)) return;
+    if (uploadsRef.current.some((u) => u.key === probeKeyRef.current && held(u))) {
+      probeKeyRef.current = null;
+      failedProbesRef.current += 1;
+    }
+    uploadsRef.current = uploadsRef.current.map((u) =>
+      held(u) ? { ...u, status: "paused", reason: PAUSED_REASON, error: PAUSED_MESSAGE } : u
+    );
+    syncUploads();
+  }
+
+  /** Paused photos go back in the queue. "all": Resume, Retry, new photos.
+   * "probe": by themselves (the connection may be better): one photo first,
+   * the rest once it is in. Either way the old average is forgotten. */
+  function resumePaused(mode: "probe" | "all") {
+    if (unmountedRef.current) return;
+    const paused = uploadsRef.current.filter((u) => u.status === "paused");
+    // A probe whose photo is no longer on its way is over (review R3-L1).
+    const probe = probeKeyRef.current;
+    if (probe && !uploadsRef.current.some((u) => u.key === probe && (u.status === "queued" || u.status === "uploading" || u.status === "retrying"))) {
+      probeKeyRef.current = null;
+    }
+    if (mode === "probe" && (!paused.length || probeKeyRef.current)) return;
+    if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+    resumeTimerRef.current = null;
+    pausedRateRef.current = null;
+    linkMeter.restartAverage();
+    // One timed try per pause, whatever started the probe; it comes back
+    // once a photo is in or the person presses something.
+    timedResumeUsedRef.current = mode === "probe";
+    if (mode === "all") failedProbesRef.current = 0;
+    probeKeyRef.current = mode === "probe" ? paused[0].key : null;
+    probeByItselfRef.current = mode === "probe";
+    const back = new Set((mode === "probe" ? paused.slice(0, 1) : paused).map((u) => u.key));
+    if (!back.size) return;
+    uploadsRef.current = uploadsRef.current.map((u) =>
+      back.has(u.key) ? { ...u, status: "queued", attempts: 0, error: undefined, reason: undefined } : u
+    );
+    syncUploads();
+    pump();
+  }
+  resumeRef.current = resumePaused;
+
   function pump() {
     const id = draftIdRef.current;
-    if (!id) return;
-    while (activeRef.current < UPLOAD_CONCURRENCY) {
+    if (!id || unmountedRef.current) return;
+    // How many go up at once: three keeps a 70-photo case moving (the server
+    // does thumbnail work per upload); one at a time until the link is
+    // measured, and while it is too slow for the next photo
+    // (lib/uploadPacing.ts, QA-G12-10).
+    for (;;) {
+      // The link has averaged too little over minutes for a waiting photo:
+      // photos it can't carry pause (review M2).
+      const avg = linkMeter.averageBytesPerSec(Date.now());
+      if (avg !== null && uploadsRef.current.some((u) => u.status === "queued" && linkTooSlowFor(avg, u.size))) pauseAt(avg);
+      holdQueue();
       const next = uploadsRef.current.find((u) => u.status === "queued");
-      if (!next) break;
+      if (
+        !next ||
+        !mayStartUpload({
+          active: activeRef.current,
+          sending: sendingRef.current.size,
+          linkBytesPerSec: linkMeter.bytesPerSec(Date.now()),
+          nextBytes: next.size,
+        })
+      )
+        break;
       activeRef.current += 1;
-      patchUpload(next.key, { status: "uploading" });
-      uploadIntakePhoto(id, next.file, next.position)
+      sendingRef.current.add(next.key);
+      patchUpload(next.key, { status: "uploading", sent: 0, waiting: false });
+      uploadIntakePhoto(id, next.file, next.position, {
+        link: linkMeter,
+        probe: probeKeyRef.current === next.key && probeByItselfRef.current,
+        onProgress: (sent) => {
+          noteSent(next.key, sent);
+          // The link's speed just measured: a fast one takes 3 at once (R2-L1).
+          if (!measuredRef.current && linkMeter.bytesPerSec(Date.now()) !== null) {
+            measuredRef.current = true;
+            pump();
+          }
+        },
+        onSent: () => {
+          // Every byte gone: the answer is awaited, and in one-at-a-time
+          // mode the next photo may start (review L5).
+          sendingRef.current.delete(next.key);
+          uploadsRef.current = uploadsRef.current.map((u) =>
+            u.key === next.key && u.status === "uploading" ? { ...u, waiting: true } : u
+          );
+          syncUploads();
+          pump();
+        },
+      })
         .then((res) => {
           // On a retry, "duplicate" almost always means the earlier try that
           // timed out did land after all -- it's this photo, not a repeat.
@@ -438,11 +629,24 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
               prev && !prev.photos.some((p) => p.id === shown.id) ? { ...prev, photos: [...prev.photos, shown].sort(byPosition) } : prev
             );
           }
+          // A photo is in: wakes stop backing off. The paused photo tried by
+          // itself is in: the link carries photos again, so the rest go too.
+          failedProbesRef.current = 0;
+          if (probeKeyRef.current === next.key) resumePaused("all");
         })
         .catch((e: unknown) => {
           const error = e instanceof Error ? e.message : String(e);
           const reason = uploadFailureReason(e);
-          if (isTransientFailure(e) && next.attempts < UPLOAD_RETRY_DELAYS_MS.length) {
+          if (isTooSlow(e)) {
+            // The link can't carry this photo now: it waits, paused, with the
+            // waiting photos too big for the link (review M2, R2-M1).
+            if (probeKeyRef.current === next.key) {
+              probeKeyRef.current = null;
+              failedProbesRef.current += 1;
+            }
+            patchUpload(next.key, { status: "paused", error, reason });
+            pauseAt(e instanceof IntakeRequestError && e.linkBytesPerSec !== null ? e.linkBytesPerSec : 0);
+          } else if (isTransientFailure(e) && next.attempts < UPLOAD_RETRY_DELAYS_MS.length) {
             const asked = e instanceof IntakeRequestError ? (e.retryAfterMs ?? 0) : 0;
             const wait = Math.min(MAX_RETRY_AFTER_MS, Math.max(UPLOAD_RETRY_DELAYS_MS[next.attempts], asked));
             patchUpload(next.key, { status: "retrying", attempts: next.attempts + 1, error, reason });
@@ -453,11 +657,16 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
               pump();
             }, wait);
           } else {
+            if (probeKeyRef.current === next.key) {
+              probeKeyRef.current = null;
+              failedProbesRef.current += 1;
+            }
             patchUpload(next.key, { status: "failed", error, reason, permanent: isPermanentFailure(e) });
           }
         })
         .finally(() => {
           activeRef.current -= 1;
+          sendingRef.current.delete(next.key);
           pump();
           // Queue drained: reload once for the server's P-number labels.
           if (activeRef.current === 0 && !uploadsRef.current.some((u) => u.status === "queued" || u.status === "retrying")) refresh();
@@ -474,7 +683,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
     let position =
       Math.max(-1, ...(state?.photos.map((p) => p.position) ?? []), ...uploadsRef.current.map((u) => u.position)) + 1;
-    const pending = uploadsRef.current.filter((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying").length;
+    const pending = uploadsRef.current.filter((u) => isUnsent(u.status)).length;
     let room = maxPhotos - (state?.photos.length ?? 0) - pending;
 
     const items: UploadItem[] = [];
@@ -506,6 +715,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     try {
       await ensureDraft();
       if (!state) await refresh();
+      // New photos: the person wants them sent, so paused ones go again too.
+      resumePaused("all");
       pump();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -517,14 +728,27 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     }
   }
 
-  /** Retries failed uploads that may still work -- `key` for one tile, or
-   * every one. Uploads the server refused (unreadable, too big, case full)
-   * are left alone: sending them again can't help. */
+  /** Retries failed and paused uploads that may still work -- `key` for one
+   * tile, or every one. Uploads the server refused (unreadable, too big, case
+   * full) are left alone: sending them again can't help. */
   function retryUploads(key?: string) {
     const retried = new Set(
-      uploadsRef.current.filter((u) => u.status === "failed" && !u.permanent && (key === undefined || u.key === key)).map((u) => u.key)
+      uploadsRef.current
+        .filter((u) => ((u.status === "failed" && !u.permanent) || u.status === "paused") && (key === undefined || u.key === key))
+        .map((u) => u.key)
     );
     if (!retried.size) return;
+    // Retry lifts a pause (too slow, review M2): the old average is forgotten.
+    // One paused photo retried is tried as the probe: once it is in, the
+    // other paused ones follow.
+    if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+    resumeTimerRef.current = null;
+    pausedRateRef.current = null;
+    probeKeyRef.current = key !== undefined && uploadsRef.current.some((u) => u.key === key && u.status === "paused") ? key : null;
+    probeByItselfRef.current = false;
+    timedResumeUsedRef.current = false;
+    failedProbesRef.current = 0;
+    linkMeter.restartAverage();
     uploadsRef.current = uploadsRef.current.map((u) =>
       retried.has(u.key) ? { ...u, status: "queued", attempts: 0, error: undefined, reason: undefined } : u
     );
@@ -542,9 +766,10 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
       });
   }
 
-  /** Drops a failed (or waiting-to-retry) upload from the queue. One mid-upload
+  /** Drops a failed, paused (or waiting-to-retry) upload from the queue. One mid-upload
    * can't be called back, so it stays. */
   function removeUpload(key: string) {
+    if (probeKeyRef.current === key && !uploadsRef.current.some((u) => u.key === key && u.status === "uploading")) probeKeyRef.current = null;
     uploadsRef.current = uploadsRef.current.filter((u) => u.key !== key || u.status === "uploading");
     syncUploads();
   }
@@ -1088,6 +1313,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           busy={Boolean(busy)}
           onFiles={addFiles}
           onRetryFailed={() => retryUploads()}
+          onResume={() => resumePaused("all")}
           onRetryUpload={retryUploads}
           onRemoveUpload={removeUpload}
           onDismissRejected={dismissRejected}
