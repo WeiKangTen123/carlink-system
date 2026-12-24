@@ -26,8 +26,14 @@ routes and the bot through them. Here:
   3. the website's message for each way Google can fail a reading -- busy
      (503) on every model, the day's allowance used up (429 per day), every
      model timing out, the first model busy and the last one's day spent,
-     a 500 on every model -- each with the photos kept and Retry working
-     once Google answers again.
+     a 500 on every model, the company key refused, a photo Google can't
+     take, a retired model -- each with the photos kept, the message worded
+     by what went wrong (QA-G3-1, -2, -4, fixed: "Retrying won't help" only
+     for the retired model), the same words in Telegram's full reading, and
+     Retry working once Google answers again;
+  4. the logs: a used-up day, or the staging cap, is a WARNING with no
+     traceback in the api and the bot (QA-G3-5, fixed); Google's 500 on
+     every model is still an ERROR.
 
 Findings (KNOWN below) are printed, not failed: each is the behaviour today,
 written down for its fix (plans/2026-12-20-qa/results/Q8.md). A fix turns
@@ -38,10 +44,12 @@ its KNOWN line into a check here.
 Makes, plates and parts are made up; the photos are coloured rectangles.
 """
 import asyncio
+import logging
 import os
 import sys
 import tempfile
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -444,11 +452,16 @@ def failing(how):
 
 
 def one_failure(client, label: str, how, *, before=None, words=(), code=None, finding=None, finding_label="",
-                bad=None) -> str:
-    """A case read while Google fails as `how` says: its message (`words`),
-    the run log's error code (`code`), the photos kept; then Google answers
-    again (and `before` undone) and Retry reads it. Each case its own
-    surveyor (at most 5 open drafts a person)."""
+                bad=None, retry_helps=True) -> str:
+    """A case read while Google fails as `how` says: its message (`words`;
+    plain -- never "Retrying won't help" -- unless retry_helps is False),
+    the same words in Telegram's full reading, the run log's error code
+    (`code`), the photos kept; then Google answers again (and `before`
+    undone) and Retry reads it. Each case its own surveyor (at most 5 open
+    drafts a person)."""
+    import app.channels.telegram as tg
+    from app.intake import telegram_bridge as bridge
+
     from auth_helpers import sign_in
 
     sign_in(client, role="admin", may_sign_off=True)
@@ -467,7 +480,16 @@ def one_failure(client, label: str, how, *, before=None, words=(), code=None, fi
           and all(there for _, there in kept) and "AIza" not in error and "Traceback" not in error,
           f"{label}: the read stops, the 4 photos kept, no key or trace in the message", (state["stage"], error))
     if words:
-        check(all(w in error for w in words) and plain(error), f"{label}: the message says {' / '.join(words)}", error)
+        said = all(w in error for w in words)
+        check(said and (plain(error) if retry_helps else "Retrying won't help" in error),
+              f"{label}: the message says {' / '.join(words)}"
+              + ("" if retry_helps else " -- and that Retrying won't help"), error)
+        # Telegram's full reading (TELEGRAM_FULL_DETECTION) relays the
+        # wizard's words (telegram._detection_text).
+        chat = tg._detection_text(bridge.outcome(rid), "https://carlink.test/x",
+                                  SimpleNamespace(filing_label=None, label="Tester"))
+        check(error in chat and (plain(chat) or not retry_helps),
+              f"{label}: Telegram's full reading says the same words", chat)
     if code:
         failed = [r for r in runs_of(rid) if r.status == "failed"]
         check(failed and failed[-1].error_code == code, f"{label}: the run log's code is {code} (AI usage counts it so)",
@@ -486,37 +508,176 @@ def website_messages() -> None:
 
     allowance.clear()
     with t.Settings(**production()), TestClient(t._app()) as client:
+        retry_soon = ("photos are saved", "press Retry in a few minutes")
         one_failure(client, "busy (503) on every model, every try", lambda m: Busy(),
-                    words=("busy", "photos are saved", "Retry in a few minutes"))
+                    words=("busy", "photos are saved", "Retry in a few minutes"), code="ai_error")
         one_failure(client, "the day's allowance used up (429 per day) on every model", lambda m: day_429(),
                     words=DAY_WORDS, code="day_allowance_used")
-        one_failure(client, "every model timing out (our time box)", lambda m: TimeoutError("no answer within 60s"),
-                    code="timeout", finding="QA-G3-1", bad=lambda e: "Retrying won't help" in e,
-                    finding_label="a time-out on every model says 'The AI rejected the request on every model ... "
-                                  "Retrying won't help; please report this.' -- Retry is what helps")
+        # QA-G3-1 (fixed): a time-out often clears -- it said "The AI rejected
+        # the request on every model ... Retrying won't help; please report
+        # this.", when Retry is what helps.
+        error = one_failure(client, "every model timing out (our time box)",
+                            lambda m: TimeoutError("no answer within 60s"),
+                            words=("took too long", *retry_soon), code="timeout")
+        check("rejected" not in error, "QA-G3-1 fixed: a time-out is not called a rejected request", error)
         one_failure(client, "every model timing out (the SDK's time-out)", lambda m: APITimeoutError("Request timed out."),
-                    code="timeout", finding="QA-G3-1", bad=lambda e: "Retrying won't help" in e,
-                    finding_label="the same for the SDK's own time-out")
+                    words=("took too long", *retry_soon), code="timeout")
+        # QA-G3-2 (fixed): it said the day is used up on EVERY model (until
+        # 4 pm) -- the message, and the run log's code, read the LAST model's
+        # error only, its skip; the busy one may answer in minutes.
         spent = company_fingerprint()
-        one_failure(client, "the first model busy, the last one's day spent", lambda m: Busy() if m == LITE5 else None,
-                    before=lambda: allowance.mark_spent(spent, LITE1, 500),
-                    finding="QA-G3-2", bad=lambda e: "used up on every model" in e,
-                    finding_label="one model busy and the other's day spent says the day is used up on EVERY model "
-                                  "(until 4 pm) -- the busy one may answer in minutes (the message reads the LAST "
-                                  "model's error only; pipeline.fallback_worthy was fixed for this, _friendly_error "
-                                  "was not)")
+        error = one_failure(client, "the first model busy, the last one's day spent",
+                            lambda m: Busy() if m == LITE5 else None,
+                            before=lambda: allowance.mark_spent(spent, LITE1, 500),
+                            words=("busy", *retry_soon), code="ai_error")
+        check("used up on every model" not in error and "4 pm" not in error,
+              "QA-G3-2 fixed: one model busy, the other's day spent -- not 'used up on every model until 4 pm'; "
+              "the run log's code is a busy run's, not day_allowance_used", error)
+        # QA-G3-4 (fixed): Google's 500s are usually brief -- it said
+        # "Retrying won't help; please report this."
         one_failure(client, "a 500 from Google on every model",
                     lambda m: google_error(500, "INTERNAL", "An internal error has occurred."),
-                    finding="QA-G3-4", bad=lambda e: "Retrying won't help" in e,
-                    finding_label="Google's own 500 INTERNAL says 'Retrying won't help; please report this.' -- "
-                                  "Google's 500s are usually brief")
+                    words=("Google", "fault on its side", *retry_soon), code="ai_error")
+        # Worded by kind (QA-G3-1's fix): what to change, or who must act.
+        one_failure(client, "the company key refused by Google (400 API_KEY_INVALID) on every model",
+                    lambda m: google_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.",
+                                           [{"reason": "API_KEY_INVALID"}]),
+                    # (No arrow in a label: a Windows console can't print it.)
+                    words=("refused the company AI key", "photos are saved", "admin", "Settings", "Company"))
+        one_failure(client, "a photo Google can't take (400) on every model",
+                    lambda m: google_error(400, "INVALID_ARGUMENT", "Unable to process input image."),
+                    words=("couldn't use one of the photos", "photos are saved", "replace", "press Retry"))
+        # Kept (the QA note): a retired model or a request Google refuses
+        # for a reason nobody at the case can change -- Retry won't help.
+        one_failure(client, "a 404 for a retired model on every model",
+                    lambda m: google_error(404, "NOT_FOUND", "models/x is not found for API version v1beta."),
+                    words=("rejected the request", "please report this"), retry_helps=False)
+
+
+# ------------------------------------ 4. what the logs say (QA-G3-5, fixed)
+
+
+class Captured(logging.Handler):
+    """The app's log records, WARNING and up, while it is attached."""
+
+    def __init__(self):
+        super().__init__(level=logging.WARNING)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def errors(self) -> list[str]:
+        return [f"{r.name}: {r.getMessage()[:120]}" for r in self.records if r.levelno >= logging.ERROR]
+
+    def warnings_with(self, words: str) -> list[logging.LogRecord]:
+        return [r for r in self.records if r.levelno == logging.WARNING and words in r.getMessage()]
+
+
+@contextmanager
+def captured():
+    handler = Captured()
+    app_log = logging.getLogger("app")
+    app_log.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        app_log.removeHandler(handler)
+
+
+def log_levels() -> None:
+    """A used-up day, or the staging lane's cap, is an expected stop: a
+    WARNING without a traceback, in the api and in the bot -- it was an
+    ERROR with a full traceback ("Intake processing failed", "AI drafting
+    failed (DayUsedUp)"), which the staging smoke rule "0 ERROR lines"
+    flags. A real failure (Google's 500 on every model) is still an ERROR,
+    with where it happened."""
+    from fastapi.testclient import TestClient
+
+    import app.channels.telegram as tg
+    from app.conversation import state
+
+    from auth_helpers import sign_in
+
+    real_acquire = structured.acquire
+    structured.acquire = rate_limit.acquire
+    fails, real = failing(lambda m: google_error(500, "INTERNAL", "An internal error has occurred."))
+    try:
+        with t.Settings(**production(**staging_lane(300))), TestClient(t._app()) as client:
+            sign_in(client, role="admin", may_sign_off=True)
+            rid, _ = t.new_draft(client, 4)
+            settings.gemini_staging_day_max = 0
+            with captured() as logs:
+                read = t.read(client, rid)
+            stopped = logs.warnings_with(f"Intake processing for {rid} stopped: today's AI allowance is used up")
+            check(read["stage"] == "failed" and not logs.errors() and len(stopped) == 1 and stopped[0].exc_info is None,
+                  "the website at the staging cap: one WARNING 'stopped: today's AI allowance is used up', no "
+                  "traceback, no ERROR line", (read["stage"], logs.errors(), [r.getMessage() for r in stopped]))
+            settings.gemini_staging_day_max = 300
+
+            sign_in(client, role="admin", may_sign_off=True)
+            rid, _ = t.new_draft(client, 4)
+            t.ANSWERS.update(fails)
+            try:
+                with captured() as logs:
+                    read = t.read(client, rid)
+            finally:
+                t.ANSWERS.update(real)
+            failed = [r for r in logs.records if r.levelno >= logging.ERROR
+                      and r.getMessage() == f"Intake processing failed for {rid}"]
+            check(read["stage"] == "failed" and len(failed) == 1 and failed[0].exc_info is not None,
+                  "... a 500 from Google on every model: still the ERROR 'Intake processing failed', with its "
+                  "traceback", (read["stage"], logs.errors()))
+
+        db = SessionLocal()
+        try:
+            linked = db.query(ChatLink).filter(ChatLink.external_id == str(CHAT)).first() is not None
+        finally:
+            db.close()
+        if not linked:
+            link_staff()
+
+        async def chat() -> None:
+            out = Outbox()
+            state.reset_session(str(CHAT))
+            for _ in range(3):
+                await tg.handle_photo(update(out, photo=True), None)
+            settings.gemini_staging_day_max = 0
+            with captured() as logs:
+                await tg.handle_text(update(out, text=TEMPLATE), None)
+            stopped = logs.warnings_with("AI drafting stopped: today's AI allowance is used up (DayUsedUp)")
+            check(not logs.errors() and len(stopped) == 1 and "Traceback" not in stopped[0].getMessage()
+                  and stopped[0].exc_info is None,
+                  "the bot at the staging cap: one WARNING 'AI drafting stopped: today's AI allowance is used up "
+                  "(DayUsedUp)', no traceback, no ERROR line", (logs.errors(), [r.getMessage() for r in stopped]))
+            settings.gemini_staging_day_max = 300
+            t.ANSWERS.update(fails)
+            try:
+                with captured() as logs:
+                    await tg.handle_text(update(out, text=TEMPLATE), None)
+            finally:
+                t.ANSWERS.update(real)
+            failed = [r.getMessage() for r in logs.records if r.levelno >= logging.ERROR]
+            check(len(failed) == 1 and failed[0].startswith("AI drafting failed (RuntimeError)\n")
+                  and "Traceback" not in failed[0] and "internal error" not in failed[0],
+                  "... a 500 from Google on every model: still the ERROR 'AI drafting failed (RuntimeError)' with "
+                  "where it happened, never Google's words", failed)
+
+        with t.Settings(**production(**staging_lane(300))), \
+                mock.patch.object(tg, "BURST", 10**6), mock.patch.object(tg, "BURST_LINKED", 10**6), \
+                mock.patch.object(tg, "QUIET_RETRY_SECONDS", 0):
+            asyncio.run(chat())
+    finally:
+        structured.acquire = real_acquire
+        t.ANSWERS.update(real)
 
 
 def main() -> int:
     t.init_db()
     for name, fn in (("1. the website on the staging lane at its day cap", website_day_cap),
                      ("2. the bot's light draft on the staging lane at its day cap", bot_day_cap),
-                     ("3. the website's message for each way Google fails a reading", website_messages)):
+                     ("3. the website's message for each way Google fails a reading", website_messages),
+                     ("4. what the logs say: a used-up day is a WARNING, a real failure an ERROR", log_levels)):
         run_section(name, fn)
     print(f"\n{PASSED[0]} passed, {len(FAILURES)} failed, {len(KNOWN)} known findings")
     for section, label in FAILURES:

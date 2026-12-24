@@ -51,7 +51,7 @@ from pathlib import Path
 from app.ai import allowance, evidence, link_check, runs, second_look
 from app.ai.extraction import _model_chain as main_read_chain
 from app.ai.extraction import draft_report
-from app.ai.keys import AiActor, AiUnavailable, scrub
+from app.ai.keys import AiActor, AiUnavailable, refused_key, scrub
 from app.ai.triage import BATCH_SIZE, clean_box, triage_photos
 from app.config import settings
 from app.intake import crops, geometry, zone_scope, zones
@@ -347,27 +347,71 @@ def _set_stage(
         db.close()
 
 
+# What the wizard says for each way a reading can fail -- Telegram's full
+# reading relays the same words (telegram._detection_text): what to do next,
+# short and plain (QA-G3-1, -4). Only a request Google refused for a reason
+# nobody at the case can change says Retry won't help.
+DAY_USED_UP_MESSAGE = (
+    "Today's free AI allowance is used up on every model this key can use. Your photos are saved: "
+    "it works again after Google's daily reset, at 4 pm Malaysia time (3 pm from mid-March to early November)."
+)
+BUSY_MESSAGE = "The AI is busy or today's quota is used up. Your photos are saved -- press Retry in a few minutes."
+TIMEOUT_MESSAGE = "The AI took too long to answer. Your photos are saved -- press Retry in a few minutes."
+GOOGLE_FAULT_MESSAGE = "Google's AI had a fault on its side. Your photos are saved -- press Retry in a few minutes."
+KEY_REFUSED_MESSAGE = (
+    "Google refused the company AI key. Your photos are saved: ask an admin to check the key in "
+    "Settings → Company, then press Retry."
+)
+PHOTO_REFUSED_MESSAGE = (
+    "Google couldn't use one of the photos. Your photos are saved: replace any photo that doesn't open "
+    "or isn't of the car, then press Retry."
+)
+REJECTED_MESSAGE = "The AI rejected the request on every model ({cause}). Retrying won't help; please report this."
+# The HTTP status at the head of the error call_structured's failure is
+# chained from (structured._scrubbed: "ServerError: 500 INTERNAL. {...}",
+# "InternalServerError: Error code: 500 - {...}").
+_STATUS = re.compile(r"^(?:\w+: )?(?:Error code: )?([1-5]\d\d)\b")
+_TIMED_OUT = re.compile(r"time ?out|timed out|no answer within|DEADLINE_EXCEEDED", re.IGNORECASE)
+# A 400 about a photo Google couldn't take ("Unable to process input image",
+# "Unsupported MIME type"), not about the rest of the request.
+_PHOTO_WORDS = re.compile(r"\bimage\b|mime.?type|inline.?data", re.IGNORECASE)
+
+
+def _failure_message(cause: BaseException | None) -> str:
+    """The message for a reading whose every model failed, by what the last
+    try Google answered said (call_structured chains its failure from it;
+    QA-G3-2: never from a model skipped for its spent day after it)."""
+    text = str(cause or "")
+    found = _STATUS.match(text)
+    status = int(found.group(1)) if found else None
+    if refused_key(status, text):
+        return KEY_REFUSED_MESSAGE
+    if status in (429, 503) or any(s in text for s in ("429", "RESOURCE_EXHAUSTED", "quota", "503", "high demand")):
+        return BUSY_MESSAGE
+    if isinstance(cause, TimeoutError) or status == 504 or _TIMED_OUT.search(text):
+        return TIMEOUT_MESSAGE
+    if status is not None and status >= 500:
+        return GOOGLE_FAULT_MESSAGE
+    if status == 400 and _PHOTO_WORDS.search(text):
+        return PHOTO_REFUSED_MESSAGE
+    # Google's words, shown to the surveyor: scrubbed of anything key-like.
+    return REJECTED_MESSAGE.format(cause=scrub(text) or "no detail")
+
+
 def _friendly_error(exc: Exception) -> str:
     """What the wizard shows. Says what actually went wrong: a blanket "quota
     is used up" for every failure sent people to Retry even when the request
     itself was being rejected (the 400s before ff954f6), where Retry can
-    never help."""
+    never help -- and "Retry won't help" for a time-out or Google's own
+    fault sent them away when Retry was the cure (QA-G3-1, -4)."""
     if isinstance(exc, AiUnavailable):
         return exc.message
     if isinstance(exc, RuntimeError) and "fallback models" in str(exc) and allowance.day_spent_error(exc):
-        return (
-            "Today's free AI allowance is used up on every model this key can use. Your photos are saved: "
-            "it works again after Google's daily reset, at 4 pm Malaysia time (3 pm from mid-March to early November)."
-        )
+        return DAY_USED_UP_MESSAGE
     if isinstance(exc, RuntimeError) and "fallback models" in str(exc):
-        cause = str(exc.__cause__ or "")
-        if any(s in cause for s in ("429", "RESOURCE_EXHAUSTED", "quota", "503", "high demand")):
-            return (
-                "The AI is busy or today's quota is used up. Your photos are saved -- "
-                "press Retry in a few minutes."
-            )
-        # Google's words, shown to the surveyor: scrubbed of anything key-like.
-        return f"The AI rejected the request on every model ({scrub(cause) or 'no detail'}). Retrying won't help; please report this."
+        return _failure_message(exc.__cause__)
+    if isinstance(exc, TimeoutError):
+        return TIMEOUT_MESSAGE
     if isinstance(exc, FileNotFoundError):
         return "A photo was removed while the AI was working. Press Retry."
     return f"AI processing failed: {exc}"[:300]
@@ -401,7 +445,14 @@ def _run(report_id: str, mode: str, actor: AiActor, on_done: Callable[[], None] 
         done()
         _set_stage(report_id, "failed", error=_friendly_error(exc), error_code=exc.code, error_by=actor.user_id)
     except Exception as exc:
-        logger.exception("Intake processing failed for %s", report_id)
+        if allowance.day_spent_error(exc):
+            # Not a fault either (QA-G3-5): today's AI allowance used up, or
+            # the staging lane's cap -- a WARNING, without the traceback, so
+            # a "0 ERROR lines" check stays clean. The run log keeps the rest.
+            logger.warning("Intake processing for %s stopped: today's AI allowance is used up (%s)",
+                           report_id, type(exc).__name__)
+        else:
+            logger.exception("Intake processing failed for %s", report_id)
         done()
         _set_stage(report_id, "failed", error=_friendly_error(exc), error_by=actor.user_id)
     finally:
@@ -1393,10 +1444,12 @@ def fallback_worthy(exc: BaseException, tries: list[dict] | None = None) -> bool
     Google refused (400, 403) or a bad answer -- the zone reads would fail
     the same way -- nor for a photo removed mid-run or nothing to read.
 
-    C3 (bug 2): call_structured's error is chained from its LAST try's, so
+    C3 (bug 2): call_structured's error was chained from its LAST try's, so
     when the chain's last model was skipped -- its free day spent, or the
     staging lane refusing it (LaneRefused, a DaySpent) -- the cause read as
-    "day used up" and a busy main read never fell back. The tries decide
+    "day used up" and a busy main read never fell back. (Since QA-G3-2 it
+    is chained from the last try Google answered for anything but the day;
+    the tries still decide here.) The tries decide
     now: a skipped one ("day_spent", never sent) counts neither way, the
     sent ones must all be busy or a timeout. A day used up on every model
     (DayUsedUp) or a sent try that failed any other way -- a per-day 429

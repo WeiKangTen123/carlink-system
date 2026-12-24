@@ -374,6 +374,12 @@ def call_structured(
     # Whether every try so far failed for the day's allowance (a skip, or a
     # 429 per day / "limit: 0"): then the call ends in allowance.DayUsedUp.
     all_day = True
+    # The last error Google sent for a try that failed for anything but the
+    # day's allowance: what the final RuntimeError is chained from when
+    # all_day is False (QA-G3-2). A skip after a busy model was never sent,
+    # so a busy chain whose last model's day is spent says "busy, Retry in
+    # a few minutes", not "used up on every model until the reset".
+    last_sent_error: Exception | None = None
     # Whether every model that was asked answered "busy" (is_overloaded):
     # then the whole chain is asked once more after CHAIN_BUSY_RETRY_SECONDS.
     # None until a model answers; a model skipped for its spent day leaves it
@@ -530,6 +536,7 @@ def call_structured(
                     all_busy = is_overloaded(exc) and all_busy is not False
                     if said not in DAY_VERDICTS:
                         all_day = False
+                        last_sent_error = exc
                     # The day's allowance gone on this model: remembered
                     # until the reset, whoever's key it is -- the company
                     # key's free day runs out just the same.
@@ -611,7 +618,7 @@ def call_structured(
     raise (allowance.DayUsedUp if all_day and last_error is not None else RuntimeError)(
         f"All Gemini fallback models ({', '.join(models)}) failed "
         f"across {len(keys)} configured API key(s)."
-    ) from _scrubbed(last_error, keys)
+    ) from _scrubbed(last_error if all_day else last_sent_error, keys)
 
 
 def _without_fences(text: str | None) -> str:
