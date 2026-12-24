@@ -1,15 +1,18 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, FolderOpen, ImagePlus, Lightbulb, Loader2, Pause, PencilLine, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, FolderOpen, ImagePlus, Lightbulb, Loader2, Pause, PencilLine, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
 import { fileUrl } from "@/lib/api";
+import { HOURLY_FOOTER, HOURLY_LINE } from "@/lib/hourlyHold";
 import { formatBytes, UPLOAD_RETRY_DELAYS_MS, type IntakePhoto, type IntakeStage } from "@/lib/intake";
 import { uploadTotals } from "@/lib/uploadPacing";
 import { uploadTip } from "@/lib/uploadTip";
 
 /** retrying: a transient failure, waiting out its backoff before the next try.
  * paused: the link is too slow for this photo right now; kept, not sent yet,
- * tried again by itself (lib/uploadPacing.ts). */
+ * tried again by itself (lib/uploadPacing.ts) -- or, with `hourly`, held for
+ * the account's hourly photo limit until Retry or the hour is over
+ * (lib/hourlyHold.ts). */
 export type UploadStatus = "queued" | "uploading" | "retrying" | "paused" | "done" | "duplicate" | "failed" | "rejected";
 
 export type UploadItem = {
@@ -32,6 +35,9 @@ export type UploadItem = {
   /** The server refused the file itself (unreadable, too big, case full):
    * no Retry, only Remove. */
   permanent?: boolean;
+  /** Paused for the account's hourly photo limit (lib/hourlyHold.ts), not
+   * for a slow link: only Retry or the hour sends it. */
+  hourly?: boolean;
 };
 
 /** Every file in a drop, including the contents of dropped folders.
@@ -82,6 +88,8 @@ type Props = {
   onRetryFailed: () => void;
   /** Paused photos (the link too slow for them) go again now. */
   onResume: () => void;
+  /** Photos held for the hourly limit: one goes now, the rest once it is in. */
+  onRetryHourly: () => void;
   onRetryUpload: (key: string) => void;
   /** Drops a failed or waiting upload from the queue. */
   onRemoveUpload: (key: string) => void;
@@ -116,6 +124,7 @@ export function UploadStep({
   onFiles,
   onRetryFailed,
   onResume,
+  onRetryHourly,
   onRetryUpload,
   onRemoveUpload,
   onDismissRejected,
@@ -136,7 +145,9 @@ export function UploadStep({
   const totals = uploadTotals(uploads);
   const finished = totals.finished;
   const inFlight = uploads.filter((u) => u.status === "queued" || u.status === "uploading" || u.status === "retrying");
-  const paused = uploads.filter((u) => u.status === "paused");
+  // Paused for a slow link; held for the hourly photo limit (both unsent).
+  const paused = uploads.filter((u) => u.status === "paused" && !u.hourly);
+  const held = uploads.filter((u) => u.status === "paused" && u.hourly);
   const failed = uploads.filter((u) => u.status === "failed");
   const retryable = failed.filter((u) => !u.permanent);
   const refused = failed.length - retryable.length;
@@ -176,7 +187,59 @@ export function UploadStep({
   } else {
     primary = { label: "Start AI processing", action: onStart, icon: <Sparkles style={{ width: 15, height: 15 }} /> };
   }
-  const canStart = !busy && inFlight.length === 0 && paused.length === 0 && (photos.length > 0 || notes.trim().length > 0);
+  const canStart = !busy && inFlight.length === 0 && paused.length === 0 && held.length === 0 && (photos.length > 0 || notes.trim().length > 0);
+
+  /** A tile for a photo not in yet: on its way, paused, held or failed. */
+  const pendingTile = (u: UploadItem) => (
+    <div
+      key={u.key}
+      className={`intake-tile pending ${u.status} ${u.permanent ? "permanent" : ""}`}
+      title={u.error ? `${u.name}: ${u.error}` : u.name}
+    >
+      {u.status === "failed" || u.status === "retrying" || u.status === "paused" ? (
+        <>
+          <span className="intake-tile-reason">
+            {u.status === "failed" ? (
+              <AlertTriangle style={{ width: 11, height: 11, flexShrink: 0 }} />
+            ) : u.status === "paused" && u.hourly ? (
+              <Clock style={{ width: 11, height: 11, flexShrink: 0 }} />
+            ) : u.status === "paused" ? (
+              <Pause style={{ width: 11, height: 11, flexShrink: 0 }} />
+            ) : (
+              <RotateCcw style={{ width: 11, height: 11, flexShrink: 0 }} />
+            )}
+            <span>{u.reason || "Upload failed"}</span>
+          </span>
+          <span className="intake-tile-name">{u.name}</span>
+          <span className="intake-tile-actions">
+            {u.status === "retrying" ? (
+              <span className="intake-muted">
+                Retry {u.attempts} of {UPLOAD_RETRY_DELAYS_MS.length}…
+              </span>
+            ) : (
+              !u.permanent && (
+                <button type="button" className="intake-link" onClick={() => onRetryUpload(u.key)} aria-label={`Retry ${u.name}`}>
+                  Retry
+                </button>
+              )
+            )}
+            <button type="button" className="intake-link" onClick={() => onRemoveUpload(u.key)} aria-label={`Remove ${u.name} from the upload queue`}>
+              Remove
+            </button>
+          </span>
+        </>
+      ) : (
+        <>
+          <Loader2 className={u.status === "uploading" ? "spin" : ""} style={{ width: 18, height: 18, color: "var(--text-muted)" }} />
+          <span className="intake-tile-name">{u.name}</span>
+          {u.status === "uploading" && u.waiting && <span className="intake-tile-name">Sent · saving…</span>}
+          {u.status === "uploading" && !u.waiting && u.size > 0 && (
+            <span className="intake-tile-name">{Math.floor((100 * Math.min(u.size - 1, u.sent ?? 0)) / u.size)}%</span>
+          )}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <section className="card intake-panel">
@@ -257,6 +320,14 @@ export function UploadStep({
                 </button>
               </span>
             )}
+            {held.length > 0 && (
+              <span className="intake-chip warn" role="status">
+                {held.length} waiting · {HOURLY_LINE} ·
+                <button type="button" className="intake-link" onClick={onRetryHourly}>
+                  Retry
+                </button>
+              </span>
+            )}
             {retryable.length > 0 && (
               <span className="intake-chip danger">
                 {retryable.length} failed ·
@@ -299,7 +370,7 @@ export function UploadStep({
         </div>
       )}
 
-      {(photos.length > 0 || inFlight.length > 0 || paused.length > 0 || failed.length > 0) && (
+      {(photos.length > 0 || inFlight.length > 0 || paused.length > 0 || held.length > 0 || failed.length > 0) && (
         <div className="intake-tile-grid">
           {photos.map((p) => (
             <div key={p.id} className="intake-tile" title={p.name}>
@@ -317,54 +388,8 @@ export function UploadStep({
               </button>
             </div>
           ))}
-          {[...inFlight, ...paused, ...failed].map((u) => (
-            <div
-              key={u.key}
-              className={`intake-tile pending ${u.status} ${u.permanent ? "permanent" : ""}`}
-              title={u.error ? `${u.name}: ${u.error}` : u.name}
-            >
-              {u.status === "failed" || u.status === "retrying" || u.status === "paused" ? (
-                <>
-                  <span className="intake-tile-reason">
-                    {u.status === "failed" ? (
-                      <AlertTriangle style={{ width: 11, height: 11, flexShrink: 0 }} />
-                    ) : u.status === "paused" ? (
-                      <Pause style={{ width: 11, height: 11, flexShrink: 0 }} />
-                    ) : (
-                      <RotateCcw style={{ width: 11, height: 11, flexShrink: 0 }} />
-                    )}
-                    <span>{u.reason || "Upload failed"}</span>
-                  </span>
-                  <span className="intake-tile-name">{u.name}</span>
-                  <span className="intake-tile-actions">
-                    {u.status === "retrying" ? (
-                      <span className="intake-muted">
-                        Retry {u.attempts} of {UPLOAD_RETRY_DELAYS_MS.length}…
-                      </span>
-                    ) : (
-                      !u.permanent && (
-                        <button type="button" className="intake-link" onClick={() => onRetryUpload(u.key)} aria-label={`Retry ${u.name}`}>
-                          Retry
-                        </button>
-                      )
-                    )}
-                    <button type="button" className="intake-link" onClick={() => onRemoveUpload(u.key)} aria-label={`Remove ${u.name} from the upload queue`}>
-                      Remove
-                    </button>
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Loader2 className={u.status === "uploading" ? "spin" : ""} style={{ width: 18, height: 18, color: "var(--text-muted)" }} />
-                  <span className="intake-tile-name">{u.name}</span>
-                  {u.status === "uploading" && u.waiting && <span className="intake-tile-name">Sent · saving…</span>}
-                  {u.status === "uploading" && !u.waiting && u.size > 0 && (
-                    <span className="intake-tile-name">{Math.floor((100 * Math.min(u.size - 1, u.sent ?? 0)) / u.size)}%</span>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
+          {[...inFlight, ...paused, ...failed].map(pendingTile)}
+          {held.map(pendingTile)}
         </div>
       )}
 
@@ -383,7 +408,9 @@ export function UploadStep({
         <span className="intake-muted">
           {inFlight.length > 0
             ? "Waiting for uploads to finish…"
-            : paused.length > 0
+            : held.length > 0
+              ? HOURLY_FOOTER
+              : paused.length > 0
               ? "Some photos are paused: the connection is too slow for them. They are sent by themselves when it is better, or press Resume."
               : photos.length === 0
               ? "Add photos to start. Your draft saves automatically."

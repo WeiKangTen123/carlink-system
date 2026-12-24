@@ -14,6 +14,7 @@ import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
 import { useLeaveGuard } from "@/lib/leaveGuard";
 import { AUTO_RESUME_MS, LinkMeter, isUnsent, linkTooSlowFor, mayStartUpload, wakeGapMs } from "@/lib/uploadPacing";
+import { HOURLY_HOLD_MS, holdForHour, isHeldForHour, releaseAll, releaseOne } from "@/lib/hourlyHold";
 import { userFieldsOn } from "@/lib/uploadTip";
 import {
   ALLOWED_PHOTO_EXTENSIONS,
@@ -27,6 +28,7 @@ import {
   formatBytes,
   getIntake,
   isFilingInterrupted,
+  isHourlyLimit,
   isPermanentFailure,
   isTooSlow,
   isTransientFailure,
@@ -204,6 +206,13 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   // still running then starts, pauses or resumes nothing (review R3-L3).
   const unmountedRef = useRef(false);
   const resumeRef = useRef<(mode: "probe" | "all") => void>(() => {});
+  // The account's hourly photo limit reached (429 rate_limited): nothing
+  // more is sent until the person presses Retry or the hour is over
+  // (lib/hourlyHold.ts; review M2 of PR #148). The photo sent first after
+  // the hold; the rest follow once it is in.
+  const hourlyHoldRef = useRef(false);
+  const hourlyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hourlyFirstRef = useRef<string | null>(null);
   // The link's speed measured once: then a fast link takes 3 at once.
   const measuredRef = useRef(false);
   const draftIdRef = useRef<string | null>(initialDraftId);
@@ -451,6 +460,13 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     };
   }, []);
 
+  useEffect(() => {
+    const hourly = hourlyTimerRef;
+    return () => {
+      if (hourly.current) clearTimeout(hourly.current);
+    };
+  }, []);
+
   async function ensureDraft(): Promise<string> {
     if (draftIdRef.current) return draftIdRef.current;
     if (!creatingRef.current) {
@@ -533,7 +549,8 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
    * the rest once it is in. Either way the old average is forgotten. */
   function resumePaused(mode: "probe" | "all") {
     if (unmountedRef.current) return;
-    const paused = uploadsRef.current.filter((u) => u.status === "paused");
+    // Not the photos held for the hour: only Retry or the hour sends them.
+    const paused = uploadsRef.current.filter((u) => u.status === "paused" && !u.hourly);
     // A probe whose photo is no longer on its way is over (review R3-L1).
     const probe = probeKeyRef.current;
     if (probe && !uploadsRef.current.some((u) => u.key === probe && (u.status === "queued" || u.status === "uploading" || u.status === "retrying"))) {
@@ -560,6 +577,48 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   }
   resumeRef.current = resumePaused;
 
+  /** A photo refused for the hour: every photo still waiting is held, and
+   * the hold ends by itself after HOURLY_HOLD_MS (review M2 of PR #148). */
+  function holdHourly() {
+    if (unmountedRef.current) return;
+    hourlyHoldRef.current = true;
+    hourlyFirstRef.current = null;
+    uploadsRef.current = holdForHour(uploadsRef.current);
+    // A slow-link probe now held is simply over: the hour, not the link,
+    // stopped it.
+    if (uploadsRef.current.some((u) => u.key === probeKeyRef.current && isHeldForHour(u))) probeKeyRef.current = null;
+    if (!hourlyTimerRef.current) {
+      hourlyTimerRef.current = setTimeout(() => {
+        hourlyTimerRef.current = null;
+        releaseHourly();
+      }, HOURLY_HOLD_MS);
+    }
+    syncUploads();
+  }
+
+  /** Retry pressed, or the hour over: one held photo goes first (`key`, the
+   * tile pressed, else the first), the rest once it is in. */
+  function releaseHourly(key?: string) {
+    if (unmountedRef.current) return;
+    if (hourlyTimerRef.current) clearTimeout(hourlyTimerRef.current);
+    hourlyTimerRef.current = null;
+    hourlyHoldRef.current = false;
+    const { items, first } = releaseOne(uploadsRef.current, key);
+    uploadsRef.current = items;
+    hourlyFirstRef.current = first;
+    syncUploads();
+    pump();
+  }
+
+  /** The photo sent first after the hold was answered (in, or for another
+   * reason than the hour): the photos still held go too. */
+  function hourlyFirstAnswered(key: string) {
+    if (hourlyFirstRef.current !== key) return;
+    hourlyFirstRef.current = null;
+    uploadsRef.current = releaseAll(uploadsRef.current);
+    syncUploads();
+  }
+
   function pump() {
     const id = draftIdRef.current;
     if (!id || unmountedRef.current) return;
@@ -568,6 +627,15 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
     // measured, and while it is too slow for the next photo
     // (lib/uploadPacing.ts, QA-G12-10).
     for (;;) {
+      // The hour's photo limit reached: photos added meanwhile are held
+      // too, and nothing is sent (review M2 of PR #148).
+      if (hourlyHoldRef.current) {
+        if (uploadsRef.current.some((u) => u.status === "queued")) {
+          uploadsRef.current = holdForHour(uploadsRef.current);
+          syncUploads();
+        }
+        break;
+      }
       // The link has averaged too little over minutes for a waiting photo:
       // photos it can't carry pause (review M2).
       const avg = linkMeter.averageBytesPerSec(Date.now());
@@ -633,11 +701,19 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           // itself is in: the link carries photos again, so the rest go too.
           failedProbesRef.current = 0;
           if (probeKeyRef.current === next.key) resumePaused("all");
+          hourlyFirstAnswered(next.key);
         })
         .catch((e: unknown) => {
           const error = e instanceof Error ? e.message : String(e);
           const reason = uploadFailureReason(e);
-          if (isTooSlow(e)) {
+          if (isHourlyLimit(e)) {
+            // Refused for the account's hourly limit: this photo and every
+            // one still waiting are held, and nothing more is sent until
+            // Retry or the hour is over (review M2 of PR #148).
+            if (probeKeyRef.current === next.key) probeKeyRef.current = null;
+            patchUpload(next.key, { status: "paused", hourly: true, error, reason });
+            holdHourly();
+          } else if (isTooSlow(e)) {
             // The link can't carry this photo now: it waits, paused, with the
             // waiting photos too big for the link (review M2, R2-M1).
             if (probeKeyRef.current === next.key) {
@@ -646,6 +722,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
             }
             patchUpload(next.key, { status: "paused", error, reason });
             pauseAt(e instanceof IntakeRequestError && e.linkBytesPerSec !== null ? e.linkBytesPerSec : 0);
+            hourlyFirstAnswered(next.key);
           } else if (isTransientFailure(e) && next.attempts < UPLOAD_RETRY_DELAYS_MS.length) {
             const asked = e instanceof IntakeRequestError ? (e.retryAfterMs ?? 0) : 0;
             const wait = Math.min(MAX_RETRY_AFTER_MS, Math.max(UPLOAD_RETRY_DELAYS_MS[next.attempts], asked));
@@ -662,6 +739,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
               failedProbesRef.current += 1;
             }
             patchUpload(next.key, { status: "failed", error, reason, permanent: isPermanentFailure(e) });
+            hourlyFirstAnswered(next.key);
           }
         })
         .finally(() => {
@@ -732,11 +810,15 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
    * tile, or every one. Uploads the server refused (unreadable, too big, case
    * full) are left alone: sending them again can't help. */
   function retryUploads(key?: string) {
+    // Held for the hour: Retry lifts the hold, one photo first (review M2
+    // of PR #148).
+    const hourly = uploadsRef.current.some((u) => isHeldForHour(u) && (key === undefined || u.key === key));
     const retried = new Set(
       uploadsRef.current
-        .filter((u) => ((u.status === "failed" && !u.permanent) || u.status === "paused") && (key === undefined || u.key === key))
+        .filter((u) => ((u.status === "failed" && !u.permanent) || u.status === "paused") && !u.hourly && (key === undefined || u.key === key))
         .map((u) => u.key)
     );
+    if (hourly) releaseHourly(key);
     if (!retried.size) return;
     // Retry lifts a pause (too slow, review M2): the old average is forgotten.
     // One paused photo retried is tried as the probe: once it is in, the
@@ -770,8 +852,15 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
    * can't be called back, so it stays. */
   function removeUpload(key: string) {
     if (probeKeyRef.current === key && !uploadsRef.current.some((u) => u.key === key && u.status === "uploading")) probeKeyRef.current = null;
+    const wasHourlyFirst = hourlyFirstRef.current === key && !uploadsRef.current.some((u) => u.key === key && u.status === "uploading");
     uploadsRef.current = uploadsRef.current.filter((u) => u.key !== key || u.status === "uploading");
     syncUploads();
+    // The photo to go first after the hour's hold removed before it was
+    // answered: the next held photo goes first instead.
+    if (wasHourlyFirst) {
+      hourlyFirstRef.current = null;
+      if (uploadsRef.current.some(isHeldForHour)) releaseHourly();
+    }
   }
 
   function dismissRejected() {
@@ -1314,6 +1403,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
           onFiles={addFiles}
           onRetryFailed={() => retryUploads()}
           onResume={() => resumePaused("all")}
+          onRetryHourly={() => releaseHourly()}
           onRetryUpload={retryUploads}
           onRemoveUpload={removeUpload}
           onDismissRejected={dismissRejected}

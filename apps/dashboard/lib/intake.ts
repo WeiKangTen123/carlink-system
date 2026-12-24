@@ -244,6 +244,13 @@ export function isTooSlow(e: unknown): boolean {
   return e instanceof IntakeRequestError && e.code === UPLOAD_TOO_SLOW;
 }
 
+/** The photo was refused for the account's hourly photo limit: the wizard
+ * then holds every photo still waiting (lib/hourlyHold.ts; review M2 of
+ * PR #148). */
+export function isHourlyLimit(e: unknown): boolean {
+  return e instanceof IntakeRequestError && e.code === HOURLY_LIMIT_CODE;
+}
+
 /** No answer, or an answer that says "try again later". Not a photo that
  * went too slowly to finish (UPLOAD_TOO_SLOW): sending it again by itself
  * would only spend more mobile data; the person may press Retry. */
