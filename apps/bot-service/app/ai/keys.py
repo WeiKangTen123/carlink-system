@@ -724,6 +724,14 @@ def refusal(exc: BaseException) -> str | None:
     return None
 
 
+def refused_key(status: int | None, text: str) -> bool:
+    """refusal()'s "invalid" from a status and Google's words alone: for an
+    error that has lost the SDK's type (call_structured's chained copy,
+    which the intake's message reads)."""
+    return (status == 401 or (status == 400 and bool(_KEY_REFUSED.search(text)))
+            or (status == 403 and bool(_KEY_FORBIDDEN.search(text))))
+
+
 def _touch_due(user_id: str, fingerprint: str) -> bool:
     now = time.monotonic()
     with _touched_lock:
