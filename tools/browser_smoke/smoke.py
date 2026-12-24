@@ -386,9 +386,13 @@ class Run:
         finally:
             # Back to Sedan even when a model above failed: the case is filed
             # next, and QA-G1-3b opens it as the sedan (a failure here used to
-            # fail that check too).
-            select.select_option(label="Sedan")
-            page.wait_for_timeout(1500)  # the wizard saves the choice
+            # fail that check too). If the page itself died, this reset fails
+            # as well: noted, so the error above stays the one reported.
+            try:
+                select.select_option(label="Sedan")
+                page.wait_for_timeout(1500)  # the wizard saves the choice
+            except Exception as exc:  # any failure here is secondary
+                r.info(f"could not set the Body type back to Sedan: {type(exc).__name__}: {str(exc)[:200]}")
         names = list(pictures)
         same = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]
                 if sum(abs(x - y) for x, y in zip(pictures[a], pictures[b])) / len(pictures[a]) < 1.0]

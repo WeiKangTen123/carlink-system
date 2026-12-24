@@ -12,6 +12,8 @@
  *                     (components/LazyThumb): the server's HTML has no <img>
  *                     for them, so ~30 of them no longer queue ahead of the
  *                     script React needs (a first click at 9.5 s on Slow 4G);
+ *                     the sideways photo strip loads the rest once the page
+ *                     has settled (load event, then idle);
  *   QA-G12-5          a case page asks for that case's 3D model (one of the
  *                     five, the one the map will draw) with its first data, and
  *                     the map's wrapper for the model it is about to draw, not
@@ -28,6 +30,7 @@
  * before/after numbers); the browser smoke checks the same in a real browser
  * (QA-G12-12, and the preload, fetched once, in QA-G1-3b).
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -115,8 +118,16 @@ check(/--font-sans:\s*'Plus Jakarta Sans',/.test(css) && /--font-mono:\s*'JetBra
 const credit = exists("app/fonts/CREDIT.txt") ? read("app/fonts/CREDIT.txt") : "";
 check(["OFL-PlusJakartaSans.txt", "OFL-JetBrainsMono.txt"].every((f) => exists(`app/fonts/${f}`) && /SIL OPEN FONT LICENSE Version 1\.1/.test(read(`app/fonts/${f}`))),
   "both families' SIL Open Font Licence texts are next to the files");
-check(/Plus Jakarta Sans Project Authors/.test(credit) && /JetBrains Mono Project Authors/.test(credit),
+check(/Plus Jakarta Sans Project Authors/.test(credit) && /JetBrains Mono Project Authors/.test(credit)
+  && /Google Fonts' woff2 subsets as packaged by\s+Fontsource \(npm, v5\.3\.1\)/.test(credit),
   "app/fonts/CREDIT.txt names the fonts' copyright holders and where the files come from");
+// Each committed font file is byte for byte the one CREDIT.txt lists.
+const listed = Object.fromEntries([...credit.matchAll(/^ {2}([0-9a-f]{64}) {2}([a-z-]+\.woff2)$/gm)].map((m) => [m[2], m[1]]));
+const woff2 = readdirSync(new URL("app/fonts/", root)).filter((f) => f.endsWith(".woff2")).sort();
+const sha256 = (f) => createHash("sha256").update(readFileSync(new URL(`app/fonts/${f}`, root))).digest("hex");
+const wrong = woff2.filter((f) => listed[f] !== sha256(f));
+check(woff2.length === 10 && Object.keys(listed).length === 10 && wrong.length === 0,
+  `the 10 woff2 files match their sha256 in CREDIT.txt (${woff2.length} files, ${Object.keys(listed).length} listed)`, wrong.join(", "));
 
 if (exists(".next/BUILD_ID")) {
   // The build turns url(./fonts/...) into content-hashed files of its own.
@@ -158,11 +169,106 @@ check(/const \[near, setNear\] = useState\(false\)/.test(lazyCode) && /new Inter
   && /if \(entries\.some\(\(e\) => e\.isIntersecting\)\) setNear\(true\)/.test(lazyCode),
   "in the browser the img comes once an IntersectionObserver says it is near the screen (after hydration: effects run then)");
 check(/if \(near\) \{[\s\S]*?<img src=\{src\} alt=\{alt\} decoding="async" \/>/.test(lazyCode), "then a plain <img src alt decoding=async>");
+check(!/<img\b/.test(renderToString(React.createElement(mod.exports.LazyThumb, { src: "/t.jpg", alt: "", loadWhenSettled: true }))),
+  "with loadWhenSettled too, the server's HTML has no <img>");
+check(/useEffect\(\(\) => \{\s*if \(near \|\| !loadWhenSettled\) return;\s*return afterPageSettles\(\(\) => setNear\(true\)\);\s*\}, \[near, loadWhenSettled\]\);/.test(lazyCode),
+  "loadWhenSettled: the img also comes once the page has settled (afterPageSettles, from an effect: after hydration)");
+
+// afterPageSettles, run against a stand-in window, document, preload links,
+// Resource Timing and timers.
+{
+  const { afterPageSettles } = mod.exports;
+  const keys = ["window", "document", "performance", "setTimeout", "clearTimeout"];
+  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const set = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  const link = (href) => {
+    const on = {};
+    return { href, on, addEventListener: (type, fn) => { on[type] = fn; }, removeEventListener: (type, fn) => { if (on[type] === fn) delete on[type]; } };
+  };
+  const fake = ({ readyState, withIdle = true, links = [], arrived = [] }) => {
+    const listeners = {};
+    const idle = [];
+    const timers = [];
+    const w = {
+      addEventListener: (type, fn) => { listeners[type] = fn; },
+      removeEventListener: (type, fn) => { if (listeners[type] === fn) delete listeners[type]; },
+    };
+    if (withIdle) {
+      w.requestIdleCallback = (fn, opts) => { idle.push({ fn, opts }); return idle.length; };
+      w.cancelIdleCallback = (id) => { idle[id - 1].cancelled = true; };
+    }
+    set("window", w);
+    set("document", { readyState, querySelectorAll: (sel) => (sel === 'link[rel="preload"]' ? links : []) });
+    set("performance", { getEntriesByName: (name) => (arrived.includes(name) ? [{ name }] : []) });
+    set("setTimeout", (fn, ms) => { timers.push({ fn, ms }); return timers.length; });
+    set("clearTimeout", (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; });
+    return { listeners, idle, timers };
+  };
+  try {
+    let ran = 0;
+    const model = link("https://carlink.test/assets/vehicles/hatchback.v2.glb");
+    let f = fake({ readyState: "interactive", links: [model] });
+    afterPageSettles(() => { ran += 1; });
+    check(ran === 0 && typeof f.listeners.load === "function" && f.idle.length === 0,
+      "afterPageSettles, page still loading: waits for the window's load event (nothing asked for yet)");
+    f.listeners.load();
+    check(ran === 0 && f.idle.length === 0 && typeof model.on.load === "function" && typeof model.on.error === "function",
+      "after load: still waits while a preloaded file (the 3D model) is on its way");
+    model.on.load();
+    check(ran === 0 && f.idle.length === 1 && f.idle[0].opts?.timeout === 2000 && f.timers[0]?.cleared === true,
+      "once it has arrived: one requestIdleCallback (at most 2 s)");
+    f.idle[0].fn();
+    check(ran === 1, "and runs when the browser is idle");
+
+    ran = 0;
+    const done = link("https://carlink.test/_next/static/media/x.woff2");
+    f = fake({ readyState: "complete", links: [done], arrived: [done.href] });
+    const cancel = afterPageSettles(() => { ran += 1; });
+    check(!f.listeners.load && !done.on.load && f.idle.length === 1,
+      "page already loaded, its preloads already in (e.g. opened from the Cases list): straight to the idle wait");
+    cancel();
+    check(f.idle[0].cancelled === true, "the returned function cancels it (unmount)");
+
+    ran = 0;
+    const stuck = link("https://carlink.test/assets/vehicles/suv.v2.glb");
+    f = fake({ readyState: "complete", links: [stuck] });
+    afterPageSettles(() => { ran += 1; });
+    check(f.timers.length === 1 && f.timers[0].ms === 30000 && f.idle.length === 0, "a preload that never arrives: waited for at most 30 s ...");
+    f.timers[0].fn();
+    f.idle[0]?.fn();
+    stuck.on.load?.();
+    check(ran === 1, "... then the photos come anyway, once");
+
+    const err = link("https://carlink.test/assets/vehicles/van.v2.glb");
+    f = fake({ readyState: "complete", links: [err] });
+    afterPageSettles(() => {});
+    err.on.error();
+    check(f.idle.length === 1, "a preload that fails counts as done");
+
+    const gone = link("https://carlink.test/assets/vehicles/mpv.v2.glb");
+    f = fake({ readyState: "loading", withIdle: false, links: [gone] });
+    const cancel2 = afterPageSettles(() => {});
+    check(typeof f.listeners.load === "function", "no requestIdleCallback (Safari): still waits for load ...");
+    f.listeners.load();
+    gone.on.load();
+    check(f.timers.some((x) => x.ms === 500 && !x.cleared), "... and the preloads, then a 0.5 s timer in place of the idle wait");
+    cancel2();
+    check(f.timers.every((x) => x.cleared), "cancelling clears it");
+    f = fake({ readyState: "loading", links: [gone] });
+    afterPageSettles(() => {})();
+    check(!f.listeners.load, "cancelling before load removes the load listener");
+  } finally {
+    for (const k of keys) {
+      if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
+      else delete globalThis[k];
+    }
+  }
+}
 
 const panel = read("components/DamageMapPanel.tsx");
 const strip = panel.slice(panel.indexOf("const StripThumb = memo("));
-check(/<LazyThumb src=\{info\.thumb\} alt="" \/>/.test(strip) && !/<img\b/.test(strip.slice(0, strip.indexOf("</button>"))),
-  "the damage map's photo strip (StripThumb) uses LazyThumb, no <img> of its own");
+check(/<LazyThumb src=\{info\.thumb\} alt="" loadWhenSettled \/>/.test(strip) && !/<img\b/.test(strip.slice(0, strip.indexOf("</button>"))),
+  "the damage map's sideways photo strip (StripThumb) uses LazyThumb with loadWhenSettled, no <img> of its own");
 const table = read("components/DetectedPartsTable.tsx");
 check(/className="detected-photo-thumb"[\s\S]{0,400}?<LazyThumb src=\{fileUrl\(photoThumbs\?\.\[photoIdx\] \|\| photos\[photoIdx\]\)\}/.test(table)
   && !/<img src=\{fileUrl\(photoThumbs\?\.\[photoIdx\]/.test(table),
@@ -212,10 +318,24 @@ check(/import \{ MODEL_PATHS \} from "@\/lib\/vehicleModels";/.test(blueprint) &
   "the 3D map loads its model from the same MODEL_PATHS (useGLTF(MODEL_PATHS[archetype]))");
 check(!/useGLTF\.preload\(/.test(blueprint), "and no useGLTF.preload() of all five");
 
+// Which tab the page opens on: one helper for the server page and StudioApp.
+const { CASE_TABS, openingTab } = await import("../lib/caseTabs.ts");
+for (const [tab, want] of [[undefined, "detection"], ["detection", "detection"], ["annexA", "annexA"], ["cover", "cover"],
+  ["annexC", "annexC"], ["foo", "detection"], ["", "detection"], ["AnnexA", "detection"], [["annexA", "cover"], "detection"]]) {
+  check(openingTab(tab) === want, `?tab=${JSON.stringify(tab)} opens ${want}`, openingTab(tab));
+}
+const studioTabs = [...studio.matchAll(/\{ id: "(\w+)", no: \d+, label:/g)].map((m) => m[1]);
+check(JSON.stringify(studioTabs) === JSON.stringify(CASE_TABS), "lib/caseTabs.ts CASE_TABS are StudioApp's five tabs, in order", studioTabs.join(","));
+const studioCode = code(studio);
+check(/import \{ openingTab, type CaseTab \} from "@\/lib\/caseTabs";/.test(studioCode)
+  && (studioCode.match(/openingTab\(initialTab\)/g) || []).length === 2 && !/function asCaseTab/.test(studioCode),
+  "StudioApp opens the tab openingTab(initialTab) gives (no tab logic of its own)");
 const page = code(read("app/reports/[id]/page.tsx"));
 check(/import \{ preload \} from "react-dom";/.test(page) && /import \{ caseModelPath \} from "@\/lib\/vehicleModels";/.test(page)
-  && /if \(tab === undefined \|\| tab === "detection"\) \{\s*preload\(caseModelPath\(report\.data\), \{ as: "fetch", crossOrigin: "anonymous" \}\);\s*\}/.test(page),
-  "the case page preloads caseModelPath(report.data) as a CORS fetch, only when it opens on Damage detection");
+  && /import \{ openingTab \} from "@\/lib\/caseTabs";/.test(page)
+  && /if \(openingTab\(tab\) === "detection"\) \{\s*preload\(caseModelPath\(report\.data\), \{ as: "fetch", crossOrigin: "anonymous" \}\);\s*\}/.test(page)
+  && /initialTab=\{typeof tab === "string" \? tab : undefined\}/.test(page),
+  "the case page preloads caseModelPath(report.data) as a CORS fetch, only when it opens on Damage detection (openingTab, as StudioApp)");
 check((page.match(/preload\(/g) || []).length === 1 && page.indexOf("preload(") > page.indexOf('report.status === "intake"'),
   "once, after the redirects (a draft or an untaken public report preloads nothing)");
 

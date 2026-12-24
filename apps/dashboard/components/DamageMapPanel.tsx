@@ -877,8 +877,9 @@ const StripThumb = memo(function StripThumb({
       title={label}
     >
       {info && !info.deleted ? (
-        // Asked for only once on screen and the page interactive (QA-G12-4).
-        <LazyThumb src={info.thumb} alt="" />
+        // On screen: asked for once the page is interactive; the rest of the
+        // strip once the page has settled (QA-G12-4).
+        <LazyThumb src={info.thumb} alt="" loadWhenSettled />
       ) : (
         <span className="dmap-thumb-gone">{info?.deleted ? "deleted" : "?"}</span>
       )}
