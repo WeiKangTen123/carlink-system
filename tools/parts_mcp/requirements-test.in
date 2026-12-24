@@ -18,5 +18,5 @@
 # (infra/tests/test_build_pins.py checks it). To make it anew, copy
 # requirements-worker.txt to requirements-test.txt first.
 -r requirements-worker.in
-pytest==9.1.1
+pytest==9.2.0
 mcp==2.3.0
