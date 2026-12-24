@@ -86,7 +86,7 @@ from telegram.helpers import escape_markdown
 from app.config import settings
 from app.ai import runs
 from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready, resolve_keys
-from app.ai.allowance import day_spent_error
+from app.ai.quota_guard import day_stopped
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
 from app.channels import telegram_public as tg_public
@@ -1983,10 +1983,11 @@ def _log_draft_failure(exc: BaseException) -> None:
     """A drafting call that failed, logged with its type and where, never
     its text: an error's text can carry a request, and with it a key (as
     _on_error). Today's AI allowance used up, or the staging lane's cap
-    (allowance.day_spent_error), is an expected stop, not a fault: a
-    WARNING with no traceback (QA-G3-5), so a "0 ERROR lines" check stays
-    clean; every other failure is still an ERROR."""
-    if day_spent_error(exc):
+    (quota_guard.day_stopped), is an expected stop, not a fault: a WARNING
+    with no traceback (QA-G3-5), so a "0 ERROR lines" check stays clean;
+    every other failure is still an ERROR -- a staging lane refused for its
+    set-up (no shared folder) too (review R2 of #155)."""
+    if day_stopped(exc):
         logger.warning("AI drafting stopped: today's AI allowance is used up (%s)", type(exc).__name__)
         return
     logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,

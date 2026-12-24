@@ -59,6 +59,9 @@ if str(HERE) not in sys.path:
     sys.path.insert(1, str(HERE))
 for _name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_PDF_IN_CHAT", "CARLINK_STACK"):
     os.environ.pop(_name, None)
+# A failing check's words (an arrow, an emoji) never crash a Windows console.
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(errors="backslashreplace")
 
 # Today's production switches, and through it the fake Gemini, the scratch
 # database and the routes' helpers (test_c10_integration as pp.t). Imported
@@ -433,6 +436,19 @@ def day_429():
              "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaValue": "500"}]}])
 
 
+def html_502():
+    """Google's front end answering with an error page, not JSON: the
+    interactions client (google-genai's compat errors) makes the page the
+    whole message, with no "Error code: 502"."""
+    import httpx
+    from google.genai._gaos.lib import compat_errors
+
+    page = "<html><b>502.</b> That's an error. The server encountered a temporary error.</html>"
+    response = httpx.Response(502, text=page,
+                              request=httpx.Request("POST", "https://generativelanguage.invalid/v1beta/interactions"))
+    return compat_errors.InternalServerError(page, response=response, body=None)
+
+
 def company_fingerprint() -> str:
     return resolve_keys(AiActor.cli())[0].fingerprint
 
@@ -538,6 +554,12 @@ def website_messages() -> None:
         one_failure(client, "a 500 from Google on every model",
                     lambda m: google_error(500, "INTERNAL", "An internal error has occurred."),
                     words=("Google", "fault on its side", *retry_soon), code="ai_error")
+        # Review R4 of #155: a 5xx whose body is an error page, not JSON --
+        # the interactions client makes the page the whole message, with no
+        # status; it read "rejected ... (<html>...). Retrying won't help".
+        error = one_failure(client, "a 502 error page (HTML) from Google on every model", lambda m: html_502(),
+                            words=("Google", "fault on its side", *retry_soon), code="ai_error")
+        check("<html" not in error and "502." not in error, "... and no HTML in the message", error)
         # Worded by kind (QA-G3-1's fix): what to change, or who must act.
         one_failure(client, "the company key refused by Google (400 API_KEY_INVALID) on every model",
                     lambda m: google_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.",
@@ -580,6 +602,22 @@ def website_messages() -> None:
              pipeline.TIMEOUT_MESSAGE)):
         said = pipeline._friendly_error(exc)
         check(said == want or (want == rejected and rejected in said), f"{label}: worded by its kind", said)
+
+    # Review R3 of #155: a zone read busy, then its last model skipped for
+    # its spent day -- the review step's "Areas not checked" says Google was
+    # busy, as the message does (it said "something went wrong").
+    from app.intake import zones
+
+    spent_until = "2026-12-25T08:00:00Z"
+    busy_then_skip = [{"model": LITE5, "outcome": "error", "busy": True},
+                      {"model": LITE5, "outcome": "error", "busy": True},
+                      {"model": LITE1, "outcome": "day_spent", "spent_until": spent_until}]
+    why = zones.unread_reason(every_model(RuntimeError("Busy: 503 UNAVAILABLE: high demand")), busy_then_skip)
+    check(why == zones.UNREAD_BUSY and pipeline.UNREAD_REASON_WORDS.get(why) == "Google was busy",
+          "a zone read busy, its last model's day spent: 'Google was busy' (review R3 of #155)", why)
+    every_spent = [{"model": m, "outcome": "day_spent", "spent_until": spent_until} for m in (LITE5, LITE1)]
+    why = zones.unread_reason(allowance.DayUsedUp("All Gemini fallback models (a, b) failed"), every_spent)
+    check(why == "day_allowance_used", "... every model's day spent: still 'today's AI allowance was used up'", why)
 
 
 # ------------------------------------ 4. what the logs say (QA-G3-5, fixed)
@@ -657,6 +695,25 @@ def log_levels() -> None:
                   "... a 500 from Google on every model: still the ERROR 'Intake processing failed', with its "
                   "traceback", (read["stage"], logs.errors()))
 
+            # Review R2 of #155: the staging lane with no shared quota folder
+            # can send nothing at all -- its set-up, no reset ends it: still an
+            # ERROR, never "today's AI allowance is used up".
+            sign_in(client, role="admin", may_sign_off=True)
+            rid, _ = t.new_draft(client, 4)
+            settings.gemini_shared_quota_dir = ""
+            before = len(t.REQUESTS)
+            try:
+                with captured() as logs:
+                    read = t.read(client, rid)
+            finally:
+                settings.gemini_shared_quota_dir = str(SHARED)
+            failed = [r for r in logs.records if r.levelno >= logging.ERROR
+                      and r.getMessage() == f"Intake processing failed for {rid}"]
+            check(read["stage"] == "failed" and len(t.REQUESTS) == before and len(failed) == 1
+                  and not logs.warnings_with("allowance is used up"),
+                  "the website on the staging lane with no shared quota folder (nothing sent): still the ERROR "
+                  "'Intake processing failed', no 'allowance is used up' WARNING", (read["stage"], logs.errors()))
+
         db = SessionLocal()
         try:
             linked = db.query(ChatLink).filter(ChatLink.external_id == str(CHAT)).first() is not None
@@ -690,6 +747,20 @@ def log_levels() -> None:
                   and "Traceback" not in failed[0] and "internal error" not in failed[0],
                   "... a 500 from Google on every model: still the ERROR 'AI drafting failed (RuntimeError)' with "
                   "where it happened, never Google's words", failed)
+            # Review R2 of #155: no shared quota folder on the staging lane.
+            settings.gemini_shared_quota_dir = ""
+            before = len(t.REQUESTS)
+            try:
+                with captured() as logs:
+                    await tg.handle_text(update(out, text=TEMPLATE), None)
+            finally:
+                settings.gemini_shared_quota_dir = str(SHARED)
+            failed = [r.getMessage() for r in logs.records if r.levelno >= logging.ERROR]
+            check(len(t.REQUESTS) == before and len(failed) == 1
+                  and failed[0].startswith("AI drafting failed (DayUsedUp)\n")
+                  and not logs.warnings_with("allowance is used up"),
+                  "the bot on the staging lane with no shared quota folder (nothing sent): still the ERROR 'AI "
+                  "drafting failed (DayUsedUp)', no 'allowance is used up' WARNING", (failed, len(t.REQUESTS) - before))
 
         with t.Settings(**production(**staging_lane(300))), \
                 mock.patch.object(tg, "BURST", 10**6), mock.patch.object(tg, "BURST_LINKED", 10**6), \
@@ -698,6 +769,29 @@ def log_levels() -> None:
     finally:
         structured.acquire = real_acquire
         t.ANSWERS.update(real)
+
+    # Which lane refusals are a used-up day (a WARNING) and which the
+    # stack's set-up (an ERROR): quota_guard.day_stopped on each of the
+    # guard's reasons, as call_structured chains them (a DayUsedUp from the
+    # last skip).
+    def every_skipped(why):
+        exc = allowance.DayUsedUp("All Gemini fallback models (a) failed across 1 configured API key(s).")
+        exc.__cause__ = quota_guard.LaneRefused(LITE1, why)
+        return exc
+
+    for why, day in (("staging has sent 3 requests today, its cap is 0", True),
+                     ("production has sent 400 requests today; staging stops at 400", True),
+                     (f"{LITE1} has 200 of 500 left today; production keeps 300", True),
+                     ("no shared quota folder, so staging can't see production's use of the key", False),
+                     ("the shared quota folder failed: OSError", False),
+                     ("staging's share of the per-minute window is 0 (gemini_quota_minute_budget leaves no room)",
+                      False),
+                     (f"no known daily limit for {LITE1} (gemini_quota_day_limits): it stays production's", False)):
+        check(quota_guard.day_stopped(every_skipped(why)) is day,
+              f"the lane's '{why.split(' (')[0][:60]}': {'a used-up day (WARNING)' if day else 'its set-up (ERROR)'}")
+    check(quota_guard.day_stopped(allowance.DayUsedUp("All Gemini fallback models (a) failed"))
+          and not quota_guard.day_stopped(RuntimeError("All Gemini fallback models (a) failed")),
+          "... a plain used-up day (no lane) is one; a failure that isn't a day stop is not")
 
 
 def main() -> int:

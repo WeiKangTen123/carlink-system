@@ -48,7 +48,7 @@ from typing import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.ai import allowance, evidence, link_check, runs, second_look
+from app.ai import allowance, evidence, link_check, quota_guard, runs, second_look
 from app.ai.extraction import _model_chain as main_read_chain
 from app.ai.extraction import draft_report
 from app.ai.keys import AiActor, AiUnavailable, refused_key, scrub
@@ -447,10 +447,12 @@ def _run(report_id: str, mode: str, actor: AiActor, on_done: Callable[[], None] 
         done()
         _set_stage(report_id, "failed", error=_friendly_error(exc), error_code=exc.code, error_by=actor.user_id)
     except Exception as exc:
-        if allowance.day_spent_error(exc):
+        if quota_guard.day_stopped(exc):
             # Not a fault either (QA-G3-5): today's AI allowance used up, or
             # the staging lane's cap -- a WARNING, without the traceback, so
             # a "0 ERROR lines" check stays clean. The run log keeps the rest.
+            # A staging lane refused for its set-up (no shared folder) stays
+            # an ERROR (quota_guard.day_stopped, review R2 of #155).
             logger.warning("Intake processing for %s stopped: today's AI allowance is used up (%s)",
                            report_id, type(exc).__name__)
         else:

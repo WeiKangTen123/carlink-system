@@ -579,6 +579,60 @@ def own_key() -> None:
     check(row_of(W.B).status == "quota", "his key is stored quota")
     set_row(W.B, status="ok", last_error=None)
 
+    # Review R1 of #155: his own key refused, then nothing sent on the
+    # company key (its day spent, or the staging lane at its cap) -- the
+    # message and the run code are the company key's spent day, as before
+    # #155, never "Google refused the company AI key" (it works) nor
+    # ai_error. His key's refusal is kept on his row, as always.
+    from app.ai import quota_guard
+    from app.intake import pipeline
+
+    refused_401 = google_error(401, "UNAUTHENTICATED", "Request had invalid authentication credentials.")
+    refused_400 = google_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.",
+                               [{"reason": "API_KEY_INVALID"}])
+    real_slot = structured._slot
+
+    def staging_capped(key, model_id):
+        if key.source == "company":
+            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300")
+        return real_slot(key, model_id)
+
+    for label, refused, company in (("his key 401, the company key's day spent on every model", refused_401, "spent"),
+                                    ("his key 400 API_KEY_INVALID, the staging lane at its cap", refused_400, "cap")):
+        print(f"  {label}")
+        reset()
+        set_row(W.B, status="ok", last_error=None)
+        BEHAVIOUR[W.B_KEY] = raises(lambda m, e=refused: e)
+        if company == "spent":
+            for m in MODELS:
+                allowance.mark_spent(W.company.fingerprint, m, 20)
+        else:
+            structured._slot = staging_capped
+        try:
+            result, attempts = call(b)
+        finally:
+            structured._slot = real_slot
+        said = pipeline._friendly_error(result) if isinstance(result, Exception) else repr(result)
+        check(CALLS == [(W.B_KEY, "model-a")] and type(result) is RuntimeError,
+              "one request on his key, none on the company's: the usual RuntimeError", f"{result!r} {CALLS}")
+        check(said == pipeline.DAY_USED_UP_MESSAGE and "company AI key" not in said,
+              "...the message is the day's allowance used up, not 'Google refused the company AI key'", said)
+        check(runs.error_code_for(result, attempts) == runs.DAY_ALLOWANCE_USED,
+              "...the run's code: day_allowance_used", runs.error_code_for(result, attempts))
+        check(row_of(W.B).status == "invalid", "...his key is stored invalid", row_of(W.B).status)
+
+    print("  his key refused, the company key failing for itself (a 500 on every model)")
+    reset()
+    set_row(W.B, status="ok", last_error=None)
+    BEHAVIOUR[W.B_KEY] = raises(lambda m: refused_401)
+    BEHAVIOUR[COMPANY_KEY] = raises(lambda m: google_error(500, "INTERNAL", "An internal error has occurred."))
+    result, attempts = call(b)
+    said = pipeline._friendly_error(result) if isinstance(result, Exception) else repr(result)
+    check(said == pipeline.GOOGLE_FAULT_MESSAGE and runs.error_code_for(result, attempts) == "ai_error",
+          "...the company key's own failure is what is said (Google's fault, ai_error)",
+          (said, runs.error_code_for(result, attempts)))
+    set_row(W.B, status="ok", last_error=None)
+
 
 def make_draft(owner_id: str) -> str:
     db = SessionLocal()
