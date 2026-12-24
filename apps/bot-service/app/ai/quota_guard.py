@@ -121,6 +121,30 @@ class LaneRefused(allowance.DaySpent):
         self.why = why
 
 
+# staging_stop's reasons that Google's daily reset ends: the lane's own day
+# cap, production's day, a model's day reserve. Its other refusals -- no
+# shared folder, the folder failing (rate_limit._guarded), no per-minute
+# share, a model with no known daily limit -- are the stack's set-up, which
+# no reset ends.
+_DAY_REASONS = ("its cap is", "staging stops at", "left today; production keeps")
+
+
+def day_stopped(exc: BaseException | None) -> bool:
+    """Whether a failed call ended because the day's allowance is used up,
+    as the reset ends it (allowance.day_spent_error) -- an expected stop,
+    logged as a WARNING. Not a staging lane refused for its set-up (above):
+    staging can then send nothing at all, which stays an ERROR for a person
+    to look into (review R2 of #155)."""
+    if not allowance.day_spent_error(exc):
+        return False
+    seen = 0
+    while exc is not None and seen < 5:
+        if isinstance(exc, LaneRefused) and not any(words in exc.why for words in _DAY_REASONS):
+            return False
+        exc, seen = exc.__cause__, seen + 1
+    return True
+
+
 class SlotDeadline(Exception):
     """No rate-limit slot could be had before the caller's deadline (a
     time.monotonic() value): nothing was taken, counted or sent. Raised
