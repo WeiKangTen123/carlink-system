@@ -270,6 +270,10 @@ def values(top: list[Directive], server: Directive) -> None:
           "Referrer-Policy strict-origin-when-cross-origin, left out when the page sent its own (/invite)", repr(ref))
     check(own.get("referrer-policy") is not None and own["referrer-policy"].args[1] == "$carlink_referrer_policy",
           "...the header uses that map")
+    for host in HOST_CONFS:
+        theirs = re.findall(r"^\s*add_header\s+Referrer-Policy\b", host.read_text(encoding="utf-8"), re.M)
+        check(not theirs, f"...and the host nginx's {host.name} adds none (browsers obey the last one: it would"
+              " override /invite's no-referrer)", repr(theirs))
     map_source = [d.args[0] for d in top if d.name == "map" and d.args[1:] == ["$carlink_referrer_policy"]]
     check(map_source == ["$upstream_http_referrer_policy"], "...keyed on the upstream's own Referrer-Policy",
           repr(map_source))
