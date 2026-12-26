@@ -5,26 +5,40 @@ without a server, gcloud, Docker or root.
     python infra/tests/test_pc_backup.py
 
 pull_backup.sh runs for real against a fake server: a folder with a data
-"volume" (a real SQLite database, photos, PDFs, the live -wal, tmp/, a
-link, a name with a tab) and a nightly folder of real SQLite copies.
-Shims in the fake server's PATH: sudo (runs the command), docker (volume
-inspect: the folder and its compose label). A fake gcloud runs
+"volume" (a real SQLite database; photos and PDFs under incidents/; the
+app's own state and temp files; the live -wal, tmp/, intake/; a link; names
+a PC can't hold) and a nightly folder of real SQLite copies. Shims in the
+fake server's PATH: sudo (runs the command), docker (volume inspect: the
+folder and its compose label), python3. A fake gcloud runs
 `compute ssh --command` with bash in that world and does `compute scp` as
-plain copies; it can fail a step or flip a byte on the way. Checked: the
-first copy (the newest nightly by name, byte for byte; every file but the
-live database, tmp/, links and the unlistable name); a second run fetches
-nothing; new, changed and deleted files; removed files kept 30 days, then
-deleted; only the newest 30 (CARLINK_PC_KEEP_DB) database copies; a copy
-changed on the way, a damaged database, a failed ssh: exit 1 with the
-reason in last-failed.txt and nothing saved; no work folder left on the
-server or the PC and no lock, after a success or a failure; one run at a
-time (a stale lock is taken over); the volume's compose label checked;
-staging's online copy; server_part.sh's refusals (a path not in the run's
-list, "..", a folder it didn't make); --status.
+plain copies, refusing more than one remote source as PuTTY does on
+Windows; it can fail a step, flip a byte on the way, or change the server
+just before a pack.
+
+Checked:
+- the first copy (the newest nightly by name and at least 10 minutes old, byte for byte; only incidents/ and only plain files with names a PC can hold);
+- a second run fetches nothing and downloads no database;
+- new files, changed files and same-size changes (by time);
+- deleted files kept 30 days, then gone;
+- only the newest CARLINK_PC_KEEP_DB copies;
+- --max-mb and batches;
+- the safety stops: far fewer files, far fewer cases, and --allow-shrink;
+- a file gone or swapped for a link between the list and the pack;
+- failures: a copy changed on the way, a damaged database, a failed ssh, a failure after prepare made its folder, too little disk, early set-up errors. Each exits 1 with the reason in last-failed.txt, saves nothing, and leaves no work folder (server or PC) and no lock;
+- one run at a time (a stale lock is taken over);
+- a CRLF server_part.sh (a Windows checkout) still runs on the server;
+- OneDrive refused;
+- the command line stays small;
+- server_part.sh's refusals;
+- staging's online copy;
+- --status.
 """
 from __future__ import annotations
 
+import base64
+import gzip
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -40,6 +54,7 @@ PART = REPO / "infra" / "pc-backup" / "server_part.sh"
 INSTANCE = "fake-instance"
 FAILURES: list[str] = []
 PASSED = [0]
+SAFE = re.compile(r"[A-Za-z0-9_.@+=,() -]+", re.ASCII)
 
 
 def check(cond, label: str, detail: str = "") -> bool:
@@ -75,7 +90,7 @@ def unsh(s: str) -> Path:
     return Path(s)
 
 
-def make_db(path: Path, reports: int) -> None:
+def make_db(path: Path, reports: int, age_s: int = 3600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         path.unlink()
@@ -84,11 +99,15 @@ def make_db(path: Path, reports: int) -> None:
     db.executemany("INSERT INTO reports VALUES (?, ?)", [(f"r{i}", f"Made-up case {i}") for i in range(reports)])
     db.commit()
     db.close()
+    t = time.time() - age_s
+    os.utime(path, (t, t))
 
 
-def write(path: Path, data: bytes) -> None:
+def write(path: Path, data: bytes, mtime: float | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
 
 
 def executable(path: Path, text: str) -> None:
@@ -109,20 +128,30 @@ while [ $# -gt 0 ]; do
         *) args+=("$1"); shift ;;
     esac
 done
-echo "$kind ${args[*]}" >>"$FAKE_LOG"
-if [ -n "${FAKE_FAIL:-}" ] && [[ "$kind $cmd ${args[*]}" == *"$FAKE_FAIL"* ]]; then
+mode=""
+case "$cmd" in *" prepare "*) mode=prepare ;; *" pack "*) mode=pack ;; *" clean "*) mode=clean ;; esac
+echo "$kind $mode ${args[*]}" >>"$FAKE_LOG"
+[ "$kind" != "compute ssh" ] || echo "cmdlen ${#cmd}" >>"$FAKE_LOG"
+if [ -n "${FAKE_FAIL:-}" ] && [[ "$kind $mode ${args[*]}" == *"$FAKE_FAIL"* ]]; then
     echo "fake gcloud: failing on purpose ($FAKE_FAIL)" >&2; exit 1
 fi
 here() { case "$1" in "$FAKE_INSTANCE":*) printf '%s' "${1#*:}" ;; *) printf '%s' "$1" ;; esac; }
 case "$kind" in
     "compute ssh")
         [ "${args[0]}" = "$FAKE_INSTANCE" ] || { echo "wrong instance ${args[0]}" >&2; exit 3; }
+        if [ "$mode" = pack ] && [ -n "${FAKE_BEFORE_PACK:-}" ]; then bash -c "$FAKE_BEFORE_PACK"; fi
         env -i PATH="$FAKE_SHIMS:$FAKE_SYS_PATH" HOME="$FAKE_HOME" SYSTEMROOT="${SYSTEMROOT:-}" \
-            CARLINK_PC_NIGHTLY_DIR="$FAKE_NIGHTLY" FAKE_SERVER="$FAKE_SERVER" FAKE_PROD_LABEL="${FAKE_PROD_LABEL:-}" \
+            CARLINK_PC_NIGHTLY_DIR="$FAKE_NIGHTLY" CARLINK_PC_MIN_FREE_GB="${FAKE_MIN_FREE_GB:-0}" \
+            FAKE_SERVER="$FAKE_SERVER" FAKE_PROD_LABEL="${FAKE_PROD_LABEL:-}" FAKE_BREAK_LIST="${FAKE_BREAK_LIST:-}" \
             bash -c "$cmd"
         ;;
     "compute scp")
-        n=${#args[@]}; dest=$(here "${args[$((n - 1))]}")
+        n=${#args[@]}; dest_arg=${args[$((n - 1))]}; remote_src=0
+        for ((i = 0; i < n - 1; i++)); do case "${args[$i]}" in "$FAKE_INSTANCE":*) remote_src=$((remote_src + 1)) ;; esac; done
+        if [ "$remote_src" -gt 1 ]; then
+            echo "ERROR: (gcloud.compute.scp) Multiple remote sources not supported by PuTTY." >&2; exit 1
+        fi
+        dest=$(here "$dest_arg")
         for ((i = 0; i < n - 1; i++)); do
             src=$(here "${args[$i]}")
             if [ -d "$dest" ]; then out="$dest/$(basename "$src")"; else out="$dest"; fi
@@ -164,82 +193,101 @@ class World:
         self.pc = base / "pc" / "carlink-backups"
         self.shims = base / "shims"
         self.log = base / "gcloud.log"
-        for d in (self.vol, self.nightly, self.home, self.pc, self.shims):
+        self.bin = base / "bin"
+        for d in (self.vol, self.nightly, self.home, self.pc, self.shims, self.bin):
             d.mkdir(parents=True, exist_ok=True)
         executable(self.shims / "sudo", SUDO_SHIM)
         executable(self.shims / "docker", DOCKER_SHIM)
-        # python3 on the fake server is this Python (Windows' python3 is a Store placeholder).
-        executable(self.shims / "python3", f'#!/bin/bash\nexec "{sh(sys.executable)}" "$@"\n')
+        # python3 on the fake server is this Python (Windows' python3 is a Store
+        # placeholder); FAKE_BREAK_LIST makes the listing step fail.
+        executable(self.shims / "python3", '#!/bin/bash\n'
+                   'if [ -n "${FAKE_BREAK_LIST:-}" ] && [ "${1:-}" = - ] && [ $# -eq 3 ]; then exit 7; fi\n'
+                   f'exec "{sh(sys.executable)}" "$@"\n')
         self.gcloud = base / "gcloud"
         executable(self.gcloud, FAKE_GCLOUD)
-        (self.pc / "pc-backup.env").write_text("ACCOUNT=owner@example.invalid\n", encoding="utf-8")
+        shutil.copy(PULL, self.bin / "pull_backup.sh")
+        shutil.copy(PART, self.bin / "server_part.sh")
+        self.symlinks = self.tab_name = False
         # The volume.
         make_db(self.vol / "carlink.db", 4)
         write(self.vol / "carlink.db-wal", b"live wal")
-        write(self.vol / "incidents" / "c1" / "P01.jpg", os.urandom(3000))
-        write(self.vol / "incidents" / "c1" / "report.pdf", b"%PDF-1.4 made-up" * 50)
-        write(self.vol / "intake" / "d1" / "P02.jpg", os.urandom(1200))
+        c1 = self.vol / "incidents" / "c1"
+        write(c1 / "P01.jpg", os.urandom(3000))
+        write(c1 / "P02.jpg", os.urandom(2500))
+        write(c1 / "report.pdf", b"%PDF-1.4 made-up" * 50)
+        write(c1 / ".health-12-ab.tmp", b"probe")
+        write(c1 / "report.ab12cd.part.pdf", b"half a pdf")
+        write(c1 / "photo#1.jpg", b"a name with #")
+        write(self.vol / "incidents" / ".cache" / "x.jpg", b"hidden folder")
+        write(self.vol / "intake" / "d1" / "P05.jpg", os.urandom(1200))
+        write(self.vol / ".ratelimit" / "k.json", b"{}")
+        write(self.vol / ".last_backup", b"{}")
+        write(self.vol / "ai_derived" / "a.json", b"{}")
         write(self.vol / "tmp" / "half-upload.part", b"x" * 10)
-        try:
-            write(self.vol / "incidents" / "c1" / "bad\tname.jpg", b"tab")
+        if os.name != "nt":
+            write(c1 / "bad\tname.jpg", b"tab")
+            write(c1 / "p01.jpg", b"same name as P01.jpg but for case")
             self.tab_name = True
-        except OSError:
-            self.tab_name = False  # Windows allows no tab in a name: nothing to skip there
         try:
-            os.symlink(self.vol / "incidents" / "c1" / "P01.jpg", self.vol / "incidents" / "link.jpg")
+            os.symlink(c1 / "P01.jpg", self.vol / "incidents" / "link.jpg")
+            self.symlinks = True
         except OSError:
             pass  # no symlinks for this user (Windows): nothing to check there
-        # The nightly copies (the newest by name wins, not by file time).
+        # The nightly copies: the newest by NAME wins, if at least 10 minutes old.
         make_db(self.nightly / "carlink-nightly-20261225-193001.db", 4)
-        make_db(self.nightly / "carlink-nightly-20261224-193001.db", 3)
-        os.utime(self.nightly / "carlink-nightly-20261224-193001.db", (time.time() + 60, time.time() + 60))
+        make_db(self.nightly / "carlink-nightly-20261224-193001.db", 3, age_s=60)
         write(self.nightly / "carlink-nightly-latest.db", b"not a copy name")
+        make_db(self.nightly / "carlink-nightly-20261226-193001.db", 9, age_s=60)  # still being written
+        self.young = self.nightly / "carlink-nightly-20261226-193001.db"
 
     def env(self, **extra) -> dict:
         e = dict(os.environ)
-        sys_path = "/usr/bin:/bin"
+        for k in list(e):
+            if k.startswith(("FAKE_", "CARLINK_PC_")):
+                e.pop(k)
         e.update(
             GCLOUD=sh(self.gcloud), CARLINK_PC_BACKUP_DIR=sh(self.pc), CARLINK_PC_PYTHON=sh(sys.executable),
-            FAKE_INSTANCE=INSTANCE, FAKE_LOG=sh(self.log), FAKE_SHIMS=sh(self.shims), FAKE_SYS_PATH=sys_path,
+            FAKE_INSTANCE=INSTANCE, FAKE_LOG=sh(self.log), FAKE_SHIMS=sh(self.shims), FAKE_SYS_PATH="/usr/bin:/bin",
             FAKE_HOME=sh(self.home), FAKE_NIGHTLY=sh(self.nightly), FAKE_SERVER=sh(self.server),
         )
         (self.pc / "pc-backup.env").write_text(f"ACCOUNT=owner@example.invalid\nINSTANCE={INSTANCE}\n", encoding="utf-8")
-        for k in ("FAKE_FAIL", "FAKE_CORRUPT", "FAKE_PROD_LABEL", "CARLINK_PC_NOW", "CARLINK_PC_KEEP_DB"):
-            e.pop(k, None)
         e.update({k: str(v) for k, v in extra.items()})
         return e
 
-    def pull(self, *args: str, **extra) -> subprocess.CompletedProcess:
+    def pull(self, *args: str, script: Path | None = None, **extra) -> subprocess.CompletedProcess:
         self.log.write_text("", encoding="utf-8")
-        return subprocess.run([bash(), sh(PULL), *args], env=self.env(**extra), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=300)
+        return subprocess.run([bash(), sh(script or self.bin / "pull_backup.sh"), *args], env=self.env(**extra),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
     def part(self, *args: str) -> subprocess.CompletedProcess:
-        env = self.env()
-        cmd = (f'export PATH="{sh(self.shims)}:$PATH" HOME="{sh(self.home)}" CARLINK_PC_NIGHTLY_DIR="{sh(self.nightly)}"; '
-               f'bash "{sh(PART)}" ' + " ".join(f"'{sh(a) if a.startswith(('/', 'C:', 'c:')) or os.sep in a else a}'"
-                                                for a in args))
-        return subprocess.run([bash(), "-c", cmd], env=env, capture_output=True, text=True, timeout=120)
+        cmd = (f'export PATH="{sh(self.shims)}:$PATH" HOME="{sh(self.home)}" CARLINK_PC_NIGHTLY_DIR="{sh(self.nightly)}" '
+               f'CARLINK_PC_MIN_FREE_GB=0; bash "{sh(PART)}" ' + " ".join(f"'{a}'" for a in args))
+        return subprocess.run([bash(), "-c", cmd], env=self.env(), capture_output=True, text=True, timeout=120)
 
     def mirror(self, env: str = "prod") -> dict[str, bytes]:
         root = self.pc / env / "files"
         return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     def expected(self, vol: Path | None = None) -> dict[str, bytes]:
+        """The rule, written out again: incidents/, plain files, no app state or temp names, names a PC holds."""
         vol = vol or self.vol
-        out = {}
-        for p in vol.rglob("*"):
-            rel = p.relative_to(vol).as_posix()
-            if p.is_symlink() or not p.is_file() or rel.startswith("tmp/") or rel == "carlink.db" \
-                    or rel.startswith("carlink.db-") or "\t" in rel:
-                continue
-            out[rel] = p.read_bytes()
+        out, seen = {}, set()
+        for top, dirs, files in os.walk(vol / "incidents"):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(top, d)))
+            for f in sorted(files):
+                p = Path(top) / f
+                rel = p.relative_to(vol).as_posix()
+                if f.startswith(".") or f.endswith((".tmp", ".part", ".part.pdf")) or p.is_symlink():
+                    continue
+                if not all(SAFE.fullmatch(x) for x in rel.split("/")) or rel.lower() in seen:
+                    continue
+                seen.add(rel.lower())
+                out[rel] = p.read_bytes()
         return out
 
     def leftovers(self) -> list[str]:
         work = self.home / ".carlink-pc-work"
         left = [p.name for p in work.iterdir()] if work.exists() else []
-        left += [p.name for p in self.home.glob(".carlink-pc-part-*")]
         for env in ("prod", "staging"):
             d = self.pc / env
             if d.exists():
@@ -250,139 +298,239 @@ class World:
         f = self.pc / env / "status" / f"{name}.txt"
         return f.read_text(encoding="utf-8") if f.exists() else ""
 
+    def dbs(self, env: str = "prod") -> list[str]:
+        return sorted(p.name for p in (self.pc / env / "db").iterdir())
+
 
 def first_and_steady(w: World) -> None:
     print("\n1. first copy, then a run with nothing new")
     r = w.pull()
     check(r.returncode == 0, "first run: exit 0", r.stdout[-1500:] + r.stderr[-800:])
     db = w.pc / "prod" / "db" / "carlink-nightly-20261225-193001.db"
-    check(db.exists() and db.read_bytes() == (w.nightly / db.name).read_bytes(),
-          "the newest nightly by NAME, byte for byte (not the one with the newer file time)",
-          repr([p.name for p in (w.pc / "prod" / "db").iterdir()]))
-    check(not (w.pc / "prod" / "db" / "carlink-nightly-latest.db").exists(), "a file not named like a copy is ignored")
+    check(w.dbs() == [db.name] and db.read_bytes() == (w.nightly / db.name).read_bytes(),
+          "the newest nightly by NAME that is 10+ minutes old, byte for byte (not the one still being written)",
+          repr(w.dbs()))
     got, want = w.mirror(), w.expected()
-    check(got == want, "the files: every one but the live database, tmp/, links and the name with a tab",
-          f"got {sorted(got)} want {sorted(want)}")
-    check("bad\tname.jpg" not in " ".join(got), "...the name with a tab is left out")
+    check(got == want and set(got) == {"incidents/c1/P01.jpg", "incidents/c1/P02.jpg", "incidents/c1/report.pdf"},
+          "the files: incidents/ only; no app state, temp files, links or names a PC can't hold", f"got {sorted(got)}")
+    skipped = 3 if w.tab_name else 1
+    check(f"{skipped} skipped" in w.status("last-ok"), f"...the {skipped} odd name(s) counted as skipped", w.status("last-ok"))
     check("4 cases" in w.status("last-ok") and "3 files" in w.status("last-ok") and "3 fetched" in w.status("last-ok"),
           "last-ok.txt: cases, files, fetched", w.status("last-ok"))
-    if w.tab_name:
-        check("1 skipped" in r.stdout, "the skipped name is counted", r.stdout[-600:])
     check(w.leftovers() == [], "no work folder on the server or the PC, no lock", repr(w.leftovers()))
     log = w.log.read_text(encoding="utf-8")
-    check("flag --account=owner@example.invalid" in log and f"compute ssh {INSTANCE}" in log,
+    check("flag --account=owner@example.invalid" in log and f"compute ssh prepare {INSTANCE}" in log,
           "gcloud gets the account from pc-backup.env and the instance")
+    lens = [int(x) for x in re.findall(r"cmdlen (\d+)", log)]
+    check(lens and max(lens) < 7000, f"the ssh command line stays small ({max(lens or [0])} characters, under 7000)")
     check(any((w.pc / "prod" / "logs").glob("pull-*.log")), "a log file")
 
     r = w.pull()
-    check(r.returncode == 0 and "0 fetched" in w.status("last-ok"), "second run: exit 0, 0 fetched", w.status("last-ok"))
     log = w.log.read_text(encoding="utf-8")
-    check("want.txt" not in log and "files.tar" not in log, "...and nothing packed or uploaded", log[-400:])
-    check(len(list((w.pc / "prod" / "db").iterdir())) == 1, "...the same copy is not stored twice")
+    check(r.returncode == 0 and " 0 fetched" in w.status("last-ok"), "second run: exit 0, 0 fetched", w.status("last-ok"))
+    check("want.txt" not in log and "files.tar" not in log and not re.search(r"/db\b", log),
+          "...nothing packed, uploaded, or downloaded but the list", log[-600:])
 
 
 def changes(w: World) -> None:
-    print("\n2. new, changed and deleted files; removed files kept 30 days")
+    print("\n2. new, changed (also same size) and deleted files; removed files kept 30 days")
+    p01 = w.vol / "incidents" / "c1" / "P01.jpg"
     write(w.vol / "incidents" / "c2" / "P01.jpg", os.urandom(2222))
     write(w.vol / "incidents" / "c1" / "report.pdf", b"%PDF-1.4 changed" * 60)
-    (w.vol / "intake" / "d1" / "P02.jpg").unlink()
-    make_db(w.nightly / "carlink-nightly-20261226-193001.db", 5)
+    write(p01, os.urandom(3000), mtime=time.time() + 120)  # same size, new content and time
+    (w.vol / "incidents" / "c1" / "P02.jpg").unlink()
+    os.utime(w.young, (time.time() - 3600, time.time() - 3600))  # the 26th's copy is finished now
     now = int(time.time())
     r = w.pull(CARLINK_PC_NOW=now)
     check(r.returncode == 0, "exit 0", r.stdout[-1500:] + r.stderr[-800:])
-    check(w.mirror() == w.expected(), "the files match the server again (new and changed fetched)")
-    check("2 fetched" in w.status("last-ok") and "1 moved aside" in w.status("last-ok") and "5 cases" in w.status("last-ok"),
-          "last-ok.txt: 2 fetched, 1 moved aside, 5 cases", w.status("last-ok"))
+    check(w.mirror() == w.expected(), "the files match the server again: the new, the changed, the same-size change")
+    check("3 fetched" in w.status("last-ok") and "1 moved aside" in w.status("last-ok") and "9 cases" in w.status("last-ok"),
+          "last-ok.txt: 3 fetched, 1 moved aside, 9 cases", w.status("last-ok"))
     today = time.strftime("%Y%m%d", time.gmtime(now))
-    kept = w.pc / "prod" / "removed" / today / "intake" / "d1" / "P02.jpg"
+    kept = w.pc / "prod" / "removed" / today / "incidents" / "c1" / "P02.jpg"
     check(kept.exists(), f"the deleted file is in removed/{today}/, not gone")
-    check(not (w.pc / "prod" / "files" / "intake").exists(), "...and its empty folders are tidied away")
     r = w.pull(CARLINK_PC_NOW=now + 29 * 86400)
     check(r.returncode == 0 and kept.exists(), "after 29 days it is still kept")
     r = w.pull(CARLINK_PC_NOW=now + 31 * 86400)
-    check(r.returncode == 0 and not kept.parent.parent.parent.exists(), "after 31 days removed/<day> is deleted",
+    check(r.returncode == 0 and not (w.pc / "prod" / "removed" / today).exists(), "after 31 days removed/<day> is deleted",
           r.stdout[-500:])
-    check(sorted(p.name for p in (w.pc / "prod" / "db").iterdir())
-          == ["carlink-nightly-20261225-193001.db", "carlink-nightly-20261226-193001.db"], "two database copies now")
-    make_db(w.nightly / "carlink-nightly-20261227-193001.db", 5)
+    make_db(w.nightly / "carlink-nightly-20261227-193001.db", 9)
     r = w.pull(CARLINK_PC_KEEP_DB=2)
-    check(r.returncode == 0 and sorted(p.name for p in (w.pc / "prod" / "db").iterdir())
-          == ["carlink-nightly-20261226-193001.db", "carlink-nightly-20261227-193001.db"],
+    check(r.returncode == 0 and w.dbs() == ["carlink-nightly-20261226-193001.db", "carlink-nightly-20261227-193001.db"],
           "only the newest CARLINK_PC_KEEP_DB copies stay", r.stdout[-500:])
+
+    print("\n3. --max-mb and batches")
+    for i in range(3):
+        write(w.vol / "incidents" / "c3" / f"P0{i}.jpg", os.urandom(3000))
+    r = w.pull(CARLINK_PC_MAX_BYTES=4000)
+    check(r.returncode == 0 and "1 fetched" in w.status("last-ok") and "2 still to fetch" in w.status("last-ok"),
+          "a cap fetches part (at least one file) and says how many are left", w.status("last-ok"))
+    r = w.pull(CARLINK_PC_BATCH_BYTES=3500)
+    log = w.log.read_text(encoding="utf-8")
+    check(r.returncode == 0 and w.mirror() == w.expected() and log.count("compute ssh pack") == 2,
+          "the next run fetches the rest, in batches (2 packs)", log[-400:])
+
+
+def shrink(w: World) -> None:
+    print("\n4. the safety stops")
+    bulk = w.vol / "incidents" / "bulk"
+    for i in range(30):
+        write(bulk / f"F{i:02d}.jpg", os.urandom(100))
+    check(w.pull().returncode == 0 and w.mirror() == w.expected(), "30 more files copied")
+    for i in range(25):
+        (bulk / f"F{i:02d}.jpg").unlink()
+    before = w.mirror()
+    r = w.pull()
+    check(r.returncode == 1 and "25 fewer than here" in w.status("last-failed") and w.mirror() == before,
+          "25 files gone at once: exit 1, nothing moved", w.status("last-failed"))
+    r = w.pull("--allow-shrink")
+    check(r.returncode == 0 and w.mirror() == w.expected() and "25 moved aside" in w.status("last-ok"),
+          "--allow-shrink: moved aside", w.status("last-ok"))
+    make_db(w.nightly / "carlink-nightly-20261228-193001.db", 20)
+    check(w.pull().returncode == 0, "a copy with 20 cases")
+    make_db(w.nightly / "carlink-nightly-20261229-193001.db", 3)
+    before = w.dbs()
+    r = w.pull()
+    check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed") and w.dbs() == before,
+          "a copy with far fewer cases: exit 1, not kept", w.status("last-failed"))
+    r = w.pull("--allow-shrink")
+    check(r.returncode == 0 and "carlink-nightly-20261229-193001.db" in w.dbs(), "--allow-shrink: kept")
+
+
+def races(w: World) -> None:
+    print("\n5. the server changes between the list and the pack")
+    gone = w.vol / "incidents" / "c4" / "P01.jpg"
+    write(gone, os.urandom(800))
+    write(w.vol / "incidents" / "c4" / "P02.jpg", os.urandom(900))
+    r = w.pull(FAKE_BEFORE_PACK=f'rm -f "{sh(gone)}"')
+    check(r.returncode == 0 and "incidents/c4/P02.jpg" in w.mirror() and "incidents/c4/P01.jpg" not in w.mirror(),
+          "a file gone before the pack: the run still succeeds with the rest", r.stdout[-600:])
+    check("1 to fetch again" in w.status("last-ok"), "...and says 1 to fetch again", w.status("last-ok"))
+    r = w.pull()
+    check(r.returncode == 0 and " 0 fetched" in w.status("last-ok") and "again" not in w.status("last-ok"),
+          "next run: nothing missing any more", w.status("last-ok"))
+    if w.symlinks and hasattr(os, "O_NOFOLLOW"):
+        secret = w.server / "outside"
+        write(secret / "P01.jpg", b"NOT CARLINK'S")
+        c5 = w.vol / "incidents" / "c5"
+        write(c5 / "P01.jpg", b"carlink photo")
+        swap = f'mv "{sh(c5)}" "{sh(c5)}.real" && ln -s "{sh(secret)}" "{sh(c5)}"'
+        r = w.pull(FAKE_BEFORE_PACK=swap)
+        got = w.mirror()
+        check(r.returncode == 0 and b"NOT CARLINK'S" not in b"".join(got.values()),
+              "a folder swapped for a link before the pack is not followed out of the volume", r.stdout[-400:])
+        (w.vol / "incidents" / "c5").unlink()
+        shutil.move(str(c5) + ".real", c5)
+        check(w.pull().returncode == 0 and w.mirror() == w.expected(), "...and the real file comes next run")
 
 
 def failures(w: World) -> None:
-    print("\n3. failures: exit 1, the reason, nothing saved, nothing left behind")
-    make_db(w.nightly / "carlink-nightly-20261228-193001.db", 6)
-    before = sorted(p.name for p in (w.pc / "prod" / "db").iterdir())
+    print("\n6. failures: exit 1, the reason, nothing saved, nothing left behind")
+    make_db(w.nightly / "carlink-nightly-20261230-193001.db", 21)
+    before = w.dbs()
     r = w.pull(FAKE_CORRUPT="db")
-    check(r.returncode == 1 and "checksum" in w.status("last-failed"), "a database copy changed on the way: exit 1, checksum",
-          w.status("last-failed") + r.stdout[-500:])
-    check(sorted(p.name for p in (w.pc / "prod" / "db").iterdir()) == before, "...nothing saved")
+    check(r.returncode == 1 and "checksum" in w.status("last-failed") and w.dbs() == before,
+          "a database copy changed on the way: exit 1, checksum, nothing saved", w.status("last-failed"))
     check(w.leftovers() == [], "...no work folder left (server or PC), no lock", repr(w.leftovers()))
-
-    write(w.vol / "incidents" / "c3" / "P09.jpg", os.urandom(999))
+    write(w.vol / "incidents" / "c6" / "P09.jpg", os.urandom(999))
     r = w.pull(FAKE_CORRUPT="files.tar")
     check(r.returncode == 1 and "files changed on the way" in w.status("last-failed"), "a files.tar changed on the way: exit 1",
           w.status("last-failed"))
+    r = w.pull(FAKE_CORRUPT="manifest.tsv")
+    check(r.returncode == 1 and "file list changed on the way" in w.status("last-failed"),
+          "a file list changed on the way: exit 1 (it decides what moves aside)", w.status("last-failed"))
     check(w.leftovers() == [], "...nothing left behind", repr(w.leftovers()))
     r = w.pull()
     check(r.returncode == 0 and not w.status("last-failed") and w.mirror() == w.expected(),
           "the next good run fetches it and clears last-failed.txt", r.stdout[-500:])
 
-    write(w.nightly / "carlink-nightly-20261229-193001.db", b"SQLite format 3\x00" + os.urandom(4096))
+    bad_db = w.nightly / "carlink-nightly-20261231-193001.db"
+    write(bad_db, b"SQLite format 3\x00" + os.urandom(4096), mtime=time.time() - 3600)
     r = w.pull()
     check(r.returncode == 1 and "failed its check" in w.status("last-failed"), "a damaged database: exit 1",
           w.status("last-failed") + r.stdout[-400:])
-    check(not (w.pc / "prod" / "db" / "carlink-nightly-20261229-193001.db").exists(), "...not saved")
-    (w.nightly / "carlink-nightly-20261229-193001.db").unlink()
+    check(bad_db.name not in w.dbs(), "...not saved")
+    bad_db.unlink()
 
-    r = w.pull(FAKE_FAIL="prepare")
+    r = w.pull(FAKE_FAIL="compute ssh prepare")
     check(r.returncode == 1 and "prepare step failed" in w.status("last-failed"), "ssh fails: exit 1 with the reason",
           w.status("last-failed"))
+    r = w.pull(FAKE_BREAK_LIST="1")
+    check(r.returncode == 1 and w.leftovers() == [],
+          "prepare fails after making its folder: exit 1, and the folder (with its database copy) is gone",
+          repr(w.leftovers()))
+    r = w.pull(FAKE_MIN_FREE_GB="100000000")
+    check(r.returncode == 1 and "free on the server" in r.stdout + r.stderr, "too little disk on the server: refused",
+          r.stdout[-400:])
     r = w.pull(FAKE_PROD_LABEL="solv")
     check(r.returncode == 1 and "belongs to 'solv'" in r.stdout + r.stderr,
           "a volume whose compose label isn't production's is refused", r.stdout[-400:])
 
+    env = w.env()
+    (w.pc / "pc-backup.env").write_text("PROJECT=x\n", encoding="utf-8")
+    r = subprocess.run([bash(), sh(w.bin / "pull_backup.sh")], env=env, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 1 and "no ACCOUNT=" in w.status("last-failed") and w.leftovers() == [],
+          "no ACCOUNT=: exit 1, recorded, no lock left", w.status("last-failed"))
+    r = w.pull(CARLINK_PC_BACKUP_DIR=sh(w.base / "OneDrive" / "carlink-backups"))
+    check(r.returncode == 1 and "OneDrive" in r.stderr and not (w.base / "OneDrive").exists(),
+          "a folder inside OneDrive is refused (nothing made there)", r.stderr)
+
     lock = w.pc / "prod" / ".lock"
     lock.mkdir()
     r = w.pull()
-    check(r.returncode == 1 and "another copy is running" in r.stdout, "one run at a time")
-    check(lock.exists(), "...the other run's lock is left alone")
+    check(r.returncode == 1 and "another copy is running" in r.stdout and lock.exists(),
+          "one run at a time; the other run's lock is left alone")
     old = time.time() - 7 * 3600
     os.utime(lock, (old, old))
     r = w.pull()
     check(r.returncode == 0 and not lock.exists(), "a lock older than 6 hours is taken over", r.stdout[-400:])
+    stray = w.pc / "prod" / ".work-abc123"
+    write(stray / "db", b"a copy left by a run killed half-way")
+    r = w.pull()
+    check(r.returncode == 0 and not stray.exists(), "a work folder left by a killed run is deleted by the next one")
 
 
-def server_refusals(w: World) -> None:
-    print("\n4. server_part.sh refusals")
+def crlf_and_refusals(w: World) -> None:
+    print("\n7. a CRLF checkout, and server_part.sh's refusals")
+    crlf = w.base / "crlf-bin"
+    crlf.mkdir()
+    shutil.copy(PULL, crlf / "pull_backup.sh")
+    (crlf / "server_part.sh").write_bytes(PART.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    write(w.vol / "incidents" / "c7" / "P01.jpg", os.urandom(700))
+    r = w.pull(script=crlf / "pull_backup.sh")
+    check(r.returncode == 0 and "incidents/c7/P01.jpg" in w.mirror(), "a server_part.sh with CRLF line ends still runs",
+          r.stdout[-600:] + r.stderr[-300:])
+    payload = base64.b64encode(gzip.compress(PART.read_bytes().replace(b"\r", b""), 9))
+    check(len(payload) < 6500, f"the packed server_part.sh is {len(payload)} characters (under 6500)")
+
     r = w.part("prepare", "prod")
     work_sh = next((line.split("=", 1)[1] for line in r.stdout.splitlines() if line.startswith("WORK=")), "")
-    work = str(unsh(work_sh)) if work_sh else ""
-    check(r.returncode == 0 and work, "prepare prints its work folder", r.stdout + r.stderr)
-    Path(work, "want.txt").write_text("incidents/c1/P01.jpg\n../../etc/passwd\n", encoding="utf-8")
+    work = unsh(work_sh) if work_sh else Path("/nonexistent")
+    check(r.returncode == 0 and work.is_dir(), "prepare prints its work folder", r.stdout + r.stderr)
+    (work / "want.txt").write_text("incidents/c1/P01.jpg\n../../etc/passwd\n", encoding="utf-8")
     r = w.part("pack", "prod", work_sh)
-    check(r.returncode != 0 and "not in this run's list" in r.stderr and not Path(work, "files.tar").exists(),
+    check(r.returncode != 0 and "not in this run's list" in r.stderr and not (work / "files.tar").exists(),
           "pack refuses a path the run's list doesn't name ('..')", r.stderr)
-    Path(work, "want.txt").write_text("tmp/half-upload.part\n", encoding="utf-8")
-    r = w.part("pack", "prod", work_sh)
-    check(r.returncode != 0 and not Path(work, "files.tar").exists(), "...or one it left out (tmp/)", r.stderr)
+    for bad in ("tmp/half-upload.part", "intake/d1/P05.jpg", ".last_backup"):
+        (work / "want.txt").write_text(bad + "\n", encoding="utf-8")
+        r = w.part("pack", "prod", work_sh)
+        check(r.returncode != 0 and not (work / "files.tar").exists(), f"...or one it left out ({bad})", r.stderr)
     other = w.home / ".carlink-pc-work" / "not-mine"
     other.mkdir()
-    for target in (str(other), str(w.home), "/etc"):
+    for target in (sh(other), sh(w.home), "/etc"):
         r = w.part("clean", target)
-        check(r.returncode != 0 and "not a work folder" in r.stderr, f"clean refuses {Path(target).name or target}", r.stderr)
+        check(r.returncode != 0 and "not a work folder" in r.stderr, f"clean refuses {target.rsplit('/', 1)[-1] or target}",
+              r.stderr)
     check(other.exists(), "...and deletes nothing")
     other.rmdir()
     r = w.part("clean", work_sh)
-    check(r.returncode == 0 and not Path(work).exists(), "clean removes its own work folder")
+    check(r.returncode == 0 and not work.exists(), "clean removes its own work folder")
     r = w.part("prepare", "solv")
     check(r.returncode != 0 and "prod or staging" in r.stderr, "an env other than prod/staging is refused")
 
 
 def staging_and_status(w: World) -> None:
-    print("\n5. staging (an online copy of the live file) and --status")
+    print("\n8. staging (an online copy of the live file) and --status")
     svol = w.server / "staging-vol"
     make_db(svol / "carlink.db", 2)
     write(svol / "incidents" / "s1" / "P01.jpg", os.urandom(500))
@@ -393,16 +541,20 @@ def staging_and_status(w: World) -> None:
           w.status("last-ok", "staging"))
     check(w.mirror("staging") == w.expected(svol), "staging's files, in their own folder")
     check(w.leftovers() == [], "nothing left behind", repr(w.leftovers()))
-    r = subprocess.run([bash(), sh(PULL), "--status"], env=w.env(), capture_output=True, text=True, timeout=60)
+    r = subprocess.run([bash(), sh(w.bin / "pull_backup.sh"), "--status"], env=w.env(), capture_output=True, text=True,
+                       timeout=60)
     check(r.returncode == 0 and "last-ok:" in r.stdout and "last-failed: never" in r.stdout,
           "--status: the last good copy, no failure", r.stdout)
+    r = subprocess.run([bash(), sh(w.bin / "pull_backup.sh"), "--env"], env=w.env(), capture_output=True, text=True,
+                       timeout=60)
+    check(r.returncode == 1 and "usage" in r.stderr, "--env with nothing after it: usage, exit 1")
 
 
 def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="pc-backup-test-"))
     try:
         w = World(base)
-        for section in (first_and_steady, changes, failures, server_refusals, staging_and_status):
+        for section in (first_and_steady, changes, shrink, races, failures, crlf_and_refusals, staging_and_status):
             try:
                 section(w)
             except Exception as exc:  # a crash is a failure, not a pass

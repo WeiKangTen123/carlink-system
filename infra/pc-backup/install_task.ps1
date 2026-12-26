@@ -22,9 +22,15 @@ foreach ($f in "pull_backup.sh", "server_part.sh") {
     if (-not (Test-Path (Join-Path $Bin $f))) { throw "Copy $f into $Bin first (README step 1)." }
 }
 
-# wscript starts bash with no window flashing up.
+# wscript starts bash with no window flashing up, and hands its exit code to
+# Task Scheduler ("Last Run Result": 0x0 good, 0x1 failed). The folder is
+# named explicitly, so a different HOME in Git Bash can't send it elsewhere.
+$Root = Join-Path $env:USERPROFILE "carlink-backups"
+function ConvertTo-MsysPath([string]$p) { "/" + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace "\\", "/") }
+$RootMsys = ConvertTo-MsysPath $Root
+$Run = "CARLINK_PC_BACKUP_DIR='$RootMsys' bash '$RootMsys/bin/pull_backup.sh'"
 $Vbs = Join-Path $Bin "run-hidden.vbs"
-$Line = 'CreateObject("WScript.Shell").Run """' + $Bash + '"" -lc ""bash ~/carlink-backups/bin/pull_backup.sh""", 0, True'
+$Line = 'WScript.Quit CreateObject("WScript.Shell").Run("""' + $Bash + '"" -lc ""' + $Run + '""", 0, True)'
 Set-Content -Path $Vbs -Value $Line -Encoding ASCII
 
 $Me = "$env:USERDOMAIN\$env:USERNAME"

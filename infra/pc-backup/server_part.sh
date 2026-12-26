@@ -1,20 +1,22 @@
 #!/bin/bash
 # Carlink PC copy: the server's half (infra/pc-backup/README.md).
-# pull_backup.sh sends this file over `gcloud compute ssh` each time and
-# deletes it after; it is never installed on the server. It runs as the
-# login user and uses `sudo -n` only to READ the data volume and the
-# nightly copies. It writes only to its own work folder under
+# pull_backup.sh sends this file over `gcloud compute ssh` each run (CRs
+# stripped) and deletes it after; it is never installed on the server. It
+# runs as the login user and uses `sudo -n` only to READ the data volume and
+# the nightly copies. It writes only to its own work folder under
 # ~/.carlink-pc-work/ (on disk: the server's /tmp is in memory), which
-# `clean` removes.
+# `clean` removes; a run cut off half-way is swept after a day.
 #
-#   bash server_part.sh prepare prod|staging       -> prints WORK= DB= DB_AGE_S= FILES= BYTES= SKIPPED=
-#   bash server_part.sh pack prod|staging <WORK>   -> <WORK>/files.tar of the paths in <WORK>/want.txt
+#   bash server_part.sh prepare prod|staging       -> WORK= DB= DB_AGE_S= DB_SHA256= MANIFEST_SHA256= FILES= BYTES= SKIPPED=
+#   bash server_part.sh pack prod|staging <WORK>   -> <WORK>/files.tar of the paths in <WORK>/want.txt: TAR_SHA256= PACKED= VANISHED=
 #   bash server_part.sh clean <WORK>
 set -euo pipefail
 umask 077
 
 WORK_ROOT="$HOME/.carlink-pc-work"
 NIGHTLY_DIR=${CARLINK_PC_NIGHTLY_DIR:-/root/.carlink-backup/local/v2/nightly}
+# The apps on this VM refuse uploads below 3-5 GB free: never take them there.
+MIN_FREE_GB=${CARLINK_PC_MIN_FREE_GB:-6}
 
 die() { echo "server: $*" >&2; exit 1; }
 
@@ -41,18 +43,33 @@ check_work() {
 }
 
 mine() { sudo -n chown "$(id -u):$(id -g)" "$@" && chmod 600 "$@"; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+gentle() {  # gentle <command...>: as root, at low CPU and disk priority
+    if command -v ionice >/dev/null 2>&1; then sudo -n nice -n 10 ionice -c3 "$@"; else sudo -n nice -n 10 "$@"; fi
+}
+
+need_space() {  # need_space <bytes about to be written>
+    local free
+    free=$(($(df -Pk "$WORK_ROOT" | awk 'NR == 2 { print $4 }') * 1024))
+    [ $((free - $1)) -ge $((MIN_FREE_GB * 1024 * 1024 * 1024)) ] ||
+        die "only $((free / 1024 / 1024)) MB free on the server: not writing $(($1 / 1024 / 1024)) MB (at least $MIN_FREE_GB GB stays free for the apps)"
+}
 
 prepare() {
     local env=$1 vol w db age
     vol=$(volume_dir "$env")
     mkdir -p "$WORK_ROOT" && chmod 700 "$WORK_ROOT"
-    # A run cut off half-way (the PC switched off) leaves its folder: gone after a day.
-    find "$WORK_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'carlink-pc-??????' -mmin +1440 \
-        -exec rm -rf {} + 2>/dev/null || true
+    # What a run cut off half-way (the PC switched off, the link dropped) left: gone after a day.
+    find "$WORK_ROOT" -mindepth 1 -maxdepth 1 \( -type d -name 'carlink-pc-??????' -o -type f -name 'part-*.sh' \) \
+        -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+    need_space $((64 * 1024 * 1024))
     w=$(mktemp -d "$WORK_ROOT/carlink-pc-XXXXXX")
+    trap 'rm -rf -- "$w"' EXIT   # any failure below leaves no copy behind
     if [ "$env" = prod ]; then
-        # The newest checked nightly copy (backup.sh): no new load on the live database.
-        db=$(sudo -n find "$NIGHTLY_DIR" -maxdepth 1 -type f -name 'carlink-nightly-????????-??????.db' \
+        # The newest nightly copy (backup.sh) at least 10 minutes old: backup.sh
+        # writes under the final name and checks after, so a younger one may
+        # still be on its way. No new load on the live database.
+        db=$(sudo -n find "$NIGHTLY_DIR" -maxdepth 1 -type f -name 'carlink-nightly-????????-??????.db' -mmin +10 \
             -printf '%f\n' | sort | tail -n 1)
         [ -n "$db" ] || die "no nightly copy in $NIGHTLY_DIR"
         sudo -n cat "$NIGHTLY_DIR/$db" >"$w/db"
@@ -61,74 +78,131 @@ prepare() {
         # Staging has no nightly copies: an online backup of its live file
         # (SQLite's backup API: safe while the app writes).
         db="carlink-staging-$(date -u +%Y%m%d-%H%M%S).db"
-        sudo -n python3 -c 'import sqlite3, sys
+        gentle python3 -c 'import sqlite3, sys
 src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2])
 src.backup(dst); dst.close(); src.close()' "$vol/carlink.db" "$w/db"
         mine "$w/db"
         age=0
     fi
     chmod 600 "$w/db"
-    (cd "$w" && sha256sum db >db.sha256)
-    # What is in the volume, as "path<TAB>size" lines: everything but the live
-    # database and tmp/. A name with a tab, a newline or bytes that aren't
-    # UTF-8 can't travel in that list: it is counted (SKIPPED) and left out.
-    sudo -n python3 - "$vol" "$w/manifest.tsv" <<'PY'
-import os, sys
+    # The list: the filed cases' photos and PDFs (incidents/, as backup.sh's
+    # offsite mirror), "path<TAB>size<TAB>mtime" lines. Left out: the app's
+    # own state and temp files (names starting with ".", *.tmp, *.part,
+    # *.part.pdf); links; a name a PC can't hold or a list line can't carry
+    # (only letters, digits, space and _ . @ + = , ( ) - are kept; one of two
+    # names that differ only in case): counted as SKIPPED. A folder that
+    # can't be read fails the run (it must not look like deleted files).
+    gentle python3 - "$vol" "$w/manifest.tsv" <<'PY'
+import os, re, stat, sys
 vol, out = sys.argv[1], sys.argv[2]
-rows, skipped, total = [], 0, 0
-for top, dirs, files in os.walk(vol):
-    rel_top = os.path.relpath(top, vol)
-    if rel_top == "tmp" or rel_top.startswith("tmp" + os.sep):
-        dirs[:] = []
-        continue
-    dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(top, d))]
-    for f in files:
-        full = os.path.join(top, f)
-        rel = os.path.relpath(full, vol).replace(os.sep, "/")
-        if rel == "carlink.db" or rel.startswith("carlink.db-") or not os.path.isfile(full) or os.path.islink(full):
-            continue
-        try:
-            rel.encode("utf-8")
-        except UnicodeEncodeError:
-            skipped += 1
-            continue
-        if "\t" in rel or "\n" in rel or "\r" in rel:
-            skipped += 1
-            continue
-        size = os.path.getsize(full)
-        rows.append(f"{rel}\t{size}\n")
-        total += size
+SAFE = re.compile(r"[A-Za-z0-9_.@+=,() -]+", re.ASCII)
+def ok_name(n):
+    return bool(SAFE.fullmatch(n)) and n not in (".", "..") and not n.endswith((" ", "."))
+def unreadable(err):
+    raise err
+rows, skipped, total, seen = [], 0, 0, set()
+root = os.path.join(vol, "incidents")
+if os.path.isdir(root):
+    for top, dirs, files in os.walk(root, onerror=unreadable):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not os.path.islink(os.path.join(top, d)))
+        for f in sorted(files):
+            if f.startswith(".") or f.endswith((".tmp", ".part", ".part.pdf")):
+                continue
+            full = os.path.join(top, f)
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = os.path.relpath(full, vol).replace(os.sep, "/")
+            if not all(ok_name(p) for p in rel.split("/")) or rel.lower() in seen:
+                skipped += 1
+                continue
+            seen.add(rel.lower())
+            rows.append(f"{rel}\t{st.st_size}\t{int(st.st_mtime)}\n")
+            total += st.st_size
 rows.sort()
 with open(out, "w", encoding="utf-8", newline="\n") as fh:
     fh.writelines(rows)
 print(f"FILES={len(rows)}\nBYTES={total}\nSKIPPED={skipped}")
 PY
     mine "$w/manifest.tsv"
-    echo "WORK=$w"
     echo "DB=$db"
     echo "DB_AGE_S=$age"
+    echo "DB_SHA256=$(sha "$w/db")"
+    echo "MANIFEST_SHA256=$(sha "$w/manifest.tsv")"
+    echo "WORK=$w"
+    trap - EXIT
 }
 
 pack() {
-    local env=$1 w=$2 vol
+    local env=$1 w=$2 vol bytes out
     vol=$(volume_dir "$env")
     check_work "$w"
     [ -f "$w/want.txt" ] || die "no want.txt in $w"
-    # Only paths this run's manifest named leave the volume: no "..", no
-    # absolute path, nothing else.
-    python3 - "$w/manifest.tsv" "$w/want.txt" "$w/want0" <<'PY'
+    rm -f "$w/files.tar"
+    # Only paths this run's list named leave the volume (nothing else, no
+    # "..", no absolute path); and only with room to spare on the disk.
+    bytes=$(python3 - "$w/manifest.tsv" "$w/want.txt" <<'PY'
 import sys
-listed = {line.split("\t", 1)[0] for line in open(sys.argv[1], encoding="utf-8").read().splitlines() if line}
-want = [p for p in open(sys.argv[2], encoding="utf-8").read().splitlines() if p]
-bad = [p for p in want if p not in listed or p.startswith("/") or ".." in p.split("/")]
+sizes = {}
+for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
+    if line:
+        path, size, _ = line.split("\t")
+        sizes[path] = int(size)
+want = [p for p in open(sys.argv[2], encoding="utf-8").read().split("\n") if p]
+bad = [p for p in want if p not in sizes or p.startswith("/") or ".." in p.split("/")]
 if bad:
     sys.exit(f"server: {len(bad)} wanted path(s) not in this run's list, e.g. {bad[0]!r}")
-open(sys.argv[3], "wb").write(b"".join(p.encode("utf-8") + b"\0" for p in want))
-print(f"PACKED={len(want)}")
+print(sum(sizes[p] for p in want))
 PY
-    sudo -n tar -cf "$w/files.tar" -C "$vol" --no-recursion --null -T "$w/want0"
+)
+    need_space "$bytes"
+    # Each file is opened without following links, folder by folder (a folder
+    # swapped for a link after the list was made is not followed out of the
+    # volume) and read whole; one that has gone or is no longer a plain file
+    # is left out (VANISHED: the PC fetches it next run if it is back).
+    out=$(gentle python3 - "$vol" "$w/want.txt" "$w/files.tar" <<'PY'
+import io, os, stat, sys, tarfile
+vol, want_file, out = sys.argv[1], sys.argv[2], sys.argv[3]
+want = [p for p in open(want_file, encoding="utf-8").read().split("\n") if p]
+safe = hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
+nofollow = getattr(os, "O_NOFOLLOW", 0)
+vol_fd = os.open(vol, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)) if safe else None
+packed = vanished = 0
+with tarfile.open(out, "w", format=tarfile.GNU_FORMAT) as tar:
+    for rel in want:
+        opened = []
+        try:
+            if safe:
+                fd = vol_fd
+                parts = rel.split("/")
+                for d in parts[:-1]:
+                    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
+                    opened.append(fd)
+                ffd = os.open(parts[-1], os.O_RDONLY | nofollow, dir_fd=fd)
+            else:  # a PC running the tests: no dir_fd there
+                ffd = os.open(os.path.join(vol, rel), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        except OSError:
+            vanished += 1
+            continue
+        finally:
+            for o in opened:
+                os.close(o)
+        with os.fdopen(ffd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                vanished += 1
+                continue
+            data = fh.read()
+        info = tarfile.TarInfo(rel)
+        info.size, info.mtime, info.mode = len(data), int(st.st_mtime), 0o600
+        tar.addfile(info, io.BytesIO(data))
+        packed += 1
+print(f"PACKED={packed}\nVANISHED={vanished}")
+PY
+)
     mine "$w/files.tar"
-    (cd "$w" && sha256sum files.tar >files.sha256)
+    echo "$out"
+    echo "TAR_SHA256=$(sha "$w/files.tar")"
 }
 
 clean() {

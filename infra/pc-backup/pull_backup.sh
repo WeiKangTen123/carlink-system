@@ -1,41 +1,51 @@
 #!/bin/bash
 # Carlink PC copy: pulls production's newest nightly database copy and the
-# case photos and PDFs down to this PC (infra/pc-backup/README.md). Runs in
-# Git Bash on the owner's PC, by hand or from the scheduled task that
+# filed cases' photos and PDFs down to this PC (infra/pc-backup/README.md).
+# Runs in Git Bash on the owner's PC, by hand or from the scheduled task that
 # install_task.ps1 makes. Reads the server only (server_part.sh).
 #
-#   bash pull_backup.sh                 # production (the daily run)
-#   bash pull_backup.sh --env staging   # staging's made-up data (a rehearsal)
-#   bash pull_backup.sh --status        # when the last copy worked or failed
+#   bash pull_backup.sh                  # production (the daily run)
+#   bash pull_backup.sh --env staging    # staging's made-up data (a rehearsal)
+#   bash pull_backup.sh --max-mb 100     # fetch at most ~100 MB of files this run (the rest next run)
+#   bash pull_backup.sh --allow-shrink   # the server really has far fewer files / cases (see README)
+#   bash pull_backup.sh --status         # when the last copy worked or failed
 #
-# Folder (CARLINK_PC_BACKUP_DIR, default ~/carlink-backups; keep it OUT of
-# OneDrive, Desktop and Documents, which sync to Microsoft's cloud):
-#   pc-backup.env            ACCOUNT=<the gcloud account> (+ optional PROJECT/ZONE/INSTANCE)
-#   <env>/db/                the newest 30 database copies, checked (integrity_check)
-#   <env>/files/             the photos and PDFs: a copy of the server's data volume
+# Folder (CARLINK_PC_BACKUP_DIR, default ~/carlink-backups; never inside
+# OneDrive -- Desktop, Documents and Pictures sync to Microsoft's cloud):
+#   pc-backup.env              ACCOUNT=<the gcloud account> (+ optional PROJECT/ZONE/INSTANCE)
+#   <env>/db/                  the newest 30 database copies, checked (integrity_check)
+#   <env>/files/               the photos and PDFs (the server's incidents/)
 #   <env>/removed/<YYYYMMDD>/  files the server no longer has, kept 30 days, then deleted
 #   <env>/status/last-ok.txt, last-failed.txt
 #   <env>/logs/pull-YYYY-MM.log
-# Exit: 0 copied and checked, 1 failed (last-failed.txt says why).
+# Exit: 0 copied and checked; 1 failed (last-failed.txt says why) or another
+# run holds the lock.
 set -euo pipefail
 umask 077
 
-ENV_NAME=prod
-STATUS_ONLY=0
+usage() { echo "usage: pull_backup.sh [--env prod|staging] [--max-mb N] [--allow-shrink] [--status]" >&2; exit 1; }
+ENV_NAME=prod STATUS_ONLY=0 ALLOW_SHRINK=0 MAX_MB=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --env) ENV_NAME=${2:-}; shift 2 ;;
+        --env) [ $# -ge 2 ] || usage; ENV_NAME=$2; shift 2 ;;
+        --max-mb) [ $# -ge 2 ] || usage; MAX_MB=$2; shift 2 ;;
+        --allow-shrink) ALLOW_SHRINK=1; shift ;;
         --status) STATUS_ONLY=1; shift ;;
-        *) echo "usage: pull_backup.sh [--env prod|staging] [--status]" >&2; exit 1 ;;
+        *) usage ;;
     esac
 done
-case "$ENV_NAME" in prod | staging) ;; *) echo "the env is prod or staging" >&2; exit 1 ;; esac
+case "$ENV_NAME" in prod | staging) ;; *) usage ;; esac
+[ -z "$MAX_MB" ] || [[ "$MAX_MB" =~ ^[1-9][0-9]*$ ]] || usage
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=${CARLINK_PC_BACKUP_DIR:-$HOME/carlink-backups}
+case "${ROOT,,}" in *onedrive*) echo "refused: $ROOT is inside OneDrive (it would upload customers' data to Microsoft)" >&2; exit 1 ;; esac
 DIR="$ROOT/$ENV_NAME"
 KEEP_DB=${CARLINK_PC_KEEP_DB:-30}
 KEEP_REMOVED_DAYS=${CARLINK_PC_KEEP_REMOVED_DAYS:-30}
+BATCH_BYTES=${CARLINK_PC_BATCH_BYTES:-$((200 * 1024 * 1024))}
+MAX_BYTES=${CARLINK_PC_MAX_BYTES:-}
+[ -z "$MAX_MB" ] || MAX_BYTES=$((MAX_MB * 1024 * 1024))
 NOW=${CARLINK_PC_NOW:-$(date -u +%s)}
 GCLOUD=${GCLOUD:-gcloud}
 
@@ -55,20 +65,45 @@ fi
 mkdir -p "$DIR/db" "$DIR/files" "$DIR/removed" "$DIR/status" "$DIR/logs"
 LOG="$DIR/logs/pull-$(date -u -d "@$NOW" +%Y-%m).log"
 exec > >(tee -a "$LOG") 2>&1
-echo "== $(stamp) pull_backup.sh --env $ENV_NAME"
+echo "== $(stamp) pull_backup.sh --env $ENV_NAME${MAX_BYTES:+ (at most $MAX_BYTES bytes of files)}"
 
-[ -f "$ROOT/pc-backup.env" ] || { echo "missing $ROOT/pc-backup.env (ACCOUNT=...)"; exit 1; }
-ACCOUNT=$(sed -n 's/^ACCOUNT=//p' "$ROOT/pc-backup.env" | tr -d '\r' | tail -n 1)
-PROJECT=$(sed -n 's/^PROJECT=//p' "$ROOT/pc-backup.env" | tr -d '\r' | tail -n 1)
-ZONE=$(sed -n 's/^ZONE=//p' "$ROOT/pc-backup.env" | tr -d '\r' | tail -n 1)
-INSTANCE=$(sed -n 's/^INSTANCE=//p' "$ROOT/pc-backup.env" | tr -d '\r' | tail -n 1)
+WORK="" LOCAL_WORK="" LOCKED=0 RECORD=1
+REASON="the set-up failed"
+LOCK="$DIR/.lock"
+finish() {
+    local rc=$?
+    set +e
+    if [ -n "$WORK" ]; then
+        remote clean "$WORK" >/dev/null || echo "note: the server's work folder is left; the next run removes it after a day"
+    fi
+    [ -z "$LOCAL_WORK" ] || rm -rf "$LOCAL_WORK"
+    [ "$LOCKED" = 0 ] || rmdir "$LOCK" 2>/dev/null
+    if [ "$rc" != 0 ]; then
+        [ "$RECORD" = 0 ] || echo "$(stamp) FAILED: $REASON" >"$DIR/status/last-failed.txt"
+        echo "FAILED: $REASON"
+        exit 1
+    fi
+    exit 0
+}
+trap finish EXIT
+
+setting() { sed -n "s/^$1=//p" "$ROOT/pc-backup.env" | tr -d '\r' | tail -n 1; }
+REASON="missing $ROOT/pc-backup.env (ACCOUNT=...)"
+[ -f "$ROOT/pc-backup.env" ]
+ACCOUNT=$(setting ACCOUNT)
+PROJECT=$(setting PROJECT)
+ZONE=$(setting ZONE)
+INSTANCE=$(setting INSTANCE)
 PROJECT=${PROJECT:-modular-bot-477206-a9}
 ZONE=${ZONE:-us-central1-c}
 INSTANCE=${INSTANCE:-instance-20261104-111232}
-[ -n "$ACCOUNT" ] || { echo "no ACCOUNT= in $ROOT/pc-backup.env"; exit 1; }
+REASON="no ACCOUNT= in $ROOT/pc-backup.env"
+[ -n "$ACCOUNT" ]
+REASON="$HERE/server_part.sh is missing"
+[ -f "$HERE/server_part.sh" ]
 
-PYTHON=""
 # (Windows' "python3" in WindowsApps is a Store placeholder, not Python: skipped.)
+PYTHON=""
 cands=(python python3)
 [ -z "${CARLINK_PC_PYTHON:-}" ] || cands=("$CARLINK_PC_PYTHON" "${cands[@]}")
 for p in "${cands[@]}"; do
@@ -77,143 +112,182 @@ for p in "${cands[@]}"; do
     case "$w" in *WindowsApps*) continue ;; esac
     if "$p" -c 'import sqlite3' >/dev/null 2>&1; then PYTHON=$p; break; fi
 done
+REASON="no Python with sqlite3 on this PC (needed to check the copy)"
+[ -n "$PYTHON" ]
 
-# One run at a time; a lock older than 6 hours is a run that died.
-LOCK="$DIR/.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
-        rmdir "$LOCK" 2>/dev/null || true
-        mkdir "$LOCK"
-    else
-        echo "another copy is running (lock $LOCK)"
-        exit 1
+# One run at a time. A lock older than 6 hours is a run that died: it is
+# moved aside (one mv, so only one run wins) and checked again before it goes.
+take_lock() {
+    local stale="$DIR/.lock-stale-$$"
+    if mkdir "$LOCK" 2>/dev/null; then LOCKED=1; return 0; fi
+    [ -n "$(find "$LOCK" -maxdepth 0 -mmin +360 2>/dev/null)" ] || return 1
+    mv "$LOCK" "$stale" 2>/dev/null || return 1
+    if [ -z "$(find "$stale" -maxdepth 0 -mmin +360 2>/dev/null)" ]; then
+        mv "$stale" "$LOCK" 2>/dev/null || true # another run's new lock: give it back
+        return 1
     fi
+    rm -rf "$stale"
+    mkdir "$LOCK" 2>/dev/null && LOCKED=1
+}
+if ! take_lock; then
+    RECORD=0 REASON="another copy is running (lock $LOCK)"
+    exit 1
 fi
-
-WORK=""
+# A run killed hard (power off, the task's time limit) left its work folder:
+# it may hold a database copy, so it goes now.
+rm -rf "$DIR"/.work-* "$DIR"/.lock-stale-*
 LOCAL_WORK=$(mktemp -d "$DIR/.work-XXXXXX")
-REASON="stopped before the end"
-B64=$(gzip -9c "$HERE/server_part.sh" | base64 | tr -d '\n\r')
+B64=$(tr -d '\r' <"$HERE/server_part.sh" | gzip -9c | base64 | tr -d '\n\r')
 
+# gcloud on Windows copies with PuTTY: one remote file per `compute scp`.
+# MSYS_NO_PATHCONV: Git Bash must not rewrite "instance:/path" arguments.
 remote() {  # remote <args of server_part.sh>: its output on stdout
-    "$GCLOUD" compute ssh "$INSTANCE" --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" --quiet \
-        --command "f=\$HOME/.carlink-pc-part-\$\$.sh; echo $B64 | base64 -d | gunzip >\$f && bash \$f $*; rc=\$?; rm -f \$f; exit \$rc" \
+    MSYS_NO_PATHCONV=1 "$GCLOUD" compute ssh "$INSTANCE" --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" \
+        --quiet --command "d=\$HOME/.carlink-pc-work; mkdir -p \$d && chmod 700 \$d && f=\$d/part-\$\$.sh && echo $B64 | base64 -d | gunzip >\$f && bash \$f $*; rc=\$?; rm -f \$f; exit \$rc" \
         </dev/null | tr -d '\r'
 }
-scp_down() {  # scp_down <local folder> <remote file>...
-    local to=$1 src=() f
-    shift
-    for f in "$@"; do src+=("$INSTANCE:$f"); done
-    (cd "$to" && "$GCLOUD" compute scp --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" --quiet \
-        "${src[@]}" . </dev/null)
+scp_get() {  # scp_get <local folder> <remote file>
+    (cd "$1" && MSYS_NO_PATHCONV=1 "$GCLOUD" compute scp --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" \
+        --quiet "$INSTANCE:$2" . </dev/null)
 }
-scp_up() {  # scp_up <local file> <remote file>
-    (cd "$(dirname "$1")" && "$GCLOUD" compute scp --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" \
-        --quiet "$(basename "$1")" "$INSTANCE:$2" </dev/null)
+scp_put() {  # scp_put <local file> <remote file>
+    (cd "$(dirname -- "$1")" && MSYS_NO_PATHCONV=1 "$GCLOUD" compute scp --project="$PROJECT" --zone="$ZONE" \
+        --account="$ACCOUNT" --quiet "$(basename -- "$1")" "$INSTANCE:$2" </dev/null)
 }
 value() { sed -n "s/^$1=//p" <<<"$2" | tail -n 1; }
-
-finish() {
-    local rc=$?
-    set +e
-    if [ -n "$WORK" ]; then
-        remote clean "$WORK" >/dev/null || echo "note: the server's work folder $WORK is left; the next run removes it after a day"
-    fi
-    rm -rf "$LOCAL_WORK"
-    rmdir "$LOCK" 2>/dev/null
-    if [ "$rc" != 0 ]; then
-        echo "$(stamp) FAILED: $REASON" >"$DIR/status/last-failed.txt"
-        echo "FAILED: $REASON"
-    fi
-    exit "$rc"
+sha_ok() { [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]; }
+count_cases() {  # count_cases <copy> [check]: the case count; with "check", integrity_check first
+    "$PYTHON" - "$1" "${2:-}" <<'PY' | tr -d '\r'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])  # this PC's own copy: nothing else has it open
+if sys.argv[2] == "check":
+    ok = db.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        sys.exit(f"integrity_check: {ok}")
+print(db.execute("SELECT COUNT(*) FROM reports").fetchone()[0])
+db.close()
+PY
 }
-trap finish EXIT
+listing() {  # this PC's files: "path<TAB>size<TAB>mtime" (whole seconds)
+    (cd "$DIR/files" && find . -type f -printf '%P\t%s\t%T@\n') | awk -F'\t' '{ split($3, t, "."); print $1 "\t" $2 "\t" t[1] }' | sort
+}
 
-[ -n "$PYTHON" ] || { REASON="no Python with sqlite3 on this PC (needed to check the copy)"; exit 1; }
-
-# 1. The server gets the newest nightly copy and lists the volume.
+# 1. The server gets the newest nightly copy and lists the files.
 REASON="the server's prepare step failed (is this PC online and gcloud signed in?)"
 out=$(remote prepare "$ENV_NAME")
 WORK=$(value WORK "$out")
 DBNAME=$(value DB "$out")
 DB_AGE_S=$(value DB_AGE_S "$out")
+DB_SHA=$(value DB_SHA256 "$out")
+MANIFEST_SHA=$(value MANIFEST_SHA256 "$out")
 FILES=$(value FILES "$out")
 BYTES=$(value BYTES "$out")
 SKIPPED=$(value SKIPPED "$out")
-[ -n "$WORK" ] && [ -n "$DBNAME" ] && [ -n "$FILES" ] || exit 1
-[[ "$DBNAME" =~ ^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$ ]] || { REASON="odd copy name '$DBNAME'"; exit 1; }
+{ [ -n "$WORK" ] && [ -n "$DBNAME" ] && [ -n "$FILES" ] && [ -n "$DB_SHA" ] && [ -n "$MANIFEST_SHA" ]; } || exit 1
+REASON="odd copy name '$DBNAME'"
+[[ "$DBNAME" =~ ^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$ ]]
 echo "server: $DBNAME ($((DB_AGE_S / 3600)) h old), $FILES files, $BYTES bytes, $SKIPPED skipped"
 
-# 2. The database copy: same bytes as on the server, and a sound database.
-REASON="downloading the database copy failed"
-scp_down "$LOCAL_WORK" "$WORK/db" "$WORK/db.sha256" "$WORK/manifest.tsv"
-REASON="the database copy changed on the way (checksum)"
-(cd "$LOCAL_WORK" && sha256sum -c --quiet db.sha256)
-REASON="the database copy failed its check"
-REPORTS=$("$PYTHON" - "$LOCAL_WORK/db" <<'PY'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])  # this run's own copy: nothing else has it open
-ok = db.execute("PRAGMA integrity_check").fetchone()[0]
-if ok != "ok":
-    sys.exit(f"integrity_check: {ok}")
-print(db.execute("SELECT COUNT(*) FROM reports").fetchone()[0])
-db.close()
-PY
-)
-REPORTS=$(tr -d '\r' <<<"$REPORTS")
-if [ ! -f "$DIR/db/$DBNAME" ]; then
+REASON="downloading the file list failed"
+scp_get "$LOCAL_WORK" "$WORK/manifest.tsv"
+REASON="the file list changed on the way (checksum)"
+sha_ok "$LOCAL_WORK/manifest.tsv" "$MANIFEST_SHA"
+tr -d '\r' <"$LOCAL_WORK/manifest.tsv" >"$LOCAL_WORK/server.tsv"
+
+# 2. The database copy: same bytes as on the server, a sound database, and
+# not suddenly far fewer cases than the last copy here.
+PREV=$({ ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | tail -n 1)
+if [ -f "$DIR/db/$DBNAME" ]; then
+    REASON="the copy already here failed its check"
+    REPORTS=$(count_cases "$DIR/db/$DBNAME")
+    echo "database: $DBNAME already here ($REPORTS cases)"
+else
+    REASON="downloading the database copy failed"
+    scp_get "$LOCAL_WORK" "$WORK/db"
+    REASON="the database copy changed on the way (checksum)"
+    sha_ok "$LOCAL_WORK/db" "$DB_SHA"
+    REASON="the database copy failed its check"
+    REPORTS=$(count_cases "$LOCAL_WORK/db" check)
+    if [ -n "$PREV" ] && [ "$ALLOW_SHRINK" = 0 ]; then
+        PREV_REPORTS=$(count_cases "$DIR/db/$PREV")
+        REASON="the server's copy has $REPORTS cases, the last one here $PREV_REPORTS: not kept (if that is expected, run with --allow-shrink)"
+        [ "$PREV_REPORTS" -lt 10 ] || [ $((REPORTS * 2)) -ge "$PREV_REPORTS" ]
+    fi
     mv "$LOCAL_WORK/db" "$DIR/db/$DBNAME"
     echo "database: $DBNAME saved ($REPORTS cases, integrity ok)"
-else
-    echo "database: $DBNAME already here ($REPORTS cases, integrity ok)"
 fi
 # The newest KEEP_DB copies stay (their names sort by time).
 { ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | head -n "-$KEEP_DB" |
     while read -r old; do rm -f -- "$DIR/db/$old"; echo "database: $old deleted (only the newest $KEEP_DB kept)"; done
 
-# 3. The photos and PDFs: fetch what is new or changed. (Each awk below reads
-# two lists; FILENAME == ARGV[1], not NR == FNR, marks the first: an empty
-# first list -- the very first run -- must not swallow the second.)
+# 3. Compare the lists. (Each awk reads two lists; FILENAME == ARGV[1], not
+# NR == FNR, marks the first: an empty first list -- the very first run --
+# must not swallow the second.) A file is fetched when it is new or its size
+# or time differs.
 REASON="comparing the file lists failed"
-tr -d '\r' <"$LOCAL_WORK/manifest.tsv" >"$LOCAL_WORK/server.tsv"
-(cd "$DIR/files" && find . -type f -printf '%P\t%s\n') | sort >"$LOCAL_WORK/here.tsv"
-awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2; next } !($1 in have) || have[$1] != $2 { print $1 }' \
-    "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/server.tsv" >"$LOCAL_WORK/want.txt"
-WANT=$(grep -c . "$LOCAL_WORK/want.txt" || true)
-if [ "$WANT" -gt 0 ]; then
-    REASON="fetching $WANT new file(s) failed"
-    scp_up "$LOCAL_WORK/want.txt" "$WORK/want.txt"
-    remote pack "$ENV_NAME" "$WORK" >/dev/null
-    scp_down "$LOCAL_WORK" "$WORK/files.tar" "$WORK/files.sha256"
-    REASON="the files changed on the way (checksum)"
-    (cd "$LOCAL_WORK" && sha256sum -c --quiet files.sha256)
-    REASON="unpacking the files failed"
-    tar -xf "$LOCAL_WORK/files.tar" -C "$DIR/files" --no-same-owner --no-same-permissions
-    REASON="a fetched file has the wrong size"
-    (cd "$DIR/files" && find . -type f -printf '%P\t%s\n') | sort >"$LOCAL_WORK/here.tsv"
-    awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2; next } !($1 in have) || have[$1] != $2 { bad++ } END { exit bad > 0 }' \
-        "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/server.tsv"
+listing >"$LOCAL_WORK/here.tsv"
+awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2 "\t" $3; next } have[$1] != $2 "\t" $3 { print }' \
+    "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/server.tsv" >"$LOCAL_WORK/want.tsv"
+awk -F'\t' 'FILENAME == ARGV[1] { keep[$1] = 1; next } !($1 in keep) { print $1 }' \
+    "$LOCAL_WORK/server.tsv" "$LOCAL_WORK/here.tsv" >"$LOCAL_WORK/gone.txt"
+HAVE=$(grep -c . "$LOCAL_WORK/here.tsv" || true)
+GONE=$(grep -c . "$LOCAL_WORK/gone.txt" || true)
+# A server that suddenly lists far fewer files (a lost or empty volume, a
+# folder it can't read) must not empty this copy: stop, move nothing.
+LIMIT=$((HAVE / 10)); [ "$LIMIT" -ge 20 ] || LIMIT=20
+if [ "$ALLOW_SHRINK" = 0 ] && { [ "$GONE" -gt "$LIMIT" ] || { [ "$FILES" = 0 ] && [ "$HAVE" -gt 0 ]; }; }; then
+    REASON="the server lists $FILES files, $GONE fewer than here ($HAVE): nothing moved (if that is expected, run with --allow-shrink)"
+    exit 1
 fi
-echo "files: $WANT fetched, $FILES on the server"
 
-# 4. Files the server no longer has (deleted by a user or by the retention
+# 4. Fetch: at most MAX_BYTES this run (always at least one file), in batches
+# of about BATCH_BYTES (the server writes each batch to its disk first).
+awk -F'\t' -v max="${MAX_BYTES:-0}" '{ if (max > 0 && n > 0 && sum + $2 > max) exit; sum += $2; n++; print }' \
+    "$LOCAL_WORK/want.tsv" >"$LOCAL_WORK/take.tsv"
+WANT=$(grep -c . "$LOCAL_WORK/want.tsv" || true)
+TAKE=$(grep -c . "$LOCAL_WORK/take.tsv" || true)
+LEFT=$((WANT - TAKE))
+awk -F'\t' -v max="$BATCH_BYTES" -v dir="$LOCAL_WORK" '
+    { if (n > 0 && sum + $2 > max) { b++; sum = 0; n = 0 } sum += $2; n++; print $1 > (dir "/batch-" b+0 ".txt") }' \
+    "$LOCAL_WORK/take.tsv"
+BATCHES=0
+for list in "$LOCAL_WORK"/batch-*.txt; do
+    [ -f "$list" ] || continue
+    BATCHES=$((BATCHES + 1))
+    REASON="fetching the files failed (batch $BATCHES)"
+    cp "$list" "$LOCAL_WORK/want.txt"
+    scp_put "$LOCAL_WORK/want.txt" "$WORK/want.txt"
+    packed=$(remote pack "$ENV_NAME" "$WORK")
+    tar_sha=$(value TAR_SHA256 "$packed")
+    [ -n "$tar_sha" ] || exit 1
+    scp_get "$LOCAL_WORK" "$WORK/files.tar"
+    REASON="the files changed on the way (checksum, batch $BATCHES)"
+    sha_ok "$LOCAL_WORK/files.tar" "$tar_sha"
+    REASON="unpacking the files failed (batch $BATCHES)"
+    tar -xf "$LOCAL_WORK/files.tar" -C "$DIR/files" --no-same-owner --no-same-permissions
+    rm -f "$LOCAL_WORK/files.tar"
+done
+# What still differs (it changed or went while being copied): next run.
+REASON="checking the fetched files failed"
+listing >"$LOCAL_WORK/here.tsv"
+RETRY=$(awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2 "\t" $3; next } have[$1] != $2 "\t" $3 { n++ } END { print n + 0 }' \
+    "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/take.tsv")
+echo "files: $((TAKE - RETRY)) fetched in $BATCHES batch(es), $RETRY changed or went on the server while copying (next run), $LEFT still to fetch; $FILES on the server"
+
+# 5. Files the server no longer has (deleted by a user or by the retention
 # rule) move to removed/<today>/; after KEEP_REMOVED_DAYS days they go.
 REASON="moving removed files aside failed"
 TODAY=$(date -u -d "@$NOW" +%Y%m%d)
-awk -F'\t' 'FILENAME == ARGV[1] { keep[$1] = 1; next } !($1 in keep) { print $1 }' \
-    "$LOCAL_WORK/server.tsv" "$LOCAL_WORK/here.tsv" >"$LOCAL_WORK/gone.txt"
-GONE=0
 while IFS= read -r p; do
     [ -n "$p" ] || continue
-    mkdir -p "$DIR/removed/$TODAY/$(dirname "$p")"
+    mkdir -p "$DIR/removed/$TODAY/$(dirname -- "$p")"
     mv -- "$DIR/files/$p" "$DIR/removed/$TODAY/$p"
-    GONE=$((GONE + 1))
 done <"$LOCAL_WORK/gone.txt"
 find "$DIR/files" -mindepth 1 -type d -empty -delete
 CUTOFF=$(date -u -d "@$((NOW - KEEP_REMOVED_DAYS * 86400))" +%Y%m%d)
 for d in "$DIR"/removed/*/; do
     [ -d "$d" ] || continue
-    name=$(basename "$d")
+    name=$(basename -- "$d")
     if [[ "$name" =~ ^[0-9]{8}$ ]] && [ "$name" -lt "$CUTOFF" ]; then
         rm -rf -- "$d"
         echo "removed/$name deleted (older than $KEEP_REMOVED_DAYS days)"
@@ -221,10 +295,13 @@ for d in "$DIR"/removed/*/; do
 done
 echo "files: $GONE no longer on the server, moved to removed/$TODAY"
 
-# 5. Done.
+# 6. Done.
 NOTE=""
-[ "$ENV_NAME" != prod ] || [ "$DB_AGE_S" -le 172800 ] || NOTE=" WARNING: the server's newest nightly copy is $((DB_AGE_S / 3600)) h old"
-echo "$(stamp) ok: $DBNAME, $REPORTS cases, $FILES files ($BYTES bytes), $WANT fetched, $GONE moved aside$NOTE" \
+[ "$ENV_NAME" != prod ] || [ "$DB_AGE_S" -le 172800 ] || NOTE="$NOTE WARNING: the server's newest nightly copy is $((DB_AGE_S / 3600)) h old."
+[ "$LEFT" = 0 ] || NOTE="$NOTE $LEFT still to fetch (next run)."
+[ "$RETRY" = 0 ] || NOTE="$NOTE $RETRY to fetch again next run."
+[ "${SKIPPED:-0}" = 0 ] || NOTE="$NOTE $SKIPPED skipped (names a PC can't hold)."
+echo "$(stamp) ok: $DBNAME, $REPORTS cases, $FILES files ($BYTES bytes), $((TAKE - RETRY)) fetched, $GONE moved aside.$NOTE" \
     >"$DIR/status/last-ok.txt"
 rm -f "$DIR/status/last-failed.txt"
 cat "$DIR/status/last-ok.txt"
