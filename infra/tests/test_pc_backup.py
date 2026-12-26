@@ -22,8 +22,9 @@ Checked:
 - deleted files kept 30 days, then gone;
 - only the newest CARLINK_PC_KEEP_DB copies;
 - --max-mb and batches;
-- the safety stops: far fewer files, far fewer cases, and --allow-shrink;
-- a file gone or swapped for a link between the list and the pack;
+- the safety stops (far fewer files, far fewer cases): they still copy what is new but move, delete or purge nothing; --allow-shrink;
+- a file gone, swapped for a link or for a named pipe between the list and the pack; many such files fail the run;
+- two folders that differ only in case;
 - failures: a copy changed on the way, a damaged database, a failed ssh, a failure after prepare made its folder, too little disk, early set-up errors. Each exits 1 with the reason in last-failed.txt, saves nothing, and leaves no work folder (server or PC) and no lock;
 - one run at a time (a stale lock is taken over);
 - a CRLF server_part.sh (a Windows checkout) still runs on the server;
@@ -372,17 +373,21 @@ def changes(w: World) -> None:
 
 
 def shrink(w: World) -> None:
-    print("\n4. the safety stops")
+    print("\n4. the safety stops (they still copy what is new, and move or delete nothing)")
     bulk = w.vol / "incidents" / "bulk"
     for i in range(30):
         write(bulk / f"F{i:02d}.jpg", os.urandom(100))
     check(w.pull().returncode == 0 and w.mirror() == w.expected(), "30 more files copied")
     for i in range(25):
         (bulk / f"F{i:02d}.jpg").unlink()
+    write(w.vol / "incidents" / "c8" / "P01.jpg", os.urandom(600))
     before = w.mirror()
     r = w.pull()
-    check(r.returncode == 1 and "25 fewer than here" in w.status("last-failed") and w.mirror() == before,
-          "25 files gone at once: exit 1, nothing moved", w.status("last-failed"))
+    got = w.mirror()
+    check(r.returncode == 1 and "25 fewer than here" in w.status("last-failed") and "safety stop" in w.status("last-failed"),
+          "25 files gone at once: exit 1, a safety stop", w.status("last-failed"))
+    check(all(k in got for k in before) and "incidents/c8/P01.jpg" in got,
+          "...nothing moved aside, but the new file is still fetched", repr(sorted(set(before) - set(got))))
     r = w.pull("--allow-shrink")
     check(r.returncode == 0 and w.mirror() == w.expected() and "25 moved aside" in w.status("last-ok"),
           "--allow-shrink: moved aside", w.status("last-ok"))
@@ -390,11 +395,25 @@ def shrink(w: World) -> None:
     check(w.pull().returncode == 0, "a copy with 20 cases")
     make_db(w.nightly / "carlink-nightly-20261229-193001.db", 3)
     before = w.dbs()
-    r = w.pull()
-    check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed") and w.dbs() == before,
-          "a copy with far fewer cases: exit 1, not kept", w.status("last-failed"))
+    r = w.pull(CARLINK_PC_KEEP_DB=1)
+    check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed"),
+          "a copy with far fewer cases: exit 1, a safety stop", w.status("last-failed"))
+    check(w.dbs() == sorted(before + ["carlink-nightly-20261229-193001.db"]),
+          "...the new copy is kept and no older copy deleted (even with KEEP_DB=1)", repr(w.dbs()))
     r = w.pull("--allow-shrink")
-    check(r.returncode == 0 and "carlink-nightly-20261229-193001.db" in w.dbs(), "--allow-shrink: kept")
+    check(r.returncode == 0 and "carlink-nightly-20261229-193001.db" in w.dbs(), "--allow-shrink: a normal run again")
+    for i in range(25, 30):
+        (bulk / f"F{i:02d}.jpg").unlink()
+    for i in range(30):
+        write(w.vol / "incidents" / "bulk2" / f"G{i:02d}.jpg", os.urandom(50))
+    check(w.pull().returncode == 0, "30 more")
+    stamp = w.pc / "prod" / "removed" / "20000101"
+    write(stamp / "old.jpg", b"x")
+    for i in range(30):
+        (w.vol / "incidents" / "bulk2" / f"G{i:02d}.jpg").unlink()
+    r = w.pull()
+    check(r.returncode == 1 and stamp.exists(), "after a safety stop even old removed/ days are not purged")
+    check(w.pull("--allow-shrink").returncode == 0 and not stamp.exists(), "...they go on the next normal run")
 
 
 def races(w: World) -> None:
@@ -409,6 +428,33 @@ def races(w: World) -> None:
     r = w.pull()
     check(r.returncode == 0 and " 0 fetched" in w.status("last-ok") and "again" not in w.status("last-ok"),
           "next run: nothing missing any more", w.status("last-ok"))
+    many = [w.vol / "incidents" / "c9" / f"P{i:02d}.jpg" for i in range(8)]
+    for f in many:
+        write(f, os.urandom(300))
+    rm_seven = " ; ".join(f'rm -f "{sh(f)}"' for f in many[:7])
+    r = w.pull(FAKE_BEFORE_PACK=rm_seven)
+    check(r.returncode == 1 and "7 of 8 fetched files still differ" in w.status("last-failed"),
+          "many fetched files that don't match the list: exit 1 (not 'ok' forever)", w.status("last-failed"))
+    check(w.pull().returncode == 0, "...and a normal run after")
+    if hasattr(os, "mkfifo"):
+        pipe = w.vol / "incidents" / "c10" / "P01.jpg"
+        write(pipe, os.urandom(400))
+        swap = f'rm -f "{sh(pipe)}" && mkfifo "{sh(pipe)}"'
+        try:
+            r = w.pull(FAKE_BEFORE_PACK=swap)
+            check(r.returncode == 0 and "incidents/c10/P01.jpg" not in w.mirror(),
+                  "a named pipe in a listed file's place: no hang, not copied", r.stdout[-400:])
+        except subprocess.TimeoutExpired:
+            check(False, "a named pipe in a listed file's place: the run hung")
+        pipe.unlink()
+        check(w.pull().returncode == 0, "...and a normal run after")
+    if os.name != "nt":
+        write(w.vol / "incidents" / "CaseX" / "P01.jpg", b"upper")
+        write(w.vol / "incidents" / "casex" / "P02.jpg", b"lower")
+        r = w.pull()
+        got = w.mirror()
+        check(r.returncode == 0 and "incidents/CaseX/P01.jpg" in got and "incidents/casex/P02.jpg" not in got,
+              "two folders that differ only in case: the first spelling only (one folder on a PC)", repr(sorted(got)[-4:]))
     if w.symlinks and hasattr(os, "O_NOFOLLOW"):
         secret = w.server / "outside"
         write(secret / "P01.jpg", b"NOT CARLINK'S")
@@ -455,6 +501,9 @@ def failures(w: World) -> None:
     r = w.pull(FAKE_FAIL="compute ssh prepare")
     check(r.returncode == 1 and "prepare step failed" in w.status("last-failed"), "ssh fails: exit 1 with the reason",
           w.status("last-failed"))
+    r = w.pull(FAKE_FAIL="manifest.tsv")
+    check(r.returncode == 1 and "downloading the file list failed" in w.status("last-failed") and w.leftovers() == [],
+          "a download fails (behind the progress filter): exit 1, nothing left behind", w.status("last-failed"))
     r = w.pull(FAKE_BREAK_LIST="1")
     check(r.returncode == 1 and w.leftovers() == [],
           "prepare fails after making its folder: exit 1, and the folder (with its database copy) is gone",
@@ -500,8 +549,23 @@ def crlf_and_refusals(w: World) -> None:
     r = w.pull(script=crlf / "pull_backup.sh")
     check(r.returncode == 0 and "incidents/c7/P01.jpg" in w.mirror(), "a server_part.sh with CRLF line ends still runs",
           r.stdout[-600:] + r.stderr[-300:])
+    check("MSYS_NO_PATHCONV" not in PULL.read_text(encoding="utf-8").replace("Not MSYS_NO_PATHCONV", ""),
+          "pull_backup.sh never sets MSYS_NO_PATHCONV (gcloud's launcher needs its own path rewritten)")
     payload = base64.b64encode(gzip.compress(PART.read_bytes().replace(b"\r", b""), 9))
     check(len(payload) < 6500, f"the packed server_part.sh is {len(payload)} characters (under 6500)")
+    # bash 5 (the server, CI) runs an EXIT trap fired by set -e after the
+    # function's locals are gone, so a trap naming one cleans nothing. Git
+    # Bash here is 4.4 and can't show it: check the source instead.
+    for script in (PART, PULL):
+        text = script.read_text(encoding="utf-8")
+        local_names = {n for decl in re.findall(r"^\s*local\s+([^\n;#]+)", text, re.M)
+                       for n in re.findall(r"([A-Za-z_]\w*)(?:=\S*)?", decl)}
+        traps = re.findall(r"^\s*trap\s+'([^']*)'\s+EXIT", text, re.M)
+        traps += [m for fn in re.findall(r"^\s*trap\s+(\w+)\s+EXIT", text, re.M)
+                  for m in re.findall(rf"^{fn}\(\) \{{\n(.*?)^\}}", text, re.M | re.S)]
+        named = sorted({n for t in traps for n in re.findall(r"\$\{?([A-Za-z_]\w*)", t)} & local_names
+                       - {"rc"})
+        check(traps and not named, f"{script.name}'s EXIT trap uses no function's local variable", repr(named))
 
     r = w.part("prepare", "prod")
     work_sh = next((line.split("=", 1)[1] for line in r.stdout.splitlines() if line.startswith("WORK=")), "")

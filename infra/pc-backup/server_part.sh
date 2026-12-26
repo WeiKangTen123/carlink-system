@@ -19,6 +19,7 @@ NIGHTLY_DIR=${CARLINK_PC_NIGHTLY_DIR:-/root/.carlink-backup/local/v2/nightly}
 MIN_FREE_GB=${CARLINK_PC_MIN_FREE_GB:-6}
 
 die() { echo "server: $*" >&2; exit 1; }
+PREP_WORK=  # prepare's folder until it has finished (its EXIT trap removes it)
 
 volume_dir() {
     local name project label dir
@@ -62,9 +63,11 @@ prepare() {
     # What a run cut off half-way (the PC switched off, the link dropped) left: gone after a day.
     find "$WORK_ROOT" -mindepth 1 -maxdepth 1 \( -type d -name 'carlink-pc-??????' -o -type f -name 'part-*.sh' \) \
         -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
-    need_space $((64 * 1024 * 1024))
     w=$(mktemp -d "$WORK_ROOT/carlink-pc-XXXXXX")
-    trap 'rm -rf -- "$w"' EXIT   # any failure below leaves no copy behind
+    # Any failure below leaves no copy behind. A global, not $w: bash 5 runs an
+    # EXIT trap that set -e fires after the function's locals are gone.
+    PREP_WORK=$w
+    trap '[ -z "$PREP_WORK" ] || rm -rf -- "$PREP_WORK"' EXIT
     if [ "$env" = prod ]; then
         # The newest nightly copy (backup.sh) at least 10 minutes old: backup.sh
         # writes under the final name and checks after, so a younger one may
@@ -72,12 +75,14 @@ prepare() {
         db=$(sudo -n find "$NIGHTLY_DIR" -maxdepth 1 -type f -name 'carlink-nightly-????????-??????.db' -mmin +10 \
             -printf '%f\n' | sort | tail -n 1)
         [ -n "$db" ] || die "no nightly copy in $NIGHTLY_DIR"
+        need_space "$(sudo -n stat -c %s "$NIGHTLY_DIR/$db")"
         sudo -n cat "$NIGHTLY_DIR/$db" >"$w/db"
         age=$(($(date +%s) - $(sudo -n stat -c %Y "$NIGHTLY_DIR/$db")))
     else
         # Staging has no nightly copies: an online backup of its live file
         # (SQLite's backup API: safe while the app writes).
         db="carlink-staging-$(date -u +%Y%m%d-%H%M%S).db"
+        need_space "$(sudo -n stat -c %s "$vol/carlink.db")"
         gentle python3 -c 'import sqlite3, sys
 src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2])
 src.backup(dst); dst.close(); src.close()' "$vol/carlink.db" "$w/db"
@@ -99,8 +104,16 @@ SAFE = re.compile(r"[A-Za-z0-9_.@+=,() -]+", re.ASCII)
 def ok_name(n):
     return bool(SAFE.fullmatch(n)) and n not in (".", "..") and not n.endswith((" ", "."))
 def unreadable(err):
-    raise err
-rows, skipped, total, seen = [], 0, 0, set()
+    if not isinstance(err, FileNotFoundError):  # a case deleted while listing: just gone
+        raise err
+rows, skipped, total, seen, folders = [], 0, 0, set(), {}
+def one_spelling(parts):
+    # Two folders that differ only in case are one folder on a PC: keep the first spelling.
+    for i in range(1, len(parts)):
+        here = "/".join(parts[:i])
+        if folders.setdefault(here.lower(), here) != here:
+            return False
+    return True
 root = os.path.join(vol, "incidents")
 if os.path.isdir(root):
     for top, dirs, files in os.walk(root, onerror=unreadable):
@@ -109,11 +122,15 @@ if os.path.isdir(root):
             if f.startswith(".") or f.endswith((".tmp", ".part", ".part.pdf")):
                 continue
             full = os.path.join(top, f)
-            st = os.lstat(full)
+            try:
+                st = os.lstat(full)
+            except FileNotFoundError:
+                continue
             if not stat.S_ISREG(st.st_mode):
                 continue
             rel = os.path.relpath(full, vol).replace(os.sep, "/")
-            if not all(ok_name(p) for p in rel.split("/")) or rel.lower() in seen:
+            parts = rel.split("/")
+            if not all(ok_name(p) for p in parts) or rel.lower() in seen or not one_spelling(parts):
                 skipped += 1
                 continue
             seen.add(rel.lower())
@@ -131,6 +148,7 @@ PY
     echo "MANIFEST_SHA256=$(sha "$w/manifest.tsv")"
     echo "WORK=$w"
     trap - EXIT
+    PREP_WORK=
 }
 
 pack() {
@@ -166,6 +184,7 @@ vol, want_file, out = sys.argv[1], sys.argv[2], sys.argv[3]
 want = [p for p in open(want_file, encoding="utf-8").read().split("\n") if p]
 safe = hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
 nofollow = getattr(os, "O_NOFOLLOW", 0)
+nonblock = getattr(os, "O_NONBLOCK", 0)  # a named pipe in a file's place must not hang the pack
 vol_fd = os.open(vol, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)) if safe else None
 packed = vanished = 0
 with tarfile.open(out, "w", format=tarfile.GNU_FORMAT) as tar:
@@ -178,7 +197,7 @@ with tarfile.open(out, "w", format=tarfile.GNU_FORMAT) as tar:
                 for d in parts[:-1]:
                     fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
                     opened.append(fd)
-                ffd = os.open(parts[-1], os.O_RDONLY | nofollow, dir_fd=fd)
+                ffd = os.open(parts[-1], os.O_RDONLY | nofollow | nonblock, dir_fd=fd)
             else:  # a PC running the tests: no dir_fd there
                 ffd = os.open(os.path.join(vol, rel), os.O_RDONLY | getattr(os, "O_BINARY", 0))
         except OSError:

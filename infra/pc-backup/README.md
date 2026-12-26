@@ -32,13 +32,19 @@ Left out of the copy:
 
 Exit 0 means the copy was made and checked. Exit 1 means it failed, and `status/last-failed.txt` says why. The one exception is "another copy is running". Logs are in `logs/`.
 
-- **Safety stop:** if the server suddenly lists far fewer files than the PC has (more than 20, and more than a tenth), or a database copy has fewer than half the cases of the last one, the run stops and moves nothing. If the server really did lose them on purpose, run once with `--allow-shrink`.
+- **Safety stop:** the run still saves the new database copy and fetches new files, but moves nothing aside, deletes no old copy, and exits 1 (the reason is in `last-failed.txt`) when:
+  - the server suddenly lists far fewer files than the PC has (more than 20, and more than a tenth);
+  - a database copy has fewer than half the cases of the last one;
+  - more than 5 files, and more than a tenth of the files fetched, fail their check.
+
+  If the server really did lose them on purpose, run once with `--allow-shrink`.
 - **Files left to fetch:** a file that changed on the server while it was being copied is fetched next run. The status says how many.
 
 ## Set up (once, on the owner's PC)
 
-1. Make the folder **outside OneDrive**. The script refuses a path with "OneDrive" in it: Desktop, Documents and Pictures sync to Microsoft's cloud, and these copies hold customers' personal data. Then copy the scripts from `master`; `.gitattributes` keeps the `.sh` files LF:
+1. Make the folder **outside OneDrive**. The script refuses a path with "OneDrive" in it: Desktop, Documents and Pictures sync to Microsoft's cloud, and these copies hold customers' personal data. Then copy the scripts from `master`. Run this inside the repo's folder. `git show` writes the files as git stores them, so the `.sh` files keep LF line ends:
    ```bash
+   git fetch origin
    mkdir -p ~/carlink-backups/bin
    for f in pull_backup.sh server_part.sh install_task.ps1; do
        git show origin/master:infra/pc-backup/$f > ~/carlink-backups/bin/$f
