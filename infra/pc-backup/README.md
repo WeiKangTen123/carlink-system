@@ -40,7 +40,9 @@ Exit 0 means the copy was made and checked. Exit 1 means it failed, and `status/
 
   The new database copy and new or changed files are still saved (a changed file's older version is kept in `removed/`). But no database copy is deleted, nothing moves to `removed/`, and no `removed/` day is deleted.
 
-  The first two are **put on hold** (`status/hold.txt`; `--status` shows it): every run stops the same way, also on the same or the next small copy, until a run with `--allow-shrink`. Run that once only if the server really lost them on purpose. The third clears itself: the next run fetches the files again.
+  The first two are **put on hold** (`status/hold.txt`; `--status` shows it) the moment they are found, so a run that then fails or is cut off still leaves the hold. Every run stops the same way, also on the same or the next small copy, until a run with `--allow-shrink`. Run that once only if the server really lost them on purpose. For 30 days after it clears a hold, no database copy and no `removed/` day is deleted (`status/hold-cleared.txt`), so a mistaken `--allow-shrink` can't at once delete the copies the hold kept.
+
+  The third clears itself: the next run fetches the files again.
 - **Files left to fetch:** a file that changed on the server while it was being copied is fetched next run. The status says how many.
 
 ## Set up (once, on the owner's PC)

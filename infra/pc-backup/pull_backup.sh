@@ -56,6 +56,8 @@ if [ "$STATUS_ONLY" = 1 ]; then
         if [ -f "$DIR/status/$f.txt" ]; then echo "$f: $(cat "$DIR/status/$f.txt")"; else echo "$f: never"; fi
     done
     [ ! -f "$DIR/status/hold.txt" ] || echo "ON HOLD (every run stops until one with --allow-shrink): $(cat "$DIR/status/hold.txt")"
+    [ ! -f "$DIR/status/hold-cleared.txt" ] ||
+        echo "a hold was cleared at $(date -u -d "@$(tr -d '\r\n' <"$DIR/status/hold-cleared.txt")" '+%Y-%m-%d %H:%M UTC' 2>/dev/null): old copies are kept for $KEEP_REMOVED_DAYS days from then"
     if [ -f "$DIR/status/last-ok.txt" ]; then
         age_h=$(((NOW - $(date -u -r "$DIR/status/last-ok.txt" +%s)) / 3600))
         [ "$age_h" -le 72 ] || echo "WARNING: the last good copy is $age_h hours old"
@@ -72,6 +74,7 @@ WORK="" LOCAL_WORK="" LOCKED=0 RECORD=1
 SHRINKS=()  # far fewer cases or files than here: put on hold (hold.txt)
 STOPS=()    # this run's other safety stops
 HOLD="$DIR/status/hold.txt"
+GRACE="$DIR/status/hold-cleared.txt"  # when --allow-shrink cleared a hold: no old copy deleted for 30 days
 TODAY=$(date -u -d "@$NOW" +%Y%m%d)
 REASON="the set-up failed"
 LOCK="$DIR/.lock"
@@ -146,6 +149,13 @@ LOCAL_WORK=$(mktemp -d "$DIR/.work-XXXXXX")
 if [ -f "$HOLD" ] && [ "$ALLOW_SHRINK" = 0 ]; then
     SHRINKS+=("on hold since $(tr -d '\r\n' <"$HOLD")")
 fi
+# Far fewer cases or files: a safety stop, put on hold at once (a run that
+# then fails or is cut off must not let the next one take the small copy
+# as the new normal).
+hold_on() {
+    SHRINKS+=("$1")
+    [ -f "$HOLD" ] || echo "$(stamp): $1" >"$HOLD"
+}
 B64=$(tr -d '\r' <"$HERE/server_part.sh" | gzip -9c | base64 | tr -d '\n\r')
 
 # gcloud on Windows copies with PuTTY: one remote file per `compute scp`.
@@ -157,7 +167,7 @@ remote() {  # remote <args of server_part.sh>: its output on stdout
         --quiet --command "d=\$HOME/.carlink-pc-work; mkdir -p \$d && chmod 700 \$d && f=\$d/part-\$\$.sh && echo $B64 | base64 -d | gunzip >\$f && bash \$f $*; rc=\$?; rm -f \$f; exit \$rc" \
         </dev/null | tr -d '\r'
 }
-quiet_progress() { { tr '\r' '\n' | grep -v 'ETA: ' || true; }; }  # PuTTY's progress bars: not for the log
+quiet_progress() { { tr '\r' '\n' | grep -v -e 'ETA: ' -e '^[[:space:]]*$' || true; }; }  # PuTTY's progress bars: not for the log
 scp_get() {  # scp_get <local folder> <remote file>
     (cd "$1" && MSYS2_ARG_CONV_EXCL="$INSTANCE:;d=" "$GCLOUD" compute scp --project="$PROJECT" --zone="$ZONE" --account="$ACCOUNT" \
         --quiet "$INSTANCE:$2" . </dev/null) 2>&1 | quiet_progress
@@ -224,7 +234,7 @@ else
     if [ -n "$PREV" ] && [ "$ALLOW_SHRINK" = 0 ]; then
         PREV_REPORTS=$(count_cases "$DIR/db/$PREV")
         if [ "$PREV_REPORTS" -ge 10 ] && [ $((REPORTS * 2)) -lt "$PREV_REPORTS" ]; then
-            SHRINKS+=("the server's copy has $REPORTS cases, the last one here $PREV_REPORTS")
+            hold_on "the server's copy has $REPORTS cases, the last one here $PREV_REPORTS"
         fi
     fi
     mv "$LOCAL_WORK/db" "$DIR/db/$DBNAME"
@@ -248,7 +258,7 @@ GONE=$(grep -c . "$LOCAL_WORK/gone.txt" || true)
 # folder it can't read) must not empty this copy: a safety stop.
 LIMIT=$((HAVE / 10)); [ "$LIMIT" -ge 20 ] || LIMIT=20
 if [ "$ALLOW_SHRINK" = 0 ] && { [ "$GONE" -gt "$LIMIT" ] || { [ "$FILES" = 0 ] && [ "$HAVE" -gt 0 ]; }; }; then
-    SHRINKS+=("the server lists $FILES files, $GONE fewer than here ($HAVE)")
+    hold_on "the server lists $FILES files, $GONE fewer than here ($HAVE)"
 fi
 
 # 4. Fetch: at most MAX_BYTES this run (always at least one file), in batches
@@ -299,30 +309,45 @@ if [ "$RETRY" -gt 5 ] && [ $((RETRY * 10)) -gt "$TAKE" ]; then
     STOPS+=("$RETRY of $TAKE fetched files still differ from the server's list (the next run fetches them again)")
 fi
 
-# 5. A safety stop: nothing below runs (no database copy deleted, nothing
-# moved to removed/, no removed/ day purged), and the run is exit 1. Far
-# fewer cases or files is put on hold (hold.txt): every run stops until one
-# with --allow-shrink says it was expected.
-if [ ${#SHRINKS[@]} -gt 0 ] && [ ! -f "$HOLD" ]; then
-    msg="" && for s in "${SHRINKS[@]}"; do msg="${msg:+$msg; }$s"; done
-    echo "$(stamp): $msg" >"$HOLD"
-fi
+# 5. A safety stop: nothing below runs (no database copy deleted, files the
+# server no longer lists left in place, no removed/ day purged), and the run
+# is exit 1. A hold (hold.txt) stops every run until one with --allow-shrink
+# says it was expected.
 if [ $((${#SHRINKS[@]} + ${#STOPS[@]})) -gt 0 ]; then
     msg=""
     [ ${#SHRINKS[@]} = 0 ] || for s in "${SHRINKS[@]}"; do msg="${msg:+$msg; }$s"; done
-    [ ${#SHRINKS[@]} = 0 ] || msg="$msg. On hold until a run with --allow-shrink (run one if the server really lost them on purpose)"
+    [ ${#SHRINKS[@]} = 0 ] || msg="$msg. On hold until a run with --allow-shrink (run one only if the server really lost them on purpose)"
     [ ${#STOPS[@]} = 0 ] || for s in "${STOPS[@]}"; do msg="${msg:+$msg; }$s"; done
-    echo "database: every older copy kept; files: nothing moved aside, nothing deleted (safety stop)"
-    REASON="safety stop: $msg. New data was still saved; nothing here was deleted or moved aside."
+    kept=""
+    [ "$KEPT" = 0 ] || kept=" ($KEPT changed files' older versions are in removed/$TODAY)"
+    echo "database: every older copy kept; files: nothing deleted, files the server no longer lists left in place (safety stop)"
+    REASON="safety stop: $msg. New data was still saved. Nothing here was deleted, and files the server no longer lists were left in place$kept."
     exit 1
 fi
 
-# 6. The clean-up. The newest KEEP_DB database copies stay (their names
-# sort by time). Files the server no longer has (deleted by a user or by
+# 6. The clean-up. Files the server no longer has (deleted by a user or by
 # the retention rule) move to removed/<today>/; after KEEP_REMOVED_DAYS
-# days they go.
+# days they go. The newest KEEP_DB database copies stay (their names sort
+# by time). For KEEP_REMOVED_DAYS days after --allow-shrink cleared a hold,
+# nothing is deleted: a mistaken --allow-shrink must not at once delete
+# the copies the hold kept.
+CLEANUP=1
+if [ -f "$HOLD" ]; then  # only a run with --allow-shrink gets here with a hold
+    rm -f "$HOLD"
+    echo "$NOW" >"$GRACE"
+    echo "hold cleared (--allow-shrink): for $KEEP_REMOVED_DAYS days no database copy or removed/ day is deleted"
+fi
+if [ -f "$GRACE" ]; then
+    since=$(tr -d '\r\n' <"$GRACE")
+    if [[ "$since" =~ ^[0-9]+$ ]] && [ $((NOW - since)) -lt $((KEEP_REMOVED_DAYS * 86400)) ]; then
+        CLEANUP=0
+    else
+        rm -f "$GRACE"
+    fi
+fi
 REASON="deleting old database copies failed"
-{ ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | head -n "-$KEEP_DB" |
+[ "$CLEANUP" = 0 ] || { ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } |
+    sort | head -n "-$KEEP_DB" |
     while read -r old; do rm -f -- "$DIR/db/$old"; echo "database: $old deleted (only the newest $KEEP_DB kept)"; done
 REASON="moving removed files aside failed"
 while IFS= read -r p; do
@@ -333,6 +358,7 @@ done <"$LOCAL_WORK/gone.txt"
 find "$DIR/files" -mindepth 1 -type d -empty -delete
 echo "files: $GONE no longer on the server, moved to removed/$TODAY"
 CUTOFF=$(date -u -d "@$((NOW - KEEP_REMOVED_DAYS * 86400))" +%Y%m%d)
+[ "$CLEANUP" = 1 ] || CUTOFF=0
 for d in "$DIR"/removed/*/; do
     [ -d "$d" ] || continue
     name=$(basename -- "$d")
@@ -341,12 +367,9 @@ for d in "$DIR"/removed/*/; do
         echo "removed/$name deleted (older than $KEEP_REMOVED_DAYS days)"
     fi
 done
-if [ -f "$HOLD" ]; then  # only a run with --allow-shrink gets here with a hold
-    rm -f "$HOLD"
-    echo "hold cleared (--allow-shrink)"
-fi
 
 NOTE=""
+[ "$CLEANUP" = 1 ] || NOTE="$NOTE Old copies kept (a hold was cleared on $(date -u -d "@$(tr -d '\r\n' <"$GRACE")" +%Y-%m-%d))."
 [ "$ENV_NAME" != prod ] || [ "$DB_AGE_S" -le 172800 ] || NOTE="$NOTE WARNING: the server's newest nightly copy is $((DB_AGE_S / 3600)) h old."
 [ "$LEFT" = 0 ] || NOTE="$NOTE $LEFT still to fetch (next run)."
 [ "$RETRY" = 0 ] || NOTE="$NOTE $RETRY to fetch again next run."

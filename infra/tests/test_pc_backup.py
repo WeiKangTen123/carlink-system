@@ -415,10 +415,14 @@ def shrink(w: World) -> None:
     check(w.pull().returncode == 0, "a copy with 20 cases")
     make_db(w.nightly / "carlink-nightly-20261229-193001.db", 3)
     (bulk / "F25.jpg").unlink()  # one file deleted too: it must not move while stopped
+    write(w.vol / "incidents" / "c8" / "P02.jpg", os.urandom(500))
     before = w.dbs()
+    r = w.pull(FAKE_FAIL="files.tar")
+    check(r.returncode == 1 and "fetching the files failed" in w.status("last-failed") and hold.exists(),
+          "far fewer cases, then the run fails before its end: still on hold", w.status("last-failed"))
     r = w.pull(CARLINK_PC_KEEP_DB=1)
     check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed") and hold.exists(),
-          "a copy with far fewer cases: exit 1, a safety stop, on hold", w.status("last-failed"))
+          "...the next run (the small copy is already here): a safety stop, on hold", w.status("last-failed"))
     check(w.dbs() == sorted(before + ["carlink-nightly-20261229-193001.db"]),
           "...the new copy is kept and no older copy deleted (even with KEEP_DB=1)", repr(w.dbs()))
     check("incidents/bulk/F25.jpg" in w.mirror(), "...and the deleted file not moved aside")
@@ -429,9 +433,16 @@ def shrink(w: World) -> None:
     r = w.pull(CARLINK_PC_KEEP_DB=1)
     check(r.returncode == 1 and "on hold since" in w.status("last-failed") and len(w.dbs()) == len(before) + 2,
           "the next small nightly: still stopped, every copy kept", w.status("last-failed"))
-    r = w.pull("--allow-shrink")
+    grace = w.pc / "prod" / "status" / "hold-cleared.txt"
+    held = w.dbs()
+    r = w.pull("--allow-shrink", CARLINK_PC_KEEP_DB=1)
     check(r.returncode == 0 and "carlink-nightly-20261229-213001.db" in w.dbs() and not hold.exists()
           and "incidents/bulk/F25.jpg" not in w.mirror(), "--allow-shrink: a normal run again", w.status("last-ok"))
+    check(w.dbs() == held and grace.exists() and "Old copies kept" in w.status("last-ok"),
+          "...but for 30 days after clearing a hold no copy is deleted (a mistaken --allow-shrink)", repr(w.dbs()))
+    r = w.pull(CARLINK_PC_KEEP_DB=1, CARLINK_PC_NOW=int(time.time()) + 31 * 86400)
+    check(r.returncode == 0 and len(w.dbs()) == 1 and not grace.exists(), "...31 days later the normal clean-up is back",
+          repr(w.dbs()) + r.stdout[-300:])
     for i in range(26, 30):
         (bulk / f"F{i:02d}.jpg").unlink()
     for i in range(30):
@@ -443,7 +454,9 @@ def shrink(w: World) -> None:
         (w.vol / "incidents" / "bulk2" / f"G{i:02d}.jpg").unlink()
     r = w.pull()
     check(r.returncode == 1 and stamp.exists(), "after a safety stop even old removed/ days are not purged")
-    check(w.pull("--allow-shrink").returncode == 0 and not stamp.exists(), "...they go on the next normal run")
+    check(w.pull("--allow-shrink").returncode == 0 and stamp.exists(), "...nor on the run that clears the hold")
+    r = w.pull(CARLINK_PC_NOW=int(time.time()) + 31 * 86400)
+    check(r.returncode == 0 and not stamp.exists(), "...they go 30 days later", r.stdout[-300:])
 
 
 def races(w: World) -> None:
