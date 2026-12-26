@@ -94,9 +94,11 @@ src.backup(dst); dst.close(); src.close()' "$vol/carlink.db" "$w/db"
     # offsite mirror), "path<TAB>size<TAB>mtime" lines. Left out: the app's
     # own state and temp files (names starting with ".", *.tmp, *.part,
     # *.part.pdf); links; a name a PC can't hold or a list line can't carry
-    # (only letters, digits, space and _ . @ + = , ( ) - are kept; one of two
-    # names that differ only in case): counted as SKIPPED. A folder that
-    # can't be read fails the run (it must not look like deleted files).
+    # (only letters, digits, space and _ . @ + = , ( ) - are kept; of two
+    # paths that differ only in case, the first): counted as SKIPPED. (The
+    # PC compares paths without case: folders that differ only in case are
+    # one folder there.) A folder that can't be read fails the run (it must
+    # not look like deleted files).
     gentle python3 - "$vol" "$w/manifest.tsv" <<'PY'
 import os, re, stat, sys
 vol, out = sys.argv[1], sys.argv[2]
@@ -106,14 +108,7 @@ def ok_name(n):
 def unreadable(err):
     if not isinstance(err, FileNotFoundError):  # a case deleted while listing: just gone
         raise err
-rows, skipped, total, seen, folders = [], 0, 0, set(), {}
-def one_spelling(parts):
-    # Two folders that differ only in case are one folder on a PC: keep the first spelling.
-    for i in range(1, len(parts)):
-        here = "/".join(parts[:i])
-        if folders.setdefault(here.lower(), here) != here:
-            return False
-    return True
+rows, skipped, total, seen = [], 0, 0, set()
 root = os.path.join(vol, "incidents")
 if os.path.isdir(root):
     for top, dirs, files in os.walk(root, onerror=unreadable):
@@ -130,7 +125,7 @@ if os.path.isdir(root):
                 continue
             rel = os.path.relpath(full, vol).replace(os.sep, "/")
             parts = rel.split("/")
-            if not all(ok_name(p) for p in parts) or rel.lower() in seen or not one_spelling(parts):
+            if not all(ok_name(p) for p in parts) or rel.lower() in seen:
                 skipped += 1
                 continue
             seen.add(rel.lower())

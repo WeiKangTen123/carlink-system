@@ -15,8 +15,8 @@
 #   pc-backup.env              ACCOUNT=<the gcloud account> (+ optional PROJECT/ZONE/INSTANCE)
 #   <env>/db/                  the newest 30 database copies, checked (integrity_check)
 #   <env>/files/               the photos and PDFs (the server's incidents/)
-#   <env>/removed/<YYYYMMDD>/  files the server no longer has, kept 30 days, then deleted
-#   <env>/status/last-ok.txt, last-failed.txt
+#   <env>/removed/<YYYYMMDD>/  files the server no longer has, and changed files' older versions: kept 30 days
+#   <env>/status/last-ok.txt, last-failed.txt, hold.txt (after a safety stop for far fewer cases or files)
 #   <env>/logs/pull-YYYY-MM.log
 # Exit: 0 copied and checked; 1 failed (last-failed.txt says why) or another
 # run holds the lock.
@@ -55,6 +55,7 @@ if [ "$STATUS_ONLY" = 1 ]; then
     for f in last-ok last-failed; do
         if [ -f "$DIR/status/$f.txt" ]; then echo "$f: $(cat "$DIR/status/$f.txt")"; else echo "$f: never"; fi
     done
+    [ ! -f "$DIR/status/hold.txt" ] || echo "ON HOLD (every run stops until one with --allow-shrink): $(cat "$DIR/status/hold.txt")"
     if [ -f "$DIR/status/last-ok.txt" ]; then
         age_h=$(((NOW - $(date -u -r "$DIR/status/last-ok.txt" +%s)) / 3600))
         [ "$age_h" -le 72 ] || echo "WARNING: the last good copy is $age_h hours old"
@@ -67,7 +68,11 @@ LOG="$DIR/logs/pull-$(date -u -d "@$NOW" +%Y-%m).log"
 exec > >(tee -a "$LOG") 2>&1
 echo "== $(stamp) pull_backup.sh --env $ENV_NAME${MAX_BYTES:+ (at most $MAX_BYTES bytes of files)}"
 
-WORK="" LOCAL_WORK="" LOCKED=0 RECORD=1 STOPS=()
+WORK="" LOCAL_WORK="" LOCKED=0 RECORD=1
+SHRINKS=()  # far fewer cases or files than here: put on hold (hold.txt)
+STOPS=()    # this run's other safety stops
+HOLD="$DIR/status/hold.txt"
+TODAY=$(date -u -d "@$NOW" +%Y%m%d)
 REASON="the set-up failed"
 LOCK="$DIR/.lock"
 finish() {
@@ -138,6 +143,9 @@ fi
 REASON="preparing this PC's work folder failed"
 rm -rf "$DIR"/.work-* "$DIR"/.lock-stale-*
 LOCAL_WORK=$(mktemp -d "$DIR/.work-XXXXXX")
+if [ -f "$HOLD" ] && [ "$ALLOW_SHRINK" = 0 ]; then
+    SHRINKS+=("on hold since $(tr -d '\r\n' <"$HOLD")")
+fi
 B64=$(tr -d '\r' <"$HERE/server_part.sh" | gzip -9c | base64 | tr -d '\n\r')
 
 # gcloud on Windows copies with PuTTY: one remote file per `compute scp`.
@@ -199,9 +207,8 @@ sha_ok "$LOCAL_WORK/manifest.tsv" "$MANIFEST_SHA"
 tr -d '\r' <"$LOCAL_WORK/manifest.tsv" >"$LOCAL_WORK/server.tsv"
 
 # 2. The database copy: same bytes as on the server, and a sound database.
-# Far fewer cases than the last copy here (a lost or replaced database)
-# is a safety stop: the copy is still kept, but no older copy is deleted,
-# and the run ends with exit 1 (see the end).
+# Far fewer cases than the last copy here (a lost or replaced database) is
+# a safety stop (see the end); the copy is still kept.
 PREV=$({ ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | tail -n 1)
 if [ -f "$DIR/db/$DBNAME" ]; then
     REASON="the copy already here failed its check"
@@ -217,44 +224,37 @@ else
     if [ -n "$PREV" ] && [ "$ALLOW_SHRINK" = 0 ]; then
         PREV_REPORTS=$(count_cases "$DIR/db/$PREV")
         if [ "$PREV_REPORTS" -ge 10 ] && [ $((REPORTS * 2)) -lt "$PREV_REPORTS" ]; then
-            STOPS+=("the server's copy has $REPORTS cases, the last one here $PREV_REPORTS")
+            SHRINKS+=("the server's copy has $REPORTS cases, the last one here $PREV_REPORTS")
         fi
     fi
     mv "$LOCAL_WORK/db" "$DIR/db/$DBNAME"
     echo "database: $DBNAME saved ($REPORTS cases, integrity ok)"
 fi
-# The newest KEEP_DB copies stay (their names sort by time); after a safety stop, all of them.
-if [ ${#STOPS[@]} = 0 ]; then
-    { ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | head -n "-$KEEP_DB" |
-        while read -r old; do rm -f -- "$DIR/db/$old"; echo "database: $old deleted (only the newest $KEEP_DB kept)"; done
-else
-    echo "database: every older copy kept (safety stop)"
-fi
 
 # 3. Compare the lists. (Each awk reads two lists; FILENAME == ARGV[1], not
 # NR == FNR, marks the first: an empty first list -- the very first run --
 # must not swallow the second.) A file is fetched when it is new or its size
-# or time differs.
+# or time differs. Paths compare without case: a PC's folders are one folder
+# whatever their case.
 REASON="comparing the file lists failed"
 listing >"$LOCAL_WORK/here.tsv"
-awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2 "\t" $3; next } have[$1] != $2 "\t" $3 { print }' \
+awk -F'\t' 'FILENAME == ARGV[1] { have[tolower($1)] = $2 "\t" $3; next } have[tolower($1)] != $2 "\t" $3 { print }' \
     "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/server.tsv" >"$LOCAL_WORK/want.tsv"
-awk -F'\t' 'FILENAME == ARGV[1] { keep[$1] = 1; next } !($1 in keep) { print $1 }' \
+awk -F'\t' 'FILENAME == ARGV[1] { keep[tolower($1)] = 1; next } !(tolower($1) in keep) { print $1 }' \
     "$LOCAL_WORK/server.tsv" "$LOCAL_WORK/here.tsv" >"$LOCAL_WORK/gone.txt"
 HAVE=$(grep -c . "$LOCAL_WORK/here.tsv" || true)
 GONE=$(grep -c . "$LOCAL_WORK/gone.txt" || true)
 # A server that suddenly lists far fewer files (a lost or empty volume, a
-# folder it can't read) must not empty this copy: a safety stop. New files
-# are still fetched, but nothing is moved aside (see the end).
+# folder it can't read) must not empty this copy: a safety stop.
 LIMIT=$((HAVE / 10)); [ "$LIMIT" -ge 20 ] || LIMIT=20
-SHRINK_FILES=0
 if [ "$ALLOW_SHRINK" = 0 ] && { [ "$GONE" -gt "$LIMIT" ] || { [ "$FILES" = 0 ] && [ "$HAVE" -gt 0 ]; }; }; then
-    SHRINK_FILES=1
-    STOPS+=("the server lists $FILES files, $GONE fewer than here ($HAVE)")
+    SHRINKS+=("the server lists $FILES files, $GONE fewer than here ($HAVE)")
 fi
 
 # 4. Fetch: at most MAX_BYTES this run (always at least one file), in batches
-# of about BATCH_BYTES (the server writes each batch to its disk first).
+# of about BATCH_BYTES (the server writes each batch to its disk first). A
+# changed file's version here moves to removed/<today>/ first (a damaged
+# file on the server must not wipe out the good one here at once).
 awk -F'\t' -v max="${MAX_BYTES:-0}" '{ if (max > 0 && n > 0 && sum + $2 > max) exit; sum += $2; n++; print }' \
     "$LOCAL_WORK/want.tsv" >"$LOCAL_WORK/take.tsv"
 WANT=$(grep -c . "$LOCAL_WORK/want.tsv" || true)
@@ -263,7 +263,7 @@ LEFT=$((WANT - TAKE))
 awk -F'\t' -v max="$BATCH_BYTES" -v dir="$LOCAL_WORK" '
     { if (n > 0 && sum + $2 > max) { b++; sum = 0; n = 0 } sum += $2; n++; print $1 > (dir "/batch-" b+0 ".txt") }' \
     "$LOCAL_WORK/take.tsv"
-BATCHES=0
+BATCHES=0 KEPT=0
 for list in "$LOCAL_WORK"/batch-*.txt; do
     [ -f "$list" ] || continue
     BATCHES=$((BATCHES + 1))
@@ -276,6 +276,13 @@ for list in "$LOCAL_WORK"/batch-*.txt; do
     scp_get "$LOCAL_WORK" "$WORK/files.tar"
     REASON="the files changed on the way (checksum, batch $BATCHES)"
     sha_ok "$LOCAL_WORK/files.tar" "$tar_sha"
+    REASON="keeping the older versions of changed files failed (batch $BATCHES)"
+    while IFS= read -r p; do
+        [ -e "$DIR/files/$p" ] || continue
+        mkdir -p "$DIR/removed/$TODAY/$(dirname -- "$p")"
+        mv --backup=numbered -- "$DIR/files/$p" "$DIR/removed/$TODAY/$p"
+        KEPT=$((KEPT + 1))
+    done <"$list"
     REASON="unpacking the files failed (batch $BATCHES)"
     tar -xf "$LOCAL_WORK/files.tar" -C "$DIR/files" --no-same-owner --no-same-permissions
     rm -f "$LOCAL_WORK/files.tar"
@@ -283,24 +290,49 @@ done
 # What still differs (it changed or went while being copied): next run.
 REASON="checking the fetched files failed"
 listing >"$LOCAL_WORK/here.tsv"
-RETRY=$(awk -F'\t' 'FILENAME == ARGV[1] { have[$1] = $2 "\t" $3; next } have[$1] != $2 "\t" $3 { n++ } END { print n + 0 }' \
+RETRY=$(awk -F'\t' 'FILENAME == ARGV[1] { have[tolower($1)] = $2 "\t" $3; next } have[tolower($1)] != $2 "\t" $3 { n++ } END { print n + 0 }' \
     "$LOCAL_WORK/here.tsv" "$LOCAL_WORK/take.tsv")
-echo "files: $((TAKE - RETRY)) fetched in $BATCHES batch(es), $RETRY changed or went on the server while copying (next run), $LEFT still to fetch; $FILES on the server"
+echo "files: $((TAKE - RETRY)) fetched in $BATCHES batch(es) ($KEPT older versions kept in removed/$TODAY), $RETRY changed or went on the server while copying (next run), $LEFT still to fetch; $FILES on the server"
+# Many fetched files that still don't match the list: a problem that would
+# otherwise look fine forever.
+if [ "$RETRY" -gt 5 ] && [ $((RETRY * 10)) -gt "$TAKE" ]; then
+    STOPS+=("$RETRY of $TAKE fetched files still differ from the server's list (the next run fetches them again)")
+fi
 
-# 5. Files the server no longer has (deleted by a user or by the retention
-# rule) move to removed/<today>/; after KEEP_REMOVED_DAYS days they go.
-# After a safety stop, nothing here moves and nothing is deleted.
+# 5. A safety stop: nothing below runs (no database copy deleted, nothing
+# moved to removed/, no removed/ day purged), and the run is exit 1. Far
+# fewer cases or files is put on hold (hold.txt): every run stops until one
+# with --allow-shrink says it was expected.
+if [ ${#SHRINKS[@]} -gt 0 ] && [ ! -f "$HOLD" ]; then
+    msg="" && for s in "${SHRINKS[@]}"; do msg="${msg:+$msg; }$s"; done
+    echo "$(stamp): $msg" >"$HOLD"
+fi
+if [ $((${#SHRINKS[@]} + ${#STOPS[@]})) -gt 0 ]; then
+    msg=""
+    [ ${#SHRINKS[@]} = 0 ] || for s in "${SHRINKS[@]}"; do msg="${msg:+$msg; }$s"; done
+    [ ${#SHRINKS[@]} = 0 ] || msg="$msg. On hold until a run with --allow-shrink (run one if the server really lost them on purpose)"
+    [ ${#STOPS[@]} = 0 ] || for s in "${STOPS[@]}"; do msg="${msg:+$msg; }$s"; done
+    echo "database: every older copy kept; files: nothing moved aside, nothing deleted (safety stop)"
+    REASON="safety stop: $msg. New data was still saved; nothing here was deleted or moved aside."
+    exit 1
+fi
+
+# 6. The clean-up. The newest KEEP_DB database copies stay (their names
+# sort by time). Files the server no longer has (deleted by a user or by
+# the retention rule) move to removed/<today>/; after KEEP_REMOVED_DAYS
+# days they go.
+REASON="deleting old database copies failed"
+{ ls -1 "$DIR/db" | grep -E '^carlink-(nightly|staging)-[0-9]{8}-[0-9]{6}\.db$' || true; } | sort | head -n "-$KEEP_DB" |
+    while read -r old; do rm -f -- "$DIR/db/$old"; echo "database: $old deleted (only the newest $KEEP_DB kept)"; done
 REASON="moving removed files aside failed"
-TODAY=$(date -u -d "@$NOW" +%Y%m%d)
-[ "$SHRINK_FILES" = 0 ] || : >"$LOCAL_WORK/gone.txt"
 while IFS= read -r p; do
     [ -n "$p" ] || continue
     mkdir -p "$DIR/removed/$TODAY/$(dirname -- "$p")"
-    mv -- "$DIR/files/$p" "$DIR/removed/$TODAY/$p"
+    mv --backup=numbered -- "$DIR/files/$p" "$DIR/removed/$TODAY/$p"
 done <"$LOCAL_WORK/gone.txt"
 find "$DIR/files" -mindepth 1 -type d -empty -delete
+echo "files: $GONE no longer on the server, moved to removed/$TODAY"
 CUTOFF=$(date -u -d "@$((NOW - KEEP_REMOVED_DAYS * 86400))" +%Y%m%d)
-[ ${#STOPS[@]} = 0 ] || CUTOFF=0
 for d in "$DIR"/removed/*/; do
     [ -d "$d" ] || continue
     name=$(basename -- "$d")
@@ -309,22 +341,16 @@ for d in "$DIR"/removed/*/; do
         echo "removed/$name deleted (older than $KEEP_REMOVED_DAYS days)"
     fi
 done
-[ "$SHRINK_FILES" = 1 ] || echo "files: $GONE no longer on the server, moved to removed/$TODAY"
-[ "$SHRINK_FILES" = 0 ] || GONE=0
+if [ -f "$HOLD" ]; then  # only a run with --allow-shrink gets here with a hold
+    rm -f "$HOLD"
+    echo "hold cleared (--allow-shrink)"
+fi
 
-# 6. Done. A safety stop, or many fetched files that still don't match the
-# server's list (a problem that would otherwise look fine forever), is exit 1.
-if [ "$RETRY" -gt 5 ] && [ $((RETRY * 10)) -gt "$TAKE" ]; then
-    STOPS+=("$RETRY of $TAKE fetched files still differ from the server's list")
-fi
-if [ ${#STOPS[@]} -gt 0 ]; then
-    REASON="safety stop: $(IFS=';'; echo "${STOPS[*]}" | sed 's/;/; /g'). The new database copy and new files were copied, but nothing was moved aside and no old copy deleted. If that is expected, run once with --allow-shrink."
-    exit 1
-fi
 NOTE=""
 [ "$ENV_NAME" != prod ] || [ "$DB_AGE_S" -le 172800 ] || NOTE="$NOTE WARNING: the server's newest nightly copy is $((DB_AGE_S / 3600)) h old."
 [ "$LEFT" = 0 ] || NOTE="$NOTE $LEFT still to fetch (next run)."
 [ "$RETRY" = 0 ] || NOTE="$NOTE $RETRY to fetch again next run."
+[ "$KEPT" = 0 ] || NOTE="$NOTE $KEPT changed files' older versions kept in removed/$TODAY."
 [ "${SKIPPED:-0}" = 0 ] || NOTE="$NOTE $SKIPPED skipped (names a PC can't hold)."
 echo "$(stamp) ok: $DBNAME, $REPORTS cases, $FILES files ($BYTES bytes), $((TAKE - RETRY)) fetched, $GONE moved aside.$NOTE" \
     >"$DIR/status/last-ok.txt"

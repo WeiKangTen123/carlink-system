@@ -336,6 +336,7 @@ def first_and_steady(w: World) -> None:
 def changes(w: World) -> None:
     print("\n2. new, changed (also same size) and deleted files; removed files kept 30 days")
     p01 = w.vol / "incidents" / "c1" / "P01.jpg"
+    old_p01 = p01.read_bytes()
     write(w.vol / "incidents" / "c2" / "P01.jpg", os.urandom(2222))
     write(w.vol / "incidents" / "c1" / "report.pdf", b"%PDF-1.4 changed" * 60)
     write(p01, os.urandom(3000), mtime=time.time() + 120)  # same size, new content and time
@@ -350,6 +351,9 @@ def changes(w: World) -> None:
     today = time.strftime("%Y%m%d", time.gmtime(now))
     kept = w.pc / "prod" / "removed" / today / "incidents" / "c1" / "P02.jpg"
     check(kept.exists(), f"the deleted file is in removed/{today}/, not gone")
+    older = w.pc / "prod" / "removed" / today / "incidents" / "c1" / "P01.jpg"
+    check(older.exists() and older.read_bytes() == old_p01 and "2 changed files' older versions kept" in w.status("last-ok"),
+          f"a changed file's older version is kept in removed/{today}/ too", w.status("last-ok"))
     r = w.pull(CARLINK_PC_NOW=now + 29 * 86400)
     check(r.returncode == 0 and kept.exists(), "after 29 days it is still kept")
     r = w.pull(CARLINK_PC_NOW=now + 31 * 86400)
@@ -373,36 +377,62 @@ def changes(w: World) -> None:
 
 
 def shrink(w: World) -> None:
-    print("\n4. the safety stops (they still copy what is new, and move or delete nothing)")
+    print("\n4. the safety stops (new data still saved; nothing deleted or moved aside; a hold until --allow-shrink)")
     bulk = w.vol / "incidents" / "bulk"
     for i in range(30):
         write(bulk / f"F{i:02d}.jpg", os.urandom(100))
     check(w.pull().returncode == 0 and w.mirror() == w.expected(), "30 more files copied")
+    hold = w.pc / "prod" / "status" / "hold.txt"
+    today = time.strftime("%Y%m%d", time.gmtime())
     for i in range(25):
         (bulk / f"F{i:02d}.jpg").unlink()
     write(w.vol / "incidents" / "c8" / "P01.jpg", os.urandom(600))
+    p01 = w.vol / "incidents" / "c1" / "P01.jpg"
+    good = p01.read_bytes()
+    write(p01, b"")  # a failing disk: the file is there but empty
     before = w.mirror()
     r = w.pull()
     got = w.mirror()
-    check(r.returncode == 1 and "25 fewer than here" in w.status("last-failed") and "safety stop" in w.status("last-failed"),
-          "25 files gone at once: exit 1, a safety stop", w.status("last-failed"))
+    check(r.returncode == 1 and "25 fewer than here" in w.status("last-failed") and "safety stop" in w.status("last-failed")
+          and "--allow-shrink" in w.status("last-failed") and hold.exists(),
+          "25 files gone at once: exit 1, a safety stop, on hold", w.status("last-failed"))
     check(all(k in got for k in before) and "incidents/c8/P01.jpg" in got,
           "...nothing moved aside, but the new file is still fetched", repr(sorted(set(before) - set(got))))
+    older = w.pc / "prod" / "removed" / today / "incidents" / "c1" / "P01.jpg"
+    check(older.exists() and older.read_bytes() == good, "...the emptied file's good version is kept in removed/")
+    r = w.pull()
+    check(r.returncode == 1 and "on hold since" in w.status("last-failed") and all(k in w.mirror() for k in before),
+          "the next run (nothing new): still a safety stop, still nothing moved", w.status("last-failed"))
+    st = subprocess.run([bash(), sh(w.bin / "pull_backup.sh"), "--status"], env=w.env(), capture_output=True, text=True,
+                        timeout=60)
+    check("ON HOLD" in st.stdout, "--status says it is on hold", st.stdout)
     r = w.pull("--allow-shrink")
-    check(r.returncode == 0 and w.mirror() == w.expected() and "25 moved aside" in w.status("last-ok"),
-          "--allow-shrink: moved aside", w.status("last-ok"))
+    check(r.returncode == 0 and w.mirror() == w.expected() and "25 moved aside" in w.status("last-ok") and not hold.exists(),
+          "--allow-shrink: moved aside, the hold cleared", w.status("last-ok") + r.stdout[-400:])
+    check(w.pull().returncode == 0, "...and normal runs again")
+
     make_db(w.nightly / "carlink-nightly-20261228-193001.db", 20)
     check(w.pull().returncode == 0, "a copy with 20 cases")
     make_db(w.nightly / "carlink-nightly-20261229-193001.db", 3)
+    (bulk / "F25.jpg").unlink()  # one file deleted too: it must not move while stopped
     before = w.dbs()
     r = w.pull(CARLINK_PC_KEEP_DB=1)
-    check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed"),
-          "a copy with far fewer cases: exit 1, a safety stop", w.status("last-failed"))
+    check(r.returncode == 1 and "has 3 cases, the last one here 20" in w.status("last-failed") and hold.exists(),
+          "a copy with far fewer cases: exit 1, a safety stop, on hold", w.status("last-failed"))
     check(w.dbs() == sorted(before + ["carlink-nightly-20261229-193001.db"]),
           "...the new copy is kept and no older copy deleted (even with KEEP_DB=1)", repr(w.dbs()))
+    check("incidents/bulk/F25.jpg" in w.mirror(), "...and the deleted file not moved aside")
+    r = w.pull(CARLINK_PC_KEEP_DB=1)
+    check(r.returncode == 1 and "on hold since" in w.status("last-failed") and len(w.dbs()) == len(before) + 1,
+          "a rerun on the same copy: still stopped (the small copy is no new yardstick)", w.status("last-failed"))
+    make_db(w.nightly / "carlink-nightly-20261229-213001.db", 3)
+    r = w.pull(CARLINK_PC_KEEP_DB=1)
+    check(r.returncode == 1 and "on hold since" in w.status("last-failed") and len(w.dbs()) == len(before) + 2,
+          "the next small nightly: still stopped, every copy kept", w.status("last-failed"))
     r = w.pull("--allow-shrink")
-    check(r.returncode == 0 and "carlink-nightly-20261229-193001.db" in w.dbs(), "--allow-shrink: a normal run again")
-    for i in range(25, 30):
+    check(r.returncode == 0 and "carlink-nightly-20261229-213001.db" in w.dbs() and not hold.exists()
+          and "incidents/bulk/F25.jpg" not in w.mirror(), "--allow-shrink: a normal run again", w.status("last-ok"))
+    for i in range(26, 30):
         (bulk / f"F{i:02d}.jpg").unlink()
     for i in range(30):
         write(w.vol / "incidents" / "bulk2" / f"G{i:02d}.jpg", os.urandom(50))
@@ -432,10 +462,20 @@ def races(w: World) -> None:
     for f in many:
         write(f, os.urandom(300))
     rm_seven = " ; ".join(f'rm -f "{sh(f)}"' for f in many[:7])
-    r = w.pull(FAKE_BEFORE_PACK=rm_seven)
-    check(r.returncode == 1 and "7 of 8 fetched files still differ" in w.status("last-failed"),
-          "many fetched files that don't match the list: exit 1 (not 'ok' forever)", w.status("last-failed"))
-    check(w.pull().returncode == 0, "...and a normal run after")
+    (w.vol / "incidents" / "c4" / "P02.jpg").unlink()  # deleted on the server: must not move while stopped
+    stamp = w.pc / "prod" / "removed" / "20000101"
+    write(stamp / "old.jpg", b"x")
+    make_db(w.nightly / "carlink-nightly-20261229-223001.db", 20)  # a new copy: the older ones must all stay
+    dbs = sorted(w.dbs() + ["carlink-nightly-20261229-223001.db"])
+    r = w.pull(FAKE_BEFORE_PACK=rm_seven, CARLINK_PC_KEEP_DB=1)
+    failed = w.status("last-failed")
+    check(r.returncode == 1 and "7 of 8 fetched files still differ" in failed and "--allow-shrink" not in failed
+          and not (w.pc / "prod" / "status" / "hold.txt").exists(),
+          "many fetched files that don't match the list: exit 1 (not 'ok' forever), no hold", failed)
+    check(w.dbs() == dbs and stamp.exists() and "incidents/c4/P02.jpg" in w.mirror(),
+          "...the new database copy saved, none deleted, nothing moved aside, no removed/ day purged", repr(w.dbs()))
+    check(w.pull().returncode == 0 and not stamp.exists() and "incidents/c4/P02.jpg" not in w.mirror(),
+          "...and a normal run after")
     if hasattr(os, "mkfifo"):
         pipe = w.vol / "incidents" / "c10" / "P01.jpg"
         write(pipe, os.urandom(400))
@@ -453,8 +493,13 @@ def races(w: World) -> None:
         write(w.vol / "incidents" / "casex" / "P02.jpg", b"lower")
         r = w.pull()
         got = w.mirror()
-        check(r.returncode == 0 and "incidents/CaseX/P01.jpg" in got and "incidents/casex/P02.jpg" not in got,
-              "two folders that differ only in case: the first spelling only (one folder on a PC)", repr(sorted(got)[-4:]))
+        check(r.returncode == 0 and "incidents/CaseX/P01.jpg" in got and "incidents/casex/P02.jpg" in got,
+              "two folders that differ only in case: both files fetched", repr(sorted(got)[-4:]))
+        write(w.vol / "incidents" / "CASEX" / "P03.jpg", b"third spelling")
+        r = w.pull()
+        check(r.returncode == 0 and " 1 fetched" in w.status("last-ok") and " 0 moved aside" in w.status("last-ok")
+              and {"incidents/CaseX/P01.jpg", "incidents/casex/P02.jpg"} <= set(w.mirror()),
+              "...a third spelling later: it is fetched and nothing else moves", w.status("last-ok"))
     if w.symlinks and hasattr(os, "O_NOFOLLOW"):
         secret = w.server / "outside"
         write(secret / "P01.jpg", b"NOT CARLINK'S")

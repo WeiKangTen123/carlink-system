@@ -9,14 +9,15 @@ PC instead of a paid cloud bucket. This folder does that, once a day:
 server (read only)                          owner's PC (~/carlink-backups/prod/)
 /root/.carlink-backup/.../nightly/  --1-->  db/        newest 30 copies, each checked
 data volume, incidents/             --2-->  files/     only new or changed files
-                                            removed/   files the server no longer has, 30 days
+                                            removed/   files the server no longer has, and older
+                                                       versions of changed files: 30 days
 ```
 
 - `pull_backup.sh` (runs on the PC, in Git Bash): one run.
   1. It asks the server for its newest nightly copy (at least 10 minutes old, so not one still being written) and a list of `incidents/`: the filed cases' photos and PDFs, the same files `backup.sh`'s offsite mirror would hold.
   2. It downloads the database copy if this PC doesn't have it yet. Each copy is checked: the same checksum as on the server, SQLite's `integrity_check`, its case count. The list is checksummed too.
-  3. It downloads the files that are new, or whose size or time changed. They come in checksummed batches of about 200 MB; `--max-mb N` caps one run, and the rest comes next run.
-  4. Files the server deleted, by a user or by the retention rule, move to `removed/<day>/` and are deleted 30 days later.
+  3. It downloads the files that are new, or whose size or time changed. They come in checksummed batches of about 200 MB; `--max-mb N` caps one run, and the rest comes next run. Before a changed file is overwritten, the PC's older version moves to `removed/<day>/`, so a file damaged on the server can't wipe out the good one at once.
+  4. Unless there was a safety stop (below): the oldest database copies beyond 30 are deleted, files the server deleted (by a user or by the retention rule) move to `removed/<day>/`, and `removed/` days older than 30 days are deleted.
 - `server_part.sh`: the server's half. It is sent over ssh each run (line endings stripped) and deleted afterwards; it is never installed on the server.
   - It only reads production: it uses `sudo -n` to read, at low CPU and disk priority.
   - It refuses a volume whose compose project isn't Carlink's: `infra`, or `carlink-staging` for `--env staging`.
@@ -28,16 +29,18 @@ data volume, incidents/             --2-->  files/     only new or changed files
 Left out of the copy:
 - the app's own state and temp files (names starting with `.`, `*.tmp`, `*.part`, `*.part.pdf`);
 - links;
-- names a PC can't hold. Only letters, digits, space and `_ . @ + = , ( ) -` are kept, and of two names that differ only in case, one is kept. The rest are counted as "skipped" in the status.
+- names a PC can't hold. Only letters, digits, space and `_ . @ + = , ( ) -` are kept, and of two paths that differ only in case, one is kept. The rest are counted as "skipped" in the status. (Folders that differ only in case are one folder on a PC; the PC compares paths without case.)
 
 Exit 0 means the copy was made and checked. Exit 1 means it failed, and `status/last-failed.txt` says why. The one exception is "another copy is running". Logs are in `logs/`.
 
-- **Safety stop:** the run still saves the new database copy and fetches new files, but moves nothing aside, deletes no old copy, and exits 1 (the reason is in `last-failed.txt`) when:
+- **Safety stop:** the run exits 1 and says why in `last-failed.txt` when:
   - the server suddenly lists far fewer files than the PC has (more than 20, and more than a tenth);
   - a database copy has fewer than half the cases of the last one;
-  - more than 5 files, and more than a tenth of the files fetched, fail their check.
+  - more than 5 files, and more than a tenth of the files fetched, still don't match the server's list.
 
-  If the server really did lose them on purpose, run once with `--allow-shrink`.
+  The new database copy and new or changed files are still saved (a changed file's older version is kept in `removed/`). But no database copy is deleted, nothing moves to `removed/`, and no `removed/` day is deleted.
+
+  The first two are **put on hold** (`status/hold.txt`; `--status` shows it): every run stops the same way, also on the same or the next small copy, until a run with `--allow-shrink`. Run that once only if the server really lost them on purpose. The third clears itself: the next run fetches the files again.
 - **Files left to fetch:** a file that changed on the server while it was being copied is fetched next run. The status says how many.
 
 ## Set up (once, on the owner's PC)
