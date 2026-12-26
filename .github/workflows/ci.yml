@@ -93,7 +93,7 @@ jobs:
         run: |
           python -m pip install --require-hashes -r ../../infra/tests/requirements.txt
           rc=0 times=""
-          for t in compose deploy migration_check backup_restore build_pins data_check nginx_headers; do
+          for t in compose deploy migration_check backup_restore build_pins data_check nginx_headers pc_backup; do
             echo "::group::infra/tests/test_$t.py"
             start=$SECONDS
             python ../../infra/tests/test_$t.py || { rc=1; echo "::error::infra/tests/test_$t.py failed"; }
