@@ -38,6 +38,7 @@ import {
 import { aiEnrichAllReportsAction, countUnassignedAction } from "./actions";
 import { LoadErrorBanner } from "@/components/LoadErrorBanner";
 import { lazyPart, PartLoading } from "@/components/lazyPart";
+import { LazyThumb } from "@/components/LazyThumb";
 
 // Opens on a click, so its code loads then, not with the list.
 const PdfPreviewModal = lazyPart(
@@ -526,13 +527,12 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
                   <tr key={r.id}>
                     <td>
                       {r.thumbnail_url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={fileUrl(r.thumbnail_url)}
-                          alt=""
-                          style={{ width: 48, height: 36, borderRadius: 4, objectFit: "cover", border: "1px solid var(--border-color)" }}
-                          loading="lazy"
-                        />
+                        // Asked for only once the page has settled, so the
+                        // photos don't hold up the list's own scripts
+                        // (LazyThumb); the same 48x36 box until then.
+                        <span className="cases-thumb">
+                          <LazyThumb src={fileUrl(r.thumbnail_url)} alt="" notBeforeSettled root=".triage-table-wrapper" />
+                        </span>
                       ) : (
                         <div
                           style={{ width: 48, height: 36, borderRadius: 4, background: "var(--surface-hover)", display: "flex", alignItems: "center", justifyContent: "center" }}
