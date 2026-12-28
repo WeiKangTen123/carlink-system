@@ -526,7 +526,10 @@ def seed(*, submitted: datetime | None = None, photos: int = 1, damage_part: str
     cols = {c.name: c for c in model.__table__.columns}
     tg_int = "telegram_user_id" in cols and getattr(cols["telegram_user_id"].type, "python_type", str) is int
     rid = gen_id()
-    ref = f"TG-{(submitted + timedelta(hours=8)).strftime('%y%m%d')}-" + "".join(random.choice(ALPHABET) for _ in range(4))
+    def draw_ref() -> str:
+        return f"TG-{(submitted + timedelta(hours=8)).strftime('%y%m%d')}-" + "".join(random.choice(ALPHABET) for _ in range(4))
+
+    ref = draw_ref()
     tg = 880000000 + random.randrange(10 ** 7)
     first = random.choice(["Ignatius", "Perpetua", "Cornelius", "Theodora", "Bartholomew", "Euphemia"])
     name = f"{first} {label.capitalize()}{random.randrange(100, 999)}"
@@ -539,6 +542,12 @@ def seed(*, submitted: datetime | None = None, photos: int = 1, damage_part: str
         data["damage_summary"] = [{"part": damage_part, "severity": "Minor"}]
     db = SessionLocal()
     try:
+        # Drawn again while it clashes with a report already here, as
+        # public.new_reference does: 4 of 31 characters, so a run of ~100
+        # seeds on one day clashed now and then (UNIQUE constraint failed:
+        # public_submissions.reference, CI 28 Dec 2026).
+        while db.query(model.report_id).filter(model.reference == ref).first() is not None:
+            ref = draw_ref()
         db.add(Report(id=rid, channel=PUBLIC_CHANNEL, status="intake", owner_id=None, reporter_chat_id="public",
                       photo_paths=[], data=data, created_at=at))
         db.flush()

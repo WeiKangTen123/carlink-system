@@ -1,19 +1,16 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, ChevronDown, Eye, FileSpreadsheet, FileText, FolderOpen, Loader2, Trash2, UserRound } from "lucide-react";
 import { channelLabel, ownerLabel, pdfDownloadUrl, personLabel, xlsxDownloadUrl, type DamageSummaryItem, type Owner, type ReportDetail } from "@/lib/api";
 import { deleteReportAction } from "@/app/reports/actions";
-import { PdfPreviewModal } from "@/components/PdfPreviewModal";
 import { Breadcrumb } from "@/components/Breadcrumb";
-import { AssignOwnerDialog } from "@/components/AssignOwnerDialog";
 import { DamageDetectionTab } from "@/components/DamageDetectionTab";
-import { CoverTab } from "@/components/CoverTab";
-import { AnnexATab } from "@/components/AnnexATab";
-import { AnnexBTab } from "@/components/AnnexBTab";
-import { AnnexCTab, ReopenCaseButton } from "@/components/AnnexCTab";
-import { CaseRecordDrawer } from "@/components/CaseRecordDrawer";
+import { ReopenCaseButton } from "@/components/ReopenCaseButton";
+import { afterPageSettles } from "@/components/LazyThumb";
+import { lazyPart, PartLoading } from "@/components/lazyPart";
 import { SaveAllBar } from "@/components/SaveAllBar";
 import { PREPARING, useReportDownload, type DownloadKind } from "@/components/useReportDownload";
 import { useCurrentUser } from "@/components/CurrentUser";
@@ -24,6 +21,67 @@ import { formatSgtDateTime } from "@/lib/caseFields";
 import { openingTab, type CaseTab } from "@/lib/caseTabs";
 
 export { severityClass } from "@/lib/caseFields";
+
+// The page opens on Damage detection: the other four tabs load their code
+// when first opened (server-drawn as before when a ?tab= link opens on
+// one), and once the page has settled (below), so the page's first script
+// is smaller (QA-G12 speed). Once fetched, a tab opens at once, with no
+// "Loading…" in between; one whose code can't be fetched says so in its
+// place and the rest of the case stays (lazyPart). The drawer and dialogs
+// open on a click.
+const CoverTab = lazyPart(
+  dynamic(() => import("@/components/CoverTab").then((m) => m.CoverTab), { loading: () => <PartLoading /> }),
+  () => import("@/components/CoverTab").then((m) => m.CoverTab),
+);
+const AnnexATab = lazyPart(
+  dynamic(() => import("@/components/AnnexATab").then((m) => m.AnnexATab), { loading: () => <PartLoading /> }),
+  () => import("@/components/AnnexATab").then((m) => m.AnnexATab),
+);
+const AnnexBTab = lazyPart(
+  dynamic(() => import("@/components/AnnexBTab").then((m) => m.AnnexBTab), { loading: () => <PartLoading /> }),
+  () => import("@/components/AnnexBTab").then((m) => m.AnnexBTab),
+);
+const AnnexCTab = lazyPart(
+  dynamic(() => import("@/components/AnnexCTab").then((m) => m.AnnexCTab), { loading: () => <PartLoading /> }),
+  () => import("@/components/AnnexCTab").then((m) => m.AnnexCTab),
+);
+const CaseRecordDrawer = lazyPart(
+  dynamic(() => import("@/components/CaseRecordDrawer").then((m) => m.CaseRecordDrawer), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/CaseRecordDrawer").then((m) => m.CaseRecordDrawer),
+  { floating: true },
+);
+const AssignOwnerDialog = lazyPart(
+  dynamic(() => import("@/components/AssignOwnerDialog").then((m) => m.AssignOwnerDialog), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/AssignOwnerDialog").then((m) => m.AssignOwnerDialog),
+  { floating: true },
+);
+const PdfPreviewModal = lazyPart(
+  dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal),
+  { floating: true },
+);
+
+/** The code of the tabs, drawer and preview, fetched once the page has
+ * settled (its 3D model in), so a tab opened later is ready at once. */
+function prefetchCaseParts() {
+  void CoverTab.prefetch();
+  void AnnexATab.prefetch();
+  void AnnexBTab.prefetch();
+  void AnnexCTab.prefetch();
+  void CaseRecordDrawer.prefetch();
+  void PdfPreviewModal.prefetch();
+}
+
+/** Damage detection, re-drawn only when its own props change (QA-G12-7).
+ * It stays mounted (hidden) when another tab is open, and it is most of
+ * the page: the map, its photo strip, the parts table. Without this, each
+ * key typed on the Cover page re-rendered all of it (about 530 components
+ * a key, 9 in 10 of the page's work). Its props below are all stable while
+ * someone types elsewhere: the store's data and Annex A baseline only move
+ * on a save or a refresh, and the callbacks are memoised. */
+const DetectionPanel = memo(DamageDetectionTab);
+
+const NO_PHOTOS: string[] = [];
 
 /** The case page's five tabs mirror the firm's workbook (Cover Page, Annex
  * A, Annex B, Annex C) plus the detection that feeds them. What the report
@@ -66,6 +124,9 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
   const [recordOpen, setRecordOpen] = useState(false);
   const [reportMenuOpen, setReportMenuOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  // Mounted from the first Preview on, so a second one reuses what it fetched.
+  const [previewMounted, setPreviewMounted] = useState(false);
+  useEffect(() => afterPageSettles(prefetchCaseParts), []);
 
   // Damage detection, unless the link asked for another tab (?tab=annexA).
   const [activeTab, setActiveTab] = useState<CaseTab>(() => openingTab(initialTab));
@@ -79,10 +140,13 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
     annexC: false,
     [openingTab(initialTab)]: true,
   }));
-  const showTab = (tab: CaseTab) => {
+  // Memoised (only state setters inside), so the props handed to the
+  // memoised Damage detection panel stay the same between keystrokes.
+  const showTab = useCallback((tab: CaseTab) => {
     setActiveTab(tab);
     setOpened((o) => (o[tab] ? o : { ...o, [tab]: true }));
-  };
+  }, []);
+  const goToAnnexA = useCallback(() => showTab("annexA"), [showTab]);
 
   // Same fallback the original detail page used: real damage_summary items
   // when they exist, otherwise the plain damaged_parts list with everything
@@ -100,7 +164,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
     [damageSummary, damagedParts, severityLevel]
   );
 
-  const photos = report.photo_urls || [];
+  const photos = report.photo_urls || NO_PHOTOS;
   const photoThumbs = report.photo_thumb_urls;
 
   const plate = v?.plate_number || d.vehicle_details || null;
@@ -239,6 +303,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
                   onClick={() => {
                     setReportMenuOpen(false);
                     setPreviewOpen(true);
+                    setPreviewMounted(true);
                   }}
                 >
                   <Eye style={{ width: 13, height: 13 }} /> Preview PDF
@@ -291,7 +356,9 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
         />
       )}
 
-      <PdfPreviewModal reportId={report.id} pdfUrl={report.pdf_url} reportCode={previewCode} isOpen={previewOpen} onClose={() => setPreviewOpen(false)} trigger={null} />
+      {previewMounted && (
+        <PdfPreviewModal reportId={report.id} pdfUrl={report.pdf_url} reportCode={previewCode} isOpen={previewOpen} onClose={() => setPreviewOpen(false)} trigger={null} />
+      )}
 
       {/* The five tabs; a dot marks a tab with unsaved changes. */}
       <div className="case-tab-bar" role="tablist">
@@ -319,7 +386,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
         <div data-case-panel="detection" style={tabPanelStyle("detection")}>
           {/* The selection the map, the suggestions and the parts table
               share lives in the tab (useDamageSelection). */}
-          <DamageDetectionTab
+          <DetectionPanel
             report={report}
             data={d}
             isSignedOff={isSignedOff}
@@ -331,7 +398,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
             photoPreviews={report.photo_preview_urls}
             annexAItems={store.annexABaseline}
             onDamageItemsApplied={store.applyDamageItems}
-            onGoToAnnexA={() => showTab("annexA")}
+            onGoToAnnexA={goToAnnexA}
           />
         </div>
       )}
@@ -368,14 +435,17 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
       {/* Sticky at the bottom while any tab has unsaved changes; Ctrl+S. */}
       <SaveAllBar store={store} onOpenSection={showTab} />
 
-      <CaseRecordDrawer
-        report={report}
-        open={recordOpen}
-        onClose={() => setRecordOpen(false)}
-        isSignedOff={isSignedOff}
-        canEdit={perms.edit}
-        fieldReview={fieldReview}
-      />
+      {/* Draws nothing while closed, so it is only mounted while open. */}
+      {recordOpen && (
+        <CaseRecordDrawer
+          report={report}
+          open={recordOpen}
+          onClose={() => setRecordOpen(false)}
+          isSignedOff={isSignedOff}
+          canEdit={perms.edit}
+          fieldReview={fieldReview}
+        />
+      )}
 
       {assigning && (
         <AssignOwnerDialog
