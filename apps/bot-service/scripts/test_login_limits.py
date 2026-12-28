@@ -320,6 +320,7 @@ def new_password_starts_afresh() -> None:
     r = admin.post(f"/users/{user_id(k)}/reset-password")
     temp = r.json().get("temporary_password", "") if r.status_code == 200 else ""
     codes = [login(k, f"wrong again {n}", fresh_net()) for n in range(per)]
+    check(codes == [401] * per, f"...K's {per} wrong tries after the reset are each a plain 401", repr(codes))
     check(temp and login(k, temp, fresh_net()) == 200,
           f"{nine * per} wrong for K over {nine} networks, an admin's reset, {per} more wrong: the account isn't"
           " locked (its count started afresh)", repr(codes))

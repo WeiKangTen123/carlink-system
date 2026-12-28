@@ -390,8 +390,10 @@ services:
 
   nginx:
     # Pinned by digest as well as tag (owner's rule: base images pinned):
-    # nginx 1.31.10 mainline on Alpine, the image "nginx:alpine" was on
-    # 26 Nov 2026. Dependabot's docker-compose updates move it in their own
+    # nginx 1.31 mainline on Alpine (first pinned 26 Nov 2026 at 1.31.10;
+    # the digest last moved by Dependabot, #152, 28 Dec 2026: `nginx -v` in
+    # the container gives the exact version). Dependabot's docker-compose
+    # updates move it in their own
     # PRs; by hand: infra/README.md "Pinned images".
     image: nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     container_name: ${CARLINK_NAME:-carlink}_nginx
