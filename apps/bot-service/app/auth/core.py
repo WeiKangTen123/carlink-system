@@ -32,6 +32,9 @@ SESSION_COOKIE = "__Host-carlink_session" if settings.auth_cookie_secure else "c
 # "user" was called "surveyor" until 2026-10-25 (reports/db._DATA_FIXES).
 ROLES = ("admin", "user")
 
+# Wrong passwords before a 15-minute lock: at sign-in per account AND
+# network (app/api/auth.py, in memory; S-L4), and per account for a
+# signed-in session guessing its own current password (record_failed_login).
 MAX_FAILED_LOGINS = 5
 LOCKOUT = timedelta(minutes=15)
 # last_seen_at is written at most this often, so a page loading 80

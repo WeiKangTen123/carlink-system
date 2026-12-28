@@ -227,7 +227,7 @@ def pdf_caching() -> None:
     nested = block[block.index("location ~* \\.pdf$ {"):] if "location ~* \\.pdf$ {" in block else ""
     check(bool(nested), "nginx: a .pdf location nested in /files/incidents/", block[:120])
     check('add_header Cache-Control "no-store" always;' in nested and "proxy_hide_header Cache-Control;" in nested
-          and "proxy_pass http://api:8000;" in nested,
+          and "proxy_pass http://api_pool;" in nested,
           "...sending no-store, hiding the API's header, passing the URI unchanged")
     check('add_header Cache-Control "private, max-age=31536000, immutable";' in block[:block.index("location ~*")],
           "...while the photos keep their year")

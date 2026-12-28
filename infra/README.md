@@ -395,13 +395,21 @@ rest -- the api's worst case, two renders and four photo decodes at once,
 is estimated at 2.5-3 GB, plus one big photo being made smaller (over 60 MP,
 one at a time: up to ~1.8 GB for a 300 MP HEIC, a few hundred MB for a
 200 MP phone JPEG, which is decoded at half size); measure it on staging,
-whose 1.5 GB cap is the stricter test, and record the peak here). At its cap the kernel stops that
+whose api has the same 4 GB, and record the peak here). At its cap the kernel stops that
 container only, never Solv, Xero or the other Carlink containers. Staging
-keeps its own, smaller caps (`docker-compose.staging.yml`): api 1.5 GB,
+keeps its own caps (`docker-compose.staging.yml`): its api has production's
+4 GB (since 28 Dec 2026, QA-G4-11: at 1.5 GB a 150-photo staging test ran
+out where production wouldn't, so it proved nothing) but 1 CPU, not 2;
 dashboard and parts-worker 512 MB, nginx 64 MB, all at low CPU; its
 telegram-bot has production's 2 GB, because Confirm & save renders the
 report PDF with headless Chrome there and a 40-photo case went over 512 MB
-(6 Dec 2026). About 4.6 GB if everything ran at once.
+(6 Dec 2026). About 7.1 GB if everything ran at once (6.6 GB without the
+parts worker, which is off unless asked for). Caps are ceilings, not use:
+both stacks idle at about 0.5 GB together, and 13 GB of the VM's 16 were
+free on 23 Dec 2026. Both stacks at every cap at once would be 14.7 GB, so
+a heavy staging test belongs at a quiet hour, watching `free -m`; if memory
+ever ran out, staging's `oom_score_adj 500` has the kernel stop staging's
+containers before production's, Solv's or Xero's.
 
 **An init in api and telegram-bot** (`init: true`, both stacks; safety
 review L4, 13 Dec 2026): Docker's small init runs as PID 1 and python under

@@ -427,7 +427,23 @@ def staging_stack() -> None:
               f"{svc}: unless-stopped, oom_score_adj 500, memory {limits.get('memory')} and cpus {limits.get('cpus')} capped")
         mem = str(limits.get("memory", "0"))
         total += int(mem[:-1]) if mem.endswith("M") else int(float(mem[:-1]) * 1024) if mem.endswith("G") else 0
-    check(4500 <= total <= 4800, f"worst case about 4.6 GB of memory ({total} MB, everything on)")
+    check(7000 <= total <= 7300, f"worst case about 7.1 GB of memory ({total} MB, everything on)")
+    # The api's memory as production's (QA-G4-11): a staging test of a big
+    # case means what it would in production. Both stacks at every cap at
+    # once stay under the VM's 16 GB with room for the system, Solv and Xero
+    # (caps are ceilings, not use: about 0.5 GB idle in all); if memory ever
+    # ran out, staging's oom_score_adj 500 has the kernel stop staging first.
+    prod_limits = {svc: ((b.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+                   for svc, b in prod["services"].items()}
+    check(st["services"]["api"]["deploy"]["resources"]["limits"]["memory"] == prod_limits["api"].get("memory") == "4G",
+          "staging's api has production's memory cap (4G)",
+          f"staging {st['services']['api']['deploy']['resources']['limits']}, production {prod_limits['api']}")
+    prod_total = 0
+    for limits in prod_limits.values():
+        mem = str(limits.get("memory", "0"))
+        prod_total += int(mem[:-1]) if mem.endswith("M") else int(float(mem[:-1]) * 1024) if mem.endswith("G") else 0
+    check(prod_total + total <= 15 * 1024, f"both stacks at every cap at once: {prod_total} + {total} ="
+          f" {prod_total + total} MB, at most 15 GB of the VM's 16 (raise a cap: look again)")
     check(st["services"]["telegram-bot"].get("profiles") == ["telegram"]
           and st["services"]["parts-worker"].get("profiles") == ["catalogue"]
           and not any(st["services"][s].get("profiles") for s in ("api", "dashboard", "nginx")),
@@ -487,7 +503,7 @@ def staging_stack() -> None:
     # override's values win, unchanged.
     staging_caps = {svc: (body.get("deploy") or {}).get("resources", {}).get("limits")
                     for svc, body in st["services"].items()}
-    check(staging_caps == {"api": {"memory": "1536M", "cpus": "1.0"}, "telegram-bot": {"memory": "2G", "cpus": "0.5"},
+    check(staging_caps == {"api": {"memory": "4G", "cpus": "1.0"}, "telegram-bot": {"memory": "2G", "cpus": "0.5"},
                            "dashboard": {"memory": "512M", "cpus": "0.5"}, "nginx": {"memory": "64M", "cpus": "0.25"},
                            "parts-worker": {"memory": "512M", "cpus": "0.25"}},
           "staging keeps its own caps, not production's", repr(staging_caps))

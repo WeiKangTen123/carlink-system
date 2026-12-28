@@ -415,9 +415,10 @@ def main() -> int:
     ok("a disabled admin's outstanding invites stop working")
 
     bad_ip = fresh_ip()
-    codes = [anon.post("/auth/links/lookup", json={"token": f"guess-{i}"}, headers=bad_ip).status_code for i in range(21)]
-    assert codes[:20] == [410] * 20 and codes[20] == 429, codes
-    ok("guessing tokens from one network is cut off after 20 tries")
+    # The network limit wrong passwords share (app/api/auth.py: 30 in 15 minutes).
+    codes = [anon.post("/auth/links/lookup", json={"token": f"guess-{i}"}, headers=bad_ip).status_code for i in range(31)]
+    assert codes[:30] == [410] * 30 and codes[30] == 429, codes
+    ok("guessing tokens from one network is cut off after 30 tries")
 
     print("password reset links")
     db = SessionLocal()
