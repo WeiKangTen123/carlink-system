@@ -430,10 +430,17 @@ infra/README.md "Non-root api and bot").
 - **"the shared AI folder was LEFT ALONE"** (the step's WARN): the folder
   mounted as the shared AI folder isn't laid out as one (something other
   than `day/ window/ locks/ allowance/` and their quota files, an exec bit,
-  a symlink): nothing there was changed. Check `CARLINK_AI_SHARED_DIR` in
-  the stack's `infra/.env` (unset = `/opt/carlink-ai-shared`) and look at
-  the folder on the server with the `find` above; the api and bot still
-  start as carlink.
+  a symlink): nothing there was changed; the api and bot still start as
+  carlink. If it shows in production, set `CARLINK_RUN_AS=root` again at
+  once ("Back to root without a code rollback" above). Before switching
+  any stack on, look at the names on the server -- `sudo ls -laR
+  /opt/carlink-ai-shared` -- and never paste them anywhere: only `day/v1-<hash>.json`, `window/v1-<hash>.json`,
+  `locks/v1-<hash>.lock`, `allowance/days.json|.lock` and `.<name>.<x>.tmp`
+  belong there. Also check which folder was mounted: `deploy.sh` takes
+  `CARLINK_AI_SHARED_DIR` from the shell that runs it (unset =
+  `/opt/carlink-ai-shared`) and passes it to compose itself, overriding
+  any value in `infra/.env` -- `echo "${CARLINK_AI_SHARED_DIR-unset}"` in
+  that shell.
 - **The smoke's shared AI folder WARN** (exit 4: production WARN with no
   rollback, staging FAIL): this stack can't read or write some of the
   shared folder -- the other stack's files (a root release from before

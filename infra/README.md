@@ -347,7 +347,8 @@ root, in a one-off container of the api with the api's own mounts:
   or named there; the step then exits 3 and `deploy.sh` warns but still
   starts as carlink (what's in a folder both stacks write must not decide
   who a stack runs as). In production `deploy.sh` also refuses any
-  `CARLINK_AI_SHARED_DIR` other than `/opt/carlink-ai-shared` (unset it).
+  `CARLINK_AI_SHARED_DIR` other than `/opt/carlink-ai-shared` (it takes it
+  from the shell that runs it, never from `infra/.env`: unset it there).
 - the code (`apps/bot-service/app` of the checkout, mounted read-only): only
   looked at -- every file and folder must be readable by all, as git makes
   them with umask 022 or 002 (a checkout made with umask 077 fails the
@@ -408,9 +409,11 @@ check (a release "from before this one" = no `app/ops/storage_owner.py`):
   (a production deploy or rollback is never blocked): staging's AI then
   waits until production is forward again or staging is back to root.
 - **Not covered:** anything started without these scripts (a plain
-  `docker compose up`, `docker start` of an old container), and a stack
+  `docker compose up`, `docker start` of an old container), a stack
   whose api container doesn't exist at that moment (taken as not writing
-  the folder).
+  the folder), and a clone checked out by hand without a restart (the
+  other stack is judged by the code on disk in its clone, not by what its
+  running containers loaded).
 
 | Production \ staging | root, old release | root, this release | carlink, this release |
 |---|---|---|---|
