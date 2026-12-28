@@ -490,7 +490,7 @@ def smoke_command() -> None:
 
         before = set(Path(tempfile.gettempdir()).glob("carlink-smoke-*"))
         code, out = run_smoke("--base", base)
-        check(code == 0 and "ok    pdf: a made-up report printed by Chromium" in out and "smoke: PASS (6 of 6 ok)" in out,
+        check(code == 0 and "ok    pdf: a made-up report printed by Chromium" in out and "smoke: PASS (8 of 8 ok)" in out,
               "the whole smoke, the PDF printed by Chromium included: PASS", out)
         check(set(Path(tempfile.gettempdir()).glob("carlink-smoke-*")) == before, "... the PDF's temp folder removed")
     finally:

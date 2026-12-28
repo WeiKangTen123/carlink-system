@@ -37,6 +37,14 @@
    the two that print PDFs with headless Chromium, run with `init: true` on
    both stacks, so the Chromium helpers a render leaves behind are reaped,
    not kept as zombies; the other services are as before.
+6. WHO RUNS (S-M7, QA-G13-10): api and telegram-bot run as
+   ${CARLINK_RUN_AS:-root} -- root by default (as before; production's
+   render gains only `user: root`), carlink when a stack's infra/.env says
+   so, on both stacks, the staging override never changing it; every other
+   service has no compose user, so its image's own runs it: the dashboard's
+   node, the parts worker's parts (10001); the bot-service image's own user
+   is carlink, 10002:10002 (app/ops/storage_owner.py's numbers). nginx is
+   the stock image (its master root, its workers nginx): out of scope.
 
 Offline, no Docker, no real .env: only the repo's files and placeholders.
 """
@@ -201,6 +209,10 @@ EXPECTED_PROD_HARDENING = {
     # Section 5: an init as PID 1 where Chromium runs (safety review L4).
     "services.api.init": True,
     "services.telegram-bot.init": True,
+    # Section 6 (S-M7): who runs them -- root unless infra/.env says carlink,
+    # as before (the image's own user is now carlink: compose keeps root).
+    "services.api.user": "root",
+    "services.telegram-bot.user": "root",
 }
 
 
@@ -642,7 +654,66 @@ def init_reaper() -> None:
           "api and telegram-bot run the same commands as before (under the init)")
 
 
-SECTIONS = [prod_unchanged, shared_override, staging_stack, ops_safety, init_reaper]
+# Section 6: who runs api and telegram-bot (compose `user:`), and the images'
+# own users (Dockerfile USER). nginx: the stock image, out of S-M7's scope.
+RUN_AS_SERVICES = ("api", "telegram-bot")
+IMAGE_USERS = {"dashboard": ("apps/dashboard/Dockerfile", "node"),
+               "parts-worker": ("tools/parts_mcp/Dockerfile", "parts"),
+               "api": ("apps/bot-service/Dockerfile", "carlink"),
+               "telegram-bot": ("apps/bot-service/Dockerfile", "carlink")}
+
+
+def _image_user(dockerfile: str) -> str | None:
+    """The last USER line of a Dockerfile (the one the image runs as)."""
+    users = re.findall(r"(?m)^\s*USER\s+(\S+)", text(dockerfile))
+    return users[-1] if users else None
+
+
+def non_root() -> None:
+    print("\n6. who runs each service (S-M7, QA-G13-10)")
+    prod = render([cr.PROD_FILE], dict(cr.PROD_ENV_DEFAULTS))
+    shared = render([cr.PROD_FILE, SHARED_FILE], dict(cr.PROD_ENV_DEFAULTS))
+    senv = staging_env()
+    staging = render([cr.PROD_FILE, STAGING_FILE, SHARED_FILE], senv)
+    prod_on = render([cr.PROD_FILE, SHARED_FILE], dict(cr.PROD_ENV_DEFAULTS, CARLINK_RUN_AS="carlink"))
+    staging_on = render([cr.PROD_FILE, STAGING_FILE, SHARED_FILE], dict(senv, CARLINK_RUN_AS="carlink"))
+    for name, r, want in (("production", prod, "root"), ("production + shared AI folder", shared, "root"),
+                          ("staging (staging.env.example)", staging, "root"),
+                          ("production, CARLINK_RUN_AS=carlink", prod_on, "carlink"),
+                          ("staging, CARLINK_RUN_AS=carlink", staging_on, "carlink")):
+        users = {svc: body.get("user") for svc, body in r["services"].items()}
+        expect = {svc: (want if svc in RUN_AS_SERVICES else None) for svc in users}
+        check(users == expect and set(RUN_AS_SERVICES) <= set(users),
+              f"{name}: api and telegram-bot run as {want}; no other service has a compose user", repr(users))
+    check("CARLINK_RUN_AS=root" in text("infra/staging.env.example").splitlines(),
+          "staging.env.example says CARLINK_RUN_AS=root (staging switches by changing it)")
+    check(not re.search(r"(?m)^\s*user:", text(STAGING_FILE)) and not re.search(r"(?m)^\s*user:", text(SHARED_FILE)),
+          "neither override sets a user: both stacks take it from x-bot-service (the same number in both)")
+    try:
+        blank = render([cr.PROD_FILE], dict(cr.PROD_ENV_DEFAULTS, CARLINK_RUN_AS=""))["services"]["api"].get("user")
+        check(blank == "root", "CARLINK_RUN_AS= (blank) renders root, as unset", repr(blank))
+    except cr.RenderError as exc:
+        check(False, "CARLINK_RUN_AS= (blank) renders", str(exc))
+    for svc, (dockerfile, user) in IMAGE_USERS.items():
+        got = _image_user(dockerfile)
+        check(got == user and got not in ("root", "0"), f"{svc}: its image runs as {user}, not root ({dockerfile})",
+              repr(got))
+    dockerfile = text("apps/bot-service/Dockerfile")
+    owner = text("apps/bot-service/app/ops/storage_owner.py")
+    uid = re.search(r"(?m)^UID = (\d+)", owner)
+    gid = re.search(r"(?m)^GID = (\d+)", owner)
+    made = re.search(r"groupadd --system --gid (\d+) carlink\s*\\\s*&& useradd --system --uid (\d+) --gid carlink", dockerfile)
+    check(bool(uid and gid and made) and (made.group(2), made.group(1)) == (uid.group(1), gid.group(1)) == ("10002", "10002"),
+          "the image's carlink user is 10002:10002, the numbers app/ops/storage_owner.py gives the data",
+          repr((made and made.groups(), uid and uid.group(1), gid and gid.group(1))))
+    check(re.search(r"(?m)^\s*USER\s+parts\s*$", text("tools/parts_mcp/Dockerfile")) is not None
+          and "--uid 10001" in text("tools/parts_mcp/Dockerfile"),
+          "the parts worker's image is its own user, 10001 (not the carlink user: it never writes bot_data)")
+    check("nginx" not in IMAGE_USERS and prod["services"]["nginx"].get("user") is None,
+          "nginx: the stock image as before (its master root; out of S-M7's scope)")
+
+
+SECTIONS = [prod_unchanged, shared_override, staging_stack, ops_safety, init_reaper, non_root]
 
 if __name__ == "__main__":
     sys.exit(main())

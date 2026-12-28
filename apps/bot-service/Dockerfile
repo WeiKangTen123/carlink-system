@@ -29,6 +29,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Chromium, which the pinned playwright version decides.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
+# Chromium in one folder every user can read (S-M7), not root's home: the
+# api and the bot may run as the carlink user below. Set just before the
+# install, so the layers above stay cached.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN playwright install --with-deps chromium
 
 # No .pyc files at run time: the api and bot run app/ from a read-only bind
@@ -37,7 +41,28 @@ RUN playwright install --with-deps chromium
 # packages keep the .pyc files pip made for them.
 ENV PYTHONDONTWRITEBYTECODE=1
 
+# S-M7 (QA-G13-10): a user of its own instead of root. Its numbers are
+# FIXED, 10002:10002 (the parts worker's image uses 10001): the data volumes
+# and the shared AI quota folder are owned by number, and production and
+# staging -- one image, two stacks -- write the same shared folder, so both
+# must be the same user. app/ops/storage_owner.py (run as root by
+# infra/deploy.sh before the switch-over) makes the data theirs. Compose
+# chooses who runs (CARLINK_RUN_AS in a stack's infra/.env: root, the
+# default until a stack is switched over, or carlink); a plain `docker run`
+# of this image runs as carlink. HOME is its own (Chromium's and
+# fontconfig's caches); the code stays root's, read-only to it.
+RUN groupadd --system --gid 10002 carlink \
+    && useradd --system --uid 10002 --gid carlink --create-home --home-dir /home/carlink \
+       --shell /usr/sbin/nologin carlink
+
 COPY . .
+# COPY keeps the build context's modes, which the server checkout's umask
+# made: readable by every user here whatever it was (scripts/ runs by
+# docker exec as carlink). The mounted app/ is checked by
+# app/ops/storage_owner.py before a switch-over (it can't be changed).
+RUN chmod -R a+rX /app
+
+USER carlink
 
 EXPOSE 8000
 

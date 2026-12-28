@@ -349,6 +349,23 @@ def runtime() -> None:
     api = text("apps/bot-service/Dockerfile")
     check(re.search(r"^ENV PYTHONDONTWRITEBYTECODE=1\s*$", api, re.M) is not None,
           "the api/bot image writes no .pyc (its code is mounted read-only)")
+    # S-M7 (QA-G13-10): the api/bot image's own user, not root; Chromium where
+    # that user can read it (not root's home, Playwright's default).
+    users = re.findall(r"^USER\s+(\S+)\s*$", api, re.M)
+    check(users[-1:] == ["carlink"], "the api/bot image's last USER is carlink, not root (S-M7)", repr(users))
+    check(re.search(r"groupadd --system --gid 10002 carlink", api) is not None
+          and re.search(r"useradd --system --uid 10002 --gid carlink --create-home --home-dir /home/carlink", api)
+          is not None, "... a fixed 10002:10002, with a home of its own (Chromium's and fontconfig's caches)")
+    browsers = re.search(r"^ENV PLAYWRIGHT_BROWSERS_PATH=(\S+)\s*$", api, re.M)
+    install = api.find("playwright install")
+    check(browsers is not None and browsers.group(1) == "/ms-playwright" and 0 <= browsers.start() < install,
+          "Chromium goes to /ms-playwright (set before the install), readable by every user, not /root/.cache")
+    check(api.rfind("USER carlink") > max(install, api.find("COPY . .")),
+          "USER carlink comes after the installs and the code copy (they run as root, the code stays root's)")
+    chmod = api.find("RUN chmod -R a+rX /app")
+    check(api.find("COPY . .") < chmod < api.rfind("USER carlink"),
+          "the copied code made readable by every user (a+rX) before USER carlink: COPY keeps the "
+          "server checkout's modes")
     if yaml is not None:
         prod = yaml.safe_load(text("infra/docker-compose.prod.yml"))
         for svc in ("api", "telegram-bot"):

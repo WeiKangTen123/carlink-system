@@ -77,7 +77,9 @@ change): CI green + a staging smoke, the owner's OK in chat, then
 The benchmark inputs (`cases/`, `key.json`, `reports/`) are copied into the
 staging api container's `/tmp/bench` (0700) from `~/carlink-bench`, as for
 production before (`run_bench.sh` prints the commands when they are
-missing; a container recreate empties `/tmp`). Its runs count in staging's
+missing, a `chown -R 10002:10002` last: `docker cp` makes the copies root's,
+and the api may run as the carlink user; a container recreate empties
+`/tmp`). Its runs count in staging's
 share of the key: 2 a minute, 300 a day (bench included), none while
 production is busy (400+ that day).
 
@@ -274,7 +276,9 @@ Google's free limits are per Google Cloud project: one daily allowance per
 model (~500 a day on each light model) and one per-minute window for both
 stacks. Both stacks keep their AI window, today's request counts (per model,
 per lane) and the "day used up" memory in one host folder,
-`/opt/carlink-ai-shared` (root, 0700), mounted at `/app/ai-shared`
+`/opt/carlink-ai-shared` (root, 0700 when made; root with the group
+`carlink` (10002), 2770, once a stack runs as the carlink user -- "Non-root
+api and bot" below), mounted at `/app/ai-shared`
 (`docker-compose.ai-shared.yml`; `app/ai/quota_guard.py`):
 
 | Lane | Rule |
@@ -313,13 +317,129 @@ per-volume files exactly as before, and staging sends nothing. The limits
 are settings (`GEMINI_STAGING_*`, `GEMINI_QUOTA_DAY_LIMITS`; defaults in
 `app/config.py`), changed in a stack's `infra/.env`.
 
+### Non-root api and bot (S-M7, QA-G13-10)
+
+The api and the Telegram bot (one image, `apps/bot-service`) can run as the
+image's own user `carlink`, **fixed at 10002:10002 in both stacks**, instead
+of root: `CARLINK_RUN_AS=carlink` in a stack's `infra/.env` (compose's
+`user: ${CARLINK_RUN_AS:-root}`; unset or `root` = as before; anything else
+is refused). The dashboard (`node`) and the parts worker (`parts`, 10001)
+already run as their own users; nginx is the stock image.
+
+Their data was written by root, so before the api and bot start as carlink,
+`deploy.sh` (a deploy, an automatic rollback, `compose.sh ... up`) runs, as
+root, in a one-off container of the api with the api's own mounts:
+
+    docker compose ... run --rm --no-deps -T --user root api python -m app.ops.storage_owner
+
+- `bot_data` (`/app/storage`: the database and its -wal/-shm, `incidents/`,
+  `intake/`, `ai_derived/`, `tmp/`, `.last_backup`) and `ai_secrets`
+  (`/app/secrets`): everything owned by 10002:10002. Modes stay as they are.
+- the shared AI folder (when mounted): the group 10002 on everything,
+  folders 2770 (setgid: what is made inside keeps the group), files 0660;
+  owners stay. This release's code makes its new files there the same way,
+  so a stack still running as root and one running as carlink both read and
+  write them. Only a folder laid out as the quota folder is touched: only
+  `day/ window/ locks/ allowance/` at its top, only their quota files in
+  them (`v1-<tag>.json|.lock`, `days.json|.lock`, `.<name>.<x>.tmp`), no
+  exec bit, nothing deeper, no symlink. Anything else (a wrong
+  `CARLINK_AI_SHARED_DIR`, e.g. `/opt`) is **LEFT ALONE**, nothing changed
+  or named there; the step then exits 3 and `deploy.sh` warns but still
+  starts as carlink (what's in a folder both stacks write must not decide
+  who a stack runs as). In production `deploy.sh` also refuses any
+  `CARLINK_AI_SHARED_DIR` other than `/opt/carlink-ai-shared` (it takes it
+  from the shell that runs it, never from `infra/.env`: unset it there).
+- the code (`apps/bot-service/app` of the checkout, mounted read-only): only
+  looked at -- every file and folder must be readable by all, as git makes
+  them with umask 022 or 002 (a checkout made with umask 077 fails the
+  step; `chmod -R a+rX <checkout>/apps/bot-service/app` fixes it). The
+  image's own copy is made readable by all when it is built.
+- Only owners and modes change -- never a file's contents; no symlink is
+  followed; another filesystem inside a volume is left alone. Only what
+  isn't right yet changes: the first run walks the volume (seconds to a
+  minute), the next ones change nothing. It runs while the old containers
+  still serve, then once more after the up (what a root container wrote
+  while it was being replaced). If it fails, the api and bot start **as
+  root, as before**, and the smoke says so (production WARN, staging FAIL).
+  `compose.sh ... up` does the same (it never refuses an up for it), and
+  skips the step for an up of only nginx, the dashboard or the parts worker.
+- The smoke checks who each container runs as, and (in the api) that it can
+  read and write all of its volumes (a FAIL if not) and the shared folder
+  (only a WARN, exit 4: production WARN with no rollback, staging FAIL --
+  another stack's files must never roll a good release back; a write in
+  progress, `.<name>.<x>.tmp`, and an entry gone meanwhile never count).
+- By hand: `docker exec carlink_api python -m app.ops.storage_owner --check`
+  counts what isn't the carlink user's (changes nothing).
+
+The host still reads everything as root: `backup.sh`, the PC copy
+(`pc-backup/server_part.sh`, `sudo -n`), `deploy.sh`'s data check and
+`restore.sh` (which keeps the live file's owner) need nothing new. SQLite run
+as root gives a new -wal/-shm the database file's owner by itself.
+`migration_check.sh` and `restore_test.sh` run their throwaway containers
+`--user 0:0`. `docker exec` runs as carlink by default once switched (so it
+makes no root files); `docker exec -u 0` would -- the next start's step, or
+the command above as root, fixes them.
+
+**Order (both stacks write the shared folder, by number):**
+
+1. Deploy this release to staging, then production, with the switch OFF
+   (root, as before). Both now write the shared folder group-shared.
+2. Staging: `CARLINK_RUN_AS=carlink` in `/opt/carlink-staging/infra/.env`,
+   deploy again; its staging check.
+3. Production: the same, through the release flow.
+
+Never switch a stack to carlink while the OTHER stack runs a release from
+before this one: that code writes the shared files 0600 for root, which the
+carlink user can't read -- this release never writes over such a file
+(production then uses its own window for that request, staging is refused),
+but the two would stop counting together. What `deploy.sh` and `compose.sh`
+check (a release "from before this one" = no `app/ops/storage_owner.py`):
+
+- **A stack about to start as carlink** (a deploy, an automatic rollback,
+  `compose.sh ... up`) first looks at the code the OTHER stack's api
+  container mounts. From before this one (or no code mount to look at): the
+  step is skipped and this stack starts **as root**, as before (production
+  WARN, staging FAIL) -- its switch waits until the other stack runs this
+  release.
+- **Staging, while production runs as carlink:** a deploy of such a
+  release, a rehearsed rollback to one, a deploy whose automatic rollback
+  would go back to one, and `compose.sh staging up` of such a checkout are
+  refused.
+- **Production, while staging runs as carlink:** the same is only a warning
+  (a production deploy or rollback is never blocked): staging's AI then
+  waits until production is forward again or staging is back to root.
+- **Not covered:** anything started without these scripts (a plain
+  `docker compose up`, `docker start` of an old container), a stack
+  whose api container doesn't exist at that moment (taken as not writing
+  the folder), and a clone checked out by hand without a restart (the
+  other stack is judged by the code on disk in its clone, not by what its
+  running containers loaded).
+
+| Production \ staging | root, old release | root, this release | carlink, this release |
+|---|---|---|---|
+| root, old release | as before | as before | staging's AI refused, production unaffected (reached by a production rollback: warned) |
+| root, this release | as before | as before | both count together |
+| carlink, this release | not through these scripts (production's switch waits as root; staging's old release refused) | both count together | both count together |
+
+**Rolling back** to a release from before this one: nothing to do for the
+data (root reads and writes the carlink user's files; the step is skipped
+for a release without the switch). Rolling forward again: the step runs at
+the start and fixes whatever root wrote meanwhile -- **only with a
+`deploy.sh` from this release or newer** (an older one, e.g. a checkout
+left at the old release, starts carlink with no step: the smoke then fails
+and rolls back); otherwise set `CARLINK_RUN_AS=root` first. To go back to
+root without a code rollback: `CARLINK_RUN_AS=root` and `compose.sh ... up -d`.
+
 ### First setup of staging (once; the lead, the owner for sudo)
 
 See `plans/2026-11-22-enhance-staging/D2-report.md` "Server steps" for the
 annotated order. In short:
 
 1. `ss -ltn | grep -E ':8081\b'` is empty; `free -g`, `df -h /` show room (~5 GB RAM, ~10 GB disk).
-2. **sudo**: `sudo install -d -m 700 -o root -g root /opt/carlink-ai-shared`;
+2. **sudo**: `[ -d /opt/carlink-ai-shared ] || sudo install -d -m 700 -o root -g root /opt/carlink-ai-shared`
+   (only when it isn't there: `install -d` on the folder resets it to 0700,
+   and once a stack runs as carlink it is `root:10002 2770`, which that
+   would take away from it -- never re-run it on an existing folder);
    `sudo install -d -o weika -g weika /opt/carlink-staging`.
 3. `git clone https://github.com/WeiKangTen123/carlink-system.git /opt/carlink-staging`.
 4. `install -m 600 infra/staging.env.example infra/.env`; the Gemini key from

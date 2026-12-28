@@ -11,8 +11,8 @@ container paths (-v) mapped to those folders and the code mount put on
 PYTHONPATH, so the app's real init_db runs on the copy. Checked: PASS, the
 added column and the one-time step are named (with the rollback note), row
 counts printed, the copy given is never written, the throwaway volume is
-gone afterwards, every run has --network none; and the refusals (not root,
-no copy, a damaged copy).
+gone afterwards, every run has --network none and --user 0:0 (S-M7); and
+the refusals (not root, no copy, a damaged copy).
 """
 import os
 import re
@@ -68,6 +68,9 @@ while i < len(args) and args[i].startswith("-"):
         i += 1
     elif a == "--network":
         network = args[i + 1]
+        i += 2
+    elif a == "--user":
+        # Recorded in $MOCK_LOG; the stand-in's "container" is this user anyway.
         i += 2
     elif a == "-v":
         spec, drive = args[i + 1], ""
@@ -218,6 +221,9 @@ def main() -> int:
     check(len(runs) >= 6 and all("--network none" in line for line in runs), "every container ran with --network none",
           calls)
     check(":/app/app:ro" in calls, "the code is mounted read-only")
+    check(len(runs) >= 6 and all("--user 0:0" in line for line in runs),
+          "every container runs as root (--user 0:0), whatever user the image has (S-M7: the api's runs as carlink, "
+          "which can't write the root-owned throwaway volume)", calls)
     check("carlink_api" not in calls and "infra_bot_data" not in calls, "production's container and volume never named")
     names = re.findall(r"volume create --label carlink\.migration-check=1 (\S+)", calls)
     check(len(names) == 1 and re.fullmatch(r"carlink_migration_check_\d{14}_\d+_\d+", names[0]),

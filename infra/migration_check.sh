@@ -34,6 +34,11 @@
 #      run (or failed), row counts before -> after; PASS or FAIL; removes the
 #      volume.
 #
+# The throwaway containers run as root (--user 0:0), whatever user the image
+# has (S-M7: the api's image runs as carlink, which could not write the
+# root-owned throwaway volume): they get only that volume, the copy and the
+# code (read-only), and no network -- as infra/restore_test.sh's.
+#
 # Never touches production: no docker exec into it, no production volume, no
 # write anywhere but the throwaway volume. The copy holds real data: it stays
 # on this box, in that volume, for the length of the run.
@@ -153,12 +158,12 @@ print("init_db finished")
 PY
 
 snapshot() {
-    docker run --rm -i --network none -v "$TMPVOL:/check" --entrypoint python "$IMAGE" \
+    docker run --rm -i --network none --user 0:0 -v "$TMPVOL:/check" --entrypoint python "$IMAGE" \
         - /check/carlink.db <"$WORK/snapshot.py"
 }
 
 run_init() {
-    docker run --rm -i --network none -v "$TMPVOL:/app/storage" -v "$CODE:/app/app:ro" \
+    docker run --rm -i --network none --user 0:0 -v "$TMPVOL:/app/storage" -v "$CODE:/app/app:ro" \
         -e STORAGE_DIR=/app/storage -e DATABASE_URL=sqlite:////app/storage/carlink.db \
         -e SECRETS_DIR=/tmp/secrets -e RUN_BACKGROUND_CLEANUP=false -e PYTHONDONTWRITEBYTECODE=1 \
         -e GEMINI_API_KEY= -e TELEGRAM_BOT_TOKEN= -e CATALOGUE_WORKER_TOKEN= \
@@ -166,7 +171,7 @@ run_init() {
 }
 
 docker volume create --label carlink.migration-check=1 "$TMPVOL" >/dev/null
-docker run --rm --network none --entrypoint cp -v "$FILE:/backup/carlink.db:ro" -v "$TMPVOL:/check" \
+docker run --rm --network none --user 0:0 --entrypoint cp -v "$FILE:/backup/carlink.db:ro" -v "$TMPVOL:/check" \
     "$IMAGE" /backup/carlink.db /check/carlink.db
 say "copied into throwaway volume $TMPVOL (no network)"
 

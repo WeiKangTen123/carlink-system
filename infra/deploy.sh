@@ -415,6 +415,9 @@ dc() {
         # The release tag of the images (the commit's first 12): set here
         # only, never from the shell or infra/.env.
         [ -z "$RELEASE_TAG" ] || export CARLINK_RELEASE="$RELEASE_TAG"
+        # S-M7: a start whose ownership step failed runs as root, as before
+        # (own_storage, start_release); infra/.env decides otherwise.
+        [ -z "${RUN_AS_FALLBACK:-}" ] || export CARLINK_RUN_AS="$RUN_AS_FALLBACK"
         if [ "$ENV_NAME" = prod ]; then
             [ -z "${PROD_GEMINI_API_KEY:-}" ] || export GEMINI_API_KEY="$PROD_GEMINI_API_KEY"
             [ -z "${PROD_TELEGRAM_BOT_TOKEN:-}" ] || export TELEGRAM_BOT_TOKEN="$PROD_TELEGRAM_BOT_TOKEN"
@@ -565,6 +568,15 @@ for svc in ("api", "telegram-bot"):
             problems.append(f"{svc}: CARLINK_STACK is set ({e.get('CARLINK_STACK')!r})")
         if not e.get("TELEGRAM_BOT_TOKEN"):
             problems.append(f"{svc}: no TELEGRAM_BOT_TOKEN")
+# S-M7: the api and the bot run as root or carlink (CARLINK_RUN_AS), the two
+# the same -- the volumes and the shared AI folder are owned by that one
+# fixed number in both stacks. A release from before the switch names none.
+users = {svc: str((services.get(svc) or {}).get("user") or "root") for svc in ("api", "telegram-bot") if svc in services}
+for svc, u in users.items():
+    if u not in ("root", "carlink"):
+        problems.append(f"{svc}: runs as {u!r}; CARLINK_RUN_AS must be root or carlink")
+if len(set(users.values())) > 1:
+    problems.append("the api and the bot would run as different users")
 for p in problems:
     print("deploy:   rendered config: " + p)
 sys.exit(1 if problems else 0)
@@ -580,6 +592,132 @@ render_check() {
     fi
     dc config --format json |
         PROD_BOT_HASH="$bot_hash" PROD_WORKER_HASH="$worker_hash" python3 -c "$RENDER_CHECK" "$ENV_NAME" "$PROJECT" "$NAME" "$PORT"
+}
+
+# S-M7 (QA-G13-10): who the checked-out release's api and bot run as, as
+# compose renders `user: ${CARLINK_RUN_AS:-root}` (dc takes the variable from
+# this stack's infra/.env only): carlink (the image's fixed user,
+# 10002:10002) or root -- the default, a release from before the switch
+# (no such line), and a start whose ownership step failed (RUN_AS_FALLBACK).
+# Any other value never gets this far: render_check refuses it.
+app_user() {
+    local value
+    if [ -n "${RUN_AS_FALLBACK:-}" ]; then
+        printf '%s\n' "$RUN_AS_FALLBACK"
+        return 0
+    fi
+    if ! grep -q 'CARLINK_RUN_AS' "$DIR/infra/docker-compose.prod.yml" 2>/dev/null; then
+        printf 'root\n'
+        return 0
+    fi
+    value=$(env_value "$ENV_FILE" CARLINK_RUN_AS)
+    printf '%s\n' "${value:-root}"
+}
+
+# Who a container runs as (its Config.User; none = root); "" when there is
+# no such container.
+container_user() {
+    local out
+    out=$(docker inspect -f '{{.Config.User}}' "$1" 2>/dev/null) || return 0
+    out=$(printf '%s' "$out" | tr -d '\r' | head -n 1)
+    case "$out" in "" | 0 | 0:0) out=root ;; esac
+    printf '%s\n' "$out"
+}
+
+# S-M7 review M2: whether a stack's api runs code from before the non-root
+# switch -- the code it mounts at /app/app (its clone's, also when it is
+# stopped) has no ops/storage_owner.py. Such code writes the shared AI files
+# for root only (0600), which a stack running as carlink can't read. True
+# also for a container with no code mount (older still); false when there
+# is no such container.
+runs_pre_switch() {
+    local src
+    src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/app"}}{{.Source}}{{end}}{{end}}' "$1" 2>/dev/null) || return 1
+    src=$(printf '%s' "$src" | tr -d '\r' | head -n 1)
+    [ -n "$src" ] || return 0
+    [ ! -f "$src/ops/storage_owner.py" ]
+}
+
+# What a release that starts on this stack would need from the other one:
+# this release from before the switch (no storage_owner.py at $1, a commit or
+# "worktree") writes 0600 shared files; refused on staging while production
+# runs as carlink, a warning on production while staging does (production's
+# own AI is never affected; a rollback is never blocked). $2 says which
+# release ("${SHA:0:12}", "the rollback target ...").
+guard_pre_switch() {
+    local what=$1 label=$2
+    if [ "$what" = worktree ]; then
+        [ ! -f "$DIR/apps/bot-service/app/ops/storage_owner.py" ] || return 0
+    elif git -C "$DIR" cat-file -e "$what:apps/bot-service/app/ops/storage_owner.py" 2>/dev/null; then
+        return 0
+    fi
+    if [ "$ENV_NAME" = staging ] && [ "$(container_user carlink_api)" = carlink ]; then
+        die "production runs as the carlink user and $label is from before the non-root switch: its shared AI files would be unreadable to production. Use a newer release, or put production back to root first (infra/README.md \"Non-root api and bot\")"
+    elif [ "$ENV_NAME" = prod ] && [ "$(container_user carlink_staging_api)" = carlink ]; then
+        warn "staging runs as the carlink user and $label is from before the non-root switch: staging's AI calls will be refused (production's are not) until production runs a newer release again, or staging is set back to root"
+    fi
+    return 0
+}
+
+# S-M7: before (and right after) the api and bot start as the carlink user,
+# the stack's data made theirs: app/ops/storage_owner.py, as root, in a
+# one-off container of the api (its own volumes and the shared AI folder;
+# the code is the checkout's). It changes owners and, in the shared folder,
+# modes -- never a file's contents -- and only what isn't right yet, so it
+# is quick after the first time. "before" runs while the old containers
+# still serve; "after", once the up has replaced them, catches what a root
+# container wrote meanwhile. Nothing to do when the release runs as root.
+# 1 when the api and bot can't run as carlink this time -- the step failed,
+# or (review M2) the OTHER stack's api runs code from before the switch, or
+# (review M3) production's shared folder isn't its usual one: the callers
+# then start them as root, as before. Its exit 3 (the shared folder didn't
+# look like one, so it was left alone) is not that: they run as carlink.
+RUN_AS_FALLBACK=
+own_storage() {
+    local when=$1 user other rc=0
+    user=$(app_user)
+    [ "$user" != root ] || return 0
+    if [ ! -f "$DIR/apps/bot-service/app/ops/storage_owner.py" ]; then
+        warn "the api and bot would run as '$user', but this release has no app/ops/storage_owner.py"
+        return 1
+    fi
+    other=carlink_staging_api
+    [ "$ENV_NAME" != staging ] || other=carlink_api
+    if runs_pre_switch "$other"; then
+        warn "$other runs code from before the non-root switch: its shared AI files are root's only, so $ENV_NAME's api and bot can't run as carlink until it runs this release or newer"
+        return 1
+    fi
+    if [ "$ENV_NAME" = prod ] && [ -d "$AI_SHARED_DIR" ] && [ "$AI_SHARED_DIR" != /opt/carlink-ai-shared ]; then
+        warn "CARLINK_AI_SHARED_DIR=$AI_SHARED_DIR is not production's shared AI folder (/opt/carlink-ai-shared): the ownership step would change the modes of what is there. Unset it"
+        return 1
+    fi
+    say "the data made the carlink user's ($when the start; only what isn't yet): python -m app.ops.storage_owner as root"
+    dc run --rm --no-deps -T --user root api python -m app.ops.storage_owner || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3)
+            warn "the shared AI folder was LEFT ALONE (above): it doesn't look like the AI quota folder. The api and bot run as carlink; the smoke says what they can't use there"
+            return 0 ;;
+    esac
+    warn "python -m app.ops.storage_owner failed (above) -- nothing was deleted or rewritten; only owners change"
+    return 1
+}
+
+# Review L3: whether a compose up may (re)create the api or the bot -- no
+# service named, or one that isn't only nginx, the dashboard or the parts
+# worker (an unknown word, e.g. a flag's value, counts as maybe).
+up_touches_app() {
+    local a seen=0 named=0
+    for a in "${COMPOSE_ARGS[@]}"; do
+        if [ "$seen" = 0 ]; then
+            [ "$a" != "$verb" ] || seen=1
+            continue
+        fi
+        case "$a" in -*) continue ;; esac
+        named=1
+        case "$a" in nginx | dashboard | parts-worker) ;; *) return 0 ;; esac
+    done
+    [ "$named" = 0 ]
 }
 
 # nginx.conf is a single-file bind mount that a checkout replaces (a new
@@ -656,6 +794,20 @@ if [ "$COMPOSE_ONLY" = 1 ]; then
             exec 9>"$HOME/.carlink-deploy.lock"
             flock -n 9 || die "a deploy.sh or restore.sh is running: wait for it, then try again"
             render_check || die "the rendered config isn't $ENV_NAME's (above): nothing started"
+            # S-M7: an up that may start the api and bot as carlink makes
+            # their data theirs first (restart and start keep each
+            # container's user as it is); if it can't, they start as root,
+            # as a deploy does (review L3). Review M2: a checkout from before
+            # the switch, started by hand, is guarded as a deploy of it is.
+            own_app=0
+            if [ "$verb" = up ] && up_touches_app; then
+                own_app=1
+                guard_pre_switch worktree "the checkout in $DIR"
+                if ! own_storage before; then
+                    RUN_AS_FALLBACK=root
+                    warn "STARTING THE API AND BOT AS ROOT (as before), not as carlink (above). Fix it, then bash infra/compose.sh $ENV_NAME up -d again (or set CARLINK_RUN_AS=root in $ENV_FILE)"
+                fi
+            fi
             args=("${COMPOSE_ARGS[@]}")
             # Production never builds by hand: a missing image is an error,
             # not a build (builds go through deploy.sh).
@@ -666,6 +818,10 @@ if [ "$COMPOSE_ONLY" = 1 ]; then
             fi
             rc=0
             dc "${args[@]}" || rc=$?
+            # S-M7: what a root container wrote while it was replaced.
+            if [ "$own_app" = 1 ] && [ -z "$RUN_AS_FALLBACK" ] && [ "$rc" = 0 ]; then
+                own_storage after || warn "the second ownership pass failed (above): bash infra/compose.sh $ENV_NAME up -d runs it again"
+            fi
             # Review H2: recreated containers have new addresses -- also
             # after a failed up (some may have been recreated).
             restart_nginx || die "nginx wasn't restarted (above)"
@@ -827,6 +983,28 @@ check_containers() {
     done
 }
 
+# S-M7: the api and the bot run as the user the release renders
+# (CARLINK_RUN_AS) -- a container not recreated since it changed fails. A
+# start that fell back to root (its ownership step failed) is reported:
+# production WARN, staging FAIL.
+check_users() {
+    local want svc name got
+    want=$(app_user)
+    for svc in api telegram_bot; do
+        [[ " $(smoke_services) " == *" $svc "* ]] || continue
+        name="${NAME}_$svc"
+        got=$(container_user "$name")
+        [ -n "$got" ] || continue  # missing: check_containers fails it
+        if [ "$got" = "$want" ]; then
+            smoke_ok "$name runs as $got"
+        else
+            smoke_fail "$name runs as '$got', not '$want' (CARLINK_RUN_AS in $ENV_FILE): bash infra/compose.sh $ENV_NAME up -d"
+        fi
+    done
+    [ -z "$RUN_AS_FALLBACK" ] ||
+        smoke_soft "the api and bot started as ROOT, not carlink: the ownership step failed (above). Fix it, then deploy again (or set CARLINK_RUN_AS=root in $ENV_FILE)"
+}
+
 # A container's healthcheck state: healthy, unhealthy, starting, or none
 # (no healthcheck: a release from before them, or the parts worker).
 health_of() {
@@ -905,6 +1083,10 @@ check_in_container() {
         smoke_ok "in-container smoke: database, storage, signed-in pages, a PDF (python -m app.ops.smoke)"
     elif [ "$rc" = 3 ]; then
         smoke_soft "in-container smoke: the smoke account can't be used (lines above say what to rename); not the release's fault -- but until it is fixed the signed-in checks don't run, so a release that breaks signing in is NOT rolled back"
+    elif [ "$rc" = 4 ]; then
+        # S-M7 review M1: what the OTHER stack wrote in the shared AI folder
+        # (or the folder's modes) never rolls a good release back.
+        smoke_soft "in-container smoke: this stack can't use all of the shared AI folder (lines above) -- another stack's files or the folder's modes, not this release: production's AI uses its own window for them, staging's waits. bash infra/compose.sh $ENV_NAME up -d runs the ownership step again"
     else
         smoke_fail "in-container smoke (python -m app.ops.smoke in $name) exited $rc (lines above)"
     fi
@@ -1036,6 +1218,7 @@ smoke() {
     if [ "$code" = 200 ]; then smoke_ok "/login 200"; else smoke_fail "/login answered $code (want 200)"; fi
 
     check_containers "$baseline"
+    check_users
     check_in_container
     check_health
     check_logs "$since"
@@ -1209,7 +1392,7 @@ if [ "$ENV_NAME" = staging ]; then
     # with KEY / TOKEN / SECRET / PASS are left out, and anything shaped like
     # a Google key or a bot token is masked.
     flag_lines() {
-        grep -E '^(GEMINI_|INTAKE_|TELEGRAM_FULL_DETECTION|TELEGRAM_CHAT_FULL_DETECTION|TELEGRAM_PDF_IN_CHAT|TELEGRAM_KEEP_UNNAMED_PARTS|TELEGRAM_PLATE_FROM_WORDS|TELEGRAM_STORY_CLEAN|TELEGRAM_PLATE_CHECK|ANNEX_SENSOR_END|CATALOGUE_ENABLED|PHOTO_|RETENTION_|LEARNED_LINKS_)' "$1" 2>/dev/null |
+        grep -E '^(CARLINK_RUN_AS|GEMINI_|INTAKE_|TELEGRAM_FULL_DETECTION|TELEGRAM_CHAT_FULL_DETECTION|TELEGRAM_PDF_IN_CHAT|TELEGRAM_KEEP_UNNAMED_PARTS|TELEGRAM_PLATE_FROM_WORDS|TELEGRAM_STORY_CLEAN|TELEGRAM_PLATE_CHECK|ANNEX_SENSOR_END|CATALOGUE_ENABLED|PHOTO_|RETENTION_|LEARNED_LINKS_)' "$1" 2>/dev/null |
             grep -vE '^[A-Z0-9_]*(KEY|TOKEN|SECRET|PASS)[A-Z0-9_]*=' |
             sed -E "s/$GKEY_RE/<key>/g; s/$TOKEN_RE/<token>/g" | sort || true
     }
@@ -1722,6 +1905,18 @@ if [ "$ENV_NAME" = prod ]; then
     fi
 fi
 
+# S-M7: both stacks write the shared AI folder. A release from before the
+# non-root switch (no app/ops/storage_owner.py) writes its files there for
+# root only (0600), which a stack running as the carlink user can't read: it
+# then stops counting with the other one. Staging (where AI may wait) never
+# does that to production -- nor may its rehearsal's rollback (review M2);
+# production's own rollback may do it to staging, whose AI calls are then
+# refused (production's own are not affected): a warning, never a block.
+guard_pre_switch "$SHA" "${SHA:0:12}"
+if [ "$CHECKS_DATA" = 1 ] && [ "$AUTO_ROLLBACK" = 1 ] && [ "$ROLLBACK" != "$SHA" ]; then
+    guard_pre_switch "$ROLLBACK" "the release a failed smoke would roll back to, ${ROLLBACK:0:12},"
+fi
+
 # Third review P1, fourth review R2: a release other than the running one
 # (production, or a staging rehearsal). The data now are compared with just
 # before the start of the release coming in, when it ran here before, else
@@ -1790,6 +1985,8 @@ if [ "$DRY_RUN" = 1 ]; then
     fi
     say "  - in a copy of $SHA (the checkout untouched): check the rendered config; its kept images,"
     say "    else build them; then git -C $DIR checkout --detach $SHA (a failed check or build changes nothing)"
+    say "  - when its api and bot run as carlink (CARLINK_RUN_AS in $ENV_FILE; now: $(env_value "$ENV_FILE" CARLINK_RUN_AS | grep . || echo root)):"
+    say "    python -m app.ops.storage_owner as root in a one-off api container (owners only), before the up and after it"
     say "  - docker compose -p $PROJECT ${FILES[*]} up -d; nginx -t; restart ${NAME}_nginx"
     say "  - smoke checks on 127.0.0.1:$PORT and a second look after ${SMOKE_RECHECK}s, then $DIR/.deployed and $DEPLOY_LOG"
     if [ "$ENV_NAME" = prod ] && [ "$AUTO_ROLLBACK" = 1 ]; then
@@ -2103,10 +2300,22 @@ retire_staging_bot() {
 start_release() {
     UP_STATE=ok
     NGINX_STATE=ok
+    RUN_AS_FALLBACK=
+    # S-M7: the api and bot to run as carlink: their data made theirs first.
+    # If that fails, they start as root, as before (nothing is lost; the
+    # smoke says so loudly) rather than as a user that can't write its data.
+    if ! own_storage before; then
+        RUN_AS_FALLBACK=root
+        warn "STARTING THE API AND BOT AS ROOT (as before), not as carlink: the ownership step failed (above)"
+    fi
     say "starting ($PROJECT, release $RELEASE_TAG)"
     if ! dc up -d --no-build; then
         UP_STATE=failed
         warn "docker compose up failed (above): the stack may be half-updated"
+    fi
+    # What a root api or bot wrote while the up replaced it.
+    if [ -z "$RUN_AS_FALLBACK" ] && [ "$UP_STATE" = ok ]; then
+        own_storage after || warn "the second ownership pass failed (above); the smoke checks the data"
     fi
     retire_staging_bot
     restart_nginx || NGINX_STATE=failed
