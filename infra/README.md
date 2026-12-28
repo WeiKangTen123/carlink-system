@@ -425,10 +425,17 @@ check (a release "from before this one" = no `app/ops/storage_owner.py`):
 data (root reads and writes the carlink user's files; the step is skipped
 for a release without the switch). Rolling forward again: the step runs at
 the start and fixes whatever root wrote meanwhile -- **only with a
-`deploy.sh` from this release or newer** (an older one, e.g. a checkout
-left at the old release, starts carlink with no step: the smoke then fails
-and rolls back); otherwise set `CARLINK_RUN_AS=root` first. To go back to
-root without a code rollback: `CARLINK_RUN_AS=root` and `compose.sh ... up -d`.
+`deploy.sh` from this release or newer**. An older one (e.g. the staging
+checkout still at the old release after a rollback) checks out the new
+compose file, so the api and bot start as carlink with **no step**. The
+smoke does not always catch it: files root wrote meanwhile that the app can
+still replace count as usable, and only root-owned folders make it fail
+(staging, 29 Dec 2026: 2 root files left, smoke PASS). So after a roll
+forward from an old checkout, run the same deploy **once more**: the
+checkout now holds the new `deploy.sh`, and its step fixes what root wrote.
+Then `sudo find <volume> ! -user 10002 | wc -l` must print 0. Or set
+`CARLINK_RUN_AS=root` first. To go back to root without a code rollback:
+`CARLINK_RUN_AS=root` and `compose.sh ... up -d`.
 
 ### First setup of staging (once; the lead, the owner for sudo)
 

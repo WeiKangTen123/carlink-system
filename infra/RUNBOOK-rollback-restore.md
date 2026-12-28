@@ -404,10 +404,17 @@ infra/README.md "Non-root api and bot").
   contents). The smoke's "runs as carlink" and in-container data lines
   must say ok. **Roll forward only with a deploy.sh from this release or
   newer** (`git -C <checkout> show <commit>:infra/deploy.sh | grep -q storage_owner`):
-  an older deploy.sh (e.g. a checkout still at the old release) starts
-  carlink with no step -- the smoke then fails and rolls back, nothing is
-  lost, but nothing moves forward. If only an older one is at hand, set
-  `CARLINK_RUN_AS=root` first.
+  an older deploy.sh (e.g. the staging checkout still at the old release
+  after a rollback) checks out the new compose file and starts carlink with
+  **no step**. The smoke does not always catch it: root-written files the
+  app can still replace count as usable; only root-owned folders fail it
+  (staging, 29 Dec 2026: 2 root files left, smoke PASS, no "runs as" lines
+  and no `storage-owner` lines in the deploy log). So after a roll forward
+  from an old checkout, **run the same deploy once more** (the checkout now
+  holds the new deploy.sh; its step fixes what root wrote), then check
+  `sudo find <volume> ! -user 10002 | wc -l` prints 0. If only an older
+  deploy.sh is at hand and you can't run it twice, set `CARLINK_RUN_AS=root`
+  first.
 - **Back to root without a code rollback** (the switch alone): set
   `CARLINK_RUN_AS=root` in `infra/.env`, then
   `bash infra/compose.sh <env> up -d` (production: from a clone at a
