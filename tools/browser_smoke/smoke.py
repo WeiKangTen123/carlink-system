@@ -45,6 +45,12 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
   SPEED2B-THUMB the Cases list's photos: none in the page as the server
            sends it, none asked for before the page has loaded, each in a
            48x36 box that doesn't change when the photo arrives
+  SPEED2B-BACK the Cases list's photos after in-app moves: in within a few
+           seconds while a case page's 3D model is still coming (not held
+           for it), and drawn at once on Back from a case
+  SPEED2B-ERR the error screen (app/error.tsx, in the shell's first scripts
+           since 2b) still draws in a page's place, inside the app's frame,
+           when the next page's scripts can't be fetched
   QA-G13-9 the hourly photo limit (S-M2; review M2/L4 of PR #148), local
            only: a plain account drops 78 photos at phone width; 60 go in, at
            most 3 are sent and refused, the rest wait ("Hourly limit: try
@@ -707,6 +713,103 @@ class Run:
                     bare.close()
                 ctx.close()
 
+    def list_photos_after_moves(self, browser) -> None:
+        """SPEED2B-BACK (review of PR #167, M1 and L2): a case page's 3D model
+        preload stays in the page's <head> after an in-app move. The Cases
+        list waited for every preload before asking for its photos, so back
+        on the list from a case whose model was still coming (a slow link)
+        the photos waited for the model, up to the 30 s cap. Here the model
+        is held back the whole time: the list's photos must still come
+        within a few seconds. Then a case and Back: the photos already shown
+        are drawn at once, with no empty box. Read-only."""
+        case = self.case_id or self.seeded.get("Sedan")
+        if not case:
+            self.skip("SPEED2B-BACK", "Cases list photos after in-app moves", "no case was filed or seeded")
+            return
+        with self.check("SPEED2B-BACK", "Cases list photos after in-app moves: not held for a case page's 3D model; drawn at once on Back") as r:
+            ctx, page = self.context(browser, "admin")
+            held: list = []
+            page.route(re.compile(r"/assets/vehicles/.*\.glb(\?|$)"), lambda route: held.append(route))  # never answered while this runs
+            shown_js = """() => [...document.querySelectorAll('table.triage-table tbody tr')]
+                .filter(tr => { const i = tr.querySelector('.cases-thumb img'); return i && i.complete && i.naturalWidth > 0; })
+                .map(tr => tr.querySelector('a[href^="/reports/"]').getAttribute('href'))"""
+            try:
+                page.goto(f"{self.base}/reports/{case}", wait_until="load", timeout=60000)
+                page.locator(".case-tab-bar .case-tab").first.wait_for(timeout=30000)
+                page.wait_for_timeout(1500)  # hydrated; its model asked for (and held)
+                pending = page.evaluate("""() => [...document.querySelectorAll('link[rel="preload"]')]
+                    .filter(l => l.href.includes('.glb') && !performance.getEntriesByName(l.href).length).length""")
+                r.need(pending >= 1 and held, f"a case page whose 3D model is still coming ({pending} preload held back)",
+                       f"the model's preload: {pending} pending, {len(held)} request(s) held")
+                t0 = time.time()
+                page.locator('a[href="/reports"]').first.click()
+                page.wait_for_url(re.compile(r"/reports$"), timeout=30000)
+                try:
+                    page.wait_for_function(f"() => ({shown_js})().length > 0", timeout=8000)
+                    came = time.time() - t0
+                except Exception:
+                    came = None
+                r.need(came is not None, f"in-app to Cases: photos in after {came or 0:.1f} s, with the model still held back",
+                       "in-app to Cases: no photo within 8 s while the case page's model was still coming (held for its preload)")
+                page.wait_for_timeout(1500)  # the rest of the photos in view
+                before = page.evaluate(shown_js)
+                if not r.need(before, f"{len(before)} photo(s) shown on the list", "no photo shown on the list to come Back to"):
+                    return
+                page.locator(f'table.triage-table tbody tr a[href="{before[0]}"]').first.click()
+                page.wait_for_url(re.compile(r"/reports/[0-9a-f]+"), timeout=30000)
+                page.locator(".case-tab-bar .case-tab").first.wait_for(timeout=30000)
+                page.go_back()
+                first = page.wait_for_function("""(hrefs) => { const rows = [...document.querySelectorAll('table.triage-table tbody tr')];
+                    if (!rows.length) return false;
+                    return hrefs.map(h => { const tr = rows.find(t => t.querySelector(`a[href="${h}"]`));
+                                            return !!(tr && tr.querySelector('.cases-thumb img')); }); }""",
+                                               arg=before, polling="raf", timeout=30000).json_value()
+                r.need(before and all(first), f"Back from a case: the {len(before)} photo(s) already shown are there in the list's first frame",
+                       f"Back from a case: first frame {first} for rows {before}")
+            finally:
+                for route in held:
+                    try:
+                        route.abort()
+                    except Exception:
+                        pass
+                ctx.close()
+
+    def error_screen_draws(self, browser) -> None:
+        """SPEED2B-ERR (review of PR #167, L3): AppShell imports app/error.tsx
+        so its code comes with the first scripts. A move to a case whose
+        page scripts can't be fetched (a dropped link, or a newer release
+        than the page) must still show that screen in the page's place,
+        inside the app's frame, with Try again. Read-only."""
+        with self.check("SPEED2B-ERR", "The error screen still draws in a page's place when its scripts can't be fetched") as r:
+            ctx, page = self.context(browser, "admin")
+            try:
+                self.visit(page, "/reports")
+                have = set(page.evaluate("() => performance.getEntriesByType('resource').map(e => e.name).filter(n => n.endsWith('.js'))"))
+                blocked: list[str] = []
+
+                def chunks(route):
+                    if route.request.url in have:
+                        return route.continue_()
+                    blocked.append(route.request.url.rsplit("/", 1)[-1])
+                    return route.abort("connectionfailed")
+
+                page.route(re.compile(r"/_next/static/chunks/.*\.js(\?|$)"), chunks)
+                page.locator('table.triage-table tbody tr a[href^="/reports/"]').first.click()
+                screen = page.get_by_text("Something went wrong while loading this page")
+                try:
+                    screen.wait_for(timeout=30000)
+                    drawn = True
+                except Exception:
+                    drawn = False
+                r.need(blocked and drawn and page.get_by_role("button", name="Try again").count() > 0,
+                       f"{len(blocked)} script(s) of the case page held back: the error screen is drawn, with Try again",
+                       f"held back {blocked[:5]}; error screen drawn: {drawn}")
+                r.need(page.locator('a[href="/reports"]').first.is_visible() and page.locator(".case-tab-bar").count() == 0,
+                       "...in the page's place: the side menu is still there (the app's frame), no half-drawn case",
+                       "the side menu is gone, or a case tab bar is drawn under the error")
+            finally:
+                ctx.close()
+
     def lazy_part_fails(self, browser) -> None:
         """SPEED2-LAZY (review of PR #163, M2): Annex A's code is held back,
         as on a dropped link or after a newer release. Opening the tab says
@@ -1325,6 +1428,8 @@ def main(argv=None) -> int:
                 run.typing_renders(browser)
                 run.list_after_full_load(browser)
                 run.list_photos_wait(browser)
+                run.list_photos_after_moves(browser)
+                run.error_screen_draws(browser)
                 run.lazy_part_fails(browser)
                 run.settings_pages(browser)
                 run.hourly_limit(browser)

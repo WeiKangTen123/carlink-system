@@ -531,7 +531,7 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
                         // photos don't hold up the list's own scripts
                         // (LazyThumb); the same 48x36 box until then.
                         <span className="cases-thumb">
-                          <LazyThumb src={fileUrl(r.thumbnail_url)} alt="" notBeforeSettled />
+                          <LazyThumb src={fileUrl(r.thumbnail_url)} alt="" notBeforeSettled root=".triage-table-wrapper" />
                         </span>
                       ) : (
                         <div

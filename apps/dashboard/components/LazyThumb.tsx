@@ -12,12 +12,46 @@ const SETTLED_PRELOADS_MAX_MS = 30000;
 const SETTLED_IDLE_MAX_MS = 2000;
 const SETTLED_FALLBACK_MS = 500;
 
+// Files that have arrived, as a PerformanceObserver sees them. Resource
+// Timing's own list (performance.getEntriesByName) stops growing once its
+// buffer is full (250 entries by default): in a long session a preload that
+// came after that never counted as in, and every wait ran to
+// SETTLED_PRELOADS_MAX_MS. An observer is told of every file, buffer full or
+// not; it starts when this module loads, before any page that uses it adds
+// its own preload (the case page's 3D model).
+const arrivedFiles = new Set<string>();
+let watchingArrivals = false;
+function watchArrivals(): void {
+  if (watchingArrivals || typeof PerformanceObserver === "undefined") return;
+  watchingArrivals = true;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) arrivedFiles.add(e.name);
+    }).observe({ type: "resource", buffered: true });
+  } catch {
+    // No resource entries to observe: getEntriesByName still answers.
+  }
+}
+if (typeof window !== "undefined") watchArrivals();
+
+// Photos already shown in this tab. Back on a page that had them (Back to
+// the Cases list) they come from the browser's cache, so they are drawn at
+// once rather than after another wait.
+const shownPhotos = new Set<string>();
+
 /** Calls `run` once the page has settled: the window's "load" (its scripts,
  * styles and images), then every file it preloads (on a case page the 3D
  * model, which "load" doesn't wait for: measured, load at 5 s and the model
  * at 16 s on Slow 4G), then a quiet moment. Returns a function that cancels
- * it. */
-export function afterPageSettles(run: () => void): () => void {
+ * it.
+ *
+ * `preloads: false` skips the wait for preloaded files: for a page with no
+ * preload of its own (the Cases list). A preload link stays in the page's
+ * <head> after an in-app move to another page, so back on the list from a
+ * case page whose 3D model was still coming, the list's photos would
+ * otherwise wait for that model. */
+export function afterPageSettles(run: () => void, { preloads: waitForPreloads = true }: { preloads?: boolean } = {}): () => void {
+  watchArrivals();
   const undo: (() => void)[] = [];
   let ran = false;
   const once = () => {
@@ -35,9 +69,10 @@ export function afterPageSettles(run: () => void): () => void {
     }
   };
   const preloads = () => {
+    if (!waitForPreloads) return idle();
     // Still coming: no Resource Timing entry yet (one is added as it arrives).
     const pending = [...document.querySelectorAll<HTMLLinkElement>('link[rel="preload"]')].filter(
-      (l) => performance.getEntriesByName(l.href).length === 0,
+      (l) => !arrivedFiles.has(l.href) && performance.getEntriesByName(l.href).length === 0,
     );
     if (pending.length === 0) return idle();
     let left = pending.length;
@@ -100,24 +135,35 @@ export function afterPageSettles(run: () => void): () => void {
  * Slow 4G, and a small script React needed waited behind them: the list
  * answered a click at 9.1 s instead of about 4.5 s (Dec 2026). Every
  * thumbnail also asks at low priority (fetchPriority), behind the page's
- * own files. */
+ * own files. The list has no preload of its own, so it doesn't wait for
+ * any (afterPageSettles, preloads: false).
+ *
+ * `root` (the Cases list: ".triage-table-wrapper"): the scrolling box the
+ * photo sits in, found with closest(); nearness is measured against it, so a
+ * photo lower down that box is asked for before it scrolls into view. Without
+ * it, the screen (IntersectionObserver's scrollMargin, where supported, also
+ * reaches into scrolling boxes).
+ *
+ * A photo already shown in this tab (shownPhotos) is drawn at once. */
 export function LazyThumb({
   src,
   alt,
   loadWhenSettled = false,
   notBeforeSettled = false,
+  root,
 }: {
   src: string;
   alt: string;
   loadWhenSettled?: boolean;
   notBeforeSettled?: boolean;
+  root?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [near, setNear] = useState(false);
+  const [near, setNear] = useState(() => shownPhotos.has(src));
   const [settled, setSettled] = useState(!notBeforeSettled);
   useEffect(() => {
     if (settled) return;
-    return afterPageSettles(() => setSettled(true));
+    return afterPageSettles(() => setSettled(true), { preloads: false });
   }, [settled]);
   useEffect(() => {
     const el = ref.current;
@@ -130,18 +176,18 @@ export function LazyThumb({
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) setNear(true);
       },
-      { rootMargin: NEAR, scrollMargin: NEAR },
+      { root: root ? el.closest(root) : null, rootMargin: NEAR, scrollMargin: NEAR },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [near, settled]);
+  }, [near, settled, root]);
   useEffect(() => {
     if (near || !loadWhenSettled) return;
     return afterPageSettles(() => setNear(true));
   }, [near, loadWhenSettled]);
   if (near) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={src} alt={alt} decoding="async" fetchPriority="low" />;
+    return <img src={src} alt={alt} decoding="async" fetchPriority="low" onLoad={() => shownPhotos.add(src)} />;
   }
   return <span ref={ref} className="lazy-thumb-wait" aria-hidden="true" />;
 }

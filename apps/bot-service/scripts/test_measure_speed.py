@@ -30,10 +30,13 @@ REPO = ROOT.parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 _tmp = tempfile.mkdtemp(prefix="measure-speed-test-")
-os.environ.setdefault("STORAGE_DIR", _tmp)
-os.environ.setdefault("SECRETS_DIR", str(Path(_tmp, "secrets")))
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posix()}")
-os.environ.setdefault("GEMINI_API_KEY", "fake")
+# Always this run's own temp folder and a fake key, never what the shell has
+# (check_list_thumbnails writes photos into STORAGE_DIR: on a server a
+# setdefault would have kept the real one).
+os.environ["STORAGE_DIR"] = _tmp
+os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
+os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
+os.environ["GEMINI_API_KEY"] = "fake"
 
 import httpx  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
@@ -240,6 +243,9 @@ def check_list_thumbnails() -> None:
 
     from app.storage.files import thumbnail_path_for, to_thumbnail_url
 
+    from app.config import settings
+
+    assert Path(settings.storage_dir).resolve() == Path(_tmp).resolve(), "the thumbnails go to this run's temp folder only"
     seen, grain = set(), None
     for k in range(3):
         path, grain = ms.list_case_photo(f"speedthumb{k}", 100 + k, grain)

@@ -165,11 +165,11 @@ const html = renderToString(React.createElement(mod.exports.LazyThumb, { src: "/
 check(!/<img\b/.test(html) && !html.includes("photo_00_thumb"), "LazyThumb's server HTML has no <img> and no photo address", html);
 check(/<span class="lazy-thumb-wait" aria-hidden="true"><\/span>/.test(html), "it holds the place with an empty span.lazy-thumb-wait", html);
 const lazyCode = lazySrc.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-check(/const \[near, setNear\] = useState\(false\)/.test(lazyCode) && /new IntersectionObserver\(/.test(lazyCode)
+check(/const \[near, setNear\] = useState\(\(\) => shownPhotos\.has\(src\)\)/.test(lazyCode) && /new IntersectionObserver\(/.test(lazyCode)
   && /if \(entries\.some\(\(e\) => e\.isIntersecting\)\) setNear\(true\)/.test(lazyCode),
   "in the browser the img comes once an IntersectionObserver says it is near the screen (after hydration: effects run then)");
-check(/if \(near\) \{[\s\S]*?<img src=\{src\} alt=\{alt\} decoding="async" fetchPriority="low" \/>/.test(lazyCode),
-  "then a plain <img src alt decoding=async>, asked for at low priority (speed batch 2b)");
+check(/if \(near\) \{[\s\S]*?<img src=\{src\} alt=\{alt\} decoding="async" fetchPriority="low" onLoad=\{\(\) => shownPhotos\.add\(src\)\} \/>/.test(lazyCode),
+  "then a plain <img src alt decoding=async>, asked for at low priority (speed batch 2b; one already shown in this tab is drawn at once)");
 check(!/<img\b/.test(renderToString(React.createElement(mod.exports.LazyThumb, { src: "/t.jpg", alt: "", loadWhenSettled: true }))),
   "with loadWhenSettled too, the server's HTML has no <img>");
 check(/useEffect\(\(\) => \{\s*if \(near \|\| !loadWhenSettled\) return;\s*return afterPageSettles\(\(\) => setNear\(true\)\);\s*\}, \[near, loadWhenSettled\]\);/.test(lazyCode),
