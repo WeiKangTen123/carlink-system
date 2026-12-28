@@ -82,6 +82,7 @@ import {
 import type { AddComponentResult, ComponentPreview, NewComponentRequest } from "@/lib/addComponent";
 import type { MustHaveItem, Review } from "@/lib/review";
 import type { CatalogueJob, CatalogueSuggestion } from "@/lib/catalogue";
+import { isCasesListHref } from "@/lib/casesList";
 import { buildReportPayload } from "./form-payload";
 
 export async function deleteReportAction(formData: FormData) {
@@ -89,7 +90,10 @@ export async function deleteReportAction(formData: FormData) {
   if (!id) return;
   await deleteReport(id);
   revalidatePath("/reports");
-  redirect("/reports");
+  // Back to the list as it was (its tab, filters, search and page), but
+  // only ever to a Cases list address on this site (review M1).
+  const back = formData.get("back");
+  redirect(isCasesListHref(back) ? back : "/reports");
 }
 
 export async function getReportDetailAction(id: string) {

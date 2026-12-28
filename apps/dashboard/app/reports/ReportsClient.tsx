@@ -1,25 +1,21 @@
 "use client";
 
-import { useState, useMemo, useEffect, type CSSProperties } from "react";
+import { useState, useMemo, useEffect, useEffectEvent, useOptimistic, useRef, useTransition, type CSSProperties } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CarFront, FileText, Inbox, Plus, RefreshCw, Search, UserX } from "lucide-react";
-import { type ReportSummary, type AnalyticsSummary, type CaseScope, fileUrl, ownerLabel } from "@/lib/api";
+import { ArrowRight, CarFront, ChevronLeft, ChevronRight, FileText, Inbox, Plus, RefreshCw, Search, UserX } from "lucide-react";
+import { type ReportSummary, type CaseScope, fileUrl, ownerLabel } from "@/lib/api";
 import { useInboxCount } from "@/components/inbox/useInboxCount";
 import { DeleteButton } from "@/components/DeleteButton";
 import { canViewAllCases, isAdmin, useCurrentUser } from "@/components/CurrentUser";
-import { PdfPreviewModal } from "@/components/PdfPreviewModal";
 import {
   daysOpen,
-  formatCarlinkRef,
   formatSgtDate,
   formatSgtDateTime,
   getOperationalStage,
-  inferInsurerName,
   inferVehicleName,
   inferWorkshopName,
-  isAwaitingSignOff,
-  matchesDateFilter,
   ourRefLabel,
   REF_TO_BE_ISSUED,
   statusKind,
@@ -27,17 +23,39 @@ import {
   type StatusKind,
   NOT_RECORDED,
 } from "@/lib/caseFields";
+import {
+  CASES_Q_MAX,
+  CLAIM_OPTION_NONE,
+  casesHref,
+  claimFromOption,
+  claimOptionValue,
+  claimTypeOf,
+  type CasesPage,
+  type CasesQuery,
+  type DateFilter,
+  type StageTab,
+} from "@/lib/casesList";
 import { aiEnrichAllReportsAction, countUnassignedAction } from "./actions";
 import { LoadErrorBanner } from "@/components/LoadErrorBanner";
+import { lazyPart, PartLoading } from "@/components/lazyPart";
+
+// Opens on a click, so its code loads then, not with the list.
+const PdfPreviewModal = lazyPart(
+  dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal),
+  { floating: true },
+);
 
 type Stage = ReturnType<typeof getOperationalStage>;
-type StageTab = "all" | Stage;
-type DateFilter = "all_time" | "today" | "yesterday" | "this_week" | "this_month";
+
+/** How long the search box waits after the last key before it asks the
+ * server (every case is searched there, not just the page shown). */
+const SEARCH_DELAY_MS = 300;
 
 interface Props {
-  initialReports: ReportSummary[];
-  /** Still loaded by app/reports/page.tsx; the list no longer shows it. */
-  initialAnalytics?: AnalyticsSummary | null;
+  /** One page of the list, with the counts and the claim types of the
+   * whole list (lib/casesList.ts pageCases, run in app/reports/page.tsx). */
+  page: CasesPage;
   /** The ?scope= the list was loaded with; null for the API's default. */
   scope?: CaseScope | null;
   /** Why the list isn't the one asked for (e.g. scope_not_allowed). */
@@ -71,10 +89,6 @@ const DATE_OPTIONS: { key: DateFilter; label: string }[] = [
   { key: "this_month", label: "This month" },
 ];
 
-/** Claim-type filter value for cases with none recorded. A control
- * character, so it can never equal a value someone typed. */
-const NO_CLAIM_TYPE = "\u0000none";
-
 /** Status chip colours by the recorded status's kind. An unknown status
  * keeps the chip's neutral default. */
 const STATUS_PILL: Partial<Record<StatusKind, CSSProperties>> = {
@@ -102,8 +116,8 @@ function filedAgo(createdAt: string): string {
   return d === 0 ? "today" : `${d}d ago`;
 }
 
-/** What a row shows, worked out once per list rather than on every
- * keystroke in the search box. Every value is recorded or a stated gap. */
+/** What a row shows, worked out once per page. Every value is recorded or
+ * a stated gap. (What the search box finds a case by: lib/casesList.ts.) */
 type RowInfo = {
   stage: Stage;
   vehicle: string;
@@ -117,28 +131,63 @@ type RowInfo = {
   owner: string;
   filedOn: string;
   filedAt: string;
-  searchText: string;
 };
 
-export function ReportsClient({ initialReports, scope = null, notice = null, loadFailed = false }: Props) {
+export function ReportsClient({ page, scope = null, notice = null, loadFailed = false }: Props) {
   const user = useCurrentUser();
   const admin = isAdmin(user);
   // Owners only matter to someone who sees other people's cases.
   const showOwner = canViewAllCases(user);
   // The API's default when no scope was asked for.
   const activeScope: CaseScope = scope ?? (admin ? "all" : "mine");
-  const [reportsList, setReportsList] = useState<ReportSummary[]>(initialReports || []);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [selectedStage, setSelectedStage] = useState<StageTab>("all");
-  const [dateFilter, setDateFilter] = useState<DateFilter>("all_time");
-  const [claimTypeFilter, setClaimTypeFilter] = useState("all");
+  const rows = page.rows;
   const [previewReport, setPreviewReport] = useState<ReportSummary | null>(null);
+
+  // The tab, the dropdowns and the page are in the address; the server
+  // works the page out over every case (app/reports/page.tsx). A change
+  // shows on the controls at once (optimistic) and the rows follow when the
+  // server answers; until then the table is marked busy.
+  const [pending, startTransition] = useTransition();
+  const [shown, showQuery] = useOptimistic(page.query, (cur: CasesQuery, next: CasesQuery) => next);
+  // The search box as typed, and the text last sent to the server. A
+  // search that arrives from elsewhere (Back) replaces the box; never while
+  // one of ours is on its way, so an older answer can't undo typing.
+  const [typed, setTyped] = useState(page.query.q);
+  const [asked, setAsked] = useState(page.query.q);
+  const [serverQ, setServerQ] = useState(page.query.q);
+  if (serverQ !== page.query.q && !pending) {
+    setServerQ(page.query.q);
+    if (page.query.q !== asked) {
+      setAsked(page.query.q);
+      setTyped(page.query.q);
+    }
+  }
 
   // "Fill derived (all)" state (the /ai-enrich-all endpoint; not an AI call)
   const [isEnrichingAll, setIsEnrichingAll] = useState(false);
   const [enrichNotice, setEnrichNotice] = useState<string | null>(null);
 
   const router = useRouter();
+
+  /** Shows the list with `patch` applied (and the search box's text): the
+   * first page of it, unless a page is asked for. A page is its own entry
+   * in the history (Back returns to it); a filter replaces the entry. */
+  const go = (patch: Partial<CasesQuery>, how: "replace" | "push" = "replace") => {
+    const next: CasesQuery = { ...shown, q: typed, page: 1, ...patch };
+    setAsked(next.q);
+    startTransition(() => {
+      showQuery(next);
+      if (how === "push") router.push(casesHref(scope, next));
+      else router.replace(casesHref(scope, next), { scroll: false });
+    });
+  };
+  // A short pause after the last key, then the server searches every case.
+  const searchNow = useEffectEvent(() => go({ q: typed }));
+  useEffect(() => {
+    if (typed === asked) return;
+    const timer = window.setTimeout(searchNow, SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [typed, asked]);
 
   // Hotkey: N opens New intake unless something is being typed.
   useEffect(() => {
@@ -162,16 +211,14 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [router]);
 
-  // A fresh list from the server (another scope, a delete) replaces ours.
-  useEffect(() => {
-    if (initialReports) {
-      setReportsList(initialReports);
-    }
-  }, [initialReports]);
-
-  // Admins' Unassigned chip. The All and Unassigned lists show it directly;
-  // My cases doesn't, so it is counted separately then.
+  // Admins' Unassigned chip. The All and Unassigned lists count it over
+  // the whole list (the server does); My cases doesn't have them, so it is
+  // counted separately then -- again only when the list's cases change,
+  // not with every page or filter.
   const [unassignedElsewhere, setUnassignedElsewhere] = useState<number | null>(null);
+  // Counts the list's own refreshes (Fill derived), which ask the chips
+  // again as a new list from the server always did (review L5).
+  const [refreshes, setRefreshes] = useState(0);
   useEffect(() => {
     if (!admin || activeScope !== "mine") return;
     let live = true;
@@ -181,117 +228,57 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
     return () => {
       live = false;
     };
-  }, [admin, activeScope, initialReports]);
+  }, [admin, activeScope, page.listKey, refreshes]);
   // The Public Inbox chip (release P6): reports from the public nobody has
   // taken, for people who see all cases. Asked again with every new list.
-  const inboxCount = useInboxCount(showOwner, { refreshKey: initialReports });
+  const inboxCount = useInboxCount(showOwner, { refreshKey: `${page.listKey}.${refreshes}` });
 
-  const unassignedCount = useMemo(() => {
-    if (activeScope === "unassigned") return reportsList.length;
-    if (activeScope === "all") return reportsList.filter((r) => !r.owner).length;
-    return unassignedElsewhere;
-  }, [activeScope, reportsList, unassignedElsewhere]);
+  // Another page starts at the top of the table (it scrolls on its own).
+  const tableBox = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    tableBox.current?.scrollTo({ top: 0 });
+  }, [page.page]);
+
+  const unassignedCount =
+    activeScope === "unassigned" ? page.total : activeScope === "all" ? page.unassignedCount : unassignedElsewhere;
 
   const rowInfo = useMemo(() => {
     const map = new Map<ReportSummary, RowInfo>();
-    for (const r of reportsList) {
-      const vehicle = inferVehicleName(r);
-      const workshop = inferWorkshopName(r.workshop_assigned);
-      const claimType = (r.claim_type || "").trim() || null;
+    for (const r of rows) {
       // report_id and requested_by are the two fields GET /reports gained
       // this round (contract2, section 1): null until the cover page
       // records them, so the row says "to be issued" / "Not recorded".
-      const requestedBy = (r.requested_by || "").trim() || null;
-      // Owner name and username, so the search finds someone's cases.
-      const ownerText = r.owner ? `${r.owner.name} ${r.owner.username}` : "unassigned";
       map.set(r, {
         stage: getOperationalStage(r),
-        vehicle,
+        vehicle: inferVehicleName(r),
         ourRef: ourRefLabel(r.report_id),
-        claimType,
-        requestedBy,
-        workshop,
+        claimType: claimTypeOf(r),
+        requestedBy: (r.requested_by || "").trim() || null,
+        workshop: inferWorkshopName(r.workshop_assigned),
         owner: ownerLabel(r.owner),
         filedOn: formatSgtDate(r.created_at),
         filedAt: formatSgtDateTime(r.created_at),
-        // The insurer and the old REF- code are searchable though no longer
-        // shown; public_reference is the "TG-261030-K7M4" a member of the
-        // public was given (release P6).
-        searchText: [
-          r.id,
-          formatCarlinkRef(r.id, r.plate_number, r.created_at),
-          r.plate_number || "",
-          vehicle,
-          r.location || "",
-          inferInsurerName(r),
-          workshop,
-          ownerText,
-          r.public_reference || "",
-          r.report_id || "",
-          requestedBy || "",
-          claimType || "",
-        ]
-          .join(" ")
-          .toLowerCase(),
       });
     }
     return map;
-  }, [reportsList]);
+  }, [rows]);
 
   // The claim-type dropdown lists only values recorded on cases in this
-  // list -- it used to offer fixed "archetypes" that matched nothing.
-  const claimTypeOptions = useMemo(() => {
-    const values = new Set<string>();
-    let unrecorded = false;
-    for (const r of reportsList) {
-      const ct = rowInfo.get(r)!.claimType;
-      if (ct) values.add(ct);
-      else unrecorded = true;
-    }
-    return { values: Array.from(values).sort((a, b) => a.localeCompare(b)), unrecorded };
-  }, [reportsList, rowInfo]);
-
-  // A new list (another scope) may no longer offer the claim type chosen
-  // for the old one; a filter the dropdown can't show would hide rows with
-  // no way to see why, so it falls back to All.
-  useEffect(() => {
-    if (claimTypeFilter === "all") return;
-    const offered = claimTypeFilter === NO_CLAIM_TYPE ? claimTypeOptions.unrecorded : claimTypeOptions.values.includes(claimTypeFilter);
-    if (!offered) setClaimTypeFilter("all");
-  }, [claimTypeOptions, claimTypeFilter]);
-
-  const stageCounts = useMemo(() => {
-    const counts: Record<StageTab, number> = { all: reportsList.length, intake: 0, in_survey: 0, signed: 0 };
-    for (const r of reportsList) counts[rowInfo.get(r)!.stage] += 1;
-    return counts;
-  }, [reportsList, rowInfo]);
-  const pendingCount = useMemo(() => reportsList.filter((r) => isAwaitingSignOff(r.status)).length, [reportsList]);
-
-  const filteredReports = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return reportsList.filter((r) => {
-      const { stage, claimType, searchText } = rowInfo.get(r)!;
-      if (selectedStage !== "all" && stage !== selectedStage) return false;
-      if (!matchesDateFilter(r.created_at, dateFilter)) return false;
-      if (claimTypeFilter === NO_CLAIM_TYPE) {
-        if (claimType !== null) return false;
-      } else if (claimTypeFilter !== "all" && claimType !== claimTypeFilter) {
-        return false;
-      }
-      if (q && !searchText.includes(q)) return false;
-      return true;
-    });
-  }, [reportsList, rowInfo, selectedStage, dateFilter, claimTypeFilter, searchTerm]);
+  // list -- it used to offer fixed "archetypes" that matched nothing. A
+  // claim type the list no longer has falls back to All (the server).
+  const claimTypeOptions = page.claimTypes;
+  const stageCounts = page.stageCounts;
+  const pendingCount = page.pendingCount;
 
   // Filters other than the stage tab. Used for Reset and to tell "no
-  // intake drafts at all" from "none matching these filters".
-  const narrowed = dateFilter !== "all_time" || claimTypeFilter !== "all" || searchTerm.trim() !== "";
-  const hasFilters = selectedStage !== "all" || narrowed;
+  // intake drafts at all" from "none matching these filters" (that one by
+  // what the rows were worked out for, so it matches them).
+  const narrowed = shown.date !== "all_time" || shown.claim !== "" || typed.trim() !== "";
+  const hasFilters = shown.stage !== "all" || narrowed;
+  const rowsNarrowed = page.query.date !== "all_time" || page.query.claim !== "" || page.query.q.trim() !== "";
   const resetFilters = () => {
-    setSelectedStage("all");
-    setDateFilter("all_time");
-    setClaimTypeFilter("all");
-    setSearchTerm("");
+    setTyped("");
+    go({ q: "", stage: "all", date: "all_time", claim: "" });
   };
 
   // "Fill derived (all)" (POST /reports/ai-enrich-all). Despite the endpoint
@@ -309,6 +296,7 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
         setEnrichNotice(`Derived fields filled on ${res.count ?? 0} case${res.count === 1 ? "" : "s"}.`);
         // The vehicle names in the rows may have changed: ask for the list again.
         router.refresh();
+        setRefreshes((n) => n + 1);
       }
     } catch {
       setEnrichNotice("Fill derived fields failed.");
@@ -321,7 +309,7 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
   // An empty list says whether it is empty or just filtered.
   const emptyListText = loadFailed
     ? "Couldn't load the cases. Try again above."
-    : reportsList.length > 0
+    : page.total > 0
       ? "No cases match these filters."
       : activeScope === "unassigned"
         ? "No unassigned cases. Every case has an owner."
@@ -342,7 +330,7 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
               {SCOPE_TABS.map((t) => (
                 <Link
                   key={t.scope}
-                  href={`/reports?scope=${t.scope}`}
+                  href={casesHref(t.scope, { ...shown, q: typed, page: 1 })}
                   prefetch={false}
                   role="tab"
                   aria-selected={activeScope === t.scope}
@@ -364,7 +352,7 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
             </span>
             {admin && (
               <Link
-                href="/reports?scope=unassigned"
+                href={casesHref("unassigned", { ...shown, q: typed, page: 1 })}
                 prefetch={false}
                 className={`kpi-chip-compact case-unassigned-chip ${unassignedCount ? "has-cases" : ""}`}
                 title="Cases nobody owns yet. Open one and use Assign to give it to someone."
@@ -438,9 +426,9 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
               key={t.key}
               type="button"
               role="tab"
-              aria-selected={selectedStage === t.key}
-              className={`view-mode-btn ${selectedStage === t.key ? "active" : ""}`}
-              onClick={() => setSelectedStage(t.key)}
+              aria-selected={shown.stage === t.key}
+              className={`view-mode-btn ${shown.stage === t.key ? "active" : ""}`}
+              onClick={() => go({ stage: t.key })}
               style={{ padding: "4px 10px", fontSize: 11, whiteSpace: "nowrap" }}
               title={t.title}
             >
@@ -451,9 +439,9 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
 
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <select
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value as DateFilter)}
-            style={selectStyle(dateFilter !== "all_time")}
+            value={shown.date}
+            onChange={(e) => go({ date: e.target.value as DateFilter })}
+            style={selectStyle(shown.date !== "all_time")}
             title="Filed within"
             aria-label="Filed within"
           >
@@ -465,19 +453,19 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
           </select>
 
           <select
-            value={claimTypeFilter}
-            onChange={(e) => setClaimTypeFilter(e.target.value)}
-            style={selectStyle(claimTypeFilter !== "all")}
+            value={claimOptionValue(shown.claim)}
+            onChange={(e) => go({ claim: claimFromOption(e.target.value) })}
+            style={selectStyle(shown.claim !== "")}
             title="Claim type, as recorded on the cases"
             aria-label="Claim type"
           >
-            <option value="all">All claim types</option>
+            <option value="">All claim types</option>
             {claimTypeOptions.values.map((ct) => (
-              <option key={ct} value={ct}>
+              <option key={ct} value={claimOptionValue(ct)}>
                 {ct}
               </option>
             ))}
-            {claimTypeOptions.unrecorded && <option value={NO_CLAIM_TYPE}>Claim type not recorded</option>}
+            {claimTypeOptions.unrecorded && <option value={CLAIM_OPTION_NONE}>Claim type not recorded</option>}
           </select>
 
           <div style={{ position: "relative", width: 220 }}>
@@ -486,8 +474,9 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
               type="search"
               placeholder="Search plate, ref, owner, public ref"
               aria-label="Search cases"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              maxLength={CASES_Q_MAX}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
               style={{
                 width: "100%",
                 padding: "4px 8px 4px 26px",
@@ -514,8 +503,8 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
       </div>
 
       {/* The table */}
-      <div className="card-glass triage-table-card" style={{ padding: 0 }}>
-        <div className="triage-table-wrapper" style={{ margin: 0 }}>
+      <div className="card-glass triage-table-card" style={{ padding: 0, opacity: pending ? 0.6 : undefined, transition: "opacity 0.15s" }} aria-busy={pending || undefined}>
+        <div className="triage-table-wrapper" style={{ margin: 0 }} ref={tableBox}>
           <table className="triage-table">
             <thead>
               <tr>
@@ -530,7 +519,7 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
               </tr>
             </thead>
             <tbody>
-              {filteredReports.map((r) => {
+              {rows.map((r) => {
                 const info = rowInfo.get(r)!;
                 const hasRef = info.ourRef !== REF_TO_BE_ISSUED;
                 return (
@@ -658,17 +647,17 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
                           </>
                         )}
 
-                        <DeleteButton id={r.id} status={r.status} ownerId={r.owner?.id ?? null} />
+                        <DeleteButton id={r.id} status={r.status} ownerId={r.owner?.id ?? null} back={casesHref(scope, page.query)} />
                       </div>
                     </td>
                   </tr>
                 );
               })}
 
-              {filteredReports.length === 0 && (
+              {rows.length === 0 && (
                 <tr>
                   <td colSpan={columnCount} style={{ textAlign: "center", padding: 36, color: "var(--text-muted)" }}>
-                    {selectedStage === "intake" && !narrowed ? (
+                    {page.query.stage === "intake" && !rowsNarrowed ? (
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
                         <FileText style={{ width: 28, height: 28, opacity: 0.4 }} />
                         <div>No intake drafts.</div>
@@ -686,6 +675,35 @@ export function ReportsClient({ initialReports, scope = null, notice = null, loa
           </table>
         </div>
       </div>
+
+      {/* Pages: only when the cases don't fit on one. Search and filters
+          above cover every case, not just this page. */}
+      {page.pageCount > 1 && (
+        <nav className="cases-pager" aria-label="Pages of cases">
+          <span className="cases-pager-range" role="status">
+            {page.offset + 1}–{page.offset + rows.length} of {page.matched}
+          </span>
+          <button
+            type="button"
+            className="btn-secondary-modern"
+            disabled={page.page <= 1 || pending}
+            onClick={() => go({ page: page.page - 1 }, "push")}
+          >
+            <ChevronLeft style={{ width: 13, height: 13 }} /> Previous
+          </button>
+          <span className="cases-pager-page">
+            Page {page.page} of {page.pageCount}
+          </span>
+          <button
+            type="button"
+            className="btn-secondary-modern"
+            disabled={page.page >= page.pageCount || pending}
+            onClick={() => go({ page: page.page + 1 }, "push")}
+          >
+            Next <ChevronRight style={{ width: 13, height: 13 }} />
+          </button>
+        </nav>
+      )}
 
       {/* The PDF is named after the file number when there is one, else the
           plate, else just "report": never "to be issued", an id fragment

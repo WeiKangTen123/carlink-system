@@ -145,15 +145,16 @@ export function getOperationalStage(r: {
   return "in_survey";
 }
 
-/** Date filter evaluation */
+/** Date filter evaluation. `now` (epoch ms) is for callers that check a
+ * whole list against one moment (lib/casesList.ts). */
 export function matchesDateFilter(
   createdAtStr: string | null | undefined,
-  filter: "all_time" | "today" | "yesterday" | "this_week" | "this_month"
+  filter: "all_time" | "today" | "yesterday" | "this_week" | "this_month",
+  now: number = Date.now()
 ): boolean {
   if (filter === "all_time" || !createdAtStr) return true;
   const createdMs = new Date(createdAtStr).getTime();
   if (isNaN(createdMs)) return true;
-  const now = Date.now();
   const diffHours = (now - createdMs) / (1000 * 60 * 60);
 
   if (filter === "today") return diffHours <= 24;
