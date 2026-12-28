@@ -495,15 +495,15 @@ def resolver_and_routes(top: list[Directive], server: Directive) -> None:
 
 def real_client_address(top: list[Directive], server: Directive) -> None:
     print("\n7. the real client address reaches the api, whatever a visitor sends (S-L4)")
-    trusted = sorted(" ".join(d.args) for d in server.block if d.name == "set_real_ip_from")
-    check(trusted == ["10.0.0.0/8", "127.0.0.1", "172.16.0.0/12", "192.168.0.0/16"],
+    realip_from = sorted(" ".join(d.args) for d in server.block if d.name == "set_real_ip_from")
+    check(realip_from == ["10.0.0.0/8", "127.0.0.1", "172.16.0.0/12", "192.168.0.0/16"],
           "realip trusts only this machine and Docker's private ranges, all three (where the host nginx connects"
-          " from: Docker moves on to 192.168.x when 172.17-31 are used up)", repr(trusted))
+          " from: Docker moves on to 192.168.x when 172.17-31 are used up)", repr(realip_from))
     api = re.search(r"_PROXY_NETWORKS = tuple\(.*?\(\s*(.*?)\)\)", CLIENT_IP_CODE.read_text(encoding="utf-8"), re.S)
     proxies = [ipaddress.ip_network(n) for n in re.findall(r'"([^"]+)"', api.group(1))] if api else []
     v4 = [n for n in proxies if n.version == 4]
     ours = []
-    for t in trusted:
+    for t in realip_from:
         try:
             ours.append(ipaddress.ip_network(t))
         except ValueError:
@@ -511,7 +511,7 @@ def real_client_address(top: list[Directive], server: Directive) -> None:
     check(v4 and all(n is not None and any(n.subnet_of(p) for p in v4) for n in ours)
           and all(any(n.subnet_of(p) for p in ours if p is not None) or n.is_loopback for n in v4),
           "...the same ranges the api believes X-Real-IP from (_PROXY_NETWORKS in app/api/auth.py)",
-          f"nginx {trusted}, api {[str(n) for n in v4]}")
+          f"nginx {realip_from}, api {[str(n) for n in v4]}")
     header = [d.args for d in server.block if d.name == "real_ip_header"]
     check(header == [["X-Forwarded-For"]], "...reading X-Forwarded-For, which the host nginx appends to", repr(header))
     recursive = [d.args for d in server.block if d.name == "real_ip_recursive"]
