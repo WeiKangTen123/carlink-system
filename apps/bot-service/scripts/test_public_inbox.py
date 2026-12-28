@@ -498,7 +498,10 @@ def seed(*, submitted: datetime | None = None, photos: int = 1, phone: str | Non
     submitted = submitted or utcnow()
     at = naive(submitted)
     rid = gen_id()
-    ref = f"TG-{(submitted + timedelta(hours=8)).strftime('%y%m%d')}-" + "".join(random.choice(ALPHABET) for _ in range(4))
+    def draw_ref() -> str:
+        return f"TG-{(submitted + timedelta(hours=8)).strftime('%y%m%d')}-" + "".join(random.choice(ALPHABET) for _ in range(4))
+
+    ref = draw_ref()
     tg = tg or str(880000000 + random.randrange(10 ** 7))
     first = random.choice(["Ignatius", "Perpetua", "Cornelius", "Theodora", "Bartholomew", "Euphemia"])
     name = f"{first} {label.capitalize()}{random.randrange(100, 999)}"
@@ -510,6 +513,12 @@ def seed(*, submitted: datetime | None = None, photos: int = 1, phone: str | Non
     data["vehicle_info"] = {**(data.get("vehicle_info") or {}), "plate_number": "SBA1234A"}
     db = SessionLocal()
     try:
+        # Drawn again while it clashes with a report already here, as
+        # public.new_reference does: 4 of 31 characters, so a run of ~100
+        # seeds on one day clashed now and then (UNIQUE constraint failed:
+        # public_submissions.reference, CI 28 Dec 2026).
+        while db.query(PublicSubmission.report_id).filter(PublicSubmission.reference == ref).first() is not None:
+            ref = draw_ref()
         db.add(Report(id=rid, channel=PUBLIC_CHANNEL, status="intake", owner_id=None, reporter_chat_id="public",
                       photo_paths=[], data=data, created_at=at))
         db.flush()
