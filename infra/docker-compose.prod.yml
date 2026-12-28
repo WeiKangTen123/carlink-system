@@ -393,7 +393,7 @@ services:
     # nginx 1.31.10 mainline on Alpine, the image "nginx:alpine" was on
     # 26 Nov 2026. Dependabot's docker-compose updates move it in their own
     # PRs; by hand: infra/README.md "Pinned images".
-    image: nginx:1.31-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    image: nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     container_name: ${CARLINK_NAME:-carlink}_nginx
     # /api/health through nginx (busybox wget is in the alpine image): fails
     # too when nginx can't reach the api, e.g. after the api was recreated
