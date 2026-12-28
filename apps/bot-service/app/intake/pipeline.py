@@ -52,6 +52,7 @@ from app.ai import allowance, evidence, link_check, quota_guard, runs, second_lo
 from app.ai.extraction import _model_chain as main_read_chain
 from app.ai.extraction import draft_report
 from app.ai.keys import AiActor, AiUnavailable, refused_key, scrub
+from app.ai.structured import ERROR_PAGE, UnreadableAnswer
 from app.ai.triage import BATCH_SIZE, clean_box, triage_photos
 from app.config import settings
 from app.intake import crops, geometry, zone_scope, zones
@@ -366,6 +367,8 @@ PHOTO_REFUSED_MESSAGE = (
     "Google couldn't use one of the photos. Your photos are saved: replace any photo that doesn't open "
     "or isn't of the car, then press Retry."
 )
+UNREACHED_MESSAGE = "Couldn't reach Google's AI just now. Your photos are saved -- press Retry in a few minutes."
+UNREADABLE_MESSAGE = "The AI's answer couldn't be read. Your photos are saved -- press Retry."
 REJECTED_MESSAGE = "The AI rejected the request on every model ({cause}). Retrying won't help; please report this."
 # The HTTP status at the head of the error call_structured's failure is
 # chained from (structured._scrubbed: "ServerError: 500 INTERNAL. {...}",
@@ -376,12 +379,30 @@ _TIMED_OUT = re.compile(r"time ?out|timed out|no answer within|DEADLINE_EXCEEDED
 # "Unsupported MIME type"), not about the rest of the request.
 _PHOTO_WORDS = re.compile(r"\bimage\b|mime.?type|inline.?data", re.IGNORECASE)
 _HTML_PAGE = re.compile(r"<!doctype|<html", re.IGNORECASE)
+# The request never got to Google, or no answer came back on the line: the
+# interactions client's APIConnectionError ("Connection error."), httpx's
+# and Python's own connection errors (structured._scrubbed's copy: the type
+# name first). Its time-out (APITimeoutError) is a time-out, above.
+_UNREACHED = re.compile(
+    r"^(?:APIConnectionError|ConnectError|RemoteProtocolError|ReadError|WriteError|NetworkError)\b"
+    r"|\bconnection (?:error|reset|refused|aborted)\b",
+    re.IGNORECASE,
+)
 
 
 def _failure_message(cause: BaseException | None) -> str:
     """The message for a reading whose every model failed, by what the last
     try Google answered said (call_structured chains its failure from it;
     QA-G3-2: never from a model skipped for its spent day after it)."""
+    if cause is None:
+        # Nothing was sent: the call stopped before its first try (its
+        # deadline, or no try left) -- Retry is what helps (review R4 of
+        # #155: it said "rejected ... (no detail). Retrying won't help").
+        return UNREACHED_MESSAGE
+    if isinstance(cause, UnreadableAnswer):
+        # The model answered, but not in the shape asked for, on every model:
+        # a new try often parses (review R4).
+        return UNREADABLE_MESSAGE
     text = str(cause or "")
     found = _STATUS.match(text)
     status = int(found.group(1)) if found else None
@@ -395,11 +416,14 @@ def _failure_message(cause: BaseException | None) -> str:
         return TIMEOUT_MESSAGE
     if status is not None and status >= 500:
         return GOOGLE_FAULT_MESSAGE
+    # A network blip: Retry cures it (review R4).
+    if status is None and (isinstance(cause, ConnectionError) or _UNREACHED.search(text)):
+        return UNREACHED_MESSAGE
     if status == 400 and _PHOTO_WORDS.search(text):
         return PHOTO_REFUSED_MESSAGE
     # An error page (a 404 sent as HTML) is no words to show: its code only
-    # (review R2-2 of #155).
-    if _HTML_PAGE.search(text):
+    # (review R2-2 of #155; structured._scrubbed keeps no page either).
+    if _HTML_PAGE.search(text) or ERROR_PAGE in text:
         return REJECTED_MESSAGE.format(cause=f"Error code: {status}" if status is not None else "no detail")
     # Google's words, shown to the surveyor: scrubbed of anything key-like.
     return REJECTED_MESSAGE.format(cause=scrub(text) or "no detail")
