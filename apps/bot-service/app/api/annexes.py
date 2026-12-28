@@ -34,7 +34,7 @@ from app.reports.db import SessionLocal
 from app.reports.models import Report
 from app.reports.review import review_state
 from app.reports.schema import AnnexBLabourItem, CoverPageInfo, InsuranceDetails, TyreCondition, VehicleInfo
-from app.reports.synthesize_annexes import cents, synthesize_annexes_for_report
+from app.reports.synthesize_annexes import labour_lines, synthesize_annexes_for_report
 from app.reports.taxonomy import body_type_for
 
 logger = logging.getLogger(__name__)
@@ -142,17 +142,9 @@ def save_annex_b(report_id: str, body: AnnexBSave, user: CurrentUser = Depends(e
     db = SessionLocal()
     try:
         r = _editable(db, report_id)
-        items = []
-        for item in body.items:
-            row = item.model_dump()
-            row["description"] = " ".join(row["description"].split())
-            if not row["description"]:
-                continue
-            row["item_no"] = f"{len(items) + 1}.0"
-            # To the cent, half a cent up, as every figure in the report.
-            row["workshop_est"] = cents(row.get("workshop_est"))
-            row["adjusted_cost"] = cents(row.get("adjusted_cost"))
-            items.append(row)
+        # Blank lines dropped, the rest numbered, each figure to the cent --
+        # as POST / PUT /reports keep the annex_b they carry.
+        items = labour_lines(item.model_dump() for item in body.items)
         data = dict(r.data or {})
         data["annex_b"] = {"items": items}
         data = synthesize_annexes_for_report(data)

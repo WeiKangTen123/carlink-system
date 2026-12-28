@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -120,7 +121,7 @@ from app.config import settings
 from app.intake import pipeline, public
 from app.intake.cleanup import draft_deletes_at, last_photo_at
 from app.intake.photos import first_photo_paths, is_readable_image, remove_intake_dir
-from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions
+from app.reports import accuracy, annex_lines, knowledge, observations, owners, retention, suggestions, synthesize_annexes
 from app.parts import catalogue
 from app.parts import components as learned_components
 from app.parts import learn, learned_links
@@ -1101,6 +1102,25 @@ class CreateReportRequest(BaseModel):
     temp_photo_paths: list[str] = []
 
 
+# The annexes a draft carries. POST /reports and PUT /reports/{id} take them
+# too (the dashboard saves them with PUT .../annex-a, -b and -c), and work
+# them out as those saves do (synthesize_annexes).
+ANNEX_KEYS = frozenset({"annex_a", "annex_b", "annex_c"})
+
+
+def _annexes_worked_out(data: dict) -> dict:
+    """A draft's annexes worked out as the annex saves work them: Annex B's
+    lines kept as PUT .../annex-b keeps them (labour_lines: a line with no
+    job dropped, as the PDF never prints one, the rest numbered again --
+    review of #164, L1), then each figure to the cent and every total from
+    the lines (synthesize_annexes)."""
+    data = dict(data)
+    annex_b = data.get("annex_b")
+    if isinstance(annex_b, dict):
+        data["annex_b"] = {**annex_b, "items": synthesize_annexes.labour_lines(annex_b.get("items") or [])}
+    return synthesize_annexes.synthesize_annexes_for_report(data, scaffold_annex_a=False)
+
+
 def _checked_temp_paths(paths: list[str], user: CurrentUser) -> list[str]:
     """temp_photo_paths arrive from the browser, which only ever got them
     from /reports/{id}/upload-photos -- so
@@ -1174,6 +1194,12 @@ def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current
             settle_sent_lines(None, [it for it in annex["items"] if isinstance(it, dict)])
     finally:
         db.close()
+    if body.draft.model_fields_set & ANNEX_KEYS:
+        # Annexes sent with the case (an API client: the dashboard's cases
+        # come from New Intake) worked out as every annex save works them --
+        # each figure to the cent, the adjusted costs and totals from the
+        # lines -- never stored as sent (review R2-L1 of #149).
+        data = _annexes_worked_out(data)
 
     # Photos and PDF first, the database row last, so no SQLite write lock
     # is held while Chromium renders (it used to flush the row first and
@@ -1332,6 +1358,16 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
             except catalogue.BadCatalogueRef:
                 raise ApiError(422, "A catalogue part on Annex A is no longer on this case.", "catalogue_ref")
             data["annex_a"] = {**(data.get("annex_a") or {}), "items": items}
+        annexes_sent = bool(ANNEX_KEYS & set(sent))
+        if annexes_sent:
+            # An annex sent here (an API client: the dashboard's Edit form
+            # sends none) is worked out as every annex save works it -- each
+            # figure to the cent, adjusted costs and totals from the lines --
+            # before the PDF prints it, never stored as sent (review R2-L1
+            # of #149). A table sent empty stays empty.
+            data = _annexes_worked_out(data)
+            if "annex_a" in sent:
+                items = [dict(it) for it in data["annex_a"]["items"]]
         r.data = data
 
         # New photos from this edit get appended after whatever's already
@@ -1384,6 +1420,11 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
             catalogue.checked_refs(db, r.id, items, drop_invalid=True)
             r.data = {**r.data, "annex_a": {**(r.data.get("annex_a") or {}), "items": items}}
             catalogue.sync_accepted(db, r.id, items, user)
+        if annexes_sent:
+            # Again on the case as it is now: an annex another save committed
+            # during the render, taken from the stored row above, sums with
+            # this one (the same figures stay the same).
+            r.data = _annexes_worked_out(r.data)
         db.commit()
         # Only now: a save refused after the render (409) leaves the
         # uploads where they were, for the same form to send again.
@@ -1852,7 +1893,7 @@ def _number(value, cast, fallback):
         return fallback
     try:
         return cast(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):  # OverflowError: int(Infinity)
         return fallback
 
 
@@ -2061,6 +2102,16 @@ async def sign_off_report(
         # the dashboard saves them there now and sends nothing here.
         annex_c_now = (r.data or {}).get("annex_c") or {}
         quantum = _number(body_data.get("agreed_quantum"), float, annex_c_now.get("agreed_lump_sum"))
+        # NaN or Infinity (a bare JSON literal, or the string "nan") is no
+        # figure to sign: cents() would make it 0.0, signed off at S$0.00
+        # with nobody told (review of #164, L2).
+        if isinstance(quantum, float) and not math.isfinite(quantum):
+            raise ApiError(422, "The agreed quantum must be a number, such as 1500.00.", "bad_quantum")
+        # To the cent, half a cent up, as the letter prints it (renderer:
+        # cents), so the sign-off, Annex C and final_approved_cost say the
+        # same figure: 150.005 is 150.01 everywhere (review R2-L1 of #149).
+        if quantum is not None:
+            quantum = synthesize_annexes.cents(quantum)
         days = _number(body_data.get("turnaround_days"), int, annex_c_now.get("repair_days"))
         title = body_data.get("signatory_title")
         title = title.strip()[:120] if isinstance(title, str) and title.strip() else None
@@ -2365,10 +2416,7 @@ def _enrich_single_report_data(raw_data: dict) -> dict:
             name = " ".join(filter(None, [vinfo.get("make"), vinfo.get("model")]))
             data["vehicle_details"] = " - ".join(filter(None, [vinfo.get("plate_number"), name]))
     data["vehicle_info"] = vinfo
-
-    from app.reports.synthesize_annexes import synthesize_annexes_for_report
-
-    return synthesize_annexes_for_report(data)
+    return synthesize_annexes.synthesize_annexes_for_report(data)
 
 
 def _is_signed_off(r: Report) -> bool:

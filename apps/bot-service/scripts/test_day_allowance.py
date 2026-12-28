@@ -594,7 +594,7 @@ def own_key() -> None:
 
     def staging_capped(key, model_id):
         if key.source == "company":
-            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300")
+            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300", day=True)
         return real_slot(key, model_id)
 
     for label, refused, company in (("his key 401, the company key's day spent on every model", refused_401, "spent"),
