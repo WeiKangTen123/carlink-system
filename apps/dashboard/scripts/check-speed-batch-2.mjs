@@ -360,11 +360,31 @@ check(/useEffect\(\(\) => afterPageSettles\(prefetchLaterSteps\), \[\]\);/.test(
   check(/const \[Shown, setShown\] = useState<ComponentType<P>>\(\(\) => ready \?\? Lazy\);/.test(src),
     "...chosen once per mount (a mounted tab is never swapped and remounted, losing what it holds)");
   // Review M2: a part whose code can't be fetched stays in its place (the
-  // browser smoke blocks Annex A's code for real: QA-G12-9).
-  check(/return createElement\(PartBoundary, \{ floating, onRetry \}, createElement\(Shown, props\)\);/.test(src)
-    && /static getDerivedStateFromError\(\) \{\s*return \{ failed: true \};/.test(src)
+  // browser smoke blocks Annex A's code for real: SPEED2-LAZY).
+  check(/return createElement\(PartBoundary, \{ floating, onRetry, onClose \}, createElement\(Shown, props\)\);/.test(src)
+    && /static getDerivedStateFromError\(error: unknown\): Partial<BoundaryState> \{\s*return \{ failed: true, fetchFailed: isFetchFailure\(error\), dismissed: false \};/.test(src)
     && /setShown\(\(\) => C\);/.test(src),
     "lazyPart: every part sits in its own error boundary (Couldn't load + Try again, which fetches again and then draws the part)");
+  // Re-check R2: only a failed download is called a connection problem; a
+  // bug while drawing says to save and reload.
+  const { isFetchFailure } = await import("../components/lazyPart.ts");
+  const chunkErr = Object.assign(new Error("Loading chunk 123 failed."), { name: "ChunkLoadError" });
+  const fetchy = [chunkErr, new Error("Failed to load chunk /_next/static/chunks/abc.js from module 42"),
+    new TypeError("Failed to fetch dynamically imported module: https://x.test/a.js"),
+    new TypeError("error loading dynamically imported module"), new TypeError("Importing a module script failed.")];
+  const bugs = [new TypeError("Cannot read properties of undefined (reading 'items')"), new Error("boom"), null, undefined, "x"];
+  check(fetchy.every((e) => isFetchFailure(e)) && bugs.every((e) => !isFetchFailure(e)),
+    "lazyPart: a failed download (webpack, Turbopack, Chrome/Firefox/Safari words) is told apart from a bug while drawing",
+    `fetch ${fetchy.map((e) => isFetchFailure(e))}, bugs ${bugs.map((e) => isFetchFailure(e))}`);
+  check(src.includes("check the connection") && src.includes("Save your other changes, then reload the page.")
+    && /fetchFailed\s*\?\s*"Couldn't load this part of the page \(check the connection\)/.test(src),
+    "...the note says 'check the connection' only for a failed download, else 'save your other changes, then reload'");
+  // Re-check R1: a floating note (drawer, dialog, viewer, preview) can be
+  // closed with the part's own onClose; a tab's or step's note has no Close.
+  check(/const onClose = floating && typeof own === "function"/.test(src)
+    && /floating && onClose\s*\?\s*createElement\("button"[^)]*onClick: this\.close[^)]*\}, "Close"\)/.test(src)
+    && /close = \(\) => \{\s*this\.setState\(\{ dismissed: true \}\);\s*this\.props\.onClose\?\.\(\);/.test(src),
+    "lazyPart: a floating 'Couldn't load' note has Close, which closes the drawer or dialog as its own onClose would");
 }
 check(lazyDyn(client, "@/components/PdfPreviewModal", "PdfPreviewModal", floatingLoading, true) && !staticImport(client, "@/components/PdfPreviewModal"),
   "Cases list: the PDF preview loads on its first opening");
