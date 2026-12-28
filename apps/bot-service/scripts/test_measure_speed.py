@@ -208,8 +208,8 @@ def check_dashboard_still_matches() -> None:
     assert "Uploading" in src["components/intake/UploadStep.tsx"] and "Uploaded" in src["components/intake/UploadStep.tsx"]
     models = {p.name: p.stat().st_size for p in (DASHBOARD / "public" / "assets" / "vehicles").glob("*.glb")}
     assert max(models, key=models.get) == "hatchback.v2.glb", models
-    blueprint = src["components/VehicleBlueprint3D.tsx"]
-    assert 'hatchback: "/assets/vehicles/hatchback.v2.glb"' in blueprint
+    model_paths = (DASHBOARD / "lib" / "vehicleModels.ts").read_text(encoding="utf-8")  # MODEL_PATHS (QA-G12-5)
+    assert 'hatchback: "/assets/vehicles/hatchback.v2.glb"' in model_paths
     zones = (DASHBOARD / "lib" / "vehicleZones.ts").read_text(encoding="utf-8")
     assert 'if (norm === "hatchback") return "hatchback";' in zones, "a stated Hatchback still draws the hatchback"
     ok(f"every selector is there; the hatchback ({models['hatchback.v2.glb'] // 1024} KB) is the biggest of {len(models)} models")

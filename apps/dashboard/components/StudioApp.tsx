@@ -21,14 +21,14 @@ import { ReviewProgress, ReviewTabCount, type ReviewSection } from "@/components
 import { useCaseReview } from "@/lib/fieldReview";
 import { useCaseState, type CaseSection } from "@/lib/caseState";
 import { formatSgtDateTime } from "@/lib/caseFields";
+import { openingTab, type CaseTab } from "@/lib/caseTabs";
 
 export { severityClass } from "@/lib/caseFields";
 
 /** The case page's five tabs mirror the firm's workbook (Cover Page, Annex
  * A, Annex B, Annex C) plus the detection that feeds them. What the report
- * never prints lives in the Case record drawer, not a sixth tab. */
-type CaseTab = "detection" | "cover" | "annexA" | "annexB" | "annexC";
-
+ * never prints lives in the Case record drawer, not a sixth tab. Their ids
+ * and which one a ?tab= opens: lib/caseTabs.ts (the server page needs it). */
 const TABS: { id: CaseTab; no: number; label: string; section?: CaseSection; review: ReviewSection }[] = [
   { id: "detection", no: 1, label: "Damage detection", review: "damage" },
   { id: "cover", no: 2, label: "Cover page", section: "cover", review: "cover" },
@@ -36,12 +36,6 @@ const TABS: { id: CaseTab; no: number; label: string; section?: CaseSection; rev
   { id: "annexB", no: 4, label: "Annex B", section: "annexB", review: "annex_b" },
   { id: "annexC", no: 5, label: "Annex C", section: "annexC", review: "annex_c" },
 ];
-
-/** `value` as one of the five tabs, or null for anything else (a ?tab= from
- * a link is checked here before it opens anything). */
-function asCaseTab(value: string | null | undefined): CaseTab | null {
-  return TABS.find((t) => t.id === value)?.id ?? null;
-}
 
 export function StudioApp({ report, initialTab }: { report: ReportDetail; initialTab?: string }) {
   const router = useRouter();
@@ -74,7 +68,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
   const [previewOpen, setPreviewOpen] = useState(false);
 
   // Damage detection, unless the link asked for another tab (?tab=annexA).
-  const [activeTab, setActiveTab] = useState<CaseTab>(() => asCaseTab(initialTab) ?? "detection");
+  const [activeTab, setActiveTab] = useState<CaseTab>(() => openingTab(initialTab));
   // A tab is mounted on first open and then kept (display: none), so what
   // was fetched there (suggested lines) or typed stays on coming back.
   const [opened, setOpened] = useState<Record<CaseTab, boolean>>(() => ({
@@ -83,7 +77,7 @@ export function StudioApp({ report, initialTab }: { report: ReportDetail; initia
     annexA: false,
     annexB: false,
     annexC: false,
-    [asCaseTab(initialTab) ?? "detection"]: true,
+    [openingTab(initialTab)]: true,
   }));
   const showTab = (tab: CaseTab) => {
     setActiveTab(tab);

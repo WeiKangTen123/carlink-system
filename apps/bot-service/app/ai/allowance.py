@@ -83,9 +83,12 @@ class DaySpent(Exception):
     left was skipped -- so the intake's message (pipeline._friendly_error)
     finds "quota" in it, and the run log keeps these words."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, sent: bool = False):
+        # sent: Google's own 429 said so just now (call_structured's cause
+        # after an own key it refused; review R2-1 of #155).
         super().__init__(
-            f"{model}: this key's free daily quota is used up until midnight Pacific time (no request sent)"
+            f"{model}: this key's free daily quota is used up until midnight Pacific time "
+            + ("(Google said so)" if sent else "(no request sent)")
         )
 
 

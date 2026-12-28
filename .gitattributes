@@ -1,0 +1,3 @@
+# The PC copy's scripts also run on Linux (server_part.sh is sent to the
+# server): keep them LF in every checkout, whatever core.autocrlf says.
+infra/pc-backup/*.sh text eol=lf

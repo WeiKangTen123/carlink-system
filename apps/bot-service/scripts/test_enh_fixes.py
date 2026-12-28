@@ -872,10 +872,12 @@ def f1_worthy_real_errors() -> None:
               f"{'falls back' if worthy else 'never falls back'}: {label}",
               (type(exc).__name__, cause, [(x.get("model"), x.get("outcome"), x.get("busy")) for x in tries]))
     exc, tries = real_failure({a: "busy", b: "busy"}, spent=(b,))
-    check(type(exc) is RuntimeError and isinstance(exc.__cause__, allowance.DaySpent)
-          and allowance.day_spent_error(exc) and [x["outcome"] for x in tries][-1] == "day_spent",
-          "... the mixed case's real shape: a RuntimeError chained from the skipped model's DaySpent "
-          "(what the old rule read as a used-up day)", (type(exc).__name__, type(exc.__cause__).__name__))
+    check(type(exc) is RuntimeError and not isinstance(exc.__cause__, allowance.DaySpent)
+          and "503" in str(exc.__cause__) and not allowance.day_spent_error(exc)
+          and [x["outcome"] for x in tries][-1] == "day_spent",
+          "... the mixed case's real shape: the last try is the skip, but the RuntimeError is chained from the busy "
+          "try's error (QA-G3-2; it was the skipped model's DaySpent, which the old rule read as a used-up day)",
+          (type(exc).__name__, type(exc.__cause__).__name__, str(exc.__cause__)[:80]))
 
     # End to end: the read's chain's last model spent for the day, the first
     # busy -- F1 on falls back (before: failed); off, fails as before.

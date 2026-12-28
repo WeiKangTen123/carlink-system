@@ -86,6 +86,7 @@ from telegram.helpers import escape_markdown
 from app.config import settings
 from app.ai import runs
 from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready, resolve_keys
+from app.ai.quota_guard import day_stopped
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
 from app.channels import telegram_public as tg_public
@@ -1978,6 +1979,21 @@ async def draft_and_reply(update: Update, session, description: str, redrafting:
     return await _light_draft_and_reply(update, session, description, redrafting, user=user)
 
 
+def _log_draft_failure(exc: BaseException) -> None:
+    """A drafting call that failed, logged with its type and where, never
+    its text: an error's text can carry a request, and with it a key (as
+    _on_error). Today's AI allowance used up, or the staging lane's cap
+    (quota_guard.day_stopped), is an expected stop, not a fault: a WARNING
+    with no traceback (QA-G3-5), so a "0 ERROR lines" check stays clean;
+    every other failure is still an ERROR -- a staging lane refused for its
+    set-up (no shared folder) too (review R2 of #155)."""
+    if day_stopped(exc):
+        logger.warning("AI drafting stopped: today's AI allowance is used up (%s)", type(exc).__name__)
+        return
+    logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
+                 "".join(traceback.format_tb(exc.__traceback__)))
+
+
 async def _light_draft_and_reply(update: Update, session, description: str, redrafting: bool = False, *,
                                  user: Linked, claim: bool = True) -> bool:
     """draft_and_reply's own drafting: one drafting call (flow.build_draft).
@@ -2018,8 +2034,7 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
     except Exception as exc:
         # Its type and where, never its text: an error's text can carry a
         # request, and with it a key (as _on_error).
-        logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
-                     "".join(traceback.format_tb(exc.__traceback__)))
+        _log_draft_failure(exc)
         if msg_target:
             await msg_target.reply_text(DRAFT_FAILED)
         return False
@@ -3278,8 +3293,7 @@ async def _chat_full_correct(update: Update, session, *, user: Linked, new_photo
         return False
     except Exception as exc:
         # Its type and where, never its text (as the light path).
-        logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
-                     "".join(traceback.format_tb(exc.__traceback__)))
+        _log_draft_failure(exc)
         if msg_target:
             await msg_target.reply_text(DRAFT_FAILED)
         return False

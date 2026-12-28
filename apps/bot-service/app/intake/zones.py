@@ -610,9 +610,11 @@ UNREAD_ERROR = "error"
 
 
 def unread_reason(exc: BaseException, tries: list[dict]) -> str:
-    """A failed zone call's code for zones_unread (above)."""
-    failed = [a for a in tries if a.get("outcome") != "ok"]
-    if failed and failed[-1].get("busy"):
+    """A failed zone call's code for zones_unread (above). "Busy" by the last
+    try Google answered (runs.sent_failures): a model skipped for its spent
+    day after a busy one leaves it busy (review R3 of #155, as QA-G3-2)."""
+    sent = runs.sent_failures(tries)
+    if sent and sent[-1].get("busy"):
         return UNREAD_BUSY
     return runs.error_code_for(exc, tries)
 
