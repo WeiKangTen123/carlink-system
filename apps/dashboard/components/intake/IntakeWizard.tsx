@@ -44,6 +44,7 @@ import {
   type PhotoKind,
 } from "@/lib/intake";
 import { afterPageSettles } from "@/components/LazyThumb";
+import { lazyPart } from "@/components/lazyPart";
 import type { RevealRequest } from "./ReviewStep";
 import { UndoToast } from "./UndoToast";
 import { UploadStep, type UploadItem } from "./UploadStep";
@@ -60,18 +61,28 @@ function StepLoading() {
 // New case opens on step 1 (photos): the later steps, the filing check and
 // a public sender's card load their code when first needed, and once the
 // page has settled (prefetchLaterSteps), so the first script is smaller
-// (QA-G12 speed). None of them is drawn on the server: they need the
+// (QA-G12 speed). Once fetched, a step opens at once, with no "Loading…" in
+// between (lazyPart). None of them is drawn on the server: they need the
 // draft, which the browser loads.
-const SortStep = dynamic(() => import("./SortStep").then((m) => m.SortStep), { ssr: false, loading: () => <StepLoading /> });
-const ReviewStep = dynamic(() => import("./ReviewStep").then((m) => m.ReviewStep), { ssr: false, loading: () => <StepLoading /> });
-const PartiesStep = dynamic(() => import("./PartiesStep").then((m) => m.PartiesStep), { ssr: false, loading: () => <StepLoading /> });
+const SortStep = lazyPart(
+  dynamic(() => import("./SortStep").then((m) => m.SortStep), { ssr: false, loading: () => <StepLoading /> }),
+  () => import("./SortStep").then((m) => m.SortStep),
+);
+const ReviewStep = lazyPart(
+  dynamic(() => import("./ReviewStep").then((m) => m.ReviewStep), { ssr: false, loading: () => <StepLoading /> }),
+  () => import("./ReviewStep").then((m) => m.ReviewStep),
+);
+const PartiesStep = lazyPart(
+  dynamic(() => import("./PartiesStep").then((m) => m.PartiesStep), { ssr: false, loading: () => <StepLoading /> }),
+  () => import("./PartiesStep").then((m) => m.PartiesStep),
+);
 const FilingCheckDialog = dynamic(() => import("./ReviewCheckDialogs").then((m) => m.FilingCheckDialog), { ssr: false });
 const PublicSenderCard = dynamic(() => import("@/components/inbox/PublicSenderCard").then((m) => m.PublicSenderCard), { ssr: false });
 
 function prefetchLaterSteps() {
-  void import("./SortStep");
-  void import("./ReviewStep");
-  void import("./PartiesStep");
+  void SortStep.prefetch();
+  void ReviewStep.prefetch();
+  void PartiesStep.prefetch();
   void import("./ReviewCheckDialogs");
 }
 

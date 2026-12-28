@@ -14,8 +14,9 @@
  *   script     four tabs, the Case record drawer, the dialogs, the photo
  *              viewer and the part picker; New case's later steps; the PDF
  *              preview. Each loads when first opened, or once the page has
- *              settled. After a `next build` the built entry scripts are
- *              checked too;
+ *              settled; a tab or step whose code is here opens at once, with
+ *              no "Loading…" (components/lazyPart.ts, run here in React).
+ *              After a `next build` the built entry scripts are checked too;
  *   QA-G12-7   a key typed on the Cover page no longer re-renders Damage
  *              detection (memo, stable props). The render count itself is
  *              measured in the browser smoke (QA-G12-7 there).
@@ -264,19 +265,25 @@ const studio = read("components/StudioApp.tsx");
 const wizard = read("components/intake/IntakeWizard.tsx");
 const detection = read("components/DamageDetectionTab.tsx");
 const partsTable = read("components/DetectedPartsTable.tsx");
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const dyn = (code, mod, name, opts) =>
-  new RegExp(`const ${name} = dynamic\\(\\(\\) => import\\("${mod.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}`).test(code);
+  new RegExp(`const ${name} = dynamic\\(\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}`).test(code);
+// A tab or step: next/dynamic inside lazyPart, with the same module to prefetch.
+const lazyDyn = (code, mod, name, opts) =>
+  new RegExp(`const ${name} = lazyPart\\(\\s*dynamic\\(\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}[^\\n]*\\n\\s*\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\),\\s*\\);`).test(code);
 const staticImport = (code, mod) => new RegExp(`^import \\{(?!\\s*type )[^}]*\\} from "${mod.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`, "m").test(code);
-const lazyCase = [["@/components/CoverTab", "CoverTab"], ["@/components/AnnexATab", "AnnexATab"], ["@/components/AnnexBTab", "AnnexBTab"],
-  ["@/components/AnnexCTab", "AnnexCTab"], ["@/components/CaseRecordDrawer", "CaseRecordDrawer"], ["@/components/AssignOwnerDialog", "AssignOwnerDialog"],
+const caseTabs = [["@/components/CoverTab", "CoverTab"], ["@/components/AnnexATab", "AnnexATab"], ["@/components/AnnexBTab", "AnnexBTab"],
+  ["@/components/AnnexCTab", "AnnexCTab"]];
+const caseDialogs = [["@/components/CaseRecordDrawer", "CaseRecordDrawer"], ["@/components/AssignOwnerDialog", "AssignOwnerDialog"],
   ["@/components/PdfPreviewModal", "PdfPreviewModal"]];
-check(lazyCase.every(([m, n]) => dyn(studio, m, n, "") && !staticImport(studio, m)),
+check(caseTabs.every(([m, n]) => lazyDyn(studio, m, n, "") && !staticImport(studio, m))
+  && caseDialogs.every(([m, n]) => dyn(studio, m, n, "") && !staticImport(studio, m)),
   "case page: the four other tabs, the drawer and the two dialogs are dynamic imports in StudioApp (none imported statically)");
 check(/import \{ ReopenCaseButton \} from "@\/components\/ReopenCaseButton";/.test(studio) && exists("components/ReopenCaseButton.tsx")
   && /export \{ ReopenCaseButton \};/.test(read("components/AnnexCTab.tsx")),
   "the header's Reopen button has its own file (Annex C's code isn't needed to start a signed-off case)");
 check(/useEffect\(\(\) => afterPageSettles\(prefetchCaseParts\), \[\]\);/.test(studio)
-  && ["CoverTab", "AnnexATab", "AnnexBTab", "AnnexCTab"].every((t) => studio.includes(`void import("@/components/${t}");`)),
+  && ["CoverTab", "AnnexATab", "AnnexBTab", "AnnexCTab"].every((t) => studio.includes(`void ${t}.prefetch();`)),
   "...and their code is fetched once the page has settled (a tab opened later is ready)");
 check(/\{recordOpen && \(\s*<CaseRecordDrawer/.test(studio) && /\{previewMounted && \(\s*<PdfPreviewModal/.test(studio),
   "the drawer is mounted while open (it draws nothing closed); the preview from its first opening on");
@@ -284,12 +291,39 @@ check(dyn(detection, "./EvidenceViewer", "EvidenceViewer", ", \\{ ssr: false \\}
   && /\{viewer !== null && \(\s*<EvidenceViewer/.test(detection), "the photo viewer loads on its first opening (it draws nothing closed)");
 check(dyn(partsTable, "./PartPicker", "PartPicker", ", \\{ ssr: false \\}") && !staticImport(partsTable, "./PartPicker")
   && /return readOnly \? undefined : afterPageSettles\(\(\) => void import\("\.\/PartPicker"\)\);/.test(partsTable), "the part picker loads on 'Add part' (or once settled)");
-const lazySteps = [["./SortStep", "SortStep"], ["./ReviewStep", "ReviewStep"], ["./PartiesStep", "PartiesStep"],
-  ["./ReviewCheckDialogs", "FilingCheckDialog"], ["@/components/inbox/PublicSenderCard", "PublicSenderCard"]];
-check(lazySteps.every(([m, n]) => dyn(wizard, m, n, ", \\{ ssr: false") && !staticImport(wizard, m))
+const lazySteps = [["./SortStep", "SortStep"], ["./ReviewStep", "ReviewStep"], ["./PartiesStep", "PartiesStep"]];
+const lazyCards = [["./ReviewCheckDialogs", "FilingCheckDialog"], ["@/components/inbox/PublicSenderCard", "PublicSenderCard"]];
+check(lazySteps.every(([m, n]) => lazyDyn(wizard, m, n, ", \\{ ssr: false") && !staticImport(wizard, m))
+  && lazyCards.every(([m, n]) => dyn(wizard, m, n, ", \\{ ssr: false") && !staticImport(wizard, m))
   && /import type \{ RevealRequest \} from "\.\/ReviewStep";/.test(wizard),
   "New case: steps 2-4, the filing check and a public sender's card are dynamic imports (step 1 is all the page draws)");
-check(/useEffect\(\(\) => afterPageSettles\(prefetchLaterSteps\), \[\]\);/.test(wizard), "...fetched once the page has settled");
+check(/useEffect\(\(\) => afterPageSettles\(prefetchLaterSteps\), \[\]\);/.test(wizard)
+  && ["SortStep", "ReviewStep", "PartiesStep"].every((t) => wizard.includes(`void ${t}.prefetch();`)), "...fetched once the page has settled");
+
+// lazyPart, run in React: next/dynamic alone shows its "Loading…" on every
+// first mount, even with the code fetched long before (the smoke found the
+// placeholder where Annex A's lines and the review step should be).
+{
+  const { createElement } = await import("react");
+  const { renderToString } = await import("react-dom/server");
+  const { lazyPart } = await import("../components/lazyPart.ts");
+  const Lazy = (p) => createElement("i", null, `Loading ${p.n}`);
+  const Real = (p) => createElement("b", null, `Annex A ${p.n}`);
+  let loads = 0;
+  const Part = lazyPart(Lazy, async () => (loads += 1, Real));
+  const before = renderToString(createElement(Part, { n: 1 }));
+  await Part.prefetch();
+  const after = renderToString(createElement(Part, { n: 2 }));
+  const Broken = lazyPart(Lazy, () => Promise.reject(new Error("offline")));
+  await Broken.prefetch();
+  const broken = renderToString(createElement(Broken, { n: 3 }));
+  check(before === "<i>Loading 1</i>" && after === "<b>Annex A 2</b>" && loads === 1 && broken === "<i>Loading 3</i>",
+    "lazyPart: the next/dynamic part until the code is fetched, then the component itself at once (props passed); a failed fetch leaves next/dynamic to it",
+    `before ${before}, after ${after}, loads ${loads}, failed fetch ${broken}`);
+  const src = read("components/lazyPart.ts");
+  check(/const \[Shown\] = useState<ComponentType<P>>\(\(\) => ready \?\? Lazy\);/.test(src),
+    "...chosen once per mount (a mounted tab is never swapped and remounted, losing what it holds)");
+}
 check(dyn(client, "@/components/PdfPreviewModal", "PdfPreviewModal", ", \\{ ssr: false \\}") && !staticImport(client, "@/components/PdfPreviewModal"),
   "Cases list: the PDF preview loads on its first opening");
 
