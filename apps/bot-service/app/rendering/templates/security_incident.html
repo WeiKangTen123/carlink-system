@@ -144,6 +144,11 @@
     font-weight: 700;
     margin: 18px 0 6px;
   }
+  /* The "Summary" heading never alone at a page's foot with its table on
+     the next (review #149 R2-L2: 38-42 labour jobs): heading and table move
+     as one block. */
+  .summary-block { page-break-inside: avoid; break-inside: avoid; }
+  .summary-block .summary-title { page-break-after: avoid; break-after: avoid; }
   table.summary { width: 70%; }
   table.summary th { text-align: center; }
 
@@ -457,6 +462,7 @@
     </tfoot>
   </table>
 
+  <div class="summary-block">
   <div class="summary-title avoid-break">Summary</div>
   <table class="grid summary avoid-break">
     <thead>
@@ -486,6 +492,7 @@
       </tr>
     </tbody>
   </table>
+  </div>
 </div>
 
 <!-- =====================================================================
