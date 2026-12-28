@@ -288,7 +288,8 @@ def quota_layout_problem(root: str) -> str | None:
                 return f"something at its top that isn't one of {', '.join(f + '/' for f in QUOTA_FOLDERS)}"
         elif len(parts) == 2:
             if not stat.S_ISREG(st.st_mode) or not QUOTA_FILE.fullmatch(parts[1]):
-                return f"something in its {parts[0]}/ that isn't a quota file"
+                # A fixed text (CodeQL: nothing taken from a path reaches a log line).
+                return "something in one of its folders that isn't a quota file"
             if st.st_mode & 0o111:
                 return "a file with an exec bit"
         else:

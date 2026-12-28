@@ -553,7 +553,8 @@ def quota_layout() -> None:
     why = problem_with(lambda d: (d / "solv").mkdir())
     check(why and "top" in why and "solv" not in why, "an unexpected folder at its top: refused", repr(why))
     why = problem_with(lambda d: (d / "day" / "README.md").write_text("x"))
-    check(why and "day/" in why and "README" not in why, "an unexpected file in day/: refused", repr(why))
+    check(why and "isn't a quota file" in why and "README" not in why, "an unexpected file in day/: refused",
+          repr(why))
     why = problem_with(lambda d: (d / "day" / "sub" / "deeper").mkdir(parents=True))
     check(why is not None, "a folder inside day/ (anything deeper): refused", repr(why))
     if POSIX:
