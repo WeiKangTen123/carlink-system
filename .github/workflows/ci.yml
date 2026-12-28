@@ -90,10 +90,12 @@ jobs:
         # one before it fails (third review P8: a failure must not hide the
         # others' results); the step fails at the end. test_data_check runs the
         # app's own init_db (fourth review R1): the app's lock installed above.
+        # test_nonroot (S-M7) uses the runner's passwordless sudo and setpriv:
+        # real owners and modes in a temp folder, the app as uid 10002.
         run: |
           python -m pip install --require-hashes -r ../../infra/tests/requirements.txt
           rc=0 times=""
-          for t in compose deploy migration_check backup_restore build_pins data_check nginx_headers pc_backup; do
+          for t in compose deploy migration_check backup_restore build_pins data_check nginx_headers pc_backup nonroot; do
             echo "::group::infra/tests/test_$t.py"
             start=$SECONDS
             python ../../infra/tests/test_$t.py || { rc=1; echo "::error::infra/tests/test_$t.py failed"; }

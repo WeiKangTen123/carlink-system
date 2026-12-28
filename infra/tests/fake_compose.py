@@ -18,7 +18,11 @@ when CARLINK_RELEASE is MOCK_UP_FAIL_RELEASE -- removes the MOCK_SLEPT marker
 (new containers), and for the release MOCK_DATA_STEP_RELEASE writes a
 one-time step's mark into production's database (a data step at start-up);
 for MOCK_SCHEMA_RELEASE it changes the schema (MOCK_SCHEMA_CHANGE: additive,
-drop, retype, unique_index, reassert).
+drop, retype, unique_index, reassert). S-M7: `up` also writes, per
+container, who it runs as (the rendered `user`, "" for none) into
+MOCK_USERS_DIR/<container name>, which the docker shim's inspect answers
+{{.Config.User}} from; `run` (deploy.sh's one-off storage_owner container)
+exits with MOCK_RUN_EXIT (0).
 Anything else exits 0.
 """
 import json
@@ -100,6 +104,14 @@ def main(argv: list[str]) -> int:
         code = int(os.environ.get("MOCK_UP_EXIT", "0"))
         if code == 0 and os.environ.get("MOCK_SLEPT"):
             Path(os.environ["MOCK_SLEPT"]).unlink(missing_ok=True)
+        if code == 0 and os.environ.get("MOCK_USERS_DIR"):
+            r = render_active(files, project)
+            if isinstance(r, int):
+                return r
+            users = Path(os.environ["MOCK_USERS_DIR"])
+            users.mkdir(parents=True, exist_ok=True)
+            for body in r["services"].values():
+                (users / body["container_name"]).write_text(str(body.get("user") or ""), encoding="utf-8")
         if code == 0 and release and release == os.environ.get("MOCK_DATA_STEP_RELEASE"):
             # The release's start runs a one-time data step: its mark in
             # production's database (what deploy.sh compares).
@@ -135,6 +147,8 @@ def main(argv: list[str]) -> int:
             con.commit()
             con.close()
         return code
+    if cmd == "run":
+        return int(os.environ.get("MOCK_RUN_EXIT", "0"))
     if cmd != "config":
         return 0
     if "--services" in rest:
@@ -164,6 +178,8 @@ def main(argv: list[str]) -> int:
     for svc, body in r["services"].items():
         s = {"container_name": body.get("container_name"),
              "environment": {k: (v if v is not None else "") for k, v in (body.get("environment") or {}).items()}}
+        if body.get("user"):
+            s["user"] = str(body["user"])
         ports = []
         for p in body.get("ports") or []:
             parts = p.split(":")

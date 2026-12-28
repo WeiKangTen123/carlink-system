@@ -385,6 +385,71 @@ After a roll forward the switches apply again at once (the rows are kept).
 Measure's "versions side by side" groups runs by their stamps, so runs made
 before and after the rollback stay apart.
 
+### Rolling back past the non-root api and bot (S-M7)
+
+From this release the api and the bot may run as the image's `carlink` user
+(10002:10002; `CARLINK_RUN_AS=carlink` in the stack's `infra/.env`;
+infra/README.md "Non-root api and bot").
+
+- **Going back to a release from before it**: nothing to do for the data.
+  That release's compose names no user, so its image's own (root) runs it:
+  root reads and writes the carlink user's files, and deploy.sh skips the
+  ownership step for it. Leave `CARLINK_RUN_AS` as it is (the old compose
+  ignores it). If staging runs as carlink meanwhile, its AI calls are
+  refused until production is forward again (deploy.sh warns; production
+  is not affected) -- or set staging back to `CARLINK_RUN_AS=root` and
+  `bash /opt/carlink-staging/infra/compose.sh staging up -d`.
+- **Rolling forward again**: deploy.sh's ownership step runs before the
+  start and fixes what the root release wrote meanwhile (owners only, never
+  contents). The smoke's "runs as carlink" and in-container data lines
+  must say ok. **Roll forward only with a deploy.sh from this release or
+  newer** (`git -C <checkout> show <commit>:infra/deploy.sh | grep -q storage_owner`):
+  an older deploy.sh (e.g. a checkout still at the old release) starts
+  carlink with no step -- the smoke then fails and rolls back, nothing is
+  lost, but nothing moves forward. If only an older one is at hand, set
+  `CARLINK_RUN_AS=root` first.
+- **Back to root without a code rollback** (the switch alone): set
+  `CARLINK_RUN_AS=root` in `infra/.env`, then
+  `bash infra/compose.sh <env> up -d` (production: from a clone at a
+  reviewed commit, as always); the smoke then says "runs as root".
+- **The ownership step failed during a deploy**: the api and bot started as
+  root, as before (production: a WARN, exit 2; staging: FAIL). Nothing was
+  lost. Read its `storage-owner: FAIL` lines (they name areas, not files),
+  fix, deploy again -- or set `CARLINK_RUN_AS=root` until then. To see
+  which entries aren't right, on the server, as root (**their output holds
+  case names and plates: look at it on the server, never paste or copy it
+  into chat, a ticket or a PR**):
+
+      # the data volume (secrets: /app/secrets instead of /app/storage)
+      v=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/storage"}}{{.Source}}{{end}}{{end}}' carlink_api)
+      sudo find "$v" ! -user 10002 -printf '%m %u:%g %p\n' | head -50
+      # the shared AI folder
+      sudo find /opt/carlink-ai-shared \( ! -group 10002 -o -type d ! -perm 2770 -o -type f ! -perm 660 \) -printf '%m %u:%g %p\n'
+
+  (`carlink_staging_api` for staging.)
+- **"the shared AI folder was LEFT ALONE"** (the step's WARN): the folder
+  mounted as the shared AI folder isn't laid out as one (something other
+  than `day/ window/ locks/ allowance/` and their quota files, an exec bit,
+  a symlink): nothing there was changed; the api and bot still start as
+  carlink. If it shows in production, set `CARLINK_RUN_AS=root` again at
+  once ("Back to root without a code rollback" above). Before switching
+  any stack on, look at the names on the server -- `sudo ls -laR
+  /opt/carlink-ai-shared` -- and never paste them anywhere: only `day/v1-<hash>.json`, `window/v1-<hash>.json`,
+  `locks/v1-<hash>.lock`, `allowance/days.json|.lock` and `.<name>.<x>.tmp`
+  belong there. Also check which folder was mounted: `deploy.sh` takes
+  `CARLINK_AI_SHARED_DIR` from the shell that runs it (unset =
+  `/opt/carlink-ai-shared`) and passes it to compose itself, overriding
+  any value in `infra/.env` -- `echo "${CARLINK_AI_SHARED_DIR-unset}"` in
+  that shell.
+- **The smoke's shared AI folder WARN** (exit 4: production WARN with no
+  rollback, staging FAIL): this stack can't read or write some of the
+  shared folder -- the other stack's files (a root release from before
+  S-M7) or its modes, not this release. Production's AI uses its own
+  window for them meanwhile. `bash infra/compose.sh <env> up -d` runs the
+  step again (or the other stack's next deploy does).
+- **A restore** keeps the live database file's owner (restore.sh), so the
+  carlink user keeps writing it; `--smoke-only` afterwards checks it.
+
 ------
 
 ## 2. Restore a backup

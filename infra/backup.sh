@@ -94,7 +94,10 @@
 #         (the api makes no new secret for a database that already has keys:
 #         System info says "lost"), then put the file at
 #         "$(docker volume inspect infra_ai_secrets --format '{{.Mountpoint}}')/ai-keys.secret"
-#         (chmod 600). The api and the bot pick it up at their next use.
+#         (chmod 600; and chown 10002:10002 when the stack runs as the carlink
+#         user, CARLINK_RUN_AS=carlink -- or start it with deploy.sh /
+#         compose.sh up, whose ownership step does it). The api and the bot
+#         pick it up at their next use.
 # Without the old file, start over instead (every saved own key is deleted;
 # people add theirs again; sealed company keys are kept but show "needs
 # re-entering" in Settings > Company until an admin adds them again, and

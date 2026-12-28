@@ -226,6 +226,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
         echo "  docker cp $HOME_DIR/cases $CONTAINER:$B/cases       # one folder per case, 1600 px photos"
         echo "  docker cp $HOME_DIR/key.json $CONTAINER:$B/key.json"
         echo "  docker cp $HOME_DIR/reports $CONTAINER:$B/reports   # the CL report spreadsheets"
+        echo "  docker exec -u 0 $CONTAINER chown -R 10002:10002 $B   # docker cp makes them root's; the app's carlink user reads them"
     } >&2
     exit 1
 fi
@@ -334,6 +335,10 @@ fi
 # Fresh scratch for this label; the shared inputs and the sort cache stay.
 docker exec "$CONTAINER" sh -c 'umask 077 && mkdir -p "$1/code" "$1/out" "$1/sortcache" && chmod 700 "$1" && rm -rf "$1/code/$2" "$1/$2"' sh "$B" "$LABEL"
 docker cp "$CODE" "$CONTAINER:$B/code/$LABEL"
+# docker cp makes the copy root's, and this script's umask 077 makes it 0600:
+# the image's carlink user (S-M7, fixed 10002:10002) must read it when the
+# stack runs as carlink (harmless while it runs as root).
+docker exec -u 0 "$CONTAINER" chown -R 10002:10002 "$B/code/$LABEL"
 # The live storage's rate-limit window, shared through a symlink. mkdir -p
 # only creates it when the live app has never made a call (what its first
 # call would do). rm -rf of the scratch folder above removes a link, never

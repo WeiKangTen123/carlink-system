@@ -37,6 +37,17 @@ x-bot-service: &bot-service
   # docker stop's SIGTERM on to python, as before. Staging gets it from here
   # too (its override doesn't change it).
   init: true
+  # Who the api and the bot run as (S-M7, QA-G13-10): root -- the default,
+  # as before -- or carlink, the image's own user (fixed 10002:10002,
+  # apps/bot-service/Dockerfile), from CARLINK_RUN_AS in the stack's
+  # infra/.env. Nothing else: deploy.sh refuses any other value, because the
+  # volumes and the shared AI folder are owned by that number in BOTH
+  # stacks. Before a stack's api and bot start as carlink, deploy.sh (and
+  # compose.sh up) makes their data theirs (app/ops/storage_owner.py, run as
+  # root; it changes only what isn't theirs yet). Staging first, then
+  # production, each only once both stacks run this release
+  # (infra/README.md "Non-root api and bot").
+  user: ${CARLINK_RUN_AS:-root}
   environment:
     - GEMINI_API_KEY=${GEMINI_API_KEY:?GEMINI_API_KEY must be set}
     # Optional here (a staging stack runs without a bot); infra/deploy.sh
