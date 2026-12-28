@@ -801,6 +801,7 @@ def website_messages() -> None:
 
     # (getattr: on master's code these names don't exist yet -- a failed check, not a crash.)
     unreached = getattr(pipeline, "UNREACHED_MESSAGE", "<no UNREACHED_MESSAGE>")
+    not_asked = getattr(pipeline, "NOT_ASKED_MESSAGE", "<no NOT_ASKED_MESSAGE>")
     allowance.clear()
     with t.Settings(**production()):
         try:
@@ -811,10 +812,13 @@ def website_messages() -> None:
         except Exception as exc:
             stopped = exc
     said = pipeline._friendly_error(stopped) if stopped is not None else ""
-    check(isinstance(stopped, RuntimeError) and stopped.__cause__ is None and said == unreached
-          and plain(said) and "press Retry in a few minutes" in said,
-          "a call stopped before its first try (deadline past, nothing sent, no cause): 'press Retry in a few "
-          "minutes', not 'rejected ... Retrying won't help'", (repr(stopped), said))
+    check(isinstance(stopped, RuntimeError) and stopped.__cause__ is None and said == not_asked
+          and plain(said) and "press Retry in a few minutes" in said and "reach Google" not in said,
+          "a call stopped before its first try (deadline past, nothing sent, no cause): 'the AI couldn't be "
+          "asked ... press Retry in a few minutes' -- not 'rejected ... Retrying won't help', nor 'couldn't "
+          "reach Google' (our own wait, review of #164 L4)", (repr(stopped), said))
+    said = pipeline._friendly_error(RuntimeError("All Gemini fallback models () failed across 1 configured API key(s)."))
+    check(said == not_asked, "... no model to try (no cause either): the same neutral words", said)
     for label, exc in (("a connection reset (ConnectionResetError)", every_model(ConnectionResetError("reset by peer"))),
                        ("httpx's ConnectError", every_model(RuntimeError("ConnectError: [Errno 111] Connection refused")))):
         said = pipeline._friendly_error(exc)

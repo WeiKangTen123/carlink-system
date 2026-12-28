@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1107,6 +1108,19 @@ class CreateReportRequest(BaseModel):
 ANNEX_KEYS = frozenset({"annex_a", "annex_b", "annex_c"})
 
 
+def _annexes_worked_out(data: dict) -> dict:
+    """A draft's annexes worked out as the annex saves work them: Annex B's
+    lines kept as PUT .../annex-b keeps them (labour_lines: a line with no
+    job dropped, as the PDF never prints one, the rest numbered again --
+    review of #164, L1), then each figure to the cent and every total from
+    the lines (synthesize_annexes)."""
+    data = dict(data)
+    annex_b = data.get("annex_b")
+    if isinstance(annex_b, dict):
+        data["annex_b"] = {**annex_b, "items": synthesize_annexes.labour_lines(annex_b.get("items") or [])}
+    return synthesize_annexes.synthesize_annexes_for_report(data, scaffold_annex_a=False)
+
+
 def _checked_temp_paths(paths: list[str], user: CurrentUser) -> list[str]:
     """temp_photo_paths arrive from the browser, which only ever got them
     from /reports/{id}/upload-photos -- so
@@ -1185,7 +1199,7 @@ def create_report(body: CreateReportRequest, user: CurrentUser = Depends(current
         # come from New Intake) worked out as every annex save works them --
         # each figure to the cent, the adjusted costs and totals from the
         # lines -- never stored as sent (review R2-L1 of #149).
-        data = synthesize_annexes.synthesize_annexes_for_report(data, scaffold_annex_a=False)
+        data = _annexes_worked_out(data)
 
     # Photos and PDF first, the database row last, so no SQLite write lock
     # is held while Chromium renders (it used to flush the row first and
@@ -1351,7 +1365,7 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
             # figure to the cent, adjusted costs and totals from the lines --
             # before the PDF prints it, never stored as sent (review R2-L1
             # of #149). A table sent empty stays empty.
-            data = synthesize_annexes.synthesize_annexes_for_report(data, scaffold_annex_a=False)
+            data = _annexes_worked_out(data)
             if "annex_a" in sent:
                 items = [dict(it) for it in data["annex_a"]["items"]]
         r.data = data
@@ -1410,7 +1424,7 @@ def update_report(report_id: str, body: CreateReportRequest, user: CurrentUser =
             # Again on the case as it is now: an annex another save committed
             # during the render, taken from the stored row above, sums with
             # this one (the same figures stay the same).
-            r.data = synthesize_annexes.synthesize_annexes_for_report(r.data, scaffold_annex_a=False)
+            r.data = _annexes_worked_out(r.data)
         db.commit()
         # Only now: a save refused after the render (409) leaves the
         # uploads where they were, for the same form to send again.
@@ -1879,7 +1893,7 @@ def _number(value, cast, fallback):
         return fallback
     try:
         return cast(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):  # OverflowError: int(Infinity)
         return fallback
 
 
@@ -2088,6 +2102,11 @@ async def sign_off_report(
         # the dashboard saves them there now and sends nothing here.
         annex_c_now = (r.data or {}).get("annex_c") or {}
         quantum = _number(body_data.get("agreed_quantum"), float, annex_c_now.get("agreed_lump_sum"))
+        # NaN or Infinity (a bare JSON literal, or the string "nan") is no
+        # figure to sign: cents() would make it 0.0, signed off at S$0.00
+        # with nobody told (review of #164, L2).
+        if isinstance(quantum, float) and not math.isfinite(quantum):
+            raise ApiError(422, "The agreed quantum must be a number, such as 1500.00.", "bad_quantum")
         # To the cent, half a cent up, as the letter prints it (renderer:
         # cents), so the sign-off, Annex C and final_approved_cost say the
         # same figure: 150.005 is 150.01 everywhere (review R2-L1 of #149).

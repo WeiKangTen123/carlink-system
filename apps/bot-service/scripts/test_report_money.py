@@ -31,6 +31,7 @@ check-report-money.mjs).
 Offline: a scratch database and storage, no Chromium; Gemini replaced by a
 stub that fails the test if called. Every plate, name and figure is made up.
 """
+import json
 import os
 import sys
 import tempfile
@@ -210,6 +211,25 @@ def generic_routes() -> None:
         check(r.status_code == 200 and (c["agreed_lump_sum"], c["workshop_total"], c["adjusted_total"]) == (100.0, 120.03, 106.03),
               "PUT with Annex C alone: the lump sum 99.995 -> 100.00, the totals from the lines (not the 1.00 sent)", c)
 
+        # Review of #164, L1: a labour line with no job is never printed, so
+        # it never counts -- dropped as PUT .../annex-b drops it, the rest
+        # numbered again (it counted: Annex C 600 / 490 stored, 100 / 90 in
+        # the PDF).
+        r = client.put(f"/reports/{rid}", json={"draft": {"description": head["description"], "annex_b": {"items": [
+            {**job("   ", 500.0, 400.0), "item_no": "1.0"}, {**job("  To  fit door trim ", 100.0, 90.0), "item_no": "2.0"},
+        ]}}})
+        data = client.get(f"/reports/{rid}").json()["data"]
+        b, c = data["annex_b"], data["annex_c"]
+        view = renderer.report_view(data)
+        check(r.status_code == 200
+              and [(it["item_no"], it["description"], it["workshop_est"]) for it in b["items"]] == [("1.0", "To fit door trim", 100.0)]
+              and (b["total_workshop_est"], b["total_adjusted_cost"]) == (100.0, 90.0)
+              and (c["workshop_total"], c["adjusted_total"]) == (120.02, 106.02)
+              and len(view["labour"]) == 1 and (view["c_est"], view["c_adjusted"]) == (120.02, 106.02),
+              "PUT with an Annex B line with no job (S$500 / 400): dropped as PUT .../annex-b drops it, the rest "
+              "numbered again, totals and Annex C without it -- as the PDF prints them (review of #164, L1)",
+              (r.status_code, b, c))
+
         # The dashboard's Edit form (form-payload.ts): no annex key -- the
         # annexes stay exactly as stored.
         before = client.get(f"/reports/{rid}").json()["data"]
@@ -243,6 +263,31 @@ def generic_routes() -> None:
           "the letter prints it (was 150.005, 150.005 and S$150.00)",
           (signed["sign_off"]["agreed_quantum"], signed["annex_c"]["agreed_lump_sum"],
            signed["insurance_details"].get("final_approved_cost")))
+
+    # Review of #164, L2: NaN or Infinity -- a bare JSON literal, or the
+    # string "nan" -- went through cents() as 0.0: signed off at S$0.00.
+    with mock.patch.object(renderer, "html_to_pdf", fake_pdf):
+        r = client.post("/reports", json={"draft": {**head, "vehicle_info": {**head["vehicle_info"],
+                                                                             "plate_number": "TST 3105 E"}}})
+        nid = r.json()["id"]
+        mark_must_haves_na(client, nid)
+        sent = {"terms_accepted": True, "open_items_ack": True}
+        for label, body in (("the string \"nan\"", json.dumps({**sent, "agreed_quantum": "nan"})),
+                            ("a bare NaN", json.dumps({**sent, "agreed_quantum": float("nan")})),
+                            ("a bare Infinity", json.dumps({**sent, "agreed_quantum": float("inf")})),
+                            ("\"-inf\"", json.dumps({**sent, "agreed_quantum": "-inf"}))):
+            r = client.post(f"/reports/{nid}/sign-off", content=body, headers={"Content-Type": "application/json"})
+            still = client.get(f"/reports/{nid}").json()["data"]
+            check(r.status_code == 422 and r.json().get("code") == "bad_quantum"
+                  and (still.get("sign_off") or {}).get("status") != "Signed Off",
+                  f"a sign-off with agreed_quantum {label}: refused (422, a plain message), not signed at S$0.00",
+                  (r.status_code, r.text[:200]))
+        # Infinity days: int() of it raised OverflowError (a 500); now as any
+        # number that isn't one -- the days saved on Annex C (none here).
+        r = client.post(f"/reports/{nid}/sign-off", content=json.dumps({**sent, "agreed_quantum": 120, "turnaround_days":
+                                                                        float("inf")}),
+                        headers={"Content-Type": "application/json"})
+    check(r.status_code == 200, "... turnaround_days Infinity: no 500, the days as saved on Annex C", r.text[:200])
 
 
 def main() -> int:

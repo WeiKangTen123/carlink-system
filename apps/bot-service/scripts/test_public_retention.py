@@ -631,15 +631,18 @@ def race(a, b) -> tuple:
     return tuple(out)
 
 
-def sweep_meanwhile(rid: str, meanwhile) -> tuple[bool, object]:
+def sweep_meanwhile(rid: str, meanwhile) -> tuple[bool, object, list[str]]:
     """cleanup.sweep(now) with meanwhile() run -- and committed -- inside
     its drafts pass at the worst moment, the same every time: just after
     the pass has read this draft's IntakeSession and before it reads the
     rest (its Report, its photos). The interleaving the two-thread race
     only hits now and then (CI on PR #160, round 6), forced. Returns
-    (whether meanwhile ran, the sweep's answer)."""
+    (whether meanwhile ran, the sweep's answer, the ERRORs the sweep
+    logged: a draft it couldn't sweep -- "database is locked" -- is kept
+    too, so a kept draft alone doesn't show the look again worked)."""
     real = cleanup.SessionLocal
     ran = []
+    logged_from = len(LOG_RECORDS)
 
     def opened(*args, **kwargs):
         db = real(*args, **kwargs)
@@ -657,7 +660,21 @@ def sweep_meanwhile(rid: str, meanwhile) -> tuple[bool, object]:
 
     with mock.patch.object(cleanup, "SessionLocal", opened):
         out = cleanup.sweep(now=utcnow())
-    return bool(ran), out
+    errors = [msg for level, name, msg in LOG_RECORDS[logged_from:]
+              if level >= logging.ERROR and name.startswith("app.intake.cleanup")]
+    return bool(ran), out, errors
+
+
+def idle_staff_draft(p: "Person", days: int = 8) -> str:
+    """An ordinary draft p starts (POST /intake), then left idle `days`
+    days: the 7-day rule's to delete at the next sweep."""
+    r = p.c.post("/intake")
+    need(r.status_code == 200, f"({p.label} starts an ordinary draft: POST /intake)", brief(r))
+    rid = jd(r).get("id")
+    then = naive(utcnow() - timedelta(days=days))
+    sql_write("UPDATE intake_sessions SET updated_at = :t WHERE report_id = :r", t=then, r=rid)
+    sql_write("UPDATE reports SET created_at = :t WHERE id = :r", t=then, r=rid)
+    return rid
 
 
 def status(r) -> object:
@@ -811,8 +828,9 @@ def race_take_sweep() -> None:
     # deleted it. The pass now looks again under the write lock.
     e3 = seed(submitted=now - timedelta(days=31), photos=1, label="takemidsweep")
     sm = staff("Mira")
+    bystander = idle_staff_draft(Person("Bea"))
     took = []
-    ran, out = sweep_meanwhile(e3, lambda: took.append(take(sm, e3)))
+    ran, out, errors = sweep_meanwhile(e3, lambda: took.append(take(sm, e3)))
     need(ran and took, "(the take ran inside the sweep's drafts pass, after it read the draft's session)",
          f"ran {ran}, took {took}")
     st = status(took[0])
@@ -821,17 +839,20 @@ def race_take_sweep() -> None:
           "  and the sweep kept it: all 4 tables and its files", f"left: {still_held(e3)}; sweep {out!r}")
     check(report_row(e3).get("owner_id") == sm.id and pub_row(e3).get("taken_by") == sm.id,
           "  still the staff member's", f"report {report_row(e3)}; taken_by {pub_row(e3).get('taken_by')!r}")
+    # Kept because it was looked at again -- not because the sweep failed
+    # on it ("database is locked" is caught, logged and kept too): no
+    # ERROR, and an idle draft in the same pass still goes (review of #164,
+    # L3).
+    check(not errors, "  kept by the look again, not by an error: the sweep logged no ERROR", errors)
+    check(not held_in(bystander) and bystander in (out or {}).get("drafts", []),
+          "  and the same pass still deleted another draft idle for 8 days", f"left: {held_in(bystander)}; {out!r}")
 
     print("  forced: an autosave commits inside the sweep's look at a staff draft")
     dora = Person("Dora")
-    r = dora.c.post("/intake")
-    need(r.status_code == 200, "(Dora starts an ordinary draft: POST /intake)", brief(r))
-    d1 = jd(r).get("id")
-    eight_days = naive(now - timedelta(days=8))
-    sql_write("UPDATE intake_sessions SET updated_at = :t WHERE report_id = :r", t=eight_days, r=d1)
-    sql_write("UPDATE reports SET created_at = :t WHERE id = :r", t=eight_days, r=d1)
+    d1 = idle_staff_draft(dora)
+    bystander = idle_staff_draft(Person("Cal"))
     saved = []
-    ran, out = sweep_meanwhile(d1, lambda: saved.append(dora.c.put(
+    ran, out, errors = sweep_meanwhile(d1, lambda: saved.append(dora.c.put(
         f"/intake/{d1}/data", json={"data": {"description": "", "category": ["Other"]},
                                     "reporter_notes": "Typed while the sweep ran."})))
     need(ran and saved, "(the autosave ran inside the sweep's drafts pass, after it read the draft's session)",
@@ -842,6 +863,9 @@ def race_take_sweep() -> None:
     notes = sql("SELECT reporter_notes FROM intake_sessions WHERE report_id = :r", r=d1)
     check(bool(notes) and notes[0]["reporter_notes"] == "Typed while the sweep ran.", "  with the words saved",
           repr(notes))
+    check(not errors, "  kept by the look again, not by an error: the sweep logged no ERROR", errors)
+    check(not held_in(bystander) and bystander in (out or {}).get("drafts", []),
+          "  and the same pass still deleted another draft idle for 8 days", f"left: {held_in(bystander)}; {out!r}")
 
     print("  two threads, released together")
     wins = Counter()

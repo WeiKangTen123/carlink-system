@@ -368,6 +368,9 @@ PHOTO_REFUSED_MESSAGE = (
     "or isn't of the car, then press Retry."
 )
 UNREACHED_MESSAGE = "Couldn't reach Google's AI just now. Your photos are saved -- press Retry in a few minutes."
+# Nothing was sent at all: not necessarily the line to Google -- our own
+# wait for a slot or the deadline, or no model to try (review of #164, L4).
+NOT_ASKED_MESSAGE = "The AI couldn't be asked just now. Your photos are saved -- press Retry in a few minutes."
 UNREADABLE_MESSAGE = "The AI's answer couldn't be read. Your photos are saved -- press Retry."
 REJECTED_MESSAGE = "The AI rejected the request on every model ({cause}). Retrying won't help; please report this."
 # The HTTP status at the head of the error call_structured's failure is
@@ -398,7 +401,9 @@ def _failure_message(cause: BaseException | None) -> str:
         # Nothing was sent: the call stopped before its first try (its
         # deadline, or no try left) -- Retry is what helps (review R4 of
         # #155: it said "rejected ... (no detail). Retrying won't help").
-        return UNREACHED_MESSAGE
+        # Neutral words: our own slot or deadline wait, or no model to try,
+        # is no line to Google that failed (review of #164, L4).
+        return NOT_ASKED_MESSAGE
     if isinstance(cause, UnreadableAnswer):
         # The model answered, but not in the shape asked for, on every model:
         # a new try often parses (review R4).
