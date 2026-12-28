@@ -304,6 +304,25 @@ def synthetic_photo(n: int, size: tuple[int, int], target_bytes: int | None = No
     return encode(noise), noise
 
 
+LIST_THUMB_BYTES = 20_000  # staging's Cases list thumbnails weigh about this (400 px, quality 78)
+
+
+def list_case_photo(report_id: str, n: int, grain: float | None = None) -> tuple[str, float]:
+    """One photo for a small list case, with the thumbnail the Cases list
+    shows: photo_01.jpg (a flat synthetic picture: nothing loads it) and
+    photo_01_thumb.jpg beside it (LIST_THUMB_BYTES of grain, distinct per
+    case, so the browser fetches every one as it does on staging). Written
+    where files.save_photo puts a case's photos. Returns (the photo's path
+    for Report.photo_paths, the grain used)."""
+    from app.storage.files import incident_dir, thumbnail_path_for
+
+    photo = incident_dir(report_id) / "photos" / "photo_01.jpg"
+    photo.write_bytes(synthetic_photo(n, (1600, 1200))[0])
+    thumb, grain = synthetic_photo(n, (400, 300), LIST_THUMB_BYTES, grain)
+    thumbnail_path_for(str(photo)).write_bytes(thumb)
+    return str(photo), grain
+
+
 # ------------------------------------------------------------------ the sandbox stack
 
 
@@ -400,7 +419,9 @@ def speed_draft(photos: int, parts: int) -> dict:
 def cmd_seed(args) -> int:
     """Made-up data for `local`: one admin, the big case (40 photos, 30
     parts, filed: its PDF rendered), and `--list-cases` small filed cases
-    so the Overview and the Cases list carry a realistic load.
+    so the Overview and the Cases list carry a realistic load; the newest
+    `--list-thumbs` of them have a photo, so the Cases list's first page
+    loads thumbnails as staging's does (about 30 there in Dec 2026).
 
     The admin's password comes from SPEED_SEED_PASSWORD (`local` makes a
     new one for each run and keeps it in memory only); it is never
@@ -467,6 +488,7 @@ def cmd_seed(args) -> int:
     try:
         big = db.get(Report, rid)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
+        thumb_grain = None
         for k in range(args.list_cases):
             small = dict(big.data)
             small["damage_summary"] = big.data["damage_summary"][: 1 + k % 4]
@@ -474,17 +496,22 @@ def cmd_seed(args) -> int:
             small["vehicle_info"] = {**big.data["vehicle_info"], "plate_number": f"TST {1000 + k}",
                                      "body_type": ("Sedan", "SUV", "MPV", "Hatchback")[k % 4]}
             small["report_id"] = f"TEST REF {k:04d}"
-            db.add(Report(id=gen_id(), type=big.type, status=big.status, channel=big.channel,
-                          reporter_chat_id=big.reporter_chat_id, data=small, photo_paths=[], pdf_path=None,
+            small_id = gen_id()
+            photos: list[str] = []
+            if k < args.list_thumbs:
+                path, thumb_grain = list_case_photo(small_id, 100 + k, thumb_grain)
+                photos = [path]
+            db.add(Report(id=small_id, type=big.type, status=big.status, channel=big.channel,
+                          reporter_chat_id=big.reporter_chat_id, data=small, photo_paths=photos, pdf_path=None,
                           created_at=now - timedelta(hours=k * 7), owner_id=user_id))
         db.commit()
     finally:
         db.close()
     seed = {"case_id": rid, "photos": args.photos, "parts": args.parts, "list_cases": args.list_cases,
-            "finalize_render_s": round(finalize_s, 2)}
+            "list_thumbs": min(args.list_thumbs, args.list_cases), "finalize_render_s": round(finalize_s, 2)}
     (state / "seed.json").write_text(json.dumps(seed, indent=2), encoding="utf-8")
     print(f"seed: case {rid} ({args.photos} photos, {args.parts} parts) filed in {finalize_s:.1f} s; "
-          f"{args.list_cases} small cases added")
+          f"{args.list_cases} small cases added, {min(args.list_thumbs, args.list_cases)} with a thumbnail")
     return 0
 
 
@@ -680,7 +707,7 @@ def cmd_local(args) -> int:
     password = secrets.token_urlsafe(24)
     try:
         subprocess.run(me + ["seed", "--state", str(state), "--photos", str(args.photos), "--parts", str(args.parts),
-                             "--list-cases", str(args.list_cases)], cwd=ROOT, env={**env, "SPEED_SEED_PASSWORD": password},
+                             "--list-cases", str(args.list_cases), "--list-thumbs", str(args.list_thumbs)], cwd=ROOT, env={**env, "SPEED_SEED_PASSWORD": password},
                        check=True)
         seed = json.loads((state / "seed.json").read_text(encoding="utf-8"))
         start("api", me + ["serve-api", "--state", str(state), "--port", str(PORTS["api"])], ROOT)
@@ -1372,6 +1399,7 @@ def main(argv=None) -> int:
     p.add_argument("--photos", type=int, default=40)
     p.add_argument("--parts", type=int, default=30)
     p.add_argument("--list-cases", type=int, default=300)
+    p.add_argument("--list-thumbs", type=int, default=30, help="how many of the newest list cases have a thumbnail")
     p.add_argument("--fonts", choices=("stand-in", "blocked"), default="stand-in")
     p.set_defaults(fn=cmd_local)
 
@@ -1391,6 +1419,7 @@ def main(argv=None) -> int:
     p.add_argument("--photos", type=int, default=40)
     p.add_argument("--parts", type=int, default=30)
     p.add_argument("--list-cases", type=int, default=300)
+    p.add_argument("--list-thumbs", type=int, default=30)
     p.set_defaults(fn=cmd_seed)
     p = sub.add_parser("serve-api")
     p.add_argument("--state", required=True)

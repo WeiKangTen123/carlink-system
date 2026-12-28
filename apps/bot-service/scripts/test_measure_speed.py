@@ -6,7 +6,8 @@ that need no browser and no running stack, so CI keeps them honest:
   - percentiles, keystrokes from Event Timing entries, the verdicts;
   - the nginx stand-in routes, compresses and caches as infra/nginx.conf
     does (run in-process against a fake upstream);
-  - the Google Fonts stand-in and the synthetic photos;
+  - the Google Fonts stand-in and the synthetic photos, and the list
+    cases' thumbnails;
   - the dashboard still has every selector the measurement waits for (a
     renamed class would otherwise only show as a time-out on the day it is
     run), and the hatchback is still the biggest 3D model.
@@ -29,10 +30,13 @@ REPO = ROOT.parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 _tmp = tempfile.mkdtemp(prefix="measure-speed-test-")
-os.environ.setdefault("STORAGE_DIR", _tmp)
-os.environ.setdefault("SECRETS_DIR", str(Path(_tmp, "secrets")))
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_tmp, 'test.db').as_posix()}")
-os.environ.setdefault("GEMINI_API_KEY", "fake")
+# Always this run's own temp folder and a fake key, never what the shell has
+# (check_list_thumbnails writes photos into STORAGE_DIR: on a server a
+# setdefault would have kept the real one).
+os.environ["STORAGE_DIR"] = _tmp
+os.environ["SECRETS_DIR"] = str(Path(_tmp, "secrets"))
+os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp, 'test.db').as_posix()}"
+os.environ["GEMINI_API_KEY"] = "fake"
 
 import httpx  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
@@ -233,6 +237,34 @@ def check_build_and_seed() -> None:
     ok("build args as docker-compose.prod.yml; a 30-part made-up hatchback; the sandbox has no real key and no way out")
 
 
+def check_list_thumbnails() -> None:
+    print("the Cases list's thumbnails (staging has about 30 on its first page)")
+    from PIL import Image
+
+    from app.storage.files import thumbnail_path_for, to_thumbnail_url
+
+    from app.config import settings
+
+    assert Path(settings.storage_dir).resolve() == Path(_tmp).resolve(), "the thumbnails go to this run's temp folder only"
+    seen, grain = set(), None
+    for k in range(3):
+        path, grain = ms.list_case_photo(f"speedthumb{k}", 100 + k, grain)
+        thumb = thumbnail_path_for(path)
+        assert Path(path).is_file() and thumb.is_file(), path
+        size = thumb.stat().st_size
+        assert abs(size - ms.LIST_THUMB_BYTES) <= ms.LIST_THUMB_BYTES * 0.25, size
+        img = Image.open(thumb)
+        assert img.format == "JPEG" and img.size == (400, 300) and not dict(img.getexif())
+        url = to_thumbnail_url(path)
+        assert url.startswith("/files/") and url.endswith("/photos/photo_01_thumb.jpg"), url
+        seen.add(thumb.read_bytes())
+    assert len(seen) == 3, "each case's thumbnail is its own file (no shared cache entry)"
+    parser_help = Path(ms.__file__).read_text(encoding="utf-8")
+    assert parser_help.count('"--list-thumbs", type=int, default=30') == 2, "local and seed both default to 30"
+    assert '"--list-thumbs", str(args.list_thumbs)' in parser_help, "local passes it on to seed"
+    ok(f"3 distinct {ms.LIST_THUMB_BYTES // 1000} KB 400x300 JPEG thumbnails, no EXIF, served as the list's thumbnail_url")
+
+
 def main() -> int:
     check_presets()
     check_numbers()
@@ -240,6 +272,7 @@ def main() -> int:
     check_fonts_and_photos()
     check_dashboard_still_matches()
     check_build_and_seed()
+    check_list_thumbnails()
     print("\nALL SPEED-MEASUREMENT CHECKS PASSED")
     return 0
 
