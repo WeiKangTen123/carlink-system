@@ -7,7 +7,6 @@
 1 react-hooks/refs apps/dashboard/app/invite/InviteForm.tsx
 1 react-hooks/set-state-in-effect apps/dashboard/app/invite/InviteForm.tsx
 2 @typescript-eslint/no-unused-vars apps/dashboard/app/knowledge/KnowledgeClient.tsx
-2 react-hooks/set-state-in-effect apps/dashboard/app/reports/ReportsClient.tsx
 1 react-hooks/set-state-in-effect apps/dashboard/app/settings/CompanyAiKeysCard.tsx
 1 react-hooks/set-state-in-effect apps/dashboard/app/settings/DisableUserDialog.tsx
 2 react-hooks/exhaustive-deps apps/dashboard/app/settings/MyTelegramCard.tsx

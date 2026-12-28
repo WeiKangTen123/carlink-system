@@ -8847,6 +8847,60 @@ html:has(.intake-footer) {
   color: var(--badge-amber-text);
 }
 
+/* The Cases list's pages (QA-G12-3): under the table, only when the cases
+   don't fit on one page. Wraps on a phone. */
+.cases-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.cases-pager .btn-secondary-modern {
+  font-size: 11px;
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cases-pager-range {
+  margin-right: auto;
+}
+.cases-pager-page {
+  white-space: nowrap;
+}
+
+/* A part whose code loads later (components/lazyPart.ts): "Loading…" while
+   it comes, "Couldn't load" if it can't. A drawer's or dialog's note floats
+   at the bottom of the screen, over the page, as the part would. */
+.lazy-part-note {
+  padding: 16px 20px;
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.lazy-part-note[role="alert"] {
+  color: var(--text-primary);
+}
+.lazy-part-note.floating {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  padding: 10px 16px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface-card-solid);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
 .case-queue-owner {
   font-size: 10px;
   color: var(--text-muted);

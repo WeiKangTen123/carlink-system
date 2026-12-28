@@ -2,9 +2,9 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCheck, CheckCircle2, Eraser, FileSpreadsheet, FileText, ListChecks, Loader2, Lock, PenLine, RotateCcw, Save, Unlock } from "lucide-react";
+import { AlertTriangle, CheckCheck, CheckCircle2, Eraser, FileSpreadsheet, FileText, ListChecks, Loader2, Lock, PenLine, RotateCcw, Save } from "lucide-react";
 import { pdfDownloadUrl, xlsxDownloadUrl, type AnnexAPartItem, type ReportDetail, type SignOffRequest, type UnconfirmedPriceLine } from "@/lib/api";
-import { reopenReportAction, saveAnnexCAction, signOffReportAction } from "@/app/reports/actions";
+import { saveAnnexCAction, signOffReportAction } from "@/app/reports/actions";
 import { useCurrentUser } from "@/components/CurrentUser";
 import { formatSgd } from "@/lib/pastReports";
 import { SECTIONS, SECTION_TITLES, annexCValues, type CaseStore } from "@/lib/caseState";
@@ -18,6 +18,9 @@ import { beforeSignOff, labourMissing, type MustHaveItem } from "@/lib/review";
 import { isPriceUnconfirmed, priceText, sourceWord, unconfirmedPriceLines } from "@/lib/prices";
 import { ConfirmPricesDialog, shownLine, useConfirmAllPrices, type ConfirmPriceLine } from "./PriceSource";
 import { PREPARING, useReportDownload, type DownloadKind } from "./useReportDownload";
+import { ReopenCaseButton } from "./ReopenCaseButton";
+
+export { ReopenCaseButton };
 
 const DEFAULT_TITLE = "Automotive Engineer Assessor";
 
@@ -106,14 +109,14 @@ function goToCoverField(reportId: string, key: string, onOpenTab?: (tab: OpenTab
   }
   onOpenTab("cover");
   // The tab may only mount now, and a slow render takes longer than one
-  // look: look for the field on each frame, for up to about a second.
+  // look; on a first opening its code may still be on its way (it loads
+  // later, QA-G12 speed): look for the field on each frame, for up to 8 s.
   const selector = `[data-review-key="${key.replace(/"/g, "")}"]`;
-  let frames = 0;
+  const until = performance.now() + 8000;
   const look = () => {
     const field = document.querySelector<HTMLElement>(selector);
     if (!field) {
-      frames += 1;
-      if (frames < 60) window.requestAnimationFrame(look);
+      if (performance.now() < until) window.requestAnimationFrame(look);
       return;
     }
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -264,36 +267,6 @@ function AnnexBEmptyBox({ reportId, unsaved, onOpenTab }: { reportId: string; un
 /** The refusal's price lines, kept against the Annex A they were refused
  * under: a newer table (saved, confirmed) drops them. */
 type RefusedPrices = { base: AnnexAPartItem[]; lines: UnconfirmedPriceLine[] };
-
-/** [Reopen]: a signed-off case back to editable, which only the signer or
- * an admin may do (the API refuses anyone else). Shown in the header and
- * under the sign-off box. */
-export function ReopenCaseButton({ reportId, style }: { reportId: string; style?: React.CSSProperties }) {
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const handle = async () => {
-    if (busy || !confirm("Reopen this case? It goes back to a draft until it is signed off again.")) return;
-    setBusy(true);
-    setError(null);
-    const res = await reopenReportAction(reportId);
-    setBusy(false);
-    if ("error" in res) {
-      setError(res.error);
-      return;
-    }
-    // The page's report prop refreshes; the store re-bases on it.
-    router.refresh();
-  };
-  return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-      <button type="button" className="btn-secondary-modern" style={style} disabled={busy} onClick={() => void handle()}>
-        <Unlock style={{ width: 13, height: 13 }} /> {busy ? "Reopening…" : "Reopen"}
-      </button>
-      {error && <span style={{ color: "var(--danger, #ef4444)", fontSize: 12 }}>{error}</span>}
-    </span>
-  );
-}
 
 /** The report as the firm sends it. Unsigned, it prints as a draft.
  * Fetched, not plain links (components/useReportDownload.ts): "Preparing
