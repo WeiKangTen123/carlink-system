@@ -92,6 +92,9 @@ def reset_password(args) -> None:
         audit(db, None, "password_reset", detail=f"{email} from the server command line")
         end_chat_links(db, user.id, None, reason="password reset from the server command line")
         db.commit()
+        # True in the running api too, though this is another process: its
+        # in-memory sign-in counts are kept per password (app/api/auth.py,
+        # _account_key), so the new hash starts them afresh.
         print(f"Password reset for {email}; the account is unlocked and enabled.")
     finally:
         db.close()

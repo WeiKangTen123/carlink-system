@@ -16,6 +16,7 @@ Everyone else signs up on /signup or is invited, and a forgotten password
 is reset with a one-time link -- see app/api/signup.py. There is no email
 service: admins send links themselves.
 """
+import hashlib
 import ipaddress
 import re
 import threading
@@ -105,15 +106,22 @@ _username_changes: dict[str, deque] = {}
 #      password included. Until 28 Dec this lock was per account only, so
 #      anyone who knew a username (an admin's too) could lock its owner out
 #      everywhere, again and again (S-L4); now the owner on another network
-#      signs in as usual.
+#      signs in as usual. Signing in from that network starts its count
+#      again.
 #   3. Per account, all networks together (_account_strikes): 50 wrong in
 #      15 minutes lock the account everywhere for 15 minutes, written to the
 #      account (locked_until: the users list shows it, an admin's password
 #      reset clears it). With 2 capping each network at 5 a quarter-hour,
 #      that takes ten networks or more at once -- a spread-out attack on one
-#      account, which this still slows to 50 guesses a quarter-hour.
-# Names with no account get 2 and 3 exactly the same (in memory), or the
-# answers would tell which emails and usernames exist.
+#      account, which this still slows to 50 guesses a quarter-hour. Signing
+#      in starts this count again too (as the account's failed_logins did).
+# A real account's key in 2 and 3 carries a fingerprint of its password hash
+# (_account_key), so a new password -- an admin's reset, a reset link, the
+# server command line, the owner's own change -- starts both afresh at once,
+# in any process, with nothing to clear: a person who locked themselves out
+# on the office network signs in there with the new one (review of PR #162,
+# M1). Names with no account get 2 and 3 exactly the same (in memory), or
+# the answers would tell which emails and usernames exist.
 _IP_MAX_FAILURES = 30
 _IP_WINDOW_SECONDS = 15 * 60
 _ACCOUNT_MAX_FAILURES = 50
@@ -219,6 +227,18 @@ _pair_strikes = _Strikes(MAX_FAILED_LOGINS, LOCKOUT.total_seconds(), LOCKOUT.tot
 _account_strikes = _Strikes(_ACCOUNT_MAX_FAILURES, LOCKOUT.total_seconds(), LOCKOUT.total_seconds())
 
 
+def _account_key(user: User | None, login_key: str) -> str:
+    """The key wrong passwords count under: one per account, by email or
+    by username alike, and per password -- a short fingerprint of the hash
+    (salted: every new password, even the same one again, gets a new one),
+    so a reset starts the counts afresh. A name with no account is a key of
+    its own, counted and locked the same way."""
+    if user is None:
+        return f"name:{login_key}"
+    mark = hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:12]
+    return f"user:{user.id}:{mark}"
+
+
 def _profile_changes(row: User, fields: tuple[str, ...]) -> dict:
     return {f: getattr(row, f) for f in fields}
 
@@ -280,9 +300,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
     db = SessionLocal()
     try:
         user, login_key = find_by_login(db, body.email)
-        # One key per account, by email or by username alike; a name with no
-        # account is a key of its own, counted and locked the same way.
-        key = f"user:{user.id}" if user is not None else f"name:{login_key}"
+        key = _account_key(user, login_key)
         pair = (key, ip)
 
         # Checked before the password, so a locked account says nothing
@@ -320,6 +338,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
         token = create_session(db, user, ip, request.headers.get("user-agent", ""))
         db.commit()
         _pair_strikes.clear(pair)
+        _account_strikes.clear(key)
         _set_session_cookie(response, token)
         db.refresh(user)
         return me_dict(user)

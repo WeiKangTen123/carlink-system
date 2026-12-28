@@ -406,9 +406,12 @@ report PDF with headless Chrome there and a 40-photo case went over 512 MB
 (6 Dec 2026). About 7.1 GB if everything ran at once (6.6 GB without the
 parts worker, which is off unless asked for). Caps are ceilings, not use:
 both stacks idle at about 0.5 GB together, and 13 GB of the VM's 16 were
-free on 23 Dec 2026. Both stacks at every cap at once would be 14.7 GB, so
-a heavy staging test belongs at a quiet hour, watching `free -m`; if memory
-ever ran out, staging's `oom_score_adj 500` has the kernel stop staging's
+free on 23 Dec 2026. Both stacks at every cap at once would be 14.7 GB,
+leaving only about 1 GB of the 16 for the system, Solv and Xero -- too
+little, so the caps alone don't keep production safe (`test_compose.py`'s
+15 GB line is a tripwire for raising a cap, not a promise of room). A heavy
+staging test belongs at a quiet hour, watching `free -m`; if memory ever
+ran out, staging's `oom_score_adj 500` has the kernel stop staging's
 containers before production's, Solv's or Xero's.
 
 **An init in api and telegram-bot** (`init: true`, both stacks; safety

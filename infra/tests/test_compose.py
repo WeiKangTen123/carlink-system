@@ -429,10 +429,14 @@ def staging_stack() -> None:
         total += int(mem[:-1]) if mem.endswith("M") else int(float(mem[:-1]) * 1024) if mem.endswith("G") else 0
     check(7000 <= total <= 7300, f"worst case about 7.1 GB of memory ({total} MB, everything on)")
     # The api's memory as production's (QA-G4-11): a staging test of a big
-    # case means what it would in production. Both stacks at every cap at
-    # once stay under the VM's 16 GB with room for the system, Solv and Xero
-    # (caps are ceilings, not use: about 0.5 GB idle in all); if memory ever
-    # ran out, staging's oom_score_adj 500 has the kernel stop staging first.
+    # case means what it would in production. The 15 GB line below is a
+    # tripwire, not a promise of room: with both stacks at every cap at once
+    # only about 1 GB of the VM's 16 would be left for the system, Solv and
+    # Xero, which isn't enough. What keeps production safe is that caps are
+    # ceilings, not use (about 0.5 GB idle in all), that staging's heavy
+    # tests run at a quiet hour watching free -m (infra/README.md), and that
+    # if memory ever ran out, staging's oom_score_adj 500 has the kernel stop
+    # staging first. Raising any cap past the line means looking again.
     prod_limits = {svc: ((b.get("deploy") or {}).get("resources") or {}).get("limits") or {}
                    for svc, b in prod["services"].items()}
     check(st["services"]["api"]["deploy"]["resources"]["limits"]["memory"] == prod_limits["api"].get("memory") == "4G",
@@ -443,7 +447,8 @@ def staging_stack() -> None:
         mem = str(limits.get("memory", "0"))
         prod_total += int(mem[:-1]) if mem.endswith("M") else int(float(mem[:-1]) * 1024) if mem.endswith("G") else 0
     check(prod_total + total <= 15 * 1024, f"both stacks at every cap at once: {prod_total} + {total} ="
-          f" {prod_total + total} MB, at most 15 GB of the VM's 16 (raise a cap: look again)")
+          f" {prod_total + total} MB, at most 15 GB of the VM's 16 (a tripwire, not room: at every cap at once"
+          " about 1 GB would be left for the system, Solv and Xero; raise a cap: look again)")
     check(st["services"]["telegram-bot"].get("profiles") == ["telegram"]
           and st["services"]["parts-worker"].get("profiles") == ["catalogue"]
           and not any(st["services"][s].get("profiles") for s in ("api", "dashboard", "nginx")),

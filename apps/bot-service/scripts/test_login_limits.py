@@ -16,15 +16,25 @@ an address on Docker's compose network, as nginx's do in production.
    its owner on another network signs in; the lock lifts after 15 minutes.
 3. Per network: 30 wrong (on any names) block that network, the right
    password included; another network is unaffected. Signing in never
-   counts. A forged X-Forwarded-For can't dodge it or block someone else;
-   nor can a forged X-Real-IP sent straight from outside.
+   counts. A forged X-Real-IP sent straight from outside can't dodge it or
+   block someone else. (X-Forwarded-For: the api never reads it, so its
+   checks here only guard against starting to; that nginx skips the entries
+   a visitor wrote themselves is proven against the real nginx by
+   infra/tests/test_nginx_live.py part 3, in CI, as it needs Docker.)
 4. Per account across networks: 50 wrong in 15 minutes, ten networks or
    more, lock the account everywhere (written to it: the users list shows
    it); a name with no account answers exactly as a real one, every step.
+5. A new password starts the counts afresh (review of PR #162, M1): locked
+   out on the office network by their own 5 wrong, a person signs in there
+   with the new password from an admin's reset, a reset link or the server
+   command line; and the account-wide count starts again after a reset or
+   a sign-in.
 """
+import io
 import os
 import sys
 import tempfile
+from argparse import Namespace
 from datetime import timedelta
 from pathlib import Path
 
@@ -41,6 +51,7 @@ from starlette.requests import Request  # noqa: E402
 
 from app.api import auth as auth_api  # noqa: E402
 from app.api.main import app  # noqa: E402
+from app.auth import manage  # noqa: E402
 from app.auth.core import LOCKOUT, MAX_FAILED_LOGINS, utc_now  # noqa: E402
 from app.auth.passwords import hash_password  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
@@ -176,14 +187,17 @@ def per_network() -> None:
           repr(sorted(set(codes))))
     check(login(f, "wrong", ok_net) == 401, "...and its first wrong password is a plain 401")
 
+    # The api never reads X-Forwarded-For: these two only fail if it starts
+    # to. The real proof (nginx skips a visitor's own entries) is
+    # infra/tests/test_nginx_live.py part 3, in CI.
     c, victim = fresh_net(), fresh_net()
     codes = [login(f"qa-dodge-{i}", "guess", c, X_Forwarded_For=f"203.0.113.{i}") for i in range(limit)]
     check(codes == [401] * limit, f"network C: {limit} wrong, each with a different made-up X-Forwarded-For")
     check(login(f, PASSWORD, c, X_Forwarded_For="203.0.113.200") == 429,
-          "C is still refused: a forged X-Forwarded-For doesn't dodge the limit")
+          "api only: C is still refused, the api doesn't read X-Forwarded-For (nginx: test_nginx_live part 3)")
     codes = [login(f"qa-frame-{i}", "guess", fresh_net(), X_Forwarded_For=victim) for i in range(limit)]
     check(codes == [401] * limit and login(f, PASSWORD, victim) == 200 and login(f, "wrong", victim) == 401,
-          f"{limit} wrong from other networks naming V in X-Forwarded-For: V isn't blocked (it never counted)")
+          f"api only: {limit} wrong naming V in X-Forwarded-For don't block V (nginx: test_nginx_live part 3)")
 
     outsider = ("203.0.113.50", 40000)
     codes = [login(f"qa-out-{i}", "guess", fresh_net(), peer=outsider) for i in range(limit)]
@@ -245,10 +259,84 @@ def per_account_everywhere() -> None:
         check(login(unknown, "wrong", fresh_net()) == 401, "...and the unknown name is a plain 401 again")
 
 
+def user_id(email: str) -> str:
+    db = SessionLocal()
+    try:
+        return db.query(User).filter(User.email == email).one().id
+    finally:
+        db.close()
+
+
+def lock_out(who: str, net: str) -> bool:
+    """Their own 5 wrong passwords on `net`: locked out there."""
+    codes = [login(who, f"forgot it {i}", net) for i in range(MAX_FAILED_LOGINS)]
+    return codes == [401] * 4 + [429] and login(who, PASSWORD, net) == 429
+
+
+def new_password_starts_afresh() -> None:
+    print("\n5. a new password starts the counts afresh (review of PR #162, M1)")
+    new_password = "amber meadow copper falcon"
+    add_user("qa-admin-2", role="admin")
+    admin = client()
+    r = admin.post("/auth/login", json={"email": "qa-admin-2@example.com", "password": PASSWORD},
+                   headers={"X-Real-IP": fresh_net()})
+    check(r.status_code == 200, "the admin signs in", repr(r.status_code))
+
+    h, office = add_user("qa-hotel"), fresh_net()
+    check(lock_out(h, office), "H types a forgotten password 5 times at the office: locked out there")
+    r = admin.post(f"/users/{user_id(h)}/reset-password")
+    temp = r.json().get("temporary_password", "") if r.status_code == 200 else ""
+    check(r.status_code == 200 and temp, "the admin resets H's password (a temporary one)", repr(r.status_code))
+    check(login(h, temp, office) == 200, "H signs in at the office with it: 200 (was 429 before this fix)")
+
+    i, office = add_user("qa-india"), fresh_net()
+    check(lock_out(i, office), "I is locked out at the office the same way")
+    r = admin.post(f"/users/{user_id(i)}/reset-link")
+    token = r.json().get("token", "") if r.status_code == 200 else ""
+    check(r.status_code == 200 and token, "the admin makes I a reset link", repr(r.status_code))
+    r = client().post("/auth/links/accept", json={"token": token, "password": new_password},
+                      headers={"X-Real-IP": office})
+    check(r.status_code == 200, "I sets a new password with the link at the office", repr(r.status_code))
+    check(login(i, new_password, office) == 200, "...and signs in there with it later: 200")
+
+    j, office = add_user("qa-juliet"), fresh_net()
+    check(lock_out(j, office), "J is locked out at the office the same way")
+    stdin, stdout, out = sys.stdin, sys.stdout, io.StringIO()
+    sys.stdin, sys.stdout = io.StringIO(new_password + "\n"), out
+    try:
+        manage.reset_password(Namespace(email=j, password_stdin=True))
+    finally:
+        sys.stdin, sys.stdout = stdin, stdout
+    check("the account is unlocked" in out.getvalue(), "the server command line resets J's password and says"
+          " the account is unlocked", out.getvalue().strip())
+    check(login(j, new_password, office) == 200, "...which is true: J signs in at the office (another process"
+          " wrote the password; the count is per password)")
+
+    per = MAX_FAILED_LOGINS
+    nine = (auth_api._ACCOUNT_MAX_FAILURES - per) // per
+    k = add_user("qa-kilo")
+    for net in [fresh_net() for _ in range(nine)]:
+        [login(k, f"wrong {n}", net) for n in range(per)]
+    r = admin.post(f"/users/{user_id(k)}/reset-password")
+    temp = r.json().get("temporary_password", "") if r.status_code == 200 else ""
+    codes = [login(k, f"wrong again {n}", fresh_net()) for n in range(per)]
+    check(temp and login(k, temp, fresh_net()) == 200,
+          f"{nine * per} wrong for K over {nine} networks, an admin's reset, {per} more wrong: the account isn't"
+          " locked (its count started afresh)", repr(codes))
+
+    m = add_user("qa-mike")
+    for net in [fresh_net() for _ in range(nine)]:
+        [login(m, f"wrong {n}", net) for n in range(per)]
+    check(login(m, PASSWORD, fresh_net()) == 200, f"{nine * per} wrong for M over {nine} networks; M signs in")
+    [login(m, f"wrong again {n}", fresh_net()) for n in range(per)]
+    check(login(m, PASSWORD, fresh_net()) == 200,
+          f"...then {per} more wrong: not locked (signing in started the account's count again)")
+
+
 def main() -> int:
     with client():  # start-up: the database
         addresses()
-        for section in (per_account_and_network, per_network, per_account_everywhere):
+        for section in (per_account_and_network, per_network, per_account_everywhere, new_password_starts_afresh):
             try:
                 section()
             except Exception as exc:  # a crash is a failure, not a pass

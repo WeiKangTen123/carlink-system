@@ -24,6 +24,10 @@ Standard library only; made-up addresses from the documentation ranges.
    address, its old one taken by another container. With no restart, nginx
    reaches the new api within 25 s. The fixed-host form of before still
    reaches the old address after 25 s, so the check can tell the two apart.
+6. NO API AT START (review of PR #162, L3): nginx starts with no api
+   container at all, keeps running and answers 502 for the api (the
+   dashboard 200); the api starts: 200 within 15 s, nginx not restarted.
+   Started without waiting for a 200, so the start-up gap is seen as is.
 
 Without Docker: skipped locally, a failure in CI (CI=true).
 """
@@ -116,7 +120,7 @@ def pinned_image() -> str:
 
 def fixed_host_form(text: str) -> str:
     """The file as it was before the resolver: fixed hosts in proxy_pass."""
-    text = re.sub(r"^resolver [^;]*;\n", "", text, flags=re.M)
+    text = re.sub(r"^resolver(_timeout)? [^;]*;\n", "", text, flags=re.M)
     text = re.sub(r"^upstream \w+ \{.*?^\}\n", "", text, flags=re.M | re.S)
     return text.replace("http://api_pool", "http://api:8000").replace("http://dashboard_pool", "http://dashboard:3000")
 
@@ -163,7 +167,9 @@ class Stack:
         docker(*args, "-v", f"{self.work / 'stand-in.conf'}:/etc/nginx/conf.d/default.conf:ro", self.image)
         return cname
 
-    def nginx(self, conf_text: str) -> tuple[str, int]:
+    def nginx(self, conf_text: str, wait: bool = True) -> tuple[str, int]:
+        """Carlink's nginx with `conf_text`; with `wait`, once the api and
+        the dashboard both answer 200 through it."""
         self.n += 1
         conf = self.work / f"nginx-{self.n}.conf"
         conf.write_text(conf_text, encoding="utf-8")
@@ -171,6 +177,8 @@ class Stack:
         docker("run", "-d", "--name", cname, "--network", self.net, "-p", "127.0.0.1::80",
                "-v", f"{conf}:/etc/nginx/conf.d/default.conf:ro", self.image)
         port = int(docker("port", cname, "80/tcp").stdout.strip().splitlines()[0].rsplit(":", 1)[1])
+        if not wait:
+            return cname, port
         for _ in range(60):
             try:
                 if request(port, "GET", "/api/health", timeout=2)[0] == 200 \
@@ -289,6 +297,44 @@ def moved_api(stack: Stack, conf_text: str, form: str, first: int, want_new: boo
         stack.remove(name)
 
 
+def no_api_at_start(stack: Stack, conf_text: str) -> None:
+    cname, port = stack.nginx(conf_text, wait=False)
+    first = None
+    for _ in range(30):  # nginx's own start: a few hundred ms
+        try:
+            first = request(port, "GET", "/api/health", timeout=2)[0]
+            break
+        except OSError:
+            time.sleep(0.5)
+    time.sleep(2)  # past the first look-up: still no api, so still 502
+    try:
+        status = request(port, "GET", "/api/health", timeout=5)[0]
+        dash = request(port, "GET", "/login", timeout=5)[0]
+    except OSError as exc:
+        status = dash = f"no answer ({type(exc).__name__})"
+    running = docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", cname).stdout.strip()
+    check(first == 502 and status == 502 and dash == 200 and running == "true 0",
+          "now: with no api container, nginx starts and keeps running; /api/health 502, the dashboard 200",
+          f"first {first}, then {status}, dashboard {dash}, running/restarts {running!r}")
+    api = stack.stand_in("api-late", 50, "api")
+    start, status = time.monotonic(), None
+    while time.monotonic() - start < 15:
+        try:
+            status = request(port, "GET", "/api/health", timeout=5)[0]
+        except OSError as exc:
+            status = f"no answer ({type(exc).__name__})"
+        if status == 200:
+            break
+        time.sleep(0.5)
+    took = time.monotonic() - start
+    running = docker("inspect", "-f", "{{.State.Running}} {{.RestartCount}}", cname).stdout.strip()
+    check(status == 200 and running == "true 0",
+          f"now: the api starts: /api/health 200 after {took:.1f} s (15 s at most), nginx not restarted",
+          f"last {status}, running/restarts {running!r}")
+    for name in (cname, api):
+        stack.remove(name)
+
+
 def main() -> int:
     if shutil.which("docker") is None or docker("version", check_rc=False).returncode != 0:
         if os.environ.get("CI") == "true":
@@ -331,6 +377,9 @@ def main() -> int:
         print("\n5. the api restarts at a new address")
         moved_api(stack, text, "now", 30, want_new=True)
         moved_api(stack, old_form, "before", 40, want_new=False)
+
+        print("\n6. nginx starts while there is no api")
+        no_api_at_start(stack, text)
         stack.remove(dash)
     except Exception as exc:  # a crash is a failure, not a pass
         import traceback

@@ -45,11 +45,13 @@ offline, from the repo's files only:
    everyone: the host nginx sites append the visitor's address to
    X-Forwarded-For; this nginx takes the last address no proxy of ours
    added (realip, recursive, trusting only this machine and Docker's
-   network), and every /api route sets X-Real-IP to it, over whatever a
-   visitor sent.
+   private ranges -- all three, the same as the api's _PROXY_NETWORKS, so a
+   compose network Docker numbers from 192.168.x still works), and every
+   /api route sets X-Real-IP to it, over whatever a visitor sent.
 8. ROBOTS (QA-G13-15): /robots.txt, answered by nginx itself, disallows
    everything, for both stacks.
 """
+import ipaddress
 import re
 import sys
 from pathlib import Path
@@ -58,13 +60,14 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CONF = REPO / "infra" / "nginx.conf"
+AUTH = REPO / "apps" / "bot-service" / "app" / "api" / "auth.py"
 HOST_CONFS = sorted((REPO / "infra" / "host-nginx").glob("*.conf"))
 FAILURES: list[str] = []
 PASSED = [0]
 
 SECURITY = ("strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy",
             "permissions-policy", "content-security-policy-report-only", "x-robots-tag")
-TOP_LEVEL = ("resolver", "upstream", "limit_req_zone", "map", "server")
+TOP_LEVEL = ("resolver", "resolver_timeout", "upstream", "limit_req_zone", "map", "server")
 
 # Where each location sends a request (QA-G11-17): production's routes up to
 # the resolver change, with "api:8000" and "dashboard:3000" swapped for the
@@ -445,6 +448,10 @@ def resolver_and_routes(top: list[Directive], server: Directive) -> None:
     m = re.fullmatch(r"valid=(\d+)s", valid[0]) if len(valid) == 1 else None
     check(m and 1 <= int(m.group(1)) <= 30, "addresses re-checked every 30 s at most (valid=)", repr(valid))
     check("ipv6=off" in args, "ipv6=off (the compose network has no IPv6 addresses)", repr(args))
+    timeouts = [d.args for d in top if d.name == "resolver_timeout"]
+    m = re.fullmatch(r"(\d+)s", timeouts[0][0]) if len(timeouts) == 1 and len(timeouts[0]) == 1 else None
+    check(m and 1 <= int(m.group(1)) <= 10, "resolver_timeout 10 s at most, at the http level (a failed look-up is"
+          " tried again after it; the default is 30 s)", repr(timeouts))
 
     groups = {d.args[0]: d for d in top if d.name == "upstream" and d.block is not None and len(d.args) == 1}
     check(set(groups) == set(UPSTREAMS), f"upstream groups {sorted(UPSTREAMS)}", repr(sorted(groups)))
@@ -489,8 +496,22 @@ def resolver_and_routes(top: list[Directive], server: Directive) -> None:
 def real_client_address(top: list[Directive], server: Directive) -> None:
     print("\n7. the real client address reaches the api, whatever a visitor sends (S-L4)")
     trusted = sorted(" ".join(d.args) for d in server.block if d.name == "set_real_ip_from")
-    check(trusted == ["127.0.0.1", "172.16.0.0/12"],
-          "realip trusts only this machine and Docker's networks (where the host nginx connects from)", repr(trusted))
+    check(trusted == ["10.0.0.0/8", "127.0.0.1", "172.16.0.0/12", "192.168.0.0/16"],
+          "realip trusts only this machine and Docker's private ranges, all three (where the host nginx connects"
+          " from: Docker moves on to 192.168.x when 172.17-31 are used up)", repr(trusted))
+    api = re.search(r"_PROXY_NETWORKS = tuple\(.*?\(\s*(.*?)\)\)", AUTH.read_text(encoding="utf-8"), re.S)
+    proxies = [ipaddress.ip_network(n) for n in re.findall(r'"([^"]+)"', api.group(1))] if api else []
+    v4 = [n for n in proxies if n.version == 4]
+    ours = []
+    for t in trusted:
+        try:
+            ours.append(ipaddress.ip_network(t))
+        except ValueError:
+            ours.append(None)
+    check(v4 and all(n is not None and any(n.subnet_of(p) for p in v4) for n in ours)
+          and all(any(n.subnet_of(p) for p in ours if p is not None) or n.is_loopback for n in v4),
+          "...the same ranges the api believes X-Real-IP from (_PROXY_NETWORKS in app/api/auth.py)",
+          f"nginx {trusted}, api {[str(n) for n in v4]}")
     header = [d.args for d in server.block if d.name == "real_ip_header"]
     check(header == [["X-Forwarded-For"]], "...reading X-Forwarded-For, which the host nginx appends to", repr(header))
     recursive = [d.args for d in server.block if d.name == "real_ip_recursive"]
