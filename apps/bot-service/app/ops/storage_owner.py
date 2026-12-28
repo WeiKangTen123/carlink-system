@@ -89,7 +89,9 @@ class Tally:
 
     def line(self, check: bool) -> str:
         verb = "to change" if check else "changed"
-        text = f"{self.area} {self.path}: {self.seen} entries, {self.changed} {verb}"
+        # No path, and no entry's name in an error: the label says which
+        # volume (CodeQL: the secrets volume's path is not for a log).
+        text = f"{self.area}: {self.seen} entries, {self.changed} {verb}"
         if self.left:
             text += f", {self.left} left alone (another filesystem, a socket or a pipe)"
         if self.errors:
@@ -129,14 +131,11 @@ def walk(root: str):
                 folders.append(path)
 
 
-def _where(path: str, root: str) -> str:
-    """An entry named by its top folder only (incidents/..., never a case's
-    or a photo's own name: they may carry a plate) -- for the error lines."""
-    rel = os.path.relpath(path, root).replace(os.sep, "/")
-    if rel == ".":
-        return "(the folder itself)"
-    top, _, rest = rel.partition("/")
-    return f"{top}/..." if rest else top
+def _why(exc: OSError) -> str:
+    """An error line's text: what went wrong, never which entry (a case's or
+    a photo's name may carry a plate; the secrets volume's names stay out of
+    logs). `--check` and `ls -lnR` as root find it."""
+    return exc.strerror or type(exc).__name__
 
 
 def _kind_ok(st: os.stat_result) -> bool:
@@ -166,7 +165,7 @@ def own(area: str, root: str, uid: int = UID, gid: int = GID, *, check: bool = F
         except FileNotFoundError:
             tally.changed -= 1
         except OSError as exc:
-            tally.errors.append(f"{_where(path, root)}: {exc.strerror or type(exc).__name__}")
+            tally.errors.append(_why(exc))
     return tally
 
 
@@ -206,7 +205,7 @@ def share(area: str, root: str, gid: int = GID, *, check: bool = False) -> Tally
             tally.changed -= 1
             continue
         except OSError as exc:
-            tally.errors.append(f"{_where(path, root)}: {exc.strerror or type(exc).__name__}")
+            tally.errors.append(_why(exc))
             continue
         try:
             now = os.fstat(fd)
@@ -218,7 +217,7 @@ def share(area: str, root: str, gid: int = GID, *, check: bool = False) -> Tally
                 os.fchown(fd, -1, gid)
             os.fchmod(fd, want)
         except OSError as exc:
-            tally.errors.append(f"{_where(path, root)}: {exc.strerror or type(exc).__name__}")
+            tally.errors.append(_why(exc))
         finally:
             os.close(fd)
     return tally
@@ -280,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = pending = 0
     for kind, label, path in areas(args.storage, args.secrets, args.shared):
         if not path or not os.path.isdir(path):
-            print(f"storage-owner: FAIL  {label}: no folder at {path or '(not set)'}")
+            print(f"storage-owner: FAIL  {label}: no such folder (not mounted, or its setting is empty)")
             failed += 1
             continue
         tally = (own(label, path, check=args.check) if kind == "own"
@@ -289,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         failed += 1 if tally.errors else 0
         pending += tally.changed
     if args.shared and not os.path.isdir(args.shared):
-        print(f"storage-owner: ok    shared AI folder {args.shared}: not mounted here (skipped)")
+        print("storage-owner: ok    shared AI folder: not mounted here (skipped)")
     code = readable("code (read-only)", args.code)
     if code.errors:
         print(f"storage-owner: FAIL  code {args.code}: {len(code.errors)} of {code.seen} entries not readable "

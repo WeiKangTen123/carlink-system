@@ -10,8 +10,8 @@ two checks of it (app/ops/smoke.py: "data", "shared AI folder").
    counts and changes nothing; a symlink's own owner only (never its
    target, never entered); a folder on another filesystem left alone and
    not entered; a pipe left alone; an entry that can't be changed is an
-   error named by its top folder only (no case or photo name). Portable:
-   owners are faked (no root here).
+   error that says what went wrong, never which entry, and no line holds a
+   path (no case or photo name). Portable: owners are faked (no root here).
 2. share() (POSIX, real modes): the shared AI folder's folders 2770 and
    files 0660 with the group given, owners kept; a symlink there never
    followed (its target's mode unchanged); a second run changes nothing.
@@ -154,7 +154,7 @@ def owning() -> None:
     check(all(p.read_bytes() == b for p, b in before.items()) and outside.read_bytes() == b"not the volume's",
           "no file's contents touched; nothing deleted")
 
-    # An entry that can't be changed: an error, named by its top folder only.
+    # An entry that can't be changed: an error -- what, never which.
     photo = str(v / "incidents" / "CASE-TST-0001" / "photos" / "front-TST1234.jpg")
 
     class Refusing(FakeOwners):
@@ -165,9 +165,9 @@ def owning() -> None:
 
     with Refusing():
         t = storage_owner.own("storage", str(v))
-    check(t.errors == ["incidents/...: Operation not permitted"] and "TST1234" not in t.line(False)
-          and "CASE-TST" not in t.line(False) and "FAILED" in t.line(False),
-          "an entry that can't be changed: FAILED, named by its top folder only (no case, no photo name)",
+    check(t.errors == ["Operation not permitted"] and "TST1234" not in t.line(False)
+          and "CASE-TST" not in t.line(False) and str(v) not in t.line(False) and "FAILED" in t.line(False),
+          "an entry that can't be changed: FAILED, says what went wrong; no path, no case, no photo name",
           t.line(False))
 
     # Another filesystem mounted inside (a folder whose device differs).
