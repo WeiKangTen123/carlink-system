@@ -818,7 +818,7 @@ def real_failure(answers: dict[str, str], *, spent=(), lane=()) -> tuple[BaseExc
 
     def lane_slot(k, model_id):
         if model_id in lane:
-            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300")
+            raise quota_guard.LaneRefused(model_id, "staging has sent 300 requests today, its cap is 300", day=True)
         return slot(k, model_id)
 
     def parse(text):

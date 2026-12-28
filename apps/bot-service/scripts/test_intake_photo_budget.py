@@ -343,6 +343,7 @@ def not_kept_not_counted() -> None:
         r = upload(W.p, d)
     check(r.status_code == 409 and counted(W.P) == 1, "a full draft: 409, never counted", brief(r))
     crashing = signed_in(W.P, raise_server_exceptions=False)
+    kept_files = files_of(d)
 
     def broken(_path):
         raise RuntimeError("thumbnail failed (test)")
@@ -350,6 +351,55 @@ def not_kept_not_counted() -> None:
     with mock.patch.object(intake_api, "generate_thumbnail", broken):
         r = upload(crashing, d)
     check(r.status_code == 500 and counted(W.P) == 1 and rows(d) == 1, "a server error: 500, given back", brief(r))
+    # Review of #148 (its note): the photo written before the 500 stayed in
+    # the draft folder with no row -- now every file of it goes.
+    check(files_of(d) == kept_files, "...and no file left behind: the photo written before the error is removed",
+          repr(sorted(files_of(d) - kept_files)))
+
+    # The same after its thumbnail and preview were made: a database error
+    # at the commit that isn't the duplicate's IntegrityError.
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session
+
+    real_commit = Session.commit
+
+    def commit_fails(self):
+        if any(isinstance(obj, IntakePhoto) for obj in self.new):
+            raise OperationalError("INSERT INTO intake_photos", {}, Exception("disk I/O error (test)"))
+        return real_commit(self)
+
+    with mock.patch.object(Session, "commit", commit_fails):
+        r = upload(crashing, d)
+    check(r.status_code == 500 and counted(W.P) == 1 and rows(d) == 1 and files_of(d) == kept_files,
+          "a database error at the commit (not a duplicate): 500, given back, the photo, its thumbnail and its "
+          "preview all removed", repr((brief(r), counted(W.P), rows(d), sorted(files_of(d) - kept_files))))
+
+    # An OSError part-way through writing the photo (a full disk).
+    real_open = open
+
+    def half_written(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if "w" not in mode or Path(path).parent != intake_dir(d):
+            return handle
+
+        class Half:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                handle.close()
+                return False
+
+            def write(self, data):
+                handle.write(data[:100])
+                raise OSError(28, "No space left on device (test)")
+        return Half()
+
+    with mock.patch.object(intake_api, "open", half_written, create=True):
+        r = upload(crashing, d)
+    check(r.status_code == 500 and counted(W.P) == 1 and rows(d) == 1 and files_of(d) == kept_files,
+          "an OSError part-way through writing the photo: 500, given back, the half-written file removed",
+          repr((brief(r), counted(W.P), rows(d), sorted(files_of(d) - kept_files))))
     check(counted(W.P) == 1 and rows(d) == 1, "after all that: 1 photo kept, 1 counted",
           repr((counted(W.P), rows(d))))
 
