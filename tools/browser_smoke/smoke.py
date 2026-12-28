@@ -33,8 +33,10 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
   QA-G8-1  every Settings page opens as an admin
   QA-G8-2  as a plain user: admin-only Settings pages show the lock card,
            the admin API routes answer 403
-  QA-G1-6  case actions: the Cases list's stage tab, Preview PDF, Reopen,
-           Delete (a seeded case)
+  QA-G1-6  case actions: the Cases list's stage tab and search (worked out
+           on the server, QA-G12-3), Preview PDF, Reopen, Delete (a seeded case)
+  QA-G12-7 typing on the Cover page re-renders nothing in Damage detection
+           (a React DevTools-style commit hook counts what rendered per key)
   QA-G13-9 the hourly photo limit (S-M2; review M2/L4 of PR #148), local
            only: a plain account drops 78 photos at phone width; 60 go in, at
            most 3 are sent and refused, the rest wait ("Hourly limit: try
@@ -98,6 +100,29 @@ ADMIN_API = ["/users", "/account-links", "/ai-usage", "/admin/ai-accuracy", "/sy
 CRASH_WORDS = ("Application error", "This page could not be found", "Internal Server Error",
                "Something went wrong", "Unhandled Runtime Error")
 PLATE = "TST 2412"  # fake_gemini.PLATE: the made-up car the fake AI "reads"
+# QA-G12-7: a stand-in for React DevTools' global hook, installed before the
+# page's scripts. React (production builds too) calls onCommitFiberRoot after
+# each commit; this counts the components that rendered in it, by the case
+# page panel they sit in (data-case-panel), the way DevTools decides "did it
+# render": a new mount, or the PerformedWork flag, walking only the subtrees
+# that changed.
+RENDER_COUNT_JS = """(() => {
+  const PERFORMED_WORK = 1, COMPONENTS = new Set([0, 1, 11, 14, 15]);
+  let counts = {}, commits = 0, id = 0;
+  const panelOf = (f) => { for (let p = f.return; p; p = p.return)
+    if (p.tag === 5 && p.stateNode && p.stateNode.getAttribute) { const v = p.stateNode.getAttribute("data-case-panel"); if (v) return v; }
+    return "shell"; };
+  const walk = (next, prev) => {
+    if (COMPONENTS.has(next.tag) && (!prev || (next.flags & PERFORMED_WORK))) { const k = panelOf(next); counts[k] = (counts[k] || 0) + 1; }
+    if (prev && next.child === prev.child) return;
+    for (let c = next.child; c; c = c.sibling) walk(c, c.alternate);
+  };
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { renderers: new Map(), supportsFiber: true, isDisabled: false,
+    inject(r) { id += 1; this.renderers.set(id, r); return id; }, checkDCE() {}, onScheduleFiberRoot() {},
+    onCommitFiberUnmount() {}, onPostCommitFiberRoot() {},
+    onCommitFiberRoot(_id, root) { if (!window.__countRenders) return; commits += 1; walk(root.current, root.current.alternate); } };
+  window.__renders = { reset() { counts = {}; commits = 0; }, snapshot() { return { commits, ...counts }; } };
+})();"""
 # The made-up cover facts sign-off needs (app/reports/review.MUST_HAVE).
 COVER = {"Our Ref": "CL 90001 TST 2412", "Date of request": "1st December 2026",
          "Requested by": "Test Insurer Leakville", "Type of claim": "Own damage",
@@ -457,11 +482,25 @@ class Run:
                 self.visit(page, "/reports")
                 tab = page.get_by_role("tab", name=re.compile(r"^Signed off \(\d+\)"))
                 tab.click()
-                page.wait_for_timeout(800)
+                # The tab is worked out on the server (QA-G12-3): its rows
+                # arrive with the new address, then the table is no longer busy.
+                page.wait_for_url(re.compile(r"[?&]stage=signed"), timeout=30000)
+                page.wait_for_function("() => !document.querySelector('[aria-busy=\"true\"]')", timeout=30000)
                 rows = page.locator("table tbody tr")
                 listed = [rows.nth(i).inner_text() for i in range(rows.count())]
-                r.need(any(PLATE in t for t in listed), f"Cases list, '{tab.inner_text()}': the signed case is listed",
+                r.need(any(PLATE in t for t in listed) and all("Signed off" in t for t in listed),
+                       f"Cases list, '{tab.inner_text()}': the signed case is listed, and only signed-off cases",
                        f"Signed off tab: {tab.inner_text()!r}, rows {[t[:40] for t in listed]}")
+                # The search box searches every case on the server, 300 ms
+                # after the last key.
+                page.get_by_role("tab", name=re.compile(r"^All \(\d+\)")).click()
+                page.wait_for_url(lambda u: "stage=" not in u, timeout=30000)
+                page.get_by_label("Search cases").fill(PLATE.lower())
+                page.wait_for_url(re.compile(r"[?&]q=tst"), timeout=30000)
+                page.wait_for_function("() => !document.querySelector('[aria-busy=\"true\"]')", timeout=30000)
+                found = [rows.nth(i).inner_text() for i in range(rows.count())]
+                r.need(bool(found) and all(PLATE in t for t in found), f"Cases list search '{PLATE.lower()}': {len(found)} row(s), each {PLATE}",
+                       f"search: rows {[t[:40] for t in found]}")
 
                 self.visit(page, f"/reports/{self.case_id}")
                 page.get_by_role("button", name="Report").click()
@@ -500,6 +539,43 @@ class Run:
                 r.need(not page.watch.since(0), "0 console errors", f"console: {page.watch.since(0)}")
             finally:
                 ctx.close()
+
+    def typing_renders(self, browser) -> None:
+        """QA-G12-7: a key typed on the Cover page re-renders the Cover tab
+        and the page's header, never Damage detection (it stays mounted,
+        hidden, and was 9 in 10 of the work per key). Counted in the real
+        page by RENDER_COUNT_JS; nothing is saved."""
+        case = self.case_id or self.seeded.get("Sedan")
+        if not case:
+            self.skip("QA-G12-7", "Typing on the Cover page", "no case was filed or seeded")
+            return
+        with self.check("QA-G12-7", "Typing on the Cover page re-renders nothing in Damage detection") as r:
+            ctx, page = self.context(browser, "admin")
+            ctx.add_init_script(RENDER_COUNT_JS)
+            try:
+                self.visit(page, f"/reports/{case}")
+                page.locator(".case-tab-bar .case-tab", has_text="Cover page").first.click()
+                field_ = page.locator("label.cover-field", has_text=re.compile(r"^\s*Requested by")).locator("input").first
+                field_.wait_for(timeout=30000)
+                if not field_.is_editable():
+                    r.need(False, "the Cover page can be typed in", "Requested by is read-only (the case is still signed off?)")
+                    return
+                field_.click()
+                before = field_.input_value()
+                page.wait_for_timeout(500)
+                page.evaluate("() => { window.__renders.reset(); window.__countRenders = true; }")
+                page.keyboard.type("Leakvil", delay=120)
+                page.wait_for_timeout(600)
+                got = page.evaluate("() => window.__renders.snapshot()")
+                r.need(field_.input_value() == before + "Leakvil", "the 7 keys are in the field", f"field reads {field_.input_value()!r}")
+                r.need(got.get("commits", 0) >= 7 and got.get("cover", 0) > 0,
+                       f"counted: {got.get('commits', 0)} commits, {got.get('cover', 0)} Cover tab renders, {got.get('shell', 0)} header/tab bar",
+                       f"the counter saw nothing: {got}")
+                r.need(got.get("detection", 0) == 0, "Damage detection rendered 0 components while typing",
+                       f"Damage detection re-rendered {got.get('detection')} components over 7 keys: {got}")
+                r.need(not page.watch.since(0), "0 console errors", f"console: {page.watch.since(0)}")
+            finally:
+                ctx.close()  # never saved
 
     def seed_cases(self, bodies: list[str]) -> dict[str, str]:
         """Filed made-up cases, one per body type, through the app's own
@@ -1025,6 +1101,7 @@ def main(argv=None) -> int:
                 run.three_d_cases(browser)
                 run.all_pages(browser)
                 run.case_actions(browser)
+                run.typing_renders(browser)
                 run.settings_pages(browser)
                 run.hourly_limit(browser)
                 run.signup_closed(browser)

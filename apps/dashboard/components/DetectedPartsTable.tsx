@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Box as BoxIcon, ClipboardCheck, Eye, Image as ImageIcon, Link2Off, Plus, Search, Trash2, X } from "lucide-react";
 import {
@@ -24,7 +25,7 @@ import {
 import type { AddComponentResult, ComponentsMap } from "@/lib/addComponent";
 import { componentNote } from "@/lib/componentQueue";
 import { ComponentNote } from "./MergedNote";
-import { LazyThumb } from "./LazyThumb";
+import { LazyThumb, afterPageSettles } from "./LazyThumb";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
@@ -38,13 +39,16 @@ import { addRowGap, nextAddRow, type PartPick, type PickerPreset } from "@/lib/p
 import { checkAdd, type AddCheck } from "@/lib/reviewChecks";
 import { prefetchPartsLibrary } from "@/lib/usePartsLibrary";
 import { AddCheckDialog } from "./intake/ReviewCheckDialogs";
-import { PartPicker } from "./PartPicker";
 import { severityClass } from "@/lib/caseFields";
 import { ConditionPicker } from "./ConditionPicker";
 import { ReviewBadge } from "./ReviewBadge";
 import { ReviewConfirmButton, ReviewUndoButton } from "./ReviewConfirmButton";
 import type { Review } from "@/lib/review";
 import { damageCheckDetail, damageState } from "@/lib/reviewRows";
+
+// "Add part" opens it: its code (with the add-a-new-part form) loads then,
+// or once the page has settled, not with the case page (QA-G12 speed).
+const PartPicker = dynamic(() => import("./PartPicker").then((m) => m.PartPicker), { ssr: false });
 
 /** damage_summary.photo_reference is "P01", "P02"... in upload order (see schema.py) */
 const photoLabel = (index: number) => `P${String(index + 1).padStart(2, "0")}`;
@@ -173,9 +177,11 @@ export function DetectedPartsTable({
     setPicker(null);
     if (request) setDoneRequest(request.nonce);
   };
-  // The parts library for the picker, fetched as the tab opens (review M2).
+  // The parts library for the picker, fetched as the tab opens (review M2);
+  // the picker's own code once the page has settled.
   useEffect(() => {
     if (!readOnly) prefetchPartsLibrary();
+    return readOnly ? undefined : afterPageSettles(() => void import("./PartPicker"));
   }, [readOnly]);
   const addRowRef = useRef<HTMLTableRowElement>(null);
   // A pick fills the add row: bring it into view (it may be far below the

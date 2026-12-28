@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { memo, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { RotateCcw, Save } from "lucide-react";
 import type { DamageSummaryItem, ReportDetail } from "@/lib/api";
@@ -16,6 +16,10 @@ import { ReviewProgress } from "./ReviewProgress";
 import { ImpactSketch } from "./ImpactSketch";
 import { LockedNote, SavedNote, UnsavedNote } from "./SaveNotes";
 import { SamePlateWarning } from "./SamePlateWarning";
+
+/** The sketch only changes with the parts or the point of impact, not with
+ * every key typed in another field (QA-G12-7). */
+const Sketch = memo(ImpactSketch);
 
 /** Tab 2, Cover page: the firm's six sections (components/CoverPageFields.tsx),
  * the impact sketch under section 5, and Save / Discard. Owns report_id,
@@ -126,7 +130,7 @@ export function CoverTab({
         review={views}
         onReview={canReview && fieldReview ? (key, action) => void fieldReview.apply([key], action) : undefined}
         reviewBusy={fieldReview?.saving}
-        sketch={<ImpactSketch damageEntries={damageEntries} pointOfImpact={cover.point_of_impact} />}
+        sketch={<Sketch damageEntries={damageEntries} pointOfImpact={cover.point_of_impact} />}
         damage={damageEntries}
         aiNotes={ai.notes}
       />

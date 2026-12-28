@@ -1,13 +1,13 @@
 import { unstable_rethrow } from "next/navigation";
 import {
   listReports,
-  getAnalyticsSummary,
   errorCode,
   isCaseScope,
   messageForCode,
   type CaseScope,
   type ReportSummary,
 } from "@/lib/api";
+import { pageCases, parseCasesQuery } from "@/lib/casesList";
 import { ReportsClient } from "./ReportsClient";
 
 type LoadedList = { reports: ReportSummary[]; scope: CaseScope | null; notice: string | null; failed?: boolean };
@@ -30,16 +30,17 @@ async function loadReports(scope: CaseScope | null): Promise<LoadedList> {
   }
 }
 
-export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ scope?: string }> }) {
-  const { scope } = await searchParams;
-  const [list, analytics] = await Promise.all([
-    loadReports(isCaseScope(scope) ? scope : null),
-    getAnalyticsSummary().catch((err) => {
-      unstable_rethrow(err);
-      return null;
-    }),
-  ]);
-  return (
-    <ReportsClient initialReports={list.reports} initialAnalytics={analytics} scope={list.scope} notice={list.notice} loadFailed={Boolean(list.failed)} />
-  );
+/** The Cases list. Every case in the scope is searched, filtered and
+ * counted here, on the server (lib/casesList.ts), and only the page asked
+ * for (?page=, 50 rows) goes to the browser (QA-G12-3: with 300 cases the
+ * whole list was 1.6 MB of page and 7 s on a slow phone). The tab, the
+ * filters and the search are in the address (?stage=&date=&claim=&q=), so
+ * they survive a refresh. The analytics summary this page used to fetch
+ * is gone: the list stopped showing it. */
+export default async function ReportsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = await searchParams;
+  const scope = typeof params.scope === "string" && isCaseScope(params.scope) ? params.scope : null;
+  const list = await loadReports(scope);
+  const page = pageCases(list.reports, parseCasesQuery(params));
+  return <ReportsClient page={page} scope={list.scope} notice={list.notice} loadFailed={Boolean(list.failed)} />;
 }

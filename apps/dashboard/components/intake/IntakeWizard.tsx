@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ArrowLeft, Bot, Check, Lightbulb, Loader2, Lock, Save, Send, X } from "lucide-react";
@@ -8,7 +9,6 @@ import { aiOffMessage, isAiOffCode, ownerLabel, type AiOffCode, type ReportData,
 import { AiFixLink } from "@/components/AiFixLink";
 import { CaseNotFound } from "@/components/CaseNotFound";
 import { canViewAllCases, useCurrentUser } from "@/components/CurrentUser";
-import { PublicSenderCard } from "@/components/inbox/PublicSenderCard";
 import { SamePlateWarning } from "@/components/SamePlateWarning";
 import { undecidedCount, withSavedLook } from "@/lib/findings";
 import { filingProblems, focusFor, type FilingProblem } from "@/lib/reviewChecks";
@@ -43,12 +43,37 @@ import {
   type IntakeState,
   type PhotoKind,
 } from "@/lib/intake";
-import { PartiesStep } from "./PartiesStep";
-import { FilingCheckDialog } from "./ReviewCheckDialogs";
-import { ReviewStep, type RevealRequest } from "./ReviewStep";
-import { SortStep } from "./SortStep";
+import { afterPageSettles } from "@/components/LazyThumb";
+import type { RevealRequest } from "./ReviewStep";
 import { UndoToast } from "./UndoToast";
 import { UploadStep, type UploadItem } from "./UploadStep";
+
+/** Shown in a step while its code arrives (first visit, slow link). */
+function StepLoading() {
+  return (
+    <div className="card-glass" style={{ padding: 20, fontSize: 12, color: "var(--text-muted)" }} role="status">
+      Loading…
+    </div>
+  );
+}
+
+// New case opens on step 1 (photos): the later steps, the filing check and
+// a public sender's card load their code when first needed, and once the
+// page has settled (prefetchLaterSteps), so the first script is smaller
+// (QA-G12 speed). None of them is drawn on the server: they need the
+// draft, which the browser loads.
+const SortStep = dynamic(() => import("./SortStep").then((m) => m.SortStep), { ssr: false, loading: () => <StepLoading /> });
+const ReviewStep = dynamic(() => import("./ReviewStep").then((m) => m.ReviewStep), { ssr: false, loading: () => <StepLoading /> });
+const PartiesStep = dynamic(() => import("./PartiesStep").then((m) => m.PartiesStep), { ssr: false, loading: () => <StepLoading /> });
+const FilingCheckDialog = dynamic(() => import("./ReviewCheckDialogs").then((m) => m.FilingCheckDialog), { ssr: false });
+const PublicSenderCard = dynamic(() => import("@/components/inbox/PublicSenderCard").then((m) => m.PublicSenderCard), { ssr: false });
+
+function prefetchLaterSteps() {
+  void import("./SortStep");
+  void import("./ReviewStep");
+  void import("./PartiesStep");
+  void import("./ReviewCheckDialogs");
+}
 
 type Step = 1 | 2 | 3 | 4;
 
@@ -136,6 +161,7 @@ export function IntakeWizard({ initialDraftId, taxonomy }: Props) {
   const [data, setData] = useState<ReportData>(EMPTY_DATA);
   const [notes, setNotes] = useState("");
   const [step, setStep] = useState<Step>(1);
+  useEffect(() => afterPageSettles(prefetchLaterSteps), []);
   const [loading, setLoading] = useState(Boolean(initialDraftId));
   // Set when an existing draft couldn't be loaded. Nothing may be saved
   // then: the form is empty, and saving it would wipe the draft on the

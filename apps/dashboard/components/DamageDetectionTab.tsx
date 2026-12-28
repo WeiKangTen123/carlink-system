@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   fileUrl,
   type AnnexAPartItem,
@@ -20,12 +21,16 @@ import { suggestionKey, useSuggestionDecisions } from "@/lib/useSuggestionDecisi
 import { detectBodyType, resolveZones, zoneLabel } from "@/lib/vehicleZones";
 import { presetFromPhoto, presetFromZone } from "@/lib/partPicker";
 import { DamageMapPanel, revealDamageMap } from "./DamageMapPanel";
+import { afterPageSettles } from "./LazyThumb";
 import { DetectedPartsTable, type AddRequest } from "./DetectedPartsTable";
-import { EvidenceViewer } from "./EvidenceViewer";
 import { SuggestionPanel } from "./SuggestionPanel";
 
 // Moved to DamageMapPanel with the 3D map it guards; kept importable from here.
 export { BlueprintErrorBoundary } from "./DamageMapPanel";
+
+// The full-screen photo viewer opens on a click: its code loads then, not
+// with the case page (QA-G12 speed).
+const EvidenceViewer = dynamic(() => import("./EvidenceViewer").then((m) => m.EvidenceViewer), { ssr: false });
 
 /** "27 Feb, 10:16" in Singapore time, for the one-line status strip (the
  * Case record drawer has the full date). h23 for the same reason as
@@ -93,6 +98,8 @@ export function DamageDetectionTab({
   const readOnly = isSignedOff || !canEdit;
   const { selection, setSelection, hover, setHover, itemsRemoved } = useDamageSelection();
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  // The viewer's code once the page has settled, so a photo opens at once.
+  useEffect(() => afterPageSettles(() => void import("./EvidenceViewer")), []);
   // Suggestions the person has opened in the viewer: deciding one later,
   // from a card or the map, still counts as "looked" (as on the wizard).
   const lookedKeys = useRef(new Set<string>());
@@ -318,19 +325,23 @@ export function DamageDetectionTab({
         addRequest={addRequest}
       />
 
-      <EvidenceViewer
-        open={viewer !== null}
-        mode={viewer?.mode ?? "listed"}
-        findings={viewerFindings}
-        startKey={viewer?.startKey ?? null}
-        startPhoto={viewer?.startPhoto ?? null}
-        photos={lookup}
-        onDecide={readOnly ? undefined : decideLooked}
-        onShowOnMap={showOnMap}
-        onAddFromPhoto={readOnly ? undefined : addFromPhoto}
-        onClose={() => setViewer(null)}
-        readOnly={readOnly}
-      />
+      {/* Draws nothing while closed, so it is only mounted (and its code
+          loaded) once a photo or finding is opened. */}
+      {viewer !== null && (
+        <EvidenceViewer
+          open={viewer !== null}
+          mode={viewer?.mode ?? "listed"}
+          findings={viewerFindings}
+          startKey={viewer?.startKey ?? null}
+          startPhoto={viewer?.startPhoto ?? null}
+          photos={lookup}
+          onDecide={readOnly ? undefined : decideLooked}
+          onShowOnMap={showOnMap}
+          onAddFromPhoto={readOnly ? undefined : addFromPhoto}
+          onClose={() => setViewer(null)}
+          readOnly={readOnly}
+        />
+      )}
     </div>
   );
 }

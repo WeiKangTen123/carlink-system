@@ -8847,6 +8847,31 @@ html:has(.intake-footer) {
   color: var(--badge-amber-text);
 }
 
+/* The Cases list's pages (QA-G12-3): under the table, only when the cases
+   don't fit on one page. Wraps on a phone. */
+.cases-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.cases-pager .btn-secondary-modern {
+  font-size: 11px;
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cases-pager-range {
+  margin-right: auto;
+}
+.cases-pager-page {
+  white-space: nowrap;
+}
+
 .case-queue-owner {
   font-size: 10px;
   color: var(--text-muted);
