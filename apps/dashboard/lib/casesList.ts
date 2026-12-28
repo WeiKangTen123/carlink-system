@@ -51,6 +51,32 @@ function one(v: string | string[] | undefined): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
 
+/** The longest search the list takes (a longer one is cut to this). */
+export const CASES_Q_MAX = 200;
+
+/** The claim-type dropdown's option values (review M3). The browser's HTML
+ * parser turns a NUL in the page into U+FFFD, so the "not recorded" option
+ * can't carry NO_CLAIM_TYPE itself: "" is All, "none" is not recorded, and
+ * a recorded type is "=" and the type. Anything else reads as All. */
+export const CLAIM_OPTION_NONE = "none";
+export function claimOptionValue(claim: string): string {
+  if (claim === "") return "";
+  return claim === NO_CLAIM_TYPE ? CLAIM_OPTION_NONE : `=${claim}`;
+}
+export function claimFromOption(value: string): string {
+  if (value === CLAIM_OPTION_NONE) return NO_CLAIM_TYPE;
+  return value.startsWith("=") ? value.slice(1) : "";
+}
+
+/** Whether `v` is a Cases list address on this site, as casesHref writes
+ * it: "/reports", then nothing or a query of URL-encoded characters. Used
+ * for where a Delete on the list returns to (review M1); anything else
+ * (another site, "//host", a backslash, another page) is refused. */
+const LIST_HREF = /^\/reports(\?[A-Za-z0-9%._~*&=+-]*)?$/;
+export function isCasesListHref(v: unknown): v is string {
+  return typeof v === "string" && v.length <= 2000 && LIST_HREF.test(v) && !v.includes("//");
+}
+
 /** The list's state from the address (?q=&stage=&date=&claim=|noclaim=1&page=).
  * Anything unknown falls back to the default, as a fresh list would. */
 export function parseCasesQuery(params: Params): CasesQuery {
@@ -59,7 +85,7 @@ export function parseCasesQuery(params: Params): CasesQuery {
   const claim = (one(params.claim) ?? "").trim();
   const page = Number.parseInt(one(params.page) ?? "", 10);
   return {
-    q: (one(params.q) ?? "").slice(0, 200),
+    q: (one(params.q) ?? "").slice(0, CASES_Q_MAX),
     stage: (STAGE_KEYS as readonly string[]).includes(stage ?? "") ? (stage as StageTab) : "all",
     date: (DATE_KEYS as readonly string[]).includes(date ?? "") ? (date as DateFilter) : "all_time",
     claim: one(params.noclaim) === "1" ? NO_CLAIM_TYPE : claim,

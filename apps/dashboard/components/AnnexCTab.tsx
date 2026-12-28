@@ -109,14 +109,14 @@ function goToCoverField(reportId: string, key: string, onOpenTab?: (tab: OpenTab
   }
   onOpenTab("cover");
   // The tab may only mount now, and a slow render takes longer than one
-  // look: look for the field on each frame, for up to about a second.
+  // look; on a first opening its code may still be on its way (it loads
+  // later, QA-G12 speed): look for the field on each frame, for up to 8 s.
   const selector = `[data-review-key="${key.replace(/"/g, "")}"]`;
-  let frames = 0;
+  const until = performance.now() + 8000;
   const look = () => {
     const field = document.querySelector<HTMLElement>(selector);
     if (!field) {
-      frames += 1;
-      if (frames < 60) window.requestAnimationFrame(look);
+      if (performance.now() < until) window.requestAnimationFrame(look);
       return;
     }
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;

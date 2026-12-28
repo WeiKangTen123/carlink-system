@@ -8872,6 +8872,35 @@ html:has(.intake-footer) {
   white-space: nowrap;
 }
 
+/* A part whose code loads later (components/lazyPart.ts): "Loading…" while
+   it comes, "Couldn't load" if it can't. A drawer's or dialog's note floats
+   at the bottom of the screen, over the page, as the part would. */
+.lazy-part-note {
+  padding: 16px 20px;
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.lazy-part-note[role="alert"] {
+  color: var(--text-primary);
+}
+.lazy-part-note.floating {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  padding: 10px 16px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface-card-solid);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
 .case-queue-owner {
   font-size: 10px;
   color: var(--text-muted);

@@ -26,6 +26,7 @@ import type { AddComponentResult, ComponentsMap } from "@/lib/addComponent";
 import { componentNote } from "@/lib/componentQueue";
 import { ComponentNote } from "./MergedNote";
 import { LazyThumb, afterPageSettles } from "./LazyThumb";
+import { lazyPart, PartLoading } from "./lazyPart";
 import type { ZoneResolution } from "@/lib/vehicleZones";
 import { isSideUndetermined } from "@/lib/vehicleZones";
 import { STRIP_DOWN_CHIP, needsStripDownChip } from "@/lib/findings";
@@ -48,7 +49,11 @@ import { damageCheckDetail, damageState } from "@/lib/reviewRows";
 
 // "Add part" opens it: its code (with the add-a-new-part form) loads then,
 // or once the page has settled, not with the case page (QA-G12 speed).
-const PartPicker = dynamic(() => import("./PartPicker").then((m) => m.PartPicker), { ssr: false });
+const PartPicker = lazyPart(
+  dynamic(() => import("./PartPicker").then((m) => m.PartPicker), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("./PartPicker").then((m) => m.PartPicker),
+  { floating: true },
+);
 
 /** damage_summary.photo_reference is "P01", "P02"... in upload order (see schema.py) */
 const photoLabel = (index: number) => `P${String(index + 1).padStart(2, "0")}`;
@@ -181,7 +186,7 @@ export function DetectedPartsTable({
   // the picker's own code once the page has settled.
   useEffect(() => {
     if (!readOnly) prefetchPartsLibrary();
-    return readOnly ? undefined : afterPageSettles(() => void import("./PartPicker"));
+    return readOnly ? undefined : afterPageSettles(() => void PartPicker.prefetch());
   }, [readOnly]);
   const addRowRef = useRef<HTMLTableRowElement>(null);
   // A pick fills the add row: bring it into view (it may be far below the

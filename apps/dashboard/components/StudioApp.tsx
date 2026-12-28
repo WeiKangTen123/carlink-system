@@ -10,7 +10,7 @@ import { Breadcrumb } from "@/components/Breadcrumb";
 import { DamageDetectionTab } from "@/components/DamageDetectionTab";
 import { ReopenCaseButton } from "@/components/ReopenCaseButton";
 import { afterPageSettles } from "@/components/LazyThumb";
-import { lazyPart } from "@/components/lazyPart";
+import { lazyPart, PartLoading } from "@/components/lazyPart";
 import { SaveAllBar } from "@/components/SaveAllBar";
 import { PREPARING, useReportDownload, type DownloadKind } from "@/components/useReportDownload";
 import { useCurrentUser } from "@/components/CurrentUser";
@@ -22,39 +22,44 @@ import { openingTab, type CaseTab } from "@/lib/caseTabs";
 
 export { severityClass } from "@/lib/caseFields";
 
-/** Shown in a tab while its code arrives (first opening, slow link). */
-function TabLoading() {
-  return (
-    <div className="card-glass" style={{ padding: 20, fontSize: 12, color: "var(--text-muted)" }} role="status">
-      Loading…
-    </div>
-  );
-}
-
 // The page opens on Damage detection: the other four tabs load their code
 // when first opened (server-drawn as before when a ?tab= link opens on
 // one), and once the page has settled (below), so the page's first script
 // is smaller (QA-G12 speed). Once fetched, a tab opens at once, with no
-// "Loading…" in between (lazyPart). The drawer and dialogs open on a click.
+// "Loading…" in between; one whose code can't be fetched says so in its
+// place and the rest of the case stays (lazyPart). The drawer and dialogs
+// open on a click.
 const CoverTab = lazyPart(
-  dynamic(() => import("@/components/CoverTab").then((m) => m.CoverTab), { loading: () => <TabLoading /> }),
+  dynamic(() => import("@/components/CoverTab").then((m) => m.CoverTab), { loading: () => <PartLoading /> }),
   () => import("@/components/CoverTab").then((m) => m.CoverTab),
 );
 const AnnexATab = lazyPart(
-  dynamic(() => import("@/components/AnnexATab").then((m) => m.AnnexATab), { loading: () => <TabLoading /> }),
+  dynamic(() => import("@/components/AnnexATab").then((m) => m.AnnexATab), { loading: () => <PartLoading /> }),
   () => import("@/components/AnnexATab").then((m) => m.AnnexATab),
 );
 const AnnexBTab = lazyPart(
-  dynamic(() => import("@/components/AnnexBTab").then((m) => m.AnnexBTab), { loading: () => <TabLoading /> }),
+  dynamic(() => import("@/components/AnnexBTab").then((m) => m.AnnexBTab), { loading: () => <PartLoading /> }),
   () => import("@/components/AnnexBTab").then((m) => m.AnnexBTab),
 );
 const AnnexCTab = lazyPart(
-  dynamic(() => import("@/components/AnnexCTab").then((m) => m.AnnexCTab), { loading: () => <TabLoading /> }),
+  dynamic(() => import("@/components/AnnexCTab").then((m) => m.AnnexCTab), { loading: () => <PartLoading /> }),
   () => import("@/components/AnnexCTab").then((m) => m.AnnexCTab),
 );
-const CaseRecordDrawer = dynamic(() => import("@/components/CaseRecordDrawer").then((m) => m.CaseRecordDrawer), { ssr: false });
-const AssignOwnerDialog = dynamic(() => import("@/components/AssignOwnerDialog").then((m) => m.AssignOwnerDialog), { ssr: false });
-const PdfPreviewModal = dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false });
+const CaseRecordDrawer = lazyPart(
+  dynamic(() => import("@/components/CaseRecordDrawer").then((m) => m.CaseRecordDrawer), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/CaseRecordDrawer").then((m) => m.CaseRecordDrawer),
+  { floating: true },
+);
+const AssignOwnerDialog = lazyPart(
+  dynamic(() => import("@/components/AssignOwnerDialog").then((m) => m.AssignOwnerDialog), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/AssignOwnerDialog").then((m) => m.AssignOwnerDialog),
+  { floating: true },
+);
+const PdfPreviewModal = lazyPart(
+  dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal),
+  { floating: true },
+);
 
 /** The code of the tabs, drawer and preview, fetched once the page has
  * settled (its 3D model in), so a tab opened later is ready at once. */
@@ -63,8 +68,8 @@ function prefetchCaseParts() {
   void AnnexATab.prefetch();
   void AnnexBTab.prefetch();
   void AnnexCTab.prefetch();
-  void import("@/components/CaseRecordDrawer");
-  void import("@/components/PdfPreviewModal");
+  void CaseRecordDrawer.prefetch();
+  void PdfPreviewModal.prefetch();
 }
 
 /** Damage detection, re-drawn only when its own props change (QA-G12-7).

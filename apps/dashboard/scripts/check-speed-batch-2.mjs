@@ -239,7 +239,39 @@ check(JSON.stringify(odd) === JSON.stringify({ q: "first", stage: "all", date: "
   "an unknown tab, date or page falls back to the default; a repeated one takes the first");
 check(L.parseCasesQuery({ q: "x".repeat(500) }).q.length === 200 && L.parseCasesQuery({ page: "abc" }).page === 1, "search capped at 200 characters; page 'abc' is 1");
 
+// Review M3: the dropdown's option values are printable (a NUL in the
+// page's HTML reaches the browser as U+FFFD), and map to the list's claim.
+const claims = ["", L.NO_CLAIM_TYPE, "Own damage", "none", "=x", "Third party", "A&B = C?"];
+check(claims.every((c) => L.claimFromOption(L.claimOptionValue(c)) === c)
+  && claims.every((c) => !/[\u0000-\u001f\ufffd]/.test(L.claimOptionValue(c)))
+  && L.claimOptionValue(L.NO_CLAIM_TYPE) === L.CLAIM_OPTION_NONE && L.claimOptionValue("none") !== L.CLAIM_OPTION_NONE,
+  "claim-type options: printable values that map back exactly (a recorded type called 'none' isn't 'not recorded')");
+check(L.claimFromOption("\ufffdnone") === "" && L.claimFromOption("\u0000none") === "",
+  "...and the old NUL value, as a browser reads it (U+FFFD), is All, never a filter nobody can see");
+
+// Review M1: Delete on the list returns to the list as it was, never off it.
+const goodBack = [L.casesHref(null, L.DEFAULT_CASES_QUERY), ...trips.map((t) => L.casesHref("mine", t)), L.casesHref("all", { q: "tst 1120", stage: "intake", page: 3 })];
+const badBack = ["//evil.example/reports", "https://evil.example/reports", "/reports//evil.example", "/\\evil.example", "/reports\\..\\x",
+  "/reportsx", "/reports/abc123", "/reports?q=a#frag", "/reports?q=a b", " /reports", "javascript:alert(1)", "/settings", "/reports?next=//evil.example",
+  "", null, undefined, 42, { toString: () => "/reports" }, "/reports?" + "a".repeat(2001)];
+check(goodBack.every((h) => L.isCasesListHref(h)) && badBack.every((h) => !L.isCasesListHref(h)),
+  `a Delete returns only to a Cases list address on this site (${goodBack.length} list addresses taken, ${badBack.length} others refused: other sites, //, backslashes, other pages)`,
+  `taken: ${goodBack.filter((h) => !L.isCasesListHref(h))}; let through: ${badBack.filter((h) => L.isCasesListHref(h)).map(String)}`);
+const actions = read("app/reports/actions.ts");
+check(/const back = formData\.get\("back"\);\s*redirect\(isCasesListHref\(back\) \? back : "\/reports"\);/.test(actions)
+  && /\{back && <input type="hidden" name="back" value=\{back\} \/>\}/.test(read("components/DeleteButton.tsx")),
+  "...deleteReportAction redirects there (else to /reports); DeleteButton sends it");
+
 // The page and the client.
+const clientSrc = read("app/reports/ReportsClient.tsx");
+check(/<DeleteButton id=\{r\.id\} status=\{r\.status\} ownerId=\{r\.owner\?\.id \?\? null\} back=\{casesHref\(scope, page\.query\)\} \/>/.test(clientSrc),
+  "the list's Delete sends the list's own address (tab, filters, search, page) to come back to");
+check(/value=\{claimOptionValue\(shown\.claim\)\}/.test(clientSrc) && /go\(\{ claim: claimFromOption\(e\.target\.value\) \}\)/.test(clientSrc)
+  && /<option key=\{ct\} value=\{claimOptionValue\(ct\)\}>/.test(clientSrc) && /<option value=\{CLAIM_OPTION_NONE\}>Claim type not recorded<\/option>/.test(clientSrc)
+  && !/NO_CLAIM_TYPE/.test(clientSrc), "the claim-type dropdown uses the printable option values both ways");
+check(/maxLength=\{CASES_Q_MAX\}/.test(clientSrc), "the search box takes no more than the list searches (200 characters)");
+check(/router\.refresh\(\);\s*setRefreshes\(\(n\) => n \+ 1\);/.test(clientSrc) && /\[admin, activeScope, page\.listKey, refreshes\]/.test(clientSrc),
+  "Fill derived asks the Unassigned and Inbox chips again, as a new list always did");
 const page = read("app/reports/page.tsx");
 check(/const page = pageCases\(list\.reports, parseCasesQuery\(params\)\);/.test(page) && /<ReportsClient page=\{page\} scope=\{list\.scope\}/.test(page)
   && !/initialReports/.test(page), "app/reports/page.tsx pages the list on the server and sends the client one page");
@@ -255,7 +287,7 @@ check(/\{page\.pageCount > 1 && \(\s*<nav className="cases-pager"/.test(client) 
   "Previous / Next only when the cases don't fit on one page; a page is its own history entry");
 check(/href=\{casesHref\(t\.scope, \{ \.\.\.shown, q: typed, page: 1 \}\)\}/.test(client),
   "My cases / All / Unassigned keep the search and filters, as before");
-check(/refreshKey: page\.listKey/.test(client) && /\[admin, activeScope, page\.listKey\]/.test(client),
+check(/refreshKey: `\$\{page\.listKey\}\.\$\{refreshes\}`/.test(client) && /\[admin, activeScope, page\.listKey, refreshes\]/.test(client),
   "the Inbox and Unassigned chips are asked again when the list's cases change, not per page or filter");
 
 // ---------------------------------------------------------------- smaller first script
@@ -266,39 +298,43 @@ const wizard = read("components/intake/IntakeWizard.tsx");
 const detection = read("components/DamageDetectionTab.tsx");
 const partsTable = read("components/DetectedPartsTable.tsx");
 const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-const dyn = (code, mod, name, opts) =>
-  new RegExp(`const ${name} = dynamic\\(\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}`).test(code);
-// A tab or step: next/dynamic inside lazyPart, with the same module to prefetch.
-const lazyDyn = (code, mod, name, opts) =>
-  new RegExp(`const ${name} = lazyPart\\(\\s*dynamic\\(\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}[^\\n]*\\n\\s*\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\),\\s*\\);`).test(code);
+// A lazy part: next/dynamic inside lazyPart, with the same module to fetch
+// (the prefetch, and Try again after a failure); `floating` for a dialog.
+const lazyDyn = (code, mod, name, opts, floating = false) =>
+  new RegExp(`const ${name} = lazyPart\\(\\s*dynamic\\(\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\)${opts}[^\\n]*\\n\\s*\\(\\) => import\\("${esc(mod)}"\\)\\.then\\(\\(m\\) => m\\.${name}\\),${floating ? "\\s*\\{ floating: true \\}," : ""}\\s*\\);`).test(code);
+const floatingLoading = ", \\{ ssr: false, loading: \\(\\) => <PartLoading floating /> \\}\\)";
 const staticImport = (code, mod) => new RegExp(`^import \\{(?!\\s*type )[^}]*\\} from "${mod.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`, "m").test(code);
 const caseTabs = [["@/components/CoverTab", "CoverTab"], ["@/components/AnnexATab", "AnnexATab"], ["@/components/AnnexBTab", "AnnexBTab"],
   ["@/components/AnnexCTab", "AnnexCTab"]];
 const caseDialogs = [["@/components/CaseRecordDrawer", "CaseRecordDrawer"], ["@/components/AssignOwnerDialog", "AssignOwnerDialog"],
   ["@/components/PdfPreviewModal", "PdfPreviewModal"]];
-check(caseTabs.every(([m, n]) => lazyDyn(studio, m, n, "") && !staticImport(studio, m))
-  && caseDialogs.every(([m, n]) => dyn(studio, m, n, "") && !staticImport(studio, m)),
-  "case page: the four other tabs, the drawer and the two dialogs are dynamic imports in StudioApp (none imported statically)");
+check(caseTabs.every(([m, n]) => lazyDyn(studio, m, n, ", \\{ loading: \\(\\) => <PartLoading /> \\}\\)") && !staticImport(studio, m))
+  && caseDialogs.every(([m, n]) => lazyDyn(studio, m, n, floatingLoading, true) && !staticImport(studio, m)),
+  "case page: the four other tabs, the drawer and the two dialogs are lazy parts in StudioApp (none imported statically); each says Loading… while its code comes");
 check(/import \{ ReopenCaseButton \} from "@\/components\/ReopenCaseButton";/.test(studio) && exists("components/ReopenCaseButton.tsx")
   && /export \{ ReopenCaseButton \};/.test(read("components/AnnexCTab.tsx")),
   "the header's Reopen button has its own file (Annex C's code isn't needed to start a signed-off case)");
 check(/useEffect\(\(\) => afterPageSettles\(prefetchCaseParts\), \[\]\);/.test(studio)
-  && ["CoverTab", "AnnexATab", "AnnexBTab", "AnnexCTab"].every((t) => studio.includes(`void ${t}.prefetch();`)),
+  && ["CoverTab", "AnnexATab", "AnnexBTab", "AnnexCTab", "CaseRecordDrawer", "PdfPreviewModal"].every((t) => studio.includes(`void ${t}.prefetch();`)),
   "...and their code is fetched once the page has settled (a tab opened later is ready)");
 check(/\{recordOpen && \(\s*<CaseRecordDrawer/.test(studio) && /\{previewMounted && \(\s*<PdfPreviewModal/.test(studio),
   "the drawer is mounted while open (it draws nothing closed); the preview from its first opening on");
-check(dyn(detection, "./EvidenceViewer", "EvidenceViewer", ", \\{ ssr: false \\}") && !staticImport(detection, "./EvidenceViewer")
-  && /\{viewer !== null && \(\s*<EvidenceViewer/.test(detection), "the photo viewer loads on its first opening (it draws nothing closed)");
-check(dyn(partsTable, "./PartPicker", "PartPicker", ", \\{ ssr: false \\}") && !staticImport(partsTable, "./PartPicker")
-  && /return readOnly \? undefined : afterPageSettles\(\(\) => void import\("\.\/PartPicker"\)\);/.test(partsTable), "the part picker loads on 'Add part' (or once settled)");
+check(lazyDyn(detection, "./EvidenceViewer", "EvidenceViewer", floatingLoading, true) && !staticImport(detection, "./EvidenceViewer")
+  && /\{viewer !== null && \(\s*<EvidenceViewer/.test(detection)
+  && /useEffect\(\(\) => afterPageSettles\(\(\) => void EvidenceViewer\.prefetch\(\)\), \[\]\);/.test(detection),
+  "the photo viewer loads on its first opening (it draws nothing closed), or once settled");
+check(lazyDyn(partsTable, "./PartPicker", "PartPicker", floatingLoading, true) && !staticImport(partsTable, "./PartPicker")
+  && /return readOnly \? undefined : afterPageSettles\(\(\) => void PartPicker\.prefetch\(\)\);/.test(partsTable), "the part picker loads on 'Add part' (or once settled)");
 const lazySteps = [["./SortStep", "SortStep"], ["./ReviewStep", "ReviewStep"], ["./PartiesStep", "PartiesStep"]];
 const lazyCards = [["./ReviewCheckDialogs", "FilingCheckDialog"], ["@/components/inbox/PublicSenderCard", "PublicSenderCard"]];
-check(lazySteps.every(([m, n]) => lazyDyn(wizard, m, n, ", \\{ ssr: false") && !staticImport(wizard, m))
-  && lazyCards.every(([m, n]) => dyn(wizard, m, n, ", \\{ ssr: false") && !staticImport(wizard, m))
+check(lazySteps.every(([m, n]) => lazyDyn(wizard, m, n, ", \\{ ssr: false, loading: \\(\\) => <PartLoading /> \\}\\)") && !staticImport(wizard, m))
+  && lazyDyn(wizard, "./ReviewCheckDialogs", "FilingCheckDialog", floatingLoading, true)
+  && lazyDyn(wizard, "@/components/inbox/PublicSenderCard", "PublicSenderCard", ", \\{ ssr: false \\}\\)")
+  && lazyCards.every(([m]) => !staticImport(wizard, m))
   && /import type \{ RevealRequest \} from "\.\/ReviewStep";/.test(wizard),
   "New case: steps 2-4, the filing check and a public sender's card are dynamic imports (step 1 is all the page draws)");
 check(/useEffect\(\(\) => afterPageSettles\(prefetchLaterSteps\), \[\]\);/.test(wizard)
-  && ["SortStep", "ReviewStep", "PartiesStep"].every((t) => wizard.includes(`void ${t}.prefetch();`)), "...fetched once the page has settled");
+  && ["SortStep", "ReviewStep", "PartiesStep", "FilingCheckDialog"].every((t) => wizard.includes(`void ${t}.prefetch();`)), "...fetched once the page has settled");
 
 // lazyPart, run in React: next/dynamic alone shows its "Loading…" on every
 // first mount, even with the code fetched long before (the smoke found the
@@ -321,10 +357,16 @@ check(/useEffect\(\(\) => afterPageSettles\(prefetchLaterSteps\), \[\]\);/.test(
     "lazyPart: the next/dynamic part until the code is fetched, then the component itself at once (props passed); a failed fetch leaves next/dynamic to it",
     `before ${before}, after ${after}, loads ${loads}, failed fetch ${broken}`);
   const src = read("components/lazyPart.ts");
-  check(/const \[Shown\] = useState<ComponentType<P>>\(\(\) => ready \?\? Lazy\);/.test(src),
+  check(/const \[Shown, setShown\] = useState<ComponentType<P>>\(\(\) => ready \?\? Lazy\);/.test(src),
     "...chosen once per mount (a mounted tab is never swapped and remounted, losing what it holds)");
+  // Review M2: a part whose code can't be fetched stays in its place (the
+  // browser smoke blocks Annex A's code for real: QA-G12-9).
+  check(/return createElement\(PartBoundary, \{ floating, onRetry \}, createElement\(Shown, props\)\);/.test(src)
+    && /static getDerivedStateFromError\(\) \{\s*return \{ failed: true \};/.test(src)
+    && /setShown\(\(\) => C\);/.test(src),
+    "lazyPart: every part sits in its own error boundary (Couldn't load + Try again, which fetches again and then draws the part)");
 }
-check(dyn(client, "@/components/PdfPreviewModal", "PdfPreviewModal", ", \\{ ssr: false \\}") && !staticImport(client, "@/components/PdfPreviewModal"),
+check(lazyDyn(client, "@/components/PdfPreviewModal", "PdfPreviewModal", floatingLoading, true) && !staticImport(client, "@/components/PdfPreviewModal"),
   "Cases list: the PDF preview loads on its first opening");
 
 // The built entry scripts (after `next build`, as CI runs it): the page's

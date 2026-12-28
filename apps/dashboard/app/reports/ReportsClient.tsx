@@ -23,12 +23,28 @@ import {
   type StatusKind,
   NOT_RECORDED,
 } from "@/lib/caseFields";
-import { casesHref, claimTypeOf, NO_CLAIM_TYPE, type CasesPage, type CasesQuery, type DateFilter, type StageTab } from "@/lib/casesList";
+import {
+  CASES_Q_MAX,
+  CLAIM_OPTION_NONE,
+  casesHref,
+  claimFromOption,
+  claimOptionValue,
+  claimTypeOf,
+  type CasesPage,
+  type CasesQuery,
+  type DateFilter,
+  type StageTab,
+} from "@/lib/casesList";
 import { aiEnrichAllReportsAction, countUnassignedAction } from "./actions";
 import { LoadErrorBanner } from "@/components/LoadErrorBanner";
+import { lazyPart, PartLoading } from "@/components/lazyPart";
 
 // Opens on a click, so its code loads then, not with the list.
-const PdfPreviewModal = dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false });
+const PdfPreviewModal = lazyPart(
+  dynamic(() => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("@/components/PdfPreviewModal").then((m) => m.PdfPreviewModal),
+  { floating: true },
+);
 
 type Stage = ReturnType<typeof getOperationalStage>;
 
@@ -200,6 +216,9 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
   // counted separately then -- again only when the list's cases change,
   // not with every page or filter.
   const [unassignedElsewhere, setUnassignedElsewhere] = useState<number | null>(null);
+  // Counts the list's own refreshes (Fill derived), which ask the chips
+  // again as a new list from the server always did (review L5).
+  const [refreshes, setRefreshes] = useState(0);
   useEffect(() => {
     if (!admin || activeScope !== "mine") return;
     let live = true;
@@ -209,10 +228,10 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
     return () => {
       live = false;
     };
-  }, [admin, activeScope, page.listKey]);
+  }, [admin, activeScope, page.listKey, refreshes]);
   // The Public Inbox chip (release P6): reports from the public nobody has
   // taken, for people who see all cases. Asked again with every new list.
-  const inboxCount = useInboxCount(showOwner, { refreshKey: page.listKey });
+  const inboxCount = useInboxCount(showOwner, { refreshKey: `${page.listKey}.${refreshes}` });
 
   // Another page starts at the top of the table (it scrolls on its own).
   const tableBox = useRef<HTMLDivElement | null>(null);
@@ -277,6 +296,7 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
         setEnrichNotice(`Derived fields filled on ${res.count ?? 0} case${res.count === 1 ? "" : "s"}.`);
         // The vehicle names in the rows may have changed: ask for the list again.
         router.refresh();
+        setRefreshes((n) => n + 1);
       }
     } catch {
       setEnrichNotice("Fill derived fields failed.");
@@ -433,19 +453,19 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
           </select>
 
           <select
-            value={shown.claim}
-            onChange={(e) => go({ claim: e.target.value })}
+            value={claimOptionValue(shown.claim)}
+            onChange={(e) => go({ claim: claimFromOption(e.target.value) })}
             style={selectStyle(shown.claim !== "")}
             title="Claim type, as recorded on the cases"
             aria-label="Claim type"
           >
             <option value="">All claim types</option>
             {claimTypeOptions.values.map((ct) => (
-              <option key={ct} value={ct}>
+              <option key={ct} value={claimOptionValue(ct)}>
                 {ct}
               </option>
             ))}
-            {claimTypeOptions.unrecorded && <option value={NO_CLAIM_TYPE}>Claim type not recorded</option>}
+            {claimTypeOptions.unrecorded && <option value={CLAIM_OPTION_NONE}>Claim type not recorded</option>}
           </select>
 
           <div style={{ position: "relative", width: 220 }}>
@@ -454,6 +474,7 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
               type="search"
               placeholder="Search plate, ref, owner, public ref"
               aria-label="Search cases"
+              maxLength={CASES_Q_MAX}
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               style={{
@@ -626,7 +647,7 @@ export function ReportsClient({ page, scope = null, notice = null, loadFailed = 
                           </>
                         )}
 
-                        <DeleteButton id={r.id} status={r.status} ownerId={r.owner?.id ?? null} />
+                        <DeleteButton id={r.id} status={r.status} ownerId={r.owner?.id ?? null} back={casesHref(scope, page.query)} />
                       </div>
                     </td>
                   </tr>

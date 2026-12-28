@@ -37,6 +37,11 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
            on the server, QA-G12-3), Preview PDF, Reopen, Delete (a seeded case)
   QA-G12-7 typing on the Cover page re-renders nothing in Damage detection
            (a React DevTools-style commit hook counts what rendered per key)
+  QA-G12-3 the Cases list after a full load: "Claim type not recorded"
+           filters (its option value survives the HTML parser), and a Delete
+           on the list comes back to the same tab, filters and search
+  SPEED2-LAZY a tab whose code can't be fetched says so in its place; the
+           case and its unsaved typing stay, and Try again loads it
   QA-G13-9 the hourly photo limit (S-M2; review M2/L4 of PR #148), local
            only: a plain account drops 78 photos at phone width; 60 go in, at
            most 3 are sent and refused, the rest wait ("Hourly limit: try
@@ -554,6 +559,12 @@ class Run:
             ctx.add_init_script(RENDER_COUNT_JS)
             try:
                 self.visit(page, f"/reports/{case}")
+                # The 3D model drawn first: its arrival re-renders Damage
+                # detection, which must not land in the count below.
+                try:
+                    page.wait_for_function(MODEL_SHOWN_JS, polling=100, timeout=60000)
+                except Exception:
+                    r.info("the 3D map had not drawn its model after 60 s; counting anyway")
                 page.locator(".case-tab-bar .case-tab", has_text="Cover page").first.click()
                 field_ = page.locator("label.cover-field", has_text=re.compile(r"^\s*Requested by")).locator("input").first
                 field_.wait_for(timeout=30000)
@@ -577,7 +588,146 @@ class Run:
             finally:
                 ctx.close()  # never saved
 
-    def seed_cases(self, bodies: list[str]) -> dict[str, str]:
+    def list_after_full_load(self, browser) -> None:
+        """QA-G12-3 (review of PR #163, M1 and M3): the Cases list keeps its
+        state in the address, so a full load must work as well as a click.
+        Two made-up cases with no claim type are seeded for it; one of them
+        is deleted from the list."""
+        if self.remote:
+            self.skip("QA-G12-3", "Cases list after a full load", "seeds and deletes cases: local only")
+            return
+        with self.check("QA-G12-3", "Cases list after a full load: 'Claim type not recorded' filters; Delete keeps the tab, filters and search") as r:
+            made = self.seed_cases(["Sedan", "Hatchback"], first=91, remember=False,
+                                   edit=lambda d: d["insurance_details"].update(claim_type=None))
+            keep, victim = made["Sedan"], made["Hatchback"]  # TST 2591, TST 2592
+            ctx, page = self.context(browser, "admin")
+            dialogs: list[str] = []
+
+            def accept(d):
+                dialogs.append(d.message[:60])
+                d.accept()
+
+            page.on("dialog", accept)
+            idle = "() => !document.querySelector('[aria-busy=\"true\"]')"
+            rows = page.locator("table tbody tr")
+            claim = page.get_by_label("Claim type", exact=True)
+            try:
+                self.visit(page, "/reports")  # a full load: the options come from the server's HTML
+                values = claim.locator("option").evaluate_all("os => os.map(o => o.value)")
+                r.need(all(v.isprintable() for v in values), f"the claim-type options' values, as the browser parsed them, are printable: {values}",
+                       f"an option value the HTML parser changed: {values!r}")
+                claim.select_option(label="Claim type not recorded")
+                page.wait_for_url(re.compile(r"[?&]noclaim=1"), timeout=30000)
+                page.wait_for_function(idle, timeout=30000)
+                listed = [rows.nth(i).inner_text() for i in range(rows.count())]
+                r.need(any("TST 2591" in t for t in listed) and all("Not recorded" in t for t in listed),
+                       f"'Claim type not recorded' after a full load: noclaim=1, {len(listed)} row(s), each 'Not recorded'",
+                       f"noclaim: rows {[t[:60] for t in listed]}")
+                # A refresh on that address, then a search: the dropdown
+                # still says what the list is filtered by.
+                self.visit(page, "/reports?noclaim=1")
+                page.get_by_label("Search cases").fill("tst 259")
+                page.wait_for_url(re.compile(r"[?&]q=tst"), timeout=30000)
+                page.wait_for_function(idle, timeout=30000)
+                shown = claim.evaluate("s => s.selectedOptions[0] ? s.selectedOptions[0].textContent : ''")
+                r.need(shown == "Claim type not recorded" and "noclaim=1" in page.url,
+                       "after a refresh and a search the dropdown still reads 'Claim type not recorded'",
+                       f"the dropdown reads {shown!r} at {page.url}")
+                # Delete on the list: back to the same address, not to page 1 of everything.
+                before = page.url
+                row = page.locator("tr", has_text="TST 2592")
+                row.get_by_role("button", name="Delete").click()
+                row.wait_for(state="detached", timeout=60000)
+                page.wait_for_function(idle, timeout=30000)
+                gone = page.request.get(f"{self.base}/api/reports/{victim}").status
+                still = [rows.nth(i).inner_text() for i in range(rows.count())]
+                r.need(gone == 404 and any("Delete this report" in d for d in dialogs), "Delete from the list: asked first, the case answers 404",
+                       f"Delete: the case answers {gone}, dialogs {dialogs}")
+                r.need(page.url == before and page.get_by_label("Search cases").input_value() == "tst 259"
+                       and any("TST 2591" in t for t in still),
+                       "...and the list comes back as it was: same address (search, noclaim), the search box, the other case",
+                       f"after Delete: {page.url} (was {before}), box {page.get_by_label('Search cases').input_value()!r}, rows {[t[:40] for t in still]}")
+                r.need(not page.watch.since(0), "0 console errors", f"console: {page.watch.since(0)}")
+            finally:
+                ctx.close()
+            self.delete_case(keep)
+
+    def lazy_part_fails(self, browser) -> None:
+        """SPEED2-LAZY (review of PR #163, M2): Annex A's code is held back,
+        as on a dropped link or after a newer release. Opening the tab says
+        so in its place; the case, its header and the unsaved Cover typing
+        stay; once the code comes, Try again draws Annex A. Nothing saved."""
+        case = self.case_id or self.seeded.get("Sedan")
+        if not case:
+            self.skip("SPEED2-LAZY", "A tab whose code can't be fetched", "no case was filed or seeded")
+            return
+        mark_text = "Annex A : Assessment / Adjustment on Spare Parts"
+        with self.check("SPEED2-LAZY", "A tab whose code can't be fetched says so in its place; the case and its unsaved typing stay; Try again loads it") as r:
+            ctx, page = self.context(browser, "admin")
+            hold = {"on": True, "held": 0}
+
+            def chunks(route):
+                if not hold["on"]:
+                    return route.continue_()
+                res = route.fetch()
+                if mark_text in res.text():
+                    hold["held"] += 1
+                    return route.abort("connectionfailed")
+                return route.fulfill(response=res)
+
+            page.route(re.compile(r"/_next/static/chunks/.*\.js(\?|$)"), chunks)
+            try:
+                self.visit(page, f"/reports/{case}")
+                page.locator(".case-tab-bar .case-tab", has_text="Cover page").first.click()
+                field_ = page.locator("label.cover-field", has_text=re.compile(r"^\s*Requested by")).locator("input").first
+                field_.wait_for(timeout=30000)
+                field_.click()
+                page.keyboard.press("End")
+                page.keyboard.type(" Leakvil")
+                typed = field_.input_value()
+                page.locator(".case-tab-bar .case-tab", has_text="Annex A").first.click()
+                note = page.get_by_role("alert").filter(has_text="Couldn't load this part")
+                note.wait_for(timeout=30000)
+                r.need(hold["held"] > 0, f"Annex A's code held back ({hold['held']} request(s)); the tab says 'Couldn't load this part' in its place",
+                       "Annex A's code was never asked for")
+                page.locator(".case-tab-bar .case-tab", has_text="Cover page").first.click()
+                r.need(page.locator("h1").count() > 0 and page.locator(".case-tab-bar .case-tab-dirty-dot").count() > 0
+                       and field_.input_value() == typed and "Something went wrong" not in page.locator("body").inner_text(),
+                       "the case stays: header, tab bar, the Cover tab's unsaved dot and the typed text (no error page)",
+                       f"after the failure: field {field_.input_value()!r} (typed {typed!r}), dots {page.locator('.case-tab-dirty-dot').count()}")
+                hold["on"] = False
+                page.locator(".case-tab-bar .case-tab", has_text="Annex A").first.click()
+                note.get_by_role("button", name="Try again").click()
+                try:
+                    page.get_by_text(mark_text).first.wait_for(timeout=30000)
+                    back = True
+                except Exception:
+                    back = False
+                r.need(back and field_.input_value() == typed, "Try again, with the code reachable: Annex A is drawn, the Cover typing still there",
+                       "Try again did not bring Annex A")
+            finally:
+                ctx.close()  # nothing saved
+
+    def delete_case(self, rid: str) -> None:
+        """Deletes a made-up case through the api (as the seeding made it)."""
+        from fastapi.testclient import TestClient
+
+        import app.api.main as main
+        from app.auth.core import SESSION_COOKIE, create_session
+        from app.reports.db import SessionLocal
+        from app.reports.models import User
+
+        client = TestClient(main.app, base_url="http://localhost")
+        db = SessionLocal()
+        try:
+            token = create_session(db, db.get(User, self.st.accounts["admin"].id))
+            db.commit()
+        finally:
+            db.close()
+        client.cookies.set(SESSION_COOKIE, token)
+        client.delete(f"/reports/{rid}")
+
+    def seed_cases(self, bodies: list[str], *, first: int = 1, remember: bool = True, edit=None) -> dict[str, str]:
         """Filed made-up cases, one per body type, through the app's own
         routes in this process (as scripts/seed_staging.py makes its cases)."""
         from fastapi.testclient import TestClient
@@ -597,7 +747,7 @@ class Run:
             db.close()
         client.cookies.set(SESSION_COOKIE, token)
         out = {}
-        for n, body in enumerate(bodies, 1):
+        for n, body in enumerate(bodies, first):
             rid = client.post("/intake").json()["id"]
             for i in range(1, 3):
                 r = client.post(f"/intake/{rid}/photos", data={"position": str(i)},
@@ -606,10 +756,13 @@ class Run:
             draft = draft_data(40 + n, f"{body} case", [("Rear Bumper", "Dent", "Moderate", "Replace")], "smoke")
             draft["description"] = f"Made-up smoke case: a {body} hit from behind in Leakville."
             draft["vehicle_info"].update({"plate_number": f"TST 25{n:02d}", "body_type": body})
+            if edit:
+                edit(draft)
             client.put(f"/intake/{rid}/data", json={"data": draft}).raise_for_status()
             client.post(f"/intake/{rid}/finalize", json={"data": draft}).raise_for_status()
             out[body] = rid
-        self.seeded.update(out)
+        if remember:
+            self.seeded.update(out)
         return out
 
     def leave_guard(self, page, r) -> None:
@@ -667,6 +820,13 @@ class Run:
                "cover page saved with Save all (Our Ref, Requested by read back from the API)",
                f"after Save all: Our Ref {data.get('report_id')!r}, requested_by {cover.get('requested_by')!r}")
 
+        # Damage detection drawn before Annex A is priced (it stays mounted):
+        # its parts table must follow the save below. It is memoised
+        # (QA-G12-7), so a prop it no longer got would leave it stale.
+        parts_cells = page.locator(".detected-parts-table")
+        page.get_by_role("tab", name=re.compile("Damage detection")).click()
+        parts_cells.first.wait_for(timeout=30000)
+        before_prices = parts_cells.first.inner_text()
         page.get_by_role("tab", name=re.compile("Annex A")).click()
         prices = [("800", "20%"), ("300", "10%")]
         lines = 0
@@ -687,6 +847,12 @@ class Run:
                 r.need(lines == 2 and "1,100.00" in total and "910.00" in total,
                        "Annex A priced and saved: 1,100.00 quoted, 910.00 adjusted",
                        f"Annex A: {lines} lines, total row {total!r}")
+            page.get_by_role("tab", name=re.compile("Damage detection")).click()
+            after_prices = parts_cells.first.inner_text()
+            r.need("unpriced" in before_prices and "all priced" in after_prices and "unpriced" not in after_prices,
+                   "Damage detection (open since before) follows the Annex A save: its parts went from 'unpriced' to 'all priced'",
+                   f"Damage detection's parts table did not follow Annex A: before {before_prices[-200:]!r}, after {after_prices[-200:]!r}")
+            page.get_by_role("tab", name=re.compile("Annex A")).click()
         else:
             r.need(self.remote, "Annex A has no line to price (the AI read no part)", "Annex A has no line to price")
 
@@ -1102,6 +1268,8 @@ def main(argv=None) -> int:
                 run.all_pages(browser)
                 run.case_actions(browser)
                 run.typing_renders(browser)
+                run.list_after_full_load(browser)
+                run.lazy_part_fails(browser)
                 run.settings_pages(browser)
                 run.hourly_limit(browser)
                 run.signup_closed(browser)

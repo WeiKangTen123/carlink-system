@@ -22,15 +22,20 @@ import { detectBodyType, resolveZones, zoneLabel } from "@/lib/vehicleZones";
 import { presetFromPhoto, presetFromZone } from "@/lib/partPicker";
 import { DamageMapPanel, revealDamageMap } from "./DamageMapPanel";
 import { afterPageSettles } from "./LazyThumb";
+import { lazyPart, PartLoading } from "./lazyPart";
 import { DetectedPartsTable, type AddRequest } from "./DetectedPartsTable";
 import { SuggestionPanel } from "./SuggestionPanel";
 
 // Moved to DamageMapPanel with the 3D map it guards; kept importable from here.
 export { BlueprintErrorBoundary } from "./DamageMapPanel";
 
-// The full-screen photo viewer opens on a click: its code loads then, not
-// with the case page (QA-G12 speed).
-const EvidenceViewer = dynamic(() => import("./EvidenceViewer").then((m) => m.EvidenceViewer), { ssr: false });
+// The full-screen photo viewer opens on a click: its code loads then (or
+// once the page has settled), not with the case page (QA-G12 speed).
+const EvidenceViewer = lazyPart(
+  dynamic(() => import("./EvidenceViewer").then((m) => m.EvidenceViewer), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("./EvidenceViewer").then((m) => m.EvidenceViewer),
+  { floating: true },
+);
 
 /** "27 Feb, 10:16" in Singapore time, for the one-line status strip (the
  * Case record drawer has the full date). h23 for the same reason as
@@ -99,7 +104,7 @@ export function DamageDetectionTab({
   const { selection, setSelection, hover, setHover, itemsRemoved } = useDamageSelection();
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   // The viewer's code once the page has settled, so a photo opens at once.
-  useEffect(() => afterPageSettles(() => void import("./EvidenceViewer")), []);
+  useEffect(() => afterPageSettles(() => void EvidenceViewer.prefetch()), []);
   // Suggestions the person has opened in the viewer: deciding one later,
   // from a card or the map, still counts as "looked" (as on the wizard).
   const lookedKeys = useRef(new Set<string>());

@@ -44,46 +44,45 @@ import {
   type PhotoKind,
 } from "@/lib/intake";
 import { afterPageSettles } from "@/components/LazyThumb";
-import { lazyPart } from "@/components/lazyPart";
+import { lazyPart, PartLoading } from "@/components/lazyPart";
 import type { RevealRequest } from "./ReviewStep";
 import { UndoToast } from "./UndoToast";
 import { UploadStep, type UploadItem } from "./UploadStep";
-
-/** Shown in a step while its code arrives (first visit, slow link). */
-function StepLoading() {
-  return (
-    <div className="card-glass" style={{ padding: 20, fontSize: 12, color: "var(--text-muted)" }} role="status">
-      Loading…
-    </div>
-  );
-}
 
 // New case opens on step 1 (photos): the later steps, the filing check and
 // a public sender's card load their code when first needed, and once the
 // page has settled (prefetchLaterSteps), so the first script is smaller
 // (QA-G12 speed). Once fetched, a step opens at once, with no "Loading…" in
-// between (lazyPart). None of them is drawn on the server: they need the
-// draft, which the browser loads.
+// between; one whose code can't be fetched says so in its place and the
+// draft on screen stays (lazyPart). None of them is drawn on the server:
+// they need the draft, which the browser loads.
 const SortStep = lazyPart(
-  dynamic(() => import("./SortStep").then((m) => m.SortStep), { ssr: false, loading: () => <StepLoading /> }),
+  dynamic(() => import("./SortStep").then((m) => m.SortStep), { ssr: false, loading: () => <PartLoading /> }),
   () => import("./SortStep").then((m) => m.SortStep),
 );
 const ReviewStep = lazyPart(
-  dynamic(() => import("./ReviewStep").then((m) => m.ReviewStep), { ssr: false, loading: () => <StepLoading /> }),
+  dynamic(() => import("./ReviewStep").then((m) => m.ReviewStep), { ssr: false, loading: () => <PartLoading /> }),
   () => import("./ReviewStep").then((m) => m.ReviewStep),
 );
 const PartiesStep = lazyPart(
-  dynamic(() => import("./PartiesStep").then((m) => m.PartiesStep), { ssr: false, loading: () => <StepLoading /> }),
+  dynamic(() => import("./PartiesStep").then((m) => m.PartiesStep), { ssr: false, loading: () => <PartLoading /> }),
   () => import("./PartiesStep").then((m) => m.PartiesStep),
 );
-const FilingCheckDialog = dynamic(() => import("./ReviewCheckDialogs").then((m) => m.FilingCheckDialog), { ssr: false });
-const PublicSenderCard = dynamic(() => import("@/components/inbox/PublicSenderCard").then((m) => m.PublicSenderCard), { ssr: false });
+const FilingCheckDialog = lazyPart(
+  dynamic(() => import("./ReviewCheckDialogs").then((m) => m.FilingCheckDialog), { ssr: false, loading: () => <PartLoading floating /> }),
+  () => import("./ReviewCheckDialogs").then((m) => m.FilingCheckDialog),
+  { floating: true },
+);
+const PublicSenderCard = lazyPart(
+  dynamic(() => import("@/components/inbox/PublicSenderCard").then((m) => m.PublicSenderCard), { ssr: false }),
+  () => import("@/components/inbox/PublicSenderCard").then((m) => m.PublicSenderCard),
+);
 
 function prefetchLaterSteps() {
   void SortStep.prefetch();
   void ReviewStep.prefetch();
   void PartiesStep.prefetch();
-  void import("./ReviewCheckDialogs");
+  void FilingCheckDialog.prefetch();
 }
 
 type Step = 1 | 2 | 3 | 4;
