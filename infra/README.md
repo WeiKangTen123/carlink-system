@@ -20,10 +20,11 @@ the Solv and Xero apps) runs two Carlink stacks, each from its own clone:
 | `backup.sh` | production backup: local copy (nightly / weekly / pre-deploy pools), optional offsite copy |
 | `restore.sh` | the real restore of a copy into a stack (`--env staging\|prod`), and staging's `--snapshot` |
 | `restore_test.sh` | test restore of a backup into a throwaway volume (changes nothing) |
+| `pc-backup/` | the owner's PC copy: production's newest nightly copy and the case photos/PDFs, daily, to the owner's PC (its README) |
 | `RUNBOOK-rollback-restore.md` | plain steps: roll back a deploy, restore a backup, what to check, the staging drill |
 | `nginx.conf` | the nginx inside each stack |
 | `host-nginx/` | copies of the host nginx sites (`carlink-app.conf`, `carlink-staging.conf`) |
-| `tests/` | offline checks (CI): production's compose render, `deploy.sh`, the migration check, `backup.sh` retention and `restore.sh` |
+| `tests/` | offline checks (CI): production's compose render, `deploy.sh`, the migration check, `backup.sh` retention and `restore.sh`, the PC copy |
 
 ------
 
@@ -441,6 +442,12 @@ Today the copy is **local only**: no bucket is set, and the script says
 `offsite copy skipped: BACKUP_BUCKET not set` and exits 0. Settings >
 Company then shows the last backup with "uploaded: no". The case photos and
 PDFs are not in the local copy; they are only mirrored when a bucket is set.
+
+The second copy is on the owner's PC (owner's choice, 26 Dec 2026, instead of
+a paid bucket): `pc-backup/pull_backup.sh`, run daily by a Windows task, pulls
+the newest nightly copy (checked again on the PC) and every new photo and PDF
+to `~/carlink-backups/` there. It only reads the server. See
+[`pc-backup/README.md`](pc-backup/README.md).
 
 The record of the last run is `.last_backup` in the data volume (`at`,
 `reports`, `local_path`, `uploaded`, `bucket`); the api shows it in

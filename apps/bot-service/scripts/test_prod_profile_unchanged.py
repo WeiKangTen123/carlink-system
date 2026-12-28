@@ -9,8 +9,8 @@ made-up cases only, no AI call.
      app.ai.profile --json` (the server's infra/.env is git-ignored and was
      not read) -- parses as the server's .env lines do and makes the
      detection profile id production gave after its last switch change
-     (PRODUCTION_ID: f4820b3b0b5b, read on 23 Dec 2026, release
-     0deeee46ba6b = v2026.12.23.1), so the list is production's detection
+     (PRODUCTION_ID: f4820b3b0b5b, read on 25 Dec 2026, release
+     fbe157b59b71 = v2026.12.25), so the list is production's detection
      set; PRODUCTION_RELEASE is a commit of this tree's history;
   2. the routes end to end under PRODUCTION, under the code defaults
      (DEFAULTS), with every switch production's compose can pass turned
@@ -32,11 +32,11 @@ made-up cases only, no AI call.
      retired; production's release passed against 40b57df's hashes, so the
      proof carries over.)
 
-UPDATING, at the next intended change of production's switches (the next
-ones expected: c3 ANNEX_SENSOR_END=on, waiting for the owner's say-so; E7
+UPDATING, at the next intended change of production's switches (E7
 INTAKE_SIDE_GEOMETRY=vote failed its real-case check on 23 Dec 2026 and
-stays off; F4 went on in v2026.12.23.1), in the pull request or the deploy
-record that
+stays off; F4 went on in v2026.12.23.1; c3 ANNEX_SENSOR_END=on went on
+with v2026.12.25 on 25 Dec 2026, the owner's OK), in the pull request or
+the deploy record that
 turns them on -- never by reading the server's .env:
   a. Change PRODUCTION's lines to what production's infra/.env will say
      (add the new switch's line; c3's ANNEX_SENSOR_END is not a profile
@@ -109,15 +109,16 @@ import test_c10_integration as t  # noqa: E402
 ROOT = t.ROOT
 SCRIPT = HERE / "test_prod_profile_unchanged.py"
 # The commit the goldens are taken on: the release production runs
-# (PRODUCTION_RELEASE's commit, tag v2026.12.23.1). UPDATING c.
-PINNED = "0deeee4"
+# (PRODUCTION_RELEASE's commit, tag v2026.12.25). UPDATING c.
+PINNED = "fbe157b"
 
 # Production's switches, written as its infra/.env writes them: from the
 # deploy notes (contract 9 and 10 on 16-18 Nov, R1 and the user fields on
 # 26 Nov, the photo store on 24 Nov, firm words and the L1 rule switches on
 # 6 Dec, the fixed seed on 19 Dec, the zone rule, F6 and M4 on 20 Dec, F4 on
-# 23 Dec 2026), checked against production's own `python -m app.ai.profile
-# --json` (23 Dec 2026: id f4820b3b0b5b, release 0deeee46ba6b, lane prod) --
+# 23 Dec 2026, c3 on 25 Dec 2026), checked against production's own
+# `python -m app.ai.profile --json` (25 Dec 2026: id f4820b3b0b5b, release
+# fbe157b59b71, lane prod) --
 # never read from
 # the server's .env. Only switches that change what the AI is asked or what
 # becomes of its answer, and no key, token or address. INTAKE_CHECK_MODE=off
@@ -155,16 +156,20 @@ PRODUCTION = {
     # v2026.12.23.1, 23 Dec 2026: F4, the plate from the reporter's typed
     # words (the bot's path only; re-trial PASS 6/6 on staging).
     "TELEGRAM_PLATE_FROM_WORDS": "on",
+    # v2026.12.25, 25 Dec 2026: c3, a parking sensor line worded for the
+    # other end (the Annex's rows; not a profile switch, profile.EXCLUDED, so
+    # the id stays; staging trial PASS).
+    "ANNEX_SENSOR_END": "on",
 }
 # The id production's `python -m app.ai.profile --json` gave after its last
-# switch change (F4 on, 23 Dec 2026), read on 23 Dec 2026, and the release
-# it ran (its CARLINK_RELEASE: the commit's first 12 hex; tag
-# v2026.12.23.1). Before F4 (M4 on, 20 Dec, release 24abbe1bd829) it was
-# 12f2cc41edcb; the 6 Dec set (without the last five lines above) was
-# e1a0385a9c65. UPDATING b.
+# switch change (c3 on, 25 Dec 2026; c3 is excluded, so the id is still the
+# one F4 made on 23 Dec), read on 25 Dec 2026, and the release it ran (its
+# CARLINK_RELEASE: the commit's first 12 hex; tag v2026.12.25). Before F4
+# (M4 on, 20 Dec, release 24abbe1bd829) it was 12f2cc41edcb; the 6 Dec set
+# (without the F4/M4/F6/zone/seed lines above) was e1a0385a9c65. UPDATING b.
 PRODUCTION_ID = "f4820b3b0b5b"
-PRODUCTION_RELEASE = "0deeee46ba6b"
-PRODUCTION_READ_ON = "23 Dec 2026"
+PRODUCTION_RELEASE = "fbe157b59b71"
+PRODUCTION_READ_ON = "25 Dec 2026"
 
 # Every switch infra/docker-compose.prod.yml passes that changes what the
 # AI is asked or what becomes of its answer (profile.INCLUDED), away from
@@ -412,9 +417,12 @@ def golden_env(root: Path) -> dict:
     return clean_env(C10_TEST_ROOT=str(root))
 
 
-# The scenarios on PINNED's tree (0deeee4, production's release), hashed
-# (goldens.digest): taken with --golden on 23 Dec 2026, which prints them
-# only when this tree and PINNED agree (they agreed on all four).
+# The scenarios on PINNED's tree (fbe157b, production's release), hashed
+# (goldens.digest): taken with --golden on 23 Dec 2026 on 0deeee4, which
+# prints them only when this tree and PINNED agree (they agreed on all
+# four); --golden again on 25 Dec 2026 with PINNED fbe157b and c3's
+# ANNEX_SENSOR_END=on line gave the same four hashes (Release H and c3
+# change none of the scenarios).
 # "defaults" is unchanged since 40b57df: no default moved. production,
 # all_on and fallback moved with PRODUCTION's F4 line (ALL_ON builds on
 # PRODUCTION), which moves the profile id every run stamps. Before F4 the
