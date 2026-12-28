@@ -60,7 +60,7 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CONF = REPO / "infra" / "nginx.conf"
-AUTH = REPO / "apps" / "bot-service" / "app" / "api" / "auth.py"
+CLIENT_IP_CODE = REPO / "apps" / "bot-service" / "app" / "api" / "auth.py"
 HOST_CONFS = sorted((REPO / "infra" / "host-nginx").glob("*.conf"))
 FAILURES: list[str] = []
 PASSED = [0]
@@ -499,7 +499,7 @@ def real_client_address(top: list[Directive], server: Directive) -> None:
     check(trusted == ["10.0.0.0/8", "127.0.0.1", "172.16.0.0/12", "192.168.0.0/16"],
           "realip trusts only this machine and Docker's private ranges, all three (where the host nginx connects"
           " from: Docker moves on to 192.168.x when 172.17-31 are used up)", repr(trusted))
-    api = re.search(r"_PROXY_NETWORKS = tuple\(.*?\(\s*(.*?)\)\)", AUTH.read_text(encoding="utf-8"), re.S)
+    api = re.search(r"_PROXY_NETWORKS = tuple\(.*?\(\s*(.*?)\)\)", CLIENT_IP_CODE.read_text(encoding="utf-8"), re.S)
     proxies = [ipaddress.ip_network(n) for n in re.findall(r'"([^"]+)"', api.group(1))] if api else []
     v4 = [n for n in proxies if n.version == 4]
     ours = []
