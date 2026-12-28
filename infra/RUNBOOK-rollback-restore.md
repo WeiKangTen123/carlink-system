@@ -402,15 +402,44 @@ infra/README.md "Non-root api and bot").
 - **Rolling forward again**: deploy.sh's ownership step runs before the
   start and fixes what the root release wrote meanwhile (owners only, never
   contents). The smoke's "runs as carlink" and in-container data lines
-  must say ok.
+  must say ok. **Roll forward only with a deploy.sh from this release or
+  newer** (`git -C <checkout> show <commit>:infra/deploy.sh | grep -q storage_owner`):
+  an older deploy.sh (e.g. a checkout still at the old release) starts
+  carlink with no step -- the smoke then fails and rolls back, nothing is
+  lost, but nothing moves forward. If only an older one is at hand, set
+  `CARLINK_RUN_AS=root` first.
 - **Back to root without a code rollback** (the switch alone): set
   `CARLINK_RUN_AS=root` in `infra/.env`, then
   `bash infra/compose.sh <env> up -d` (production: from a clone at a
   reviewed commit, as always); the smoke then says "runs as root".
 - **The ownership step failed during a deploy**: the api and bot started as
   root, as before (production: a WARN, exit 2; staging: FAIL). Nothing was
-  lost. Read its `storage-owner: FAIL` lines, fix, deploy again -- or set
-  `CARLINK_RUN_AS=root` until then.
+  lost. Read its `storage-owner: FAIL` lines (they name areas, not files),
+  fix, deploy again -- or set `CARLINK_RUN_AS=root` until then. To see
+  which entries aren't right, on the server, as root (**their output holds
+  case names and plates: look at it on the server, never paste or copy it
+  into chat, a ticket or a PR**):
+
+      # the data volume (secrets: /app/secrets instead of /app/storage)
+      v=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/storage"}}{{.Source}}{{end}}{{end}}' carlink_api)
+      sudo find "$v" ! -user 10002 -printf '%m %u:%g %p\n' | head -50
+      # the shared AI folder
+      sudo find /opt/carlink-ai-shared \( ! -group 10002 -o -type d ! -perm 2770 -o -type f ! -perm 660 \) -printf '%m %u:%g %p\n'
+
+  (`carlink_staging_api` for staging.)
+- **"the shared AI folder was LEFT ALONE"** (the step's WARN): the folder
+  mounted as the shared AI folder isn't laid out as one (something other
+  than `day/ window/ locks/ allowance/` and their quota files, an exec bit,
+  a symlink): nothing there was changed. Check `CARLINK_AI_SHARED_DIR` in
+  the stack's `infra/.env` (unset = `/opt/carlink-ai-shared`) and look at
+  the folder on the server with the `find` above; the api and bot still
+  start as carlink.
+- **The smoke's shared AI folder WARN** (exit 4: production WARN with no
+  rollback, staging FAIL): this stack can't read or write some of the
+  shared folder -- the other stack's files (a root release from before
+  S-M7) or its modes, not this release. Production's AI uses its own
+  window for them meanwhile. `bash infra/compose.sh <env> up -d` runs the
+  step again (or the other stack's next deploy does).
 - **A restore** keeps the live database file's owner (restore.sh), so the
   carlink user keeps writing it; `--smoke-only` afterwards checks it.
 

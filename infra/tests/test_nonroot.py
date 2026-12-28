@@ -35,7 +35,15 @@ as the image's carlink user -- can read it.
    0660. A day file a release from before this one wrote (root's, 0600):
    the uid-10002 process never writes over it (production lane: its own
    window; staging lane: refused); the step again (deploy.sh runs it at each
-   start as carlink): counting goes on from its counts.
+   start as carlink): counting goes on from its counts. The smoke's shared
+   folder check as uid 10002 all along: ok after the step, a WARN naming
+   day/ while the old release's file is there, and a root 0600 write in
+   progress (.<name>.<x>.tmp) never counts (review M1, L6). A folder that
+   isn't the quota folder (another app's script with +x, its folder): the
+   step exits 3, LEFT ALONE, every owner and mode as it was (review M3).
+6. A root process holding the database open (WAL; its -wal / -shm root's)
+   while the step runs: they become 10002's too, and uid 10002 writes on
+   while the root reader still has it open (review L6).
 """
 import json
 import os
@@ -170,6 +178,26 @@ elif cmd == "old-day-file":  # root, a release from before S-M7: mkstemp 0600, r
     with os.fdopen(fd, "w") as f:
         json.dump({"day": day, "counts": counts}, f)
     os.replace(tmp, path)
+elif cmd == "smoke-shared":  # the smoke's shared AI folder check, as whoever runs it
+    from app.ops import smoke
+    print(smoke._safely(smoke.check_shared_quota))
+elif cmd == "hold-db":  # root: a reader holding the database open (WAL) until its stdin closes
+    con = sqlite3.connect(args[0], timeout=10)
+    con.execute("pragma journal_mode=wal")
+    con.execute("insert into reports (note) values ('held open')")
+    con.commit()
+    print("held", flush=True)
+    sys.stdin.readline()
+    con.close()
+elif cmd == "root-file":  # root: a 0600 file (a write in progress, as a root release leaves it)
+    Path(args[0]).write_bytes(b"{}")
+    os.chmod(args[0], 0o600)
+elif cmd == "wrong-folder":  # root: a folder that isn't the quota folder (another app's, made up)
+    top = args[0]
+    os.makedirs(os.path.join(top, "otherapp", "bin"))
+    os.makedirs(os.path.join(top, "day"))
+    Path(top, "otherapp", "bin", "run.sh").write_text("#!/bin/sh\necho made up\n")
+    os.chmod(os.path.join(top, "otherapp", "bin", "run.sh"), 0o755)
 elif cmd == "today":
     from app.ai import quota_guard
     print(json.dumps({"day": quota_guard.today(), "tag": quota_guard.key_tag(KEY)}))
@@ -365,11 +393,72 @@ def shared_folder(box: Box) -> None:
     check(got["refused"] == 1 and "SharedUnreadable" in (got["why"] or ""), "uid 10002 (staging): refused", repr(got))
     now = subprocess.run(["sudo", "-n", "cat", str(day_path)], capture_output=True, text=True).stdout
     check(now == old, "the old release's counts are NOT written over", now)
+    r = box.driver_run("carlink", "smoke-shared", **env)
+    check(r.returncode == 0 and r.stdout.startswith("warn") and "day" in r.stdout and info["tag"] not in r.stdout,
+          "the smoke as uid 10002 meanwhile: a WARN (not a FAIL) naming day/ only", r.stdout + r.stderr)
     r = box.owner_step("--shared", str(box.shared))
     got = box.json("carlink", "count", "staging", "1", **env, GEMINI_QUOTA_LANE="staging")
     day = json.loads(subprocess.run(["sudo", "-n", "cat", str(day_path)], capture_output=True, text=True).stdout)
     check(got["sent"] == 1 and day["counts"] == {MODEL: {"prod": 50, "staging": 1}},
           "the step again: counting goes on from the old release's counts", repr((got, day)))
+    r = box.driver_run("carlink", "smoke-shared", **env)
+    check(r.returncode == 0 and r.stdout.startswith("ok"), "the smoke's shared folder check as uid 10002: ok again",
+          r.stdout + r.stderr)
+
+    # A write in progress (mkstemp: .<name>.<x>.tmp, 0600) a root release left: never counts (review M1).
+    stray = box.shared / "day" / f".v1-{info['tag']}.json.abc_123.tmp"
+    r = box.driver_run("root", "root-file", str(stray))
+    check(r.returncode == 0, "a root 0600 write in progress in day/", r.stderr)
+    r = box.driver_run("carlink", "smoke-shared", **env)
+    check(r.returncode == 0 and r.stdout.startswith("ok"), "the smoke as uid 10002: it doesn't count -- still ok",
+          r.stdout + r.stderr)
+    r = box.owner_step("--shared", str(box.shared))
+    check(r.returncode == 0 and "LEFT ALONE" not in r.stdout,
+          "the step: a quota folder with a write in progress is still the quota folder (exit 0)", r.stdout + r.stderr)
+    subprocess.run(["sudo", "-n", "rm", "-f", str(stray)], check=True)
+
+    # A wrong CARLINK_AI_SHARED_DIR (review M3): another app's script with +x and its folder.
+    wrong = box.work / "wrong-shared"
+    r = box.driver_run("root", "wrong-folder", str(wrong))
+    check(r.returncode == 0, "a made-up folder of another app's, as root", r.stderr)
+    before = box.tree(wrong)
+    r = box.owner_step("--shared", str(wrong))
+    after = box.tree(wrong)
+    check(r.returncode == 3 and "LEFT ALONE" in r.stdout and "otherapp" not in r.stdout and "run.sh" not in r.stdout,
+          "the step with it as --shared: exit 3, LEFT ALONE, nothing in it named", r.stdout + r.stderr)
+    check(after == before and after["otherapp/bin/run.sh"][2] == oct(0o755),
+          "... every owner, group and mode as it was (the script keeps its exec bit)", repr((before, after)))
+
+
+def wal_during_step(box: Box, before: Box) -> None:
+    print("\n6. the step while a root reader holds the database open (WAL)")
+    db = before.vol / "carlink.db"
+    cmd = ["sudo", "-n", "env", *before.env(before.vol), sys.executable, str(before.driver), "hold-db", str(db)]
+    holder = subprocess.Popen(cmd, cwd=before.work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    try:
+        line = holder.stdout.readline().strip()
+        if line != "held":
+            out, err = holder.communicate(timeout=60)  # closes its stdin
+            check(False, "a root process holds the database open, in WAL", line + out + err)
+            return
+        t = before.tree(before.vol)
+        wal = {k: t.get(k) for k in ("carlink.db-wal", "carlink.db-shm")}
+        check(all(v and v[0] == 0 for v in wal.values()), "a root process holds it open: its -wal and -shm root's",
+              repr(wal))
+        r = before.owner_step()
+        t = before.tree(before.vol)
+        check(r.returncode == 0 and all((t.get(k) or [None, None])[:2] == [UID, GID] for k in wal),
+              "the step meanwhile: the -wal and -shm 10002's too", r.stdout + repr({k: t.get(k) for k in wal}))
+        r = before.driver_run("carlink", "app-writes", str(before.vol))
+        check(r.returncode == 0 and '"reports": 3' in r.stdout,
+              "uid 10002 writes the database while the root reader still holds it open", r.stdout + r.stderr)
+        r = before.driver_run("carlink", "smoke-data")
+        check(r.returncode == 0 and r.stdout.startswith("ok"), "the smoke's data check passes", r.stdout + r.stderr)
+    finally:
+        if holder.poll() is None:
+            holder.communicate(timeout=60)  # closes its stdin: it closes the database and exits
+    check(holder.returncode == 0, "the root reader closes cleanly", str(holder.returncode))
 
 
 def can_run() -> str | None:
@@ -397,14 +486,14 @@ def main() -> int:
         if not check(r.returncode == 0 and "ok" in r.stdout, "uid 10002 runs this Python and imports the app",
                      r.stdout + r.stderr):
             return 1
-        sections = [first_step, app_as_carlink, host_readers, rollback, shared_folder]
+        sections = [first_step, app_as_carlink, host_readers, rollback, shared_folder, wal_during_step]
         before = Box()
         try:
             before.driver_run("root", "make-volume", str(before.vol), str(before.work / "outside.txt"))
             subprocess.run(["sudo", "-n", "mkdir", "-m", "700", str(before.secrets)], check=True)
             for section in sections:
                 try:
-                    if section is app_as_carlink:
+                    if section in (app_as_carlink, wal_during_step):
                         section(box, before)
                     else:
                         section(box)

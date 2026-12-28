@@ -21,6 +21,13 @@ two checks of it (app/ops/smoke.py: "data", "shared AI folder").
    volumes written, every file read, the database files written; what isn't
    named by its top folder only (no case's file name); the shared AI folder:
    none set -- ok, set but not mounted -- FAIL, not writable -- FAIL.
+6. share() changes nothing in a folder that isn't laid out as the quota
+   folder (only day/ window/ locks/ allowance/ with their quota files, no
+   exec bit, nothing deeper, no symlink): a wrong CARLINK_AI_SHARED_DIR
+   (another app's script with +x, its folder) is LEFT ALONE, every mode as
+   it was, nothing named (review M3). The smoke: a .*.tmp write in progress
+   and an entry gone meanwhile never count; only the shared folder short is
+   a WARN, exit 4 (review M1).
 5. The code (the read-only mount of the host checkout) is only looked at:
    git's modes with umask 022 or 002 -- ok; a file or folder others can't
    read (umask 077 / 027) -- a FAIL naming it, with the fix (so deploy.sh
@@ -84,36 +91,34 @@ def volume(base: Path) -> Path:
 
 
 class FakeOwners:
-    """Owners without root: storage_owner.walk's lstat results carry the
-    owners set here (root's, 0:0, until chowned), os.chown records."""
+    """Owners without root: storage_owner._entries' stat results carry the
+    owners set here (root's, 0:0, until changed); its _chown records each
+    change and whether it went through the entry's folder descriptor."""
 
     def __init__(self):
         self.owner: dict[str, tuple[int, int]] = {}
         self.calls: list[tuple[str, bool]] = []
-        self.real_walk = storage_owner.walk
-        self.real_chown = getattr(os, "chown", None)
+        self.real_entries = storage_owner._entries
+        self.real_chown = storage_owner._chown
 
-    def walk(self, root):
-        for path, st in self.real_walk(root):
+    def entries(self, root):
+        for path, st, at in self.real_entries(root):
             uid, gid = self.owner.get(path, (0, 0))
             yield path, os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, gid, st.st_size,
-                                        int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+                                        int(st.st_atime), int(st.st_mtime), int(st.st_ctime))), at
 
-    def chown(self, path, uid, gid, *, follow_symlinks=True):
-        self.calls.append((str(path), follow_symlinks))
+    def chown(self, path, at, uid, gid):
+        self.calls.append((str(path), at is not None))
         self.owner[str(path)] = (uid, gid)
 
     def __enter__(self):
-        storage_owner.walk = self.walk
-        os.chown = self.chown
+        storage_owner._entries = self.entries
+        storage_owner._chown = self.chown
         return self
 
     def __exit__(self, *exc):
-        storage_owner.walk = self.real_walk
-        if self.real_chown is None:
-            del os.chown
-        else:
-            os.chown = self.real_chown
+        storage_owner._entries = self.real_entries
+        storage_owner._chown = self.real_chown
 
 
 def owning() -> None:
@@ -132,7 +137,11 @@ def owning() -> None:
         check(first.changed == first.seen == entries and not first.errors and first.left == 0,
               f"a volume root wrote: all {entries} entries given 10002:10002 (the folder itself too)",
               first.line(False))
-        check(all(f is False for _, f in fake.calls), "every chown is lchown (follow_symlinks=False)")
+        if hasattr(os, "fwalk"):
+            check(all(through for p, through in fake.calls if p != str(v)),
+                  "every entry under the volume changed through its folder's descriptor (os.fwalk; review L1)")
+        else:
+            print("    skip the descriptors (no os.fwalk on Windows; CI, Linux, checks them)")
         check(set(fake.owner.values()) == {(storage_owner.UID, storage_owner.GID)} and
               storage_owner.UID == storage_owner.GID == 10002, "... to 10002:10002")
         check(not any(c[0].startswith(str(base / "outside")) for c in fake.calls)
@@ -158,10 +167,10 @@ def owning() -> None:
     photo = str(v / "incidents" / "CASE-TST-0001" / "photos" / "front-TST1234.jpg")
 
     class Refusing(FakeOwners):
-        def chown(self, path, uid, gid, *, follow_symlinks=True):
+        def chown(self, path, at, uid, gid):
             if str(path) == photo:
                 raise PermissionError(1, "Operation not permitted")
-            super().chown(path, uid, gid, follow_symlinks=follow_symlinks)
+            super().chown(path, at, uid, gid)
 
     with Refusing():
         t = storage_owner.own("storage", str(v))
@@ -183,13 +192,27 @@ def owning() -> None:
                                    st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
         return st
 
+    real_entry_stat = storage_owner._entry_stat
+
+    def entry_stat(path, at):
+        st = real_entry_stat(path, at)
+        if str(path) == mounted:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, st.st_nlink, st.st_uid, st.st_gid,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+        return st
+
     os.lstat = lstat
+    storage_owner._entry_stat = entry_stat
     try:
         seen = [p for p, _ in storage_owner.walk(str(v2))]
+        own_seen = [p for p, _, _ in storage_owner._entries(str(v2))]
         with FakeOwners() as fake:
             t = storage_owner.own("storage", str(v2))
     finally:
         os.lstat = real_lstat
+        storage_owner._entry_stat = real_entry_stat
+    check(mounted in own_seen and not any(p.startswith(mounted + os.sep) for p in own_seen),
+          "own()'s walk too: seen, never entered")
     check(mounted in seen and not any(p.startswith(mounted + os.sep) for p in seen),
           "a folder on another filesystem: seen, never entered")
     check(t.left == 1 and mounted not in fake.owner, "... and left alone (its owner unchanged)", t.line(False))
@@ -198,6 +221,28 @@ def owning() -> None:
         with FakeOwners() as fake:
             t = storage_owner.own("storage", str(v2))
         check(t.left >= 1 and str(v2 / "tmp" / "a-pipe") not in fake.owner, "a pipe is left alone", t.line(False))
+
+    # Review L1, for real (Linux, no root needed): lchown through os.fwalk's folder descriptors, to a group of
+    # this user's own -- every entry (a symlink itself too), never a symlink's target, nothing entered through one.
+    others = [g for g in os.getgroups() if g != os.getgid()] if POSIX and hasattr(os, "fwalk") else []
+    if others:
+        base3 = Path(tempfile.mkdtemp(prefix="own-real-", dir=_tmp))
+        v3 = volume(base3)
+        target = base3 / "target.txt"
+        target.write_bytes(b"outside")
+        os.symlink(target, v3 / "tmp" / "link-out")
+        os.symlink(base3, v3 / "tmp" / "dir-link")
+        t = storage_owner.own("storage", str(v3), uid=os.getuid(), gid=others[0])
+        gids = {str(q): os.lstat(q).st_gid for q in [v3, *v3.rglob("*")]}
+        check(not t.errors and t.changed == len(gids) and set(gids.values()) == {others[0]},
+              "real lchown through fwalk's descriptors: every entry of the volume (the symlinks themselves too)",
+              t.line(False) + repr({k: g for k, g in gids.items() if g != others[0]}))
+        check(os.stat(target).st_gid == os.getgid() and os.lstat(base3).st_gid == os.getgid(),
+              "... never a symlink's target (a file, a folder outside)")
+        check(storage_owner.own("storage", str(v3), uid=os.getuid(), gid=others[0]).changed == 0,
+              "... a second run: 0 changed")
+    else:
+        print("    skip the real lchown (needs Linux and a second group of this user's; CI's runner has one)")
 
 
 def sharing() -> None:
@@ -220,9 +265,21 @@ def sharing() -> None:
     victim = base / "victim.txt"
     victim.write_text("elsewhere")
     os.chmod(victim, 0o600)
-    os.symlink(victim, shared / "day" / "planted")
+    planted = shared / "day" / "planted"
+    os.symlink(victim, planted)
     before = day.read_bytes()
     t = storage_owner.share("shared AI folder", str(shared), gid)
+    check(t.skipped and t.changed == 0 and stat.S_IMODE(os.lstat(day).st_mode) == 0o600
+          and stat.S_IMODE(os.lstat(shared).st_mode) == 0o700 and stat.S_IMODE(os.stat(victim).st_mode) == 0o600,
+          "a symlink planted there: the whole folder LEFT ALONE by the pre-scan (review M3), nothing changed",
+          t.line(False))
+    # One planted after the pre-scan looked (a race): still never followed.
+    real_layout = storage_owner.quota_layout_problem
+    storage_owner.quota_layout_problem = lambda root: None
+    try:
+        t = storage_owner.share("shared AI folder", str(shared), gid)
+    finally:
+        storage_owner.quota_layout_problem = real_layout
     modes = {p.relative_to(base).as_posix(): oct(stat.S_IMODE(os.lstat(p).st_mode))
              for p in [shared, shared / "day", shared / "locks", day, lock]}
     check(modes == {"ai-shared": oct(0o2770), "ai-shared/day": oct(0o2770), "ai-shared/locks": oct(0o2770),
@@ -231,10 +288,13 @@ def sharing() -> None:
     check(all(os.lstat(p).st_gid == gid and os.lstat(p).st_uid == os.getuid() for p in [shared, day, lock]),
           "the group given; the owners kept")
     check(stat.S_IMODE(os.stat(victim).st_mode) == 0o600 and victim.read_text() == "elsewhere" and t.left == 1,
-          "a symlink planted there: never followed (its target's mode unchanged), left alone", t.line(False))
+          "... one planted after the pre-scan looked: never followed (its target's mode unchanged), left alone",
+          t.line(False))
     check(day.read_bytes() == before, "no contents touched")
+    os.unlink(planted)
     again = storage_owner.share("shared AI folder", str(shared), gid)
-    check(again.changed == 0 and not again.errors, "a second run: 0 changed", again.line(False))
+    check(again.changed == 0 and not again.errors and not again.skipped, "a second run: 0 changed",
+          again.line(False))
 
 
 def main_cli() -> None:
@@ -270,6 +330,14 @@ def main_cli() -> None:
     check(code == 2 and "storage: no such folder" in out, "a volume that isn't there: exit 2", out)
     code, out = run("--check", *vols, "--shared", str(base / "nope"))
     check("not mounted here (skipped)" in out, "a shared folder set but not mounted: skipped, said", out)
+    wrong = base / "wrong-shared"
+    (wrong / "otherapp").mkdir(parents=True)
+    (wrong / "otherapp" / "run.sh").write_text("#!/bin/sh\n")
+    os.chmod(wrong / "otherapp" / "run.sh", 0o755)
+    code, out = run("--check", *vols, "--shared", str(wrong))
+    check("WARN" in out and "LEFT ALONE" in out and "otherapp" not in out
+          and stat.S_IMODE(os.stat(wrong / "otherapp" / "run.sh").st_mode) == 0o755,
+          "--shared a folder that isn't the quota folder: WARN, LEFT ALONE, nothing changed or named", out)
     # The checkout made with umask 077: a file only its owner reads.
     os.chmod(code_dir / "ops" / "x.py", 0o600)
     try:
@@ -383,14 +451,14 @@ def smoke_checks() -> None:
                 verdict = smoke._safely(smoke.check_shared_quota)
             finally:
                 os.chmod(shared / "day" / "v1-x.json", 0o660)
-            check(verdict.startswith("fail") and "day" in verdict and "v1-x" not in verdict,
-                  "a file there it can't write: FAIL, named by its top folder", verdict)
+            check(verdict.startswith("warn") and "day" in verdict and "v1-x" not in verdict,
+                  "a file there it can't write: a WARN (review M1: another stack's), named by its top folder", verdict)
             os.chmod(shared, 0o500)
             try:
                 verdict = smoke._safely(smoke.check_shared_quota)
             finally:
                 os.chmod(shared, 0o700)
-            check(verdict.startswith("fail") and "can't write" in verdict, "the folder itself not writable: FAIL",
+            check(verdict.startswith("warn") and "can't write" in verdict, "the folder itself not writable: a WARN",
                   verdict)
         else:
             print("    skip the unwritable cases: Windows, or root (CI runs them as its own user)")
@@ -398,8 +466,139 @@ def smoke_checks() -> None:
         settings.gemini_shared_quota_dir = old
         os.environ.pop("GEMINI_SHARED_QUOTA_DIR", None)
 
+    # Review M1: a write in progress (.<name>.<x>.tmp) is skipped; an entry gone between the look and the
+    # test is fine; only one still there and unusable counts (portable: os.access stands in).
+    shared2 = _tmp / "ai-shared-2"
+    (shared2 / "day").mkdir(parents=True)
+    passing = shared2 / "day" / ".v1-abc.json.k2j4_x.tmp"
+    passing.write_text("{}")
+    gone = shared2 / "day" / "v1-gone.json"
+    gone.write_text("{}")
+    stuck = shared2 / "day" / "v1-stuck.json"
+    real_access = os.access
 
-SECTIONS = [owning, sharing, main_cli, smoke_checks, code_check]
+    def access(path, mode, *a, **k):
+        if str(path) == str(passing):
+            return False
+        if str(path) == str(gone):
+            if os.path.lexists(path):
+                os.unlink(path)  # removed (renamed over) between the look and the test
+            return False
+        if str(path) == str(stuck):
+            return False
+        return real_access(path, mode, *a, **k)
+
+    os.access = access
+    try:
+        seen, bad = smoke._unusable(str(shared2), os.R_OK | os.W_OK | os.X_OK, os.R_OK | os.W_OK)
+        check(bad == [] and seen == 3, "a .*.tmp write in progress skipped, an entry gone meanwhile fine: nothing "
+              "unusable", repr((seen, bad)))
+        stuck.write_text("{}")
+        seen, bad = smoke._unusable(str(shared2), os.R_OK | os.W_OK | os.X_OK, os.R_OK | os.W_OK)
+        check(bad == ["day"], "... but one still there and unusable: named by its top folder", repr(bad))
+    finally:
+        os.access = real_access
+
+    # The smoke's exit codes: a WARN alone is 4 (deploy.sh: production WARN, staging FAIL), a FAIL wins.
+    import contextlib
+    import io
+
+    saved = {n: getattr(smoke, n) for n in ("check_database", "check_storage", "check_data_owner",
+                                            "check_shared_quota")}
+    smoke.check_database = smoke.check_storage = smoke.check_data_owner = lambda: "ok"
+    smoke.check_shared_quota = lambda: "warn: this user can't read and write day there"
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = smoke.main(["--skip-sign-in", "--skip-pdf"])
+        out = buf.getvalue()
+        check(code == smoke.EXIT_SHARED == 4 and "smoke: WARN  shared AI folder: this user can't" in out
+              and "smoke: WARN (3 of 4 ok, 1 WARN)" in out, "only the shared AI folder short: WARN, exit 4", out)
+        smoke.check_database = lambda: "fail: database is locked"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = smoke.main(["--skip-sign-in", "--skip-pdf"])
+        check(code == 1 and "smoke: FAIL (2 of 4 ok, 1 WARN)" in buf.getvalue(), "... with a real FAIL too: exit 1",
+              buf.getvalue())
+    finally:
+        for n, f in saved.items():
+            setattr(smoke, n, f)
+
+
+def quota_layout() -> None:
+    print("\n6. share() only over a folder laid out as the quota folder (review M3)")
+    base = Path(tempfile.mkdtemp(prefix="layout-", dir=_tmp))
+    good = base / "ai-shared"
+    for folder in storage_owner.QUOTA_FOLDERS:
+        (good / folder).mkdir(parents=True)
+    tag = "0123456789abcdef"
+    for rel in (f"day/v1-{tag}.json", f"window/v1-{tag}.json", f"locks/v1-{tag}.lock", "allowance/days.json",
+                "allowance/days.lock", f"day/.v1-{tag}.json.k2j4_x9.tmp", "allowance/.days.json.ab_12cd.tmp"):
+        (good / rel).write_text("{}")
+    check(storage_owner.quota_layout_problem(str(good)) is None,
+          "the folder quota_guard and allowance make (a write in progress too): its layout", "")
+    (base / "new").mkdir()
+    check(storage_owner.quota_layout_problem(str(base / "new")) is None, "an empty folder (a first start): fine")
+
+    def problem_with(*make) -> str | None:
+        d = Path(tempfile.mkdtemp(prefix="bad-", dir=base))
+        for folder in storage_owner.QUOTA_FOLDERS:
+            (d / folder).mkdir()
+        for fn in make:
+            fn(d)
+        return storage_owner.quota_layout_problem(str(d))
+
+    why = problem_with(lambda d: (d / "notes.txt").write_text("x"))
+    check(why and "top" in why and "notes" not in why, "a file at its top: refused (never named)", repr(why))
+    why = problem_with(lambda d: (d / "solv").mkdir())
+    check(why and "top" in why and "solv" not in why, "an unexpected folder at its top: refused", repr(why))
+    why = problem_with(lambda d: (d / "day" / "README.md").write_text("x"))
+    check(why and "day/" in why and "README" not in why, "an unexpected file in day/: refused", repr(why))
+    why = problem_with(lambda d: (d / "day" / "sub" / "deeper").mkdir(parents=True))
+    check(why is not None, "a folder inside day/ (anything deeper): refused", repr(why))
+    if POSIX:
+        def exec_file(d):
+            f = d / "locks" / f"v1-{tag}.lock"
+            f.write_text("")
+            os.chmod(f, 0o750)
+        why = problem_with(exec_file)
+        check(why and "exec" in why, "a quota-named file with an exec bit: refused", repr(why))
+    if can_symlink(base):
+        why = problem_with(lambda d: os.symlink(base, d / "day" / f"v1-{tag}.json"))
+        check(why and "symlink" in why, "a symlink in it: refused", repr(why))
+
+    # A wrong CARLINK_AI_SHARED_DIR (as /opt would be): a script with +x and a folder of another app.
+    wrong = base / "opt-like"
+    (wrong / "otherapp" / "bin").mkdir(parents=True)
+    script = wrong / "otherapp" / "bin" / "run.sh"
+    script.write_text("#!/bin/sh\necho made up\n")
+    (wrong / "day").mkdir()
+    if POSIX:
+        os.chmod(script, 0o755)
+    entries = [wrong, *wrong.rglob("*")]
+    before = {str(q): (os.lstat(q).st_mode, os.lstat(q).st_gid, os.lstat(q).st_uid) for q in entries}
+    opened = []
+    real_open = storage_owner._open_nofollow
+
+    def spy(*a):
+        opened.append(a)
+        return real_open(*a)
+
+    storage_owner._open_nofollow = spy
+    try:
+        t = storage_owner.share("shared AI folder", str(wrong), os.getgid() if POSIX else 10002)
+    finally:
+        storage_owner._open_nofollow = real_open
+    after = {str(q): (os.lstat(q).st_mode, os.lstat(q).st_gid, os.lstat(q).st_uid) for q in entries}
+    check(t.skipped and not opened and t.changed == 0 and "LEFT ALONE" in t.line(False)
+          and "otherapp" not in t.line(False) and "run.sh" not in t.line(False),
+          "a wrong folder (another app's script with +x, its folder): LEFT ALONE -- nothing opened, nothing "
+          "changed, nothing named", t.line(False))
+    check(after == before and (not POSIX or stat.S_IMODE(os.stat(script).st_mode) == 0o755),
+          "... every mode, group and owner as it was (the script keeps its exec bit)", repr((before, after)))
+
+
+SECTIONS = [owning, sharing, main_cli, smoke_checks, code_check, quota_layout]
 
 
 def main() -> int:

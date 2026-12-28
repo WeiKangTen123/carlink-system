@@ -53,15 +53,26 @@ The host still reads everything as root: infra/backup.sh, the PC copy
 no owner or mode here can stop. SQLite run as root (backup.sh's copy, the
 data check) gives a new -wal or -shm the database file's owner by itself.
 
+Before anything changes there, the shared AI folder must look like one
+(quota_layout_problem: only day/ window/ locks/ allowance/ and their quota
+files, no exec bit, nothing deeper, no symlink). If it doesn't -- a wrong
+CARLINK_AI_SHARED_DIR -- nothing there is changed, the line says WARN, and
+the exit code is 3: not a failure, so a stack is never sent back to root by
+what is in a folder both stacks write.
+
+Everything is reached through its folder's open descriptor (os.fwalk), so
+a folder swapped for a symlink while it runs is never gone through.
+
 Exit codes: 0 done -- or, with --check, nothing to change; 1 --check found
 something to change; 2 it couldn't (not root, a volume missing, an entry
 that couldn't be changed, code the carlink user can't read: each line says
-which).
+which); 3 done, but the shared AI folder was left alone (above).
 """
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass, field
@@ -73,6 +84,8 @@ UID = 10002
 GID = 10002
 SHARED_DIR_MODE = 0o2770
 SHARED_FILE_MODE = 0o660
+# Done, but the shared AI folder was left alone: it didn't look like one.
+EXIT_LEFT_ALONE = 3
 
 
 @dataclass
@@ -86,9 +99,13 @@ class Tally:
     changed: int = 0
     left: int = 0
     errors: list[str] = field(default_factory=list)
+    # Why nothing at all was changed there (share(): not the quota folder).
+    skipped: str | None = None
 
     def line(self, check: bool) -> str:
         verb = "to change" if check else "changed"
+        if self.skipped:
+            return f"{self.area}: LEFT ALONE, nothing changed there -- {self.skipped}"
         # No path, and no entry's name in an error: the label says which
         # volume (CodeQL: the secrets volume's path is not for a log).
         text = f"{self.area}: {self.seen} entries, {self.changed} {verb}"
@@ -142,6 +159,68 @@ def _kind_ok(st: os.stat_result) -> bool:
     return stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode)
 
 
+def _entry_stat(path: str, at: tuple[int, str] | None) -> os.stat_result:
+    """An entry's own stat (never through a symlink): from its folder's
+    descriptor when there is one."""
+    if at is not None:
+        return os.stat(at[1], dir_fd=at[0], follow_symlinks=False)
+    return os.lstat(path)
+
+
+def _entries(root: str):
+    """(path, stat, at) of root and of everything under it, as walk() --
+    never through a symlink, never into another filesystem -- but on Linux
+    by os.fwalk: each entry is reached through its folder's open descriptor
+    (at = (dir_fd, name)), so a folder swapped for a symlink while this runs
+    is never gone through (review L1). at is None for root itself, and
+    everywhere without fwalk (Windows: the tests only)."""
+    try:
+        top = _entry_stat(root, None)
+    except FileNotFoundError:
+        return
+    yield root, top, None
+    if not stat.S_ISDIR(top.st_mode):
+        return
+    if hasattr(os, "fwalk"):
+        for dirpath, dirnames, filenames, dirfd in os.fwalk(root, follow_symlinks=False):
+            enter = []
+            for name in sorted(dirnames) + sorted(filenames):
+                path = os.path.join(dirpath, name)
+                try:
+                    st = _entry_stat(path, (dirfd, name))
+                except FileNotFoundError:
+                    continue
+                yield path, st, (dirfd, name)
+                if stat.S_ISDIR(st.st_mode) and st.st_dev == top.st_dev:
+                    enter.append(name)
+            dirnames[:] = [d for d in dirnames if d in enter]
+        return
+    folders = [root]
+    while folders:
+        here = folders.pop()
+        try:
+            with os.scandir(here) as it:
+                names = sorted(e.path for e in it)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        for path in names:
+            try:
+                st = _entry_stat(path, None)
+            except FileNotFoundError:
+                continue
+            yield path, st, None
+            if stat.S_ISDIR(st.st_mode) and st.st_dev == top.st_dev:
+                folders.append(path)
+
+
+def _chown(path: str, at: tuple[int, str] | None, uid: int, gid: int) -> None:
+    """lchown, through the entry's folder descriptor when there is one."""
+    if at is not None:
+        os.chown(at[1], uid, gid, dir_fd=at[0], follow_symlinks=False)
+    else:
+        os.chown(path, uid, gid, follow_symlinks=False)
+
+
 def own(area: str, root: str, uid: int = UID, gid: int = GID, *, check: bool = False) -> Tally:
     """Everything under root owned by uid:gid (lchown; modes unchanged)."""
     tally = Tally(area, root)
@@ -150,7 +229,7 @@ def own(area: str, root: str, uid: int = UID, gid: int = GID, *, check: bool = F
     except FileNotFoundError:
         tally.errors.append("not there")
         return tally
-    for path, st in walk(root):
+    for path, st, at in _entries(root):
         tally.seen += 1
         if st.st_dev != top_dev or not _kind_ok(st):
             tally.left += 1
@@ -161,7 +240,7 @@ def own(area: str, root: str, uid: int = UID, gid: int = GID, *, check: bool = F
         if check:
             continue
         try:
-            os.chown(path, uid, gid, follow_symlinks=False)
+            _chown(path, at, uid, gid)
         except FileNotFoundError:
             tally.changed -= 1
         except OSError as exc:
@@ -169,11 +248,52 @@ def own(area: str, root: str, uid: int = UID, gid: int = GID, *, check: bool = F
     return tally
 
 
-def _open_nofollow(path: str, is_dir: bool) -> int:
+def _open_nofollow(path: str, at: tuple[int, str] | None, is_dir: bool) -> int:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     if is_dir:
         flags |= getattr(os, "O_DIRECTORY", 0)
+    if at is not None:
+        return os.open(at[1], flags, dir_fd=at[0])
     return os.open(path, flags)
+
+
+# What app/ai/quota_guard.py and app/ai/allowance.py keep in the shared AI
+# folder, and nothing else: <tag> is a hex keyed hash, <x> mkstemp's letters.
+#   day/v1-<tag>.json  window/v1-<tag>.json  locks/v1-<tag>.lock
+#   allowance/days.json  allowance/days.lock  and .<file>.<x>.tmp (a write
+#   in progress) in any of them
+QUOTA_FOLDERS = ("day", "window", "locks", "allowance")
+QUOTA_FILE = re.compile(r"v[0-9]+-[0-9a-f]+\.(?:json|lock)|days\.(?:json|lock)"
+                        r"|\.(?:v[0-9]+-[0-9a-f]+\.json|days\.json)\.[A-Za-z0-9_]+\.tmp", re.ASCII)
+
+
+def quota_layout_problem(root: str) -> str | None:
+    """Why root doesn't look like the shared AI quota folder -- so share()
+    changes nothing there (review M3: a wrong CARLINK_AI_SHARED_DIR, e.g.
+    /opt, would otherwise lose every exec bit under it) -- or None. Only
+    QUOTA_FOLDERS at its top, only QUOTA_FILE files in them, no exec bit on
+    a file, nothing deeper, no symlink, nothing but folders and regular
+    files. Never names an entry (a wrong folder may hold anyone's names)."""
+    for path, st in walk(root):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if rel == ".":
+            if not stat.S_ISDIR(st.st_mode):
+                return "it is not a folder"
+            continue
+        parts = rel.split("/")
+        if stat.S_ISLNK(st.st_mode):
+            return "it holds a symlink"
+        if len(parts) == 1:
+            if not stat.S_ISDIR(st.st_mode) or parts[0] not in QUOTA_FOLDERS:
+                return f"something at its top that isn't one of {', '.join(f + '/' for f in QUOTA_FOLDERS)}"
+        elif len(parts) == 2:
+            if not stat.S_ISREG(st.st_mode) or not QUOTA_FILE.fullmatch(parts[1]):
+                return f"something in its {parts[0]}/ that isn't a quota file"
+            if st.st_mode & 0o111:
+                return "a file with an exec bit"
+        else:
+            return "something deeper than <folder>/<file>"
+    return None
 
 
 def share(area: str, root: str, gid: int = GID, *, check: bool = False) -> Tally:
@@ -187,7 +307,10 @@ def share(area: str, root: str, gid: int = GID, *, check: bool = False) -> Tally
     except FileNotFoundError:
         tally.errors.append("not there")
         return tally
-    for path, st in walk(root):
+    tally.skipped = quota_layout_problem(root)
+    if tally.skipped:
+        return tally
+    for path, st, at in _entries(root):
         tally.seen += 1
         is_dir = stat.S_ISDIR(st.st_mode)
         if st.st_dev != top_dev or not (is_dir or stat.S_ISREG(st.st_mode)):
@@ -200,7 +323,7 @@ def share(area: str, root: str, gid: int = GID, *, check: bool = False) -> Tally
         if check:
             continue
         try:
-            fd = _open_nofollow(path, is_dir)
+            fd = _open_nofollow(path, at, is_dir)
         except FileNotFoundError:
             tally.changed -= 1
             continue
@@ -277,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
               "or --check to only count")
         return 2
     failed = pending = 0
+    left_alone = False
     for kind, label, path in areas(args.storage, args.secrets, args.shared):
         if not path or not os.path.isdir(path):
             print(f"storage-owner: FAIL  {label}: no such folder (not mounted, or its setting is empty)")
@@ -284,6 +408,15 @@ def main(argv: list[str] | None = None) -> int:
             continue
         tally = (own(label, path, check=args.check) if kind == "own"
                  else share(label, path, check=args.check))
+        if tally.skipped:
+            # Not a failure of the step (review M3): a stack running as
+            # carlink must not be sent back to root by what is in a folder
+            # both stacks write -- the api and bot start as carlink, and the
+            # smoke's shared-folder check says what they can't use.
+            print(f"storage-owner: WARN  {tally.line(args.check)} (look at what CARLINK_AI_SHARED_DIR "
+                  "mounts, on the server, as root)")
+            left_alone = True
+            continue
         print(f"storage-owner: {'FAIL ' if tally.errors else 'ok   '} {tally.line(args.check)}")
         failed += 1 if tally.errors else 0
         pending += tally.changed
@@ -302,9 +435,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.check:
         print(f"storage-owner: {pending} to change" if pending else "storage-owner: nothing to change")
-        return 1 if pending else 0
-    print(f"storage-owner: done, the carlink user's ({UID}:{GID}); {pending} changed")
-    return 0
+        return 1 if pending else (EXIT_LEFT_ALONE if left_alone else 0)
+    print(f"storage-owner: done, the carlink user's ({UID}:{GID}); {pending} changed"
+          + ("; the shared AI folder LEFT ALONE (above)" if left_alone else ""))
+    return EXIT_LEFT_ALONE if left_alone else 0
 
 
 if __name__ == "__main__":

@@ -11,7 +11,9 @@
             STORAGE_DIR and SECRETS_DIR writable by it, every file readable,
             the database's files written too (app/ops/storage_owner.py's work)
   shared AI folder  when the stack has one: every folder and file there read
-            and written by this user (both stacks share it)
+            and written by this user (both stacks share it). Only a WARN
+            (exit 4) when it isn't: what the OTHER stack wrote there, or the
+            folder's modes, are not this release's fault (review M1)
   sign-in   through the stack, signed in: GET /api/auth/me and /api/reports
             (nginx -> api) and the /reports page (nginx -> dashboard -> api),
             as the smoke account (below), with a session made here and
@@ -20,13 +22,15 @@
             a temp file; the file is checked to be a PDF, then removed
 
 None of it calls the AI or reads or writes a real case; no session token and
-no password is ever printed. One line per check ("smoke: ok ..." or
-"smoke: FAIL ..."), then PASS or FAIL.
+no password is ever printed. One line per check ("smoke: ok ...",
+"smoke: WARN ..." or "smoke: FAIL ..."), then PASS, WARN or FAIL.
 
 exit 0: every check passed. 1: a check failed (the release's problem).
 3: only the smoke account can't be used -- another account, made before
 this check reserved the name, holds its username or email -- which is not
 the release's fault: deploy.sh reports it loudly and never rolls back for it.
+4: every check passed but the shared AI folder (a WARN): the same -- a
+WARN in production (no rollback), a FAIL on staging (its AI waits).
 
 The smoke account, deploy-smoke@carlink.invalid (username deploy-smoke,
 "Deploy smoke check (automatic)"), is made here the first time it is needed
@@ -61,6 +65,7 @@ SMOKE_NAME = "Deploy smoke check (automatic)"
 SMOKE_ID_KEY = "ops:smoke_account_id"
 SESSION_MINUTES = 5
 EXIT_ACCOUNT = 3
+EXIT_SHARED = 4
 # Not a password hash (app/auth/passwords.verify_password answers False for
 # anything that isn't "scrypt$..."), so no password matches it.
 NO_PASSWORD = "!no-password: the deploy smoke account never signs in"
@@ -140,23 +145,36 @@ def _safely(check) -> str:
         return health._short(exc)
 
 
+def _passing(path: str) -> bool:
+    """A write in progress, made and renamed or removed in an instant:
+    quota_guard's / allowance's .<name>.<x>.tmp."""
+    name = os.path.basename(path)
+    return name.startswith(".") and name.endswith(".tmp")
+
+
 def _unusable(root: str, need_dir: int, need_file: int) -> tuple[int, list[str]]:
     """(entries looked at, the top-level names under root holding one this
     process can't use: a folder without need_dir, a file without need_file).
     Never through a symlink nor onto another filesystem (storage_owner.walk).
-    Only top-level names are kept, never a file's own name."""
+    Only top-level names are kept, never a file's own name. A write in
+    progress (.*.tmp) is skipped, and so is an entry gone between the look
+    and the test (review M1: a temp upload or a quota file's swap)."""
     import stat
 
     from app.ops.storage_owner import walk
 
     seen, bad = 0, []
     for path, st in walk(root):
+        if _passing(path):
+            continue
         seen += 1
         if stat.S_ISDIR(st.st_mode):
             ok = os.access(path, need_dir)
         elif stat.S_ISREG(st.st_mode):
             ok = os.access(path, need_file)
         else:
+            continue
+        if not ok and not os.path.lexists(path):
             continue
         if not ok:
             rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -183,7 +201,9 @@ def check_data_owner() -> str:
             total += seen
             bad += [f"{label}/{n}" for n in names]
     for suffix in ("", "-wal", "-shm"):
-        if db and os.path.exists(db + suffix) and not os.access(db + suffix, os.R_OK | os.W_OK):
+        # A -wal / -shm SQLite removes as the last connection closes: gone is fine.
+        if (db and os.path.exists(db + suffix) and not os.access(db + suffix, os.R_OK | os.W_OK)
+                and os.path.lexists(db + suffix)):
             bad.append(f"the database{suffix or ''} file")
     if bad:
         return (f"fail: uid {uid} can't use some of its data: {', '.join(bad[:4])}"
@@ -194,7 +214,10 @@ def check_data_owner() -> str:
 def check_shared_quota() -> str:
     """S-M7: the shared AI folder, when the stack has one: this user reads
     and writes all of it (both stacks write the same files, maybe as two
-    users)."""
+    users). Not mounted when it is set: a FAIL (this stack's own config).
+    Not usable: only a WARN (review M1) -- what the other stack wrote, or
+    the folder's modes, never roll a good release back; meanwhile
+    production uses its own window for what it can't read, staging waits."""
     raw = (os.environ.get("GEMINI_SHARED_QUOTA_DIR") or "").strip()
     if not raw:
         return "ok (this stack has no shared AI folder)"
@@ -203,12 +226,13 @@ def check_shared_quota() -> str:
     from app.ai import quota_guard
 
     if quota_guard.shared_dir() is None:
-        return "fail: the folder is there but this user can't write it (python -m app.ops.storage_owner as root)"
+        return ("warn: the folder is there but this user can't write it -- production uses its own AI window, "
+                "staging's AI waits (python -m app.ops.storage_owner as root; deploy.sh does)")
     rw = os.R_OK | os.W_OK
     seen, bad = _unusable(raw, rw | os.X_OK, rw)
     if bad:
-        return (f"fail: this user can't read and write {', '.join(bad[:4])} there -- python -m "
-                "app.ops.storage_owner as root (deploy.sh does)")
+        return (f"warn: this user can't read and write {', '.join(bad[:4])} there (another stack's files?) -- "
+                "python -m app.ops.storage_owner as root (deploy.sh does)")
     return f"ok ({seen} entries, all read and written by this user)"
 
 
@@ -422,10 +446,13 @@ def main(argv: list[str] | None = None) -> int:
             account_problem = str(exc)
     if not args.skip_pdf:
         results.append(("pdf: a made-up report printed by Chromium", check_pdf()))
-    failed = 0
+    failed = warned = 0
     for what, verdict in results:
         if verdict.startswith("ok"):
             print(f"smoke: ok    {what}: {verdict[3:].strip(' ()') or 'ok'}")
+        elif verdict.startswith("warn: "):
+            warned += 1
+            print(f"smoke: WARN  {what}: {verdict[6:]}")
         else:
             failed += 1
             print(f"smoke: FAIL  {what}: {verdict[6:] if verdict.startswith('fail: ') else verdict}")
@@ -434,10 +461,13 @@ def main(argv: list[str] | None = None) -> int:
               "(an infrastructure problem, not the release's)")
     total = len(results) + (1 if account_problem else 0)
     bad = failed + (1 if account_problem else 0)
-    print(f"smoke: {'PASS' if not bad else 'FAIL'} ({total - bad} of {total} ok)")
+    status = "FAIL" if bad else ("WARN" if warned else "PASS")
+    print(f"smoke: {status} ({total - bad - warned} of {total} ok{f', {warned} WARN' if warned else ''})")
     if failed:
         return 1
-    return EXIT_ACCOUNT if account_problem else 0
+    if account_problem:
+        return EXIT_ACCOUNT
+    return EXIT_SHARED if warned else 0
 
 
 if __name__ == "__main__":

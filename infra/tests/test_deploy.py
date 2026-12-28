@@ -168,6 +168,17 @@ case "$1" in
       *) exit 0 ;;
     esac ;;
   inspect)
+    # S-M7 review M2: where a container's code comes from (its /app/app mount): its
+    # clone's, or MOCK_CODE_SRC_<name> (a folder without ops/storage_owner.py: older code).
+    if [[ "$*" == *'.Source'* ]]; then
+        name=${!#}; var="MOCK_CODE_SRC_${name}"
+        if [ -n "${!var+x}" ]; then echo "${!var}"; exit 0; fi
+        case "$name" in
+          carlink_api) echo "$CARLINK_PROD_DIR/apps/bot-service/app" ;;
+          carlink_staging_api) echo "$CARLINK_STAGING_DIR/apps/bot-service/app" ;;
+        esac
+        exit 0
+    fi
     if [[ "$*" == *Mounts* ]]; then echo "${MOCK_PROD_MOUNTS-/app/storage /app/app /app/secrets /app/ai-shared}"; exit 0; fi
     late=0; [ -f "${MOCK_SLEPT:-/nonexistent}" ] && late=1
     if [[ "$*" == *'{{.Image}}'* ]]; then echo "sha256:${MOCK_IMAGE_ID:-0123456789abcdef0123456789}"; exit 0; fi
@@ -1410,6 +1421,11 @@ def auto_rollback(w: World) -> None:
                       MOCK_INSMOKE_OUT="smoke: FAIL  sign-in: the smoke account can't be used: an account holds deploy-smoke")
     check(code == 2 and "ROLLING BACK" not in out and "not the release's fault" in out,
           "the smoke account held by someone else (smoke exit 3): reported, no rollback", out)
+    code, out = w.run("deploy.sh", "--env", "prod", "--ref", good, *lane, MOCK_INSMOKE_EXIT="4",
+                      MOCK_INSMOKE_OUT="smoke: WARN  shared AI folder: this user can't read and write day there")
+    check(code == 2 and "ROLLING BACK" not in out and "can't use all of the shared AI folder" in out and "WARN" in out,
+          "S-M7 review M1: the shared AI folder not fully usable (smoke exit 4, another stack's files): a WARN, "
+          "exit 2, no rollback", out)
     w.run("deploy.sh", "--env", "prod", "--ref", w.M, *lane)
 
     # Review H2: a release that changed the data is never rolled back by itself.
@@ -2583,10 +2599,53 @@ def non_root_deploys(_w: World) -> None:
           "compose.sh staging up -d with the switch on: the step before and after the up", calls)
     code, out = w.run("compose.sh", "staging", "up", "-d", MOCK_USERS_DIR=str(users), MOCK_RUN_EXIT="2")
     calls = w.calls()
-    check(code == 1 and "couldn't be made the carlink user's" in out and " up -d" not in calls,
-          "... the step fails: nothing started, says what to do", out)
+    check(code == 0 and "STARTING THE API AND BOT AS ROOT" in out and " up -d" in calls and calls.count(step) == 1
+          and staging_api_user() == "root",
+          "... the step fails: the api and bot start as ROOT, as a deploy does (review L3), no second pass", out)
+    code, out = w.run("compose.sh", "staging", "up", "-d", "nginx", MOCK_USERS_DIR=str(users))
+    check(code == 0 and step not in w.calls() and " up -d nginx" in w.calls(),
+          "compose.sh up -d nginx: no step (neither the api nor the bot is started; review L3)", w.calls())
+    code, out = w.run("compose.sh", "staging", "up", "-d", "-t", "10", MOCK_USERS_DIR=str(users))
+    check(code == 0 and w.calls().count(step) == 2,
+          "compose.sh up -d -t 10 (a word it can't place): the step runs, to be safe", w.calls())
     code, out = w.run("compose.sh", "staging", "restart", "api", MOCK_USERS_DIR=str(users))
     check(code == 0 and step not in w.calls(), "compose.sh restart: no step (a restart keeps each container's user)")
+
+    # Review M3: the shared folder didn't look like one -- left alone (the step's exit 3): not a failure.
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_USERS_DIR=str(users), MOCK_RUN_EXIT="3")
+    check(code == 0 and "LEFT ALONE" in out and "STARTING THE API AND BOT AS ROOT" not in out
+          and staging_api_user() == "carlink" and w.calls().count(step) == 2,
+          "the step left the shared folder alone (exit 3): a warning, the api and bot still run as carlink "
+          "(what is in a folder both stacks write never sends a stack back to root)", out)
+
+    # Review M2: the OTHER stack's api runs code from before the switch -> this one stays root.
+    old_code = w.tmp / "old-code"
+    (old_code / "ops").mkdir(parents=True, exist_ok=True)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", MOCK_USERS_DIR=str(users),
+                      MOCK_CODE_SRC_carlink_api=str(old_code))
+    check("carlink_api runs code from before the non-root switch" in out and "STARTING THE API AND BOT AS ROOT" in out
+          and step not in w.calls() and staging_api_user() == "root" and code == 2,
+          "staging switched on while production's api runs code from before the switch: staging starts as ROOT "
+          "(the step isn't run), and its smoke FAILS on it", out)
+    w.write_env("prod", "CARLINK_RUN_AS=carlink\n")
+    code, out = w.run("compose.sh", "prod", "up", "-d", MOCK_USERS_DIR=str(users),
+                      MOCK_CODE_SRC_carlink_staging_api=str(old_code))
+    prod_user = (users / "carlink_api").read_text(encoding="utf-8").strip() if (users / "carlink_api").exists() else ""
+    check(code == 0 and "carlink_staging_api runs code from before the non-root switch" in out
+          and "STARTING THE API AND BOT AS ROOT" in out and step not in w.calls() and prod_user == "root",
+          "production switched on (compose.sh prod up) while staging's api runs code from before the switch: "
+          "production starts as ROOT, the step isn't run", out)
+    code, out = w.run("compose.sh", "prod", "up", "-d", MOCK_USERS_DIR=str(users))
+    prod_user = (users / "carlink_api").read_text(encoding="utf-8").strip() if (users / "carlink_api").exists() else ""
+    check(code == 0 and "is not production's shared AI folder" in out and step not in w.calls() and prod_user == "root",
+          "production with CARLINK_AI_SHARED_DIR not /opt/carlink-ai-shared: the step refused (review M3), ROOT", out)
+    w.write_env("prod", "")
+
+    # Review M1: the in-container smoke's shared-folder WARN (exit 4): a FAIL on staging.
+    code, out = w.run("deploy.sh", "--env", "staging", "--smoke-only", MOCK_USERS_DIR=str(users), MOCK_INSMOKE_EXIT="4",
+                      MOCK_INSMOKE_OUT="smoke: WARN  shared AI folder: this user can't read and write day there")
+    check(code == 1 and "can't use all of the shared AI folder" in out and "FAIL" in out,
+          "staging: the shared AI folder not fully usable (smoke exit 4) FAILS (its AI waits)", out)
 
     code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", "--dry-run")
     check(code == 0 and "python -m app.ops.storage_owner as root in a one-off api container" in out
@@ -2609,6 +2668,23 @@ def non_root_deploys(_w: World) -> None:
           "production, a release from before the switch while staging runs as carlink: a warning (staging's AI "
           "waits; production's is not affected)", out)
     check(old != w.B, "(the release from before the switch is its own commit)")
+    w.write_env("prod", "")
+
+    # Review M2: a rehearsal's rollback target, and a by-hand up of an old checkout, guarded too.
+    w.write_env("staging", base_env)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "fix/before-s-m7", MOCK_USERS_DIR=str(users))
+    check(code == 0 and w.record("staging").get("commit") == old and w.record("staging").get("smoke") == "pass",
+          "(staging runs the release from before the switch, as root, smoke pass)", out)
+    code, out = w.run("deploy.sh", "--env", "staging", "--ref", "feat/x", "--rehearse-rollback", "--dry-run",
+                      MOCK_CONFIG_USER_carlink_api="carlink")
+    check(code == 1 and "the release a failed smoke would roll back to" in out and " build" not in w.calls(),
+          "a staging rehearsal whose rollback would go to a release from before the switch, while production runs "
+          "as carlink: refused before any change", out)
+    (users / "carlink_api").write_text("carlink", encoding="utf-8")  # production runs as carlink
+    code, out = w.run("compose.sh", "staging", "up", "-d", MOCK_USERS_DIR=str(users))
+    check(code == 1 and "the checkout in" in out and "from before the non-root switch" in out
+          and " up -d" not in w.calls(),
+          "compose.sh staging up of a checkout from before the switch while production runs as carlink: refused", out)
     w.write_env("staging", base_env)
 
 
