@@ -73,8 +73,9 @@ check(/if \(near \|\| !settled \|\| !el\) return;/.test(thumb) && /observer\.obs
 check(/\{ root: root \? el\.closest\(root\) : null, rootMargin: NEAR, scrollMargin: NEAR \}/.test(thumb),
   "...measured against the list's own scrolling box (root: closest .triage-table-wrapper), so photos lower in it come before they scroll in (L1)");
 check(/return <img src=\{src\} alt=\{alt\} decoding="async" fetchPriority="low" onLoad=\{\(\) => shownPhotos\.add\(src\)\} \/>;/.test(thumb)
-  && /const \[near, setNear\] = useState\(\(\) => shownPhotos\.has\(src\)\);/.test(thumb) && /^const shownPhotos = new Set<string>\(\);$/m.test(thumb),
-  "every LazyThumb asks at low priority and decodes off the main thread; one already shown in this tab is drawn at once (Back to Cases, L2)");
+  && /const shown = useSyncExternalStore\(noSubscribe, \(\) => shownPhotos\.has\(src\), \(\) => false\);\s*const \[nearSeen, setNear\] = useState\(false\);\s*const near = shown \|\| nearSeen;/.test(thumb)
+  && /^const shownPhotos = new Set<string>\(\);$/m.test(thumb),
+  "every LazyThumb asks at low priority and decodes off the main thread; one already shown in this tab is drawn at once, yet the server's HTML and the first browser render agree (Back to Cases, L2; re-check Low 2)");
 check(/loadWhenSettled = false,/.test(thumb) && /if \(near \|\| !loadWhenSettled\) return;\s*return afterPageSettles\(\(\) => setNear\(true\)\);/.test(thumb)
   && /useState\(!notBeforeSettled\)/.test(thumb),
   "the damage map's strip (loadWhenSettled) and the parts table (default) behave as before: notBeforeSettled is off unless asked");
@@ -144,11 +145,20 @@ check(/loadWhenSettled = false,/.test(thumb) && /if \(near \|\| !loadWhenSettled
     // A long session: Resource Timing's buffer is full, so a preload that
     // has arrived has no getEntriesByName entry; the observer saw it.
     const strip = link("https://carlink.test/assets/vehicles/suv.v2.glb");
-    observed[0]?.cb({ getEntries: () => [{ name: strip.href }] });
+    observed[0]?.cb({ getEntries: () => [{ name: strip.href, initiatorType: "link" }] });
     f = fake({ readyState: "complete", links: [strip], inBuffer: [] });
     afterPageSettles(() => {});
     check(f.idle.length === 1 && f.timers.length === 0,
       "Resource Timing's buffer full: a preload the observer saw arrive counts as in (no 30 s wait for the damage map's strip)");
+    // A photo the page drew (initiatorType "img") isn't kept: only preloads
+    // are looked up, and a long session must not keep every photo's address
+    // (re-check Low 1). The same address as a preload still counts as coming.
+    const asPhoto = link("https://carlink.test/assets/vehicles/mpv.v2.glb");
+    observed[0]?.cb({ getEntries: () => [{ name: asPhoto.href, initiatorType: "img" }] });
+    f = fake({ readyState: "complete", links: [asPhoto], inBuffer: [] });
+    afterPageSettles(() => {});
+    check(f.idle.length === 0 && f.timers.some((t) => t.ms === 30000),
+      "only files a <link> asked for are kept as arrived (no photo addresses pile up in a long session)");
     const coming = link("https://carlink.test/assets/vehicles/van.v2.glb");
     f = fake({ readyState: "complete", links: [coming] });
     afterPageSettles(() => {});

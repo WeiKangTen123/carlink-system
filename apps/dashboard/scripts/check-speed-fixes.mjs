@@ -165,7 +165,7 @@ const html = renderToString(React.createElement(mod.exports.LazyThumb, { src: "/
 check(!/<img\b/.test(html) && !html.includes("photo_00_thumb"), "LazyThumb's server HTML has no <img> and no photo address", html);
 check(/<span class="lazy-thumb-wait" aria-hidden="true"><\/span>/.test(html), "it holds the place with an empty span.lazy-thumb-wait", html);
 const lazyCode = lazySrc.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-check(/const \[near, setNear\] = useState\(\(\) => shownPhotos\.has\(src\)\)/.test(lazyCode) && /new IntersectionObserver\(/.test(lazyCode)
+check(/const \[nearSeen, setNear\] = useState\(false\)/.test(lazyCode) && /new IntersectionObserver\(/.test(lazyCode)
   && /if \(entries\.some\(\(e\) => e\.isIntersecting\)\) setNear\(true\)/.test(lazyCode),
   "in the browser the img comes once an IntersectionObserver says it is near the screen (after hydration: effects run then)");
 check(/if \(near\) \{[\s\S]*?<img src=\{src\} alt=\{alt\} decoding="async" fetchPriority="low" onLoad=\{\(\) => shownPhotos\.add\(src\)\} \/>/.test(lazyCode),

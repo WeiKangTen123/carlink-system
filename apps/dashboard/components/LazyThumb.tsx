@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 // How near the screen (or the visible part of a scrolling strip) a thumbnail
 // must be before its file is asked for.
@@ -18,7 +18,9 @@ const SETTLED_FALLBACK_MS = 500;
 // came after that never counted as in, and every wait ran to
 // SETTLED_PRELOADS_MAX_MS. An observer is told of every file, buffer full or
 // not; it starts when this module loads, before any page that uses it adds
-// its own preload (the case page's 3D model).
+// its own preload (the case page's 3D model). Only files a <link> asked for
+// (preloads) are kept: those are the only ones looked up, and a long session
+// with hundreds of photos must not keep every photo's address too.
 const arrivedFiles = new Set<string>();
 let watchingArrivals = false;
 function watchArrivals(): void {
@@ -26,7 +28,9 @@ function watchArrivals(): void {
   watchingArrivals = true;
   try {
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) arrivedFiles.add(e.name);
+      for (const e of list.getEntries()) {
+        if ((e as PerformanceResourceTiming).initiatorType === "link") arrivedFiles.add(e.name);
+      }
     }).observe({ type: "resource", buffered: true });
   } catch {
     // No resource entries to observe: getEntriesByName still answers.
@@ -38,6 +42,9 @@ if (typeof window !== "undefined") watchArrivals();
 // the Cases list) they come from the browser's cache, so they are drawn at
 // once rather than after another wait.
 const shownPhotos = new Set<string>();
+// shownPhotos needs no re-render when it grows: a photo is added by its own
+// img's load, when it is already showing.
+const noSubscribe = () => () => {};
 
 /** Calls `run` once the page has settled: the window's "load" (its scripts,
  * styles and images), then every file it preloads (on a case page the 3D
@@ -159,7 +166,12 @@ export function LazyThumb({
   root?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [near, setNear] = useState(() => shownPhotos.has(src));
+  // Already shown in this tab: false on the server and while the page
+  // hydrates (the server's HTML and the first browser render agree), the
+  // real answer after that and on every in-app move (Back to Cases).
+  const shown = useSyncExternalStore(noSubscribe, () => shownPhotos.has(src), () => false);
+  const [nearSeen, setNear] = useState(false);
+  const near = shown || nearSeen;
   const [settled, setSettled] = useState(!notBeforeSettled);
   useEffect(() => {
     if (settled) return;
