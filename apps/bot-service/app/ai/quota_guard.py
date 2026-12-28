@@ -113,35 +113,37 @@ class LaneRefused(allowance.DaySpent):
     """The staging lane may not send this request: its share of the shared
     key is used up for today, or there is no shared folder to see
     production's use in. Nothing was sent. A DaySpent, so call_structured
-    treats it as the model's free day used up: skipped, on to the next."""
+    treats it as the model's free day used up: skipped, on to the next.
 
-    def __init__(self, model: str | None, why: str):
+    day: whether Google's daily reset ends the stop -- staging's day cap,
+    production's day, a model's day reserve (staging_refusal says, where
+    the refusal is made). False, the default, for the stack's set-up, which
+    no reset ends: no shared folder, the folder failing (rate_limit.
+    _guarded), no per-minute share, a model with no known daily limit.
+    day_stopped and lane_stop both read it (review R2-3 of #155: they
+    matched staging_stop's English apart, and a reworded reason would have
+    moved one of them silently)."""
+
+    def __init__(self, model: str | None, why: str, *, day: bool = False):
         Exception.__init__(
             self, f"{model or 'Gemini'}: the staging lane may not send now ({why}); no request sent"
         )
         self.model = model
         self.why = why
-
-
-# staging_stop's reasons that Google's daily reset ends: the lane's own day
-# cap, production's day, a model's day reserve. Its other refusals -- no
-# shared folder, the folder failing (rate_limit._guarded), no per-minute
-# share, a model with no known daily limit -- are the stack's set-up, which
-# no reset ends.
-_DAY_REASONS = ("its cap is", "staging stops at", "left today; production keeps")
+        self.day = day
 
 
 def day_stopped(exc: BaseException | None) -> bool:
     """Whether a failed call ended because the day's allowance is used up,
     as the reset ends it (allowance.day_spent_error) -- an expected stop,
-    logged as a WARNING. Not a staging lane refused for its set-up (above):
-    staging can then send nothing at all, which stays an ERROR for a person
-    to look into (review R2 of #155)."""
+    logged as a WARNING. Not a staging lane refused for its set-up
+    (LaneRefused.day False): staging can then send nothing at all, which
+    stays an ERROR for a person to look into (review R2 of #155)."""
     if not allowance.day_spent_error(exc):
         return False
     seen = 0
     while exc is not None and seen < 5:
-        if isinstance(exc, LaneRefused) and not any(words in exc.why for words in _DAY_REASONS):
+        if isinstance(exc, LaneRefused) and not exc.day:
             return False
         exc, seen = exc.__cause__, seen + 1
     return True
@@ -559,26 +561,37 @@ def staging_minute_cap() -> int:
     return max(0, min(settings.gemini_max_requests_per_minute, settings.gemini_staging_max_per_minute, room))
 
 
-def staging_stop(counts: dict, model: str | None, limit: int | None) -> str | None:
-    """Why the staging lane may not send a request to `model` today, given
-    today's counts; None when it may."""
+def staging_refusal(counts: dict, model: str | None, limit: int | None) -> tuple[str, bool] | None:
+    """(why, day) when the staging lane may not send a request to `model`
+    today, given today's counts; None when it may. day: whether Google's
+    daily reset ends it (LaneRefused.day) -- the lane's day cap,
+    production's day, the model's reserve; not the per-minute share or a
+    model with no known daily limit (the stack's set-up)."""
     totals = _totals(counts)
     if totals["staging"] >= settings.gemini_staging_day_max:
-        return f"staging has sent {totals['staging']} requests today, its cap is {settings.gemini_staging_day_max}"
+        return (f"staging has sent {totals['staging']} requests today, its cap is {settings.gemini_staging_day_max}",
+                True)
     if totals["prod"] >= settings.gemini_staging_prod_busy:
         return (f"production has sent {totals['prod']} requests today; staging stops at "
-                f"{settings.gemini_staging_prod_busy}")
+                f"{settings.gemini_staging_prod_busy}", True)
     if staging_minute_cap() <= 0 or settings.gemini_staging_window_share <= 0:
-        return "staging's share of the per-minute window is 0 (gemini_quota_minute_budget leaves no room)"
+        return "staging's share of the per-minute window is 0 (gemini_quota_minute_budget leaves no room)", False
     if model:
         if limit is None:
-            return f"no known daily limit for {model} (gemini_quota_day_limits): it stays production's"
+            return f"no known daily limit for {model} (gemini_quota_day_limits): it stays production's", False
         used = sum((counts.get(model) or {}).values())
         left = limit - used
         if left < settings.gemini_staging_model_reserve:
             return (f"{model} has {max(0, left)} of {limit} left today; production keeps "
-                    f"{settings.gemini_staging_model_reserve}")
+                    f"{settings.gemini_staging_model_reserve}", True)
     return None
+
+
+def staging_stop(counts: dict, model: str | None, limit: int | None) -> str | None:
+    """Why the staging lane may not send a request to `model` today, given
+    today's counts (staging_refusal's why); None when it may."""
+    refusal = staging_refusal(counts, model, limit)
+    return refusal[0] if refusal else None
 
 
 def _slot_wait(stamps: list[list], me: str, now: float, *, spacing: bool = True) -> float:
@@ -638,9 +651,10 @@ def acquire(api_key: str | None = None, *, model: str | None = None, fingerprint
             stamps = _read_window(window_path, now)
             day = _read_day(day_path)
             if me == "staging":
-                why = staging_stop(day["counts"], model, limit)
-                if why:
-                    raise LaneRefused(model, why)
+                refusal = staging_refusal(day["counts"], model, limit)
+                if refusal:
+                    why, day_stop = refusal
+                    raise LaneRefused(model, why, day=day_stop)
             sleep_for = _slot_wait(stamps, me, now)
             check_deadline(deadline, max(0.0, sleep_for))
             if sleep_for <= 0:
@@ -696,20 +710,12 @@ def lane_stop(api_key: str | None = None, model: str | None = None, fingerprint:
     try:
         if shared_dir() is None:
             return None
-        counts = day_counts(api_key)
-        limit = model_limit(model, fingerprint)
-        why = staging_stop(counts, model, limit)
-        if why is None:
-            return None
-        # The day's stops first, as staging_stop orders them (review R2-L3):
-        # a used-up staging day is said even for a model with no known limit.
-        totals = _totals(counts)
-        used = sum((counts.get(model) or {}).values()) if model else 0
-        if (totals["staging"] >= settings.gemini_staging_day_max
-                or totals["prod"] >= settings.gemini_staging_prod_busy
-                or (model and limit is not None and limit - used < settings.gemini_staging_model_reserve)):
-            return why
-        return None
+        # The refusal acquire() would raise, with its kind (staging_refusal,
+        # in acquire's order: a used-up staging day is said even for a model
+        # with no known limit, review R2-L3) -- the same field day_stopped
+        # reads (review R2-3 of #155).
+        refusal = staging_refusal(day_counts(api_key), model, model_limit(model, fingerprint))
+        return refusal[0] if refusal and refusal[1] else None
     except Exception:
         return None
 

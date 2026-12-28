@@ -16,7 +16,8 @@
 #     "infra" and its volumes infra_* hold the live data;
 #   - nginx on 127.0.0.1:8081 (NGINX_PORT in its infra/.env; host nginx site
 #     host-nginx/carlink-staging.conf adds HTTPS and noindex);
-#   - memory and CPU caps (about 4.6 GB if everything ran at once), and
+#   - memory and CPU caps (about 7.1 GB if everything ran at once; the api
+#     has production's 4 GB, the rest less, all at low CPU), and
 #     oom_score_adj 500, so if memory ever runs out the kernel stops staging
 #     before production, Solv or Xero;
 #   - restart: unless-stopped, so `bash infra/compose.sh staging stop` keeps it
@@ -57,11 +58,16 @@ services:
     # names (carlink_api, ...).
     container_name: ${CARLINK_NAME:?set CARLINK_NAME=carlink_staging in infra/.env}_api
     environment: *staging-ai
+    # Memory as production's api (4G, Chromium for the PDFs included), so a
+    # heavy staging test (a 150-photo case) means what it would in
+    # production; at 1536M it ran out where production wouldn't (QA-G4-11,
+    # 24 Dec 2026). infra/tests/test_compose.py keeps the two equal. CPU
+    # stays at 1 of the VM's 4 (production's api has 2): staging is slower,
+    # never production's share.
     deploy:
       resources:
         limits:
-          # Includes Chromium for the PDFs.
-          memory: 1536M
+          memory: 4G
           cpus: "1.0"
 
   telegram-bot:

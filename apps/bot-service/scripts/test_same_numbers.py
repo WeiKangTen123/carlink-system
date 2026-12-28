@@ -25,7 +25,9 @@ adjusted = printed estimate x (1 - discount), 0% on an S/Nett line; each
 total the sum of its lines as printed; and every figure that isn't 0
 printed. Money labels (L1): the tables' money columns say "($)", every
 figure in the letter has "S$" before it, and "RM", "SGD" or "MYR" appear
-nowhere. Every line's name or job is in both files.
+nowhere. Every line's name or job is in both files. The PDF's "Summary"
+heading shares its page with the Summary table, never alone at a page
+foot (cases jobs_38 and jobs_42: 38 and 42 labour jobs, review #149 R2-L2).
 
 Known differences (QA results, plans/2026-12-20-qa/results/Q1.md) print as
 KNOWN and don't fail the run; a known one that no longer shows fails it,
@@ -277,6 +279,25 @@ CASES = [
         "lump": 9000.00, "days": 10,
         "known": {},
     },
+    {
+        "key": "jobs_38",
+        "why": "38 labour lines: Annex B just fills its page -- the Summary heading moves with its table to the next "
+               "(review #149 R2-L2: it sat alone at the page's foot at 38-42 jobs)",
+        "plate": "TST 2112 M",
+        "lines": [line("Rear bumper", 800.00), line("Boot lid", 1200.00), line("Tail lamp LH", 300.00)],
+        "labour": [job(f"To do test job {i:02d}", 10.0 * i, 9.0 * i) for i in range(1, 39)],
+        "lump": 9000.00, "days": 10,
+        "known": {},
+    },
+    {
+        "key": "jobs_42",
+        "why": "42 labour lines: as jobs_38, the other end of the range",
+        "plate": "TST 2113 N",
+        "lines": [line("Rear bumper", 800.00)],
+        "labour": [job(f"To do test job {i:02d}", 10.0 * i, 9.0 * i) for i in range(1, 43)],
+        "lump": 9000.00, "days": 10,
+        "known": {},
+    },
 ]
 
 
@@ -484,6 +505,19 @@ def total_not_alone(case: dict, pdf: dict) -> None:
                 "; ".join(problems))
 
 
+def summary_with_its_table(case: dict, pdf: dict) -> None:
+    """The "Summary" heading is on the page of the Summary table (its first
+    line, in capitals: Annex A's own total is "Total for Spare Parts"), never
+    alone at the foot of the page before (review #149 R2-L2: 38-42 labour
+    jobs)."""
+    texts = pdf["page_texts"]
+    table = next((n for n, text in enumerate(texts) if squash("TOTAL FOR SPARE PARTS :") in text), None)
+    alone = [n + 1 for n, text in enumerate(texts) if text.endswith("Summary") and n != table]
+    ok = table is not None and "Summary" in texts[table] and not alone
+    known_check(case, "pdf:summary_with_table", ok, "the Summary heading shares its page with the Summary table",
+                f"Summary table on page {table + 1 if table is not None else '?'}; a page ending in 'Summary': {alone}")
+
+
 def labels(case: dict, excel: dict, pdf: dict | None) -> None:
     """L1: one money label per place, in both files."""
     book = excel["book"]
@@ -603,6 +637,7 @@ def main() -> int:
                         same(case, f"pdf:{part}", pdf[part], want[part])
                     totals_once(case, pdf)
                     total_not_alone(case, pdf)
+                    summary_with_its_table(case, pdf)
                 else:
                     pdf = None
         labels(case, excel, pdf)

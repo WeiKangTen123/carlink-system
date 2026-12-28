@@ -88,7 +88,6 @@ from app.ai import allowance, quota_guard, runs
 # The drafting call's model chain (flow.build_draft -> extraction.draft_report).
 from app.ai.extraction import _model_chain as drafting_models
 from app.ai.keys import AI_KEY_MISSING, AiActor, AiUnavailable, ensure_ai_ready, resolve_keys
-from app.ai.quota_guard import day_stopped
 from app.ai.rate_limit import estimate_wait
 from app.api import limits
 from app.channels import telegram_public as tg_public
@@ -2132,7 +2131,7 @@ def _log_draft_failure(exc: BaseException) -> None:
     with no traceback (QA-G3-5), so a "0 ERROR lines" check stays clean;
     every other failure is still an ERROR -- a staging lane refused for its
     set-up (no shared folder) too (review R2 of #155)."""
-    if day_stopped(exc):
+    if quota_guard.day_stopped(exc):
         logger.warning("AI drafting stopped: today's AI allowance is used up (%s)", type(exc).__name__)
         return
     logger.error("AI drafting failed (%s)\n%s", type(exc).__name__,
@@ -2167,7 +2166,12 @@ async def _light_draft_and_reply(update: Update, session, description: str, redr
 
     try:
         queued = await asyncio.to_thread(_queued_seconds)
-        if msg_target:
+        # Today's AI allowance known used up already (the stores, no AI call:
+        # _day_spent_until): no "✍️ Reading 1 photo… about 1 min" just before
+        # the "used up" note this draft's failure brings (#151's staging C1).
+        # The drafting call still runs -- it sends nothing, every try skipped
+        # -- so its run log, log line and reply are as before.
+        if msg_target and await asyncio.to_thread(_day_spent_until, actor) is None:
             await msg_target.reply_text(_progress_line(len(session.photo_paths), redrafting, queued))
         result = await asyncio.to_thread(_draft_logged, description, session, actor, _case_id_for(session))
     except AiUnavailable as exc:

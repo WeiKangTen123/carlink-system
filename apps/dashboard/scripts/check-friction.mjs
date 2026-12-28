@@ -409,7 +409,7 @@ check("nginx: the case PDF is no-store, photos keep their year", () => {
   const lines = pdf.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
   assert.deepEqual(lines.slice(0, 4), [
     "location ~* \\.pdf$ {",
-    "proxy_pass http://api:8000;",
+    "proxy_pass http://api_pool;",
     "proxy_hide_header Cache-Control;",
     'add_header Cache-Control "no-store" always;',
   ]);

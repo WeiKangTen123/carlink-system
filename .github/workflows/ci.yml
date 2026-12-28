@@ -157,6 +157,24 @@ jobs:
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
           python -m pytest parts_mcp/tests -q -p no:cacheprovider
 
+  nginx:
+    # infra/nginx.conf in the REAL nginx (QA-G11-17, S-L4, QA-G13-15;
+    # infra/tests/test_nginx_live.py): the image infra/docker-compose.prod.yml
+    # pins, on a throwaway Docker network, in front of two stand-ins (the same
+    # image). nginx -t; every route's path and query as before the resolver;
+    # the real client address whatever a visitor sends; robots; and the api
+    # restarted at a new address, found again without restarting nginx. The
+    # runner's own Docker and python3 (standard library only); no secrets.
+    name: nginx
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Real nginx with infra/nginx.conf (nginx -t, routes, client address, robots, resolver)
+        run: python3 infra/tests/test_nginx_live.py
+
   browser-smoke:
     # A real browser through the website (QA 2026-12-20, Q2; tools/browser_smoke/
     # smoke.py): sign-up open and closed, a made-up case from upload to sign-off

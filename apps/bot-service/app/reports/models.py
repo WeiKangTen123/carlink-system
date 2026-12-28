@@ -377,7 +377,10 @@ class User(Base):
     sees_all_cases: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     ai_company_key_allowed: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
     may_sign_off: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
-    # Wrong passwords in a row; reaching the limit sets locked_until.
+    # Wrong current passwords in a row on a signed-in session (Change
+    # password); reaching the limit sets locked_until. Sign-in counts its
+    # wrong passwords in memory and sets locked_until only for 50 in 15
+    # minutes across networks (app/api/auth.py).
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

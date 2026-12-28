@@ -411,6 +411,10 @@ def upload_intake_photo(
 
     db = SessionLocal()
     counted = kept = False
+    # Every photo file this request wrote (the file as sent, a resized or
+    # stripped copy), each with its thumbnail and preview: removed if the
+    # request fails before its row is in (below).
+    written: list[Path] = []
     try:
         _load_draft(db, report_id, mutating=True)
         if db.query(IntakePhoto).filter(IntakePhoto.report_id == report_id).count() >= MAX_PHOTOS_PER_CASE:
@@ -448,6 +452,7 @@ def upload_intake_photo(
         photo_id = gen_id()
         dest = intake_dir(report_id) / f"{photo_id}{ext}"
         file.file.seek(0)
+        written.append(dest)
         with open(dest, "wb") as out:
             while chunk := file.file.read(_CHUNK):
                 out.write(chunk)
@@ -497,6 +502,7 @@ def upload_intake_photo(
             raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
         if shrunk is not None:
             dest = shrunk
+            written.append(dest)
         # Its location and other metadata removed, the date kept, whatever
         # settings.photo_store_compress says (owner decision D7, review M4).
         # The pixels are untouched, so the preview below is the same.
@@ -505,6 +511,7 @@ def upload_intake_photo(
         except PhotoNotStored as exc:  # no slot in time: busy, the browser sends it again
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=exc.status, detail=f"'{file.filename}': {exc.message}")
+        written.append(dest)
         size = dest.stat().st_size
         # The thumbnail and the preview (what the AI reads: intake/photos.
         # ai_input_path) are made from the file AS SENT (or its resized
@@ -553,6 +560,20 @@ def upload_intake_photo(
         # "note" only for a photo made smaller (owner, 29 Nov): the browser
         # may show it; nothing else changes.
         return {"photo": serialize_photo(photo, ""), **({"note": PHOTO_RESIZED} if shrunk is not None else {})}
+    except BaseException:
+        # A failure after the photo was written and before its row was in --
+        # an OSError mid-write, a database error at the commit that isn't
+        # the duplicate's IntegrityError, a thumbnail that failed -- leaves
+        # no file in the draft folder without a row: the photo, any copy of
+        # it and their thumbnails and previews go (review of #148). (The
+        # refusals above removed theirs already; a second unlink is a no-op.)
+        if not kept:
+            for path in dict.fromkeys(written):
+                try:
+                    _remove_photo_files(str(path))
+                except OSError:
+                    logger.warning("Intake photo upload: a file of a failed upload wasn't removed")
+        raise
     finally:
         # A photo not kept -- refused (400/413/503), a duplicate, an error --
         # goes back to the hourly count, as on the case form.

@@ -1527,8 +1527,10 @@ def check_disable_date() -> None:
     retention.run(retention.add_years(NOW - DAY * 30, 1), force=True)
     check(retention.is_anonymised(get(User, again)), "a year after that disable: anonymised")
 
-    # A wrong password typed for it between the plan and the act writes the
-    # row (failed_logins), but puts nothing off: no one can delay it.
+    # Sign-in writes nothing for a wrong password since S-L4 (its counts are
+    # in memory); its one write left, the lock after 50 wrong across
+    # networks (locked_until, app/api/auth.py), between the plan and the act
+    # writes the row but puts nothing off: no one can delay it.
     late = add_user(active=False, disabled_at=years_ago(2))
     db = SessionLocal()
     try:
@@ -1538,10 +1540,17 @@ def check_disable_date() -> None:
     check(plan.accounts == [late], "  (the plan has it)")
     stamp = get(User, late).updated_at
     TestClient(main.app, base_url=BASE).post("/auth/login", json={"email": get(User, late).email, "password": "wrong"})
-    check(get(User, late).updated_at != stamp, "  (the wrong password wrote the row)")
+    check(get(User, late).updated_at == stamp, "  (a wrong password no longer writes the row)")
+    db = SessionLocal()
+    try:
+        db.get(User, late).locked_until = utc_now() + timedelta(minutes=15)
+        db.commit()
+    finally:
+        db.close()
+    check(get(User, late).updated_at != stamp, "  (the sign-in lock wrote the row)")
     done, failed = retention._act(plan, NOW)
     check(failed == 0 and done["accounts"] == 1 and retention.is_anonymised(get(User, late)),
-          "a wrong password typed for it doesn't put the anonymising off")
+          "a sign-in lock written to it doesn't put the anonymising off")
 
     # Disabled again between the plan and the act: re-checked under the lock.
     racing = add_user(active=False, disabled_at=years_ago(2))

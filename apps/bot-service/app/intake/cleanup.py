@@ -46,7 +46,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 
 from app.auth.chat_links import sweep_codes
 from app.auth.core import audit, sweep_sessions
@@ -284,19 +284,50 @@ def _sweep_ai_derived(now: datetime) -> int:
     return removed
 
 
-def _sweep_draft(db, report_id: str, now: datetime) -> bool:
-    """One draft: deleted if it has been idle past its time. True when it was."""
-    # Fresh each time, not one list of rows: a public delete that is
-    # refused rolls back, which would expire them all.
+def _idle_draft(db, report_id: str, now: datetime):
+    """(session, report) of a draft idle past its time (draft_deletes_at),
+    as the database holds them now; None when it isn't, or is gone."""
     session = db.get(IntakeSession, report_id)
     if session is None:
-        return False
+        return None
     report = db.get(Report, report_id)
     # Not for untaken public reports (public.sweep_untaken, below)
     # nor while a run or filing is under way: draft_deletes_at.
     due = draft_deletes_at(session, report, last_photo_at(db, [report_id]).get(report_id), now)
     if due is None or now < due:
+        return None
+    return session, report
+
+
+def _sweep_draft(db, report_id: str, now: datetime) -> bool:
+    """One draft: deleted if it has been idle past its time. True when it was."""
+    # Fresh each time, not one list of rows: a public delete that is
+    # refused rolls back, which would expire them all.
+    if _idle_draft(db, report_id, now) is None:
         return False
+    # Looked at again under the write lock, before anything is deleted. The
+    # look above is a few separate reads, and a write can commit between
+    # them: a staff take of a public report past its 30 days (owner and the
+    # session's clock set in one commit) landing after the session was read
+    # and before the report was made it look like a taken draft idle since
+    # it was sent -- deleted the instant it was taken (seen in CI on PR
+    # #160). An autosave or a photo landing there did the same to a staff
+    # draft. A no-op write takes the lock (SQLite: the database's; else the
+    # session row's): from here nothing else commits until this does, and
+    # what is read now is what is deleted -- else nothing is. (updated_at
+    # named, so its onupdate doesn't restart the very clock read below.)
+    db.execute(
+        update(IntakeSession)
+        .where(IntakeSession.report_id == report_id)
+        .values(stage=IntakeSession.stage, updated_at=IntakeSession.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    db.expire_all()
+    idle = _idle_draft(db, report_id, now)
+    if idle is None:
+        db.rollback()
+        return False
+    session, report = idle
     if report is not None and is_public(report):
         # A taken public draft: deleted with its submission row, and
         # only while it is still that owner's (a release meanwhile
