@@ -385,6 +385,35 @@ After a roll forward the switches apply again at once (the rows are kept).
 Measure's "versions side by side" groups runs by their stamps, so runs made
 before and after the rollback stay apart.
 
+### Rolling back past the non-root api and bot (S-M7)
+
+From this release the api and the bot may run as the image's `carlink` user
+(10002:10002; `CARLINK_RUN_AS=carlink` in the stack's `infra/.env`;
+infra/README.md "Non-root api and bot").
+
+- **Going back to a release from before it**: nothing to do for the data.
+  That release's compose names no user, so its image's own (root) runs it:
+  root reads and writes the carlink user's files, and deploy.sh skips the
+  ownership step for it. Leave `CARLINK_RUN_AS` as it is (the old compose
+  ignores it). If staging runs as carlink meanwhile, its AI calls are
+  refused until production is forward again (deploy.sh warns; production
+  is not affected) -- or set staging back to `CARLINK_RUN_AS=root` and
+  `bash /opt/carlink-staging/infra/compose.sh staging up -d`.
+- **Rolling forward again**: deploy.sh's ownership step runs before the
+  start and fixes what the root release wrote meanwhile (owners only, never
+  contents). The smoke's "runs as carlink" and in-container data lines
+  must say ok.
+- **Back to root without a code rollback** (the switch alone): set
+  `CARLINK_RUN_AS=root` in `infra/.env`, then
+  `bash infra/compose.sh <env> up -d` (production: from a clone at a
+  reviewed commit, as always); the smoke then says "runs as root".
+- **The ownership step failed during a deploy**: the api and bot started as
+  root, as before (production: a WARN, exit 2; staging: FAIL). Nothing was
+  lost. Read its `storage-owner: FAIL` lines, fix, deploy again -- or set
+  `CARLINK_RUN_AS=root` until then.
+- **A restore** keeps the live database file's owner (restore.sh), so the
+  carlink user keeps writing it; `--smoke-only` afterwards checks it.
+
 ------
 
 ## 2. Restore a backup

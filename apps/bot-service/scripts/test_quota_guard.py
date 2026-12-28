@@ -26,6 +26,13 @@ Checked:
   9. production's extras tiers (RICH / NORMAL / LEAN) and the admin summary
      (GET /system/info ai_quota);
  10. the settings refuse a typo (a lane, a day limit).
+ ...
+ 15. S-M7 (QA-G13-10): the two stacks may run as two users (root, or the
+     image's carlink user). What is made in the folder is the group's too
+     (folders 2770, files 0660; POSIX); a file this user may not open
+     (another user's 0600 file, from a release before S-M7) is never taken
+     for a fresh one: production uses its own window, staging is refused,
+     the day memory isn't written over -- and the file stays as it was.
 
 Offline: temporary folders, a fake Gemini client, a fake clock. No real key.
 """
@@ -861,9 +868,133 @@ def minute_budget() -> None:
     check(quota_guard.prod_minute_cap() == 12, "production's lane is held to the cap the budget assumes")
 
 
+class _Refused:
+    """os.open answering EACCES for the paths given, as the kernel does for
+    another user's 0600 file (portable: Windows has no such modes)."""
+
+    def __init__(self, *paths: Path):
+        self.paths = {os.path.abspath(os.fspath(p)) for p in paths}
+        self.real = os.open
+
+    def __enter__(self):
+        def refusing(path, flags, mode=0o777, *args, **kwargs):
+            if os.path.abspath(os.fspath(path)) in self.paths:
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return self.real(path, flags, mode, *args, **kwargs)
+
+        os.open = refusing
+        return self
+
+    def __exit__(self, *exc):
+        os.open = self.real
+
+
+def other_users_files() -> None:
+    print("\n15. two users in one folder (S-M7, QA-G13-10)")
+    root = new_shared()
+    configure(gemini_shared_quota_dir=str(root), gemini_min_call_interval_seconds=0.0)
+    use_clock()
+    rate_limit.acquire(KEY, model=LITE5)
+    allowance.mark_spent("fp-modes", LITE5, 500)
+    if os.name == "posix":
+        import stat as st_
+
+        def mode_of(p: Path) -> int:
+            return st_.S_IMODE(os.lstat(p).st_mode)
+
+        dirs = {name: oct(mode_of(root / name)) for name in ("day", "window", "locks", "allowance")}
+        files = {p.relative_to(root).as_posix(): oct(mode_of(p)) for p in root.rglob("*") if p.is_file()}
+        check(set(dirs.values()) == {oct(0o2770)}, "the folders it makes: 2770 (the group's too; setgid keeps the group)",
+              repr(dirs))
+        check(files and set(files.values()) == {oct(0o660)},
+              "the files it makes -- day, window, locks, the day memory and its lock: 0660, nothing for others",
+              repr(files))
+    else:
+        print("    skip the modes: Windows has none (CI, Linux, checks them)")
+
+    # Another user's day file (0600, root's, from a release before S-M7).
+    root = new_shared()
+    configure(gemini_shared_quota_dir=str(root), gemini_min_call_interval_seconds=0.0)
+    use_clock()
+    put_day(root, {LITE5: {"prod": 7, "staging": 3}})
+    day = root / "day" / f"v1-{tag()}.json"
+    before = day.read_bytes()
+    # The stack's own window starts empty here (its older stamps may have
+    # aged out of the minute meanwhile).
+    own = STORAGE / ".ratelimit" / f"{tag()}.json"
+    own.unlink(missing_ok=True)
+    with _Refused(day):
+        rate_limit.acquire(KEY, model=LITE5)
+        check(own.exists() and len(json.loads(own.read_text())) == 1,
+              "a day file this user may not open: production takes its slot in its own window, no error")
+        configure(gemini_quota_lane="staging", gemini_shared_quota_dir=str(root), gemini_min_call_interval_seconds=0.0)
+        why = refused(lambda: rate_limit.acquire(KEY, model=LITE5))
+        check(why is not None and "SharedUnreadable" in why, "... staging is refused (nothing sent)", repr(why))
+        try:
+            quota_guard.day_counts(KEY)
+            raised = None
+        except quota_guard.SharedUnavailable as exc:
+            raised = exc
+        check(isinstance(raised, quota_guard.SharedUnreadable), "... and its counts read as unknown, never as 0",
+              repr(raised))
+    check(day.read_bytes() == before, "... and the file is NOT written over: the other stack's counts stay")
+    configure(gemini_shared_quota_dir=str(root), gemini_min_call_interval_seconds=0.0)
+    rate_limit.acquire(KEY, model=LITE5)
+    check(day_file(root)["counts"] == {LITE5: {"prod": 8, "staging": 3}},
+          "readable again (storage_owner gave it the group): counting goes on from its counts", repr(day_file(root)))
+
+    # Another user's window file and lock file: the same.
+    window = root / "window" / f"v1-{tag()}.json"
+    w_before = window.read_bytes()
+    own.unlink(missing_ok=True)
+    with _Refused(window):
+        rate_limit.acquire(KEY, model=LITE5)
+    check(window.read_bytes() == w_before and own.exists() and len(json.loads(own.read_text())) == 1,
+          "a window file this user may not open: its own window; the file not written over")
+    lock = root / "locks" / f"v1-{tag()}.lock"
+    with _Refused(lock):
+        rate_limit.acquire(KEY, model=LITE5)
+    check(len(json.loads(own.read_text())) == 2, "a lock file this user may not open: its own window")
+
+    # The day memory (ai/allowance.py) in the folder: never written over.
+    root = new_shared()
+    configure(gemini_shared_quota_dir=str(root))
+    allowance._merged_local = True
+    (root / "allowance").mkdir()
+    store = root / "allowance" / "days.json"
+    store.write_text(json.dumps({"spent": {allowance._entry("fp-other", LITE1): CLOCK.t + 3600}, "limits": {}}),
+                     encoding="utf-8")
+    kept = store.read_bytes()
+    with _Refused(store):
+        allowance.mark_spent("fp-mine", LITE5, 500)
+        check(allowance.spent_until("fp-other", LITE1) is None, "the day memory this user may not read: not used")
+        allowance.forget("fp-other", limits=True)
+    check(store.read_bytes() == kept, "... and neither marking nor forgetting writes over the other stack's memory")
+    check(allowance.spent_until("fp-other", LITE1) is not None, "readable again: the other stack's entry is there")
+
+    # For real, on POSIX as a user that isn't root: a 0000 file (root reads it anyway).
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        root = new_shared()
+        configure(gemini_shared_quota_dir=str(root), gemini_min_call_interval_seconds=0.0)
+        put_day(root, {LITE5: {"prod": 2}})
+        day = root / "day" / f"v1-{tag()}.json"
+        os.chmod(day, 0)
+        own.unlink(missing_ok=True)
+        try:
+            rate_limit.acquire(KEY, model=LITE5)
+            check(own.exists() and len(json.loads(own.read_text())) == 1 and os.stat(day).st_mode & 0o777 == 0,
+                  "a real unreadable file (mode 0000, POSIX): production's own window, the file left as it was")
+        finally:
+            os.chmod(day, 0o660)
+        check(day_file(root)["counts"] == {LITE5: {"prod": 2}}, "... its counts intact")
+    else:
+        print("    skip the real unreadable file: Windows, or running as root (CI runs it as its own user)")
+    allowance.clear()
+
+
 SECTIONS = [defaults_unchanged, prod_lane, staging_lane, day_rollover, missing_folder, concurrent_writers,
             call_structured_lanes, allowance_moves, tiers_and_summary, settings_refuse_typos, slot_deadlines,
-            stuck_staging_lock, hostile_shared_folder, minute_budget]
+            stuck_staging_lock, hostile_shared_folder, minute_budget, other_users_files]
 
 
 def main() -> int:

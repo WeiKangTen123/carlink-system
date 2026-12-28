@@ -7,6 +7,11 @@
   database  PRAGMA quick_check, the schema read and the write lock taken and
             given back (nothing written)
   storage   a few bytes written to STORAGE_DIR and removed
+  data      (S-M7) who this process runs as; when not root, every folder of
+            STORAGE_DIR and SECRETS_DIR writable by it, every file readable,
+            the database's files written too (app/ops/storage_owner.py's work)
+  shared AI folder  when the stack has one: every folder and file there read
+            and written by this user (both stacks share it)
   sign-in   through the stack, signed in: GET /api/auth/me and /api/reports
             (nginx -> api) and the /reports page (nginx -> dashboard -> api),
             as the smoke account (below), with a session made here and
@@ -40,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import urllib.error
@@ -124,6 +130,86 @@ def check_database() -> str:
 def check_storage() -> str:
     _, storage = health._env_paths()
     return health.check_storage(storage)
+
+
+def _safely(check) -> str:
+    """A check's verdict; an error in it is its failure, never a crash."""
+    try:
+        return check()
+    except Exception as exc:  # noqa: BLE001 - reported as the check's failure
+        return health._short(exc)
+
+
+def _unusable(root: str, need_dir: int, need_file: int) -> tuple[int, list[str]]:
+    """(entries looked at, the top-level names under root holding one this
+    process can't use: a folder without need_dir, a file without need_file).
+    Never through a symlink nor onto another filesystem (storage_owner.walk).
+    Only top-level names are kept, never a file's own name."""
+    import stat
+
+    from app.ops.storage_owner import walk
+
+    seen, bad = 0, []
+    for path, st in walk(root):
+        seen += 1
+        if stat.S_ISDIR(st.st_mode):
+            ok = os.access(path, need_dir)
+        elif stat.S_ISREG(st.st_mode):
+            ok = os.access(path, need_file)
+        else:
+            continue
+        if not ok:
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            top = "(the folder itself)" if rel == "." else rel.split("/", 1)[0]
+            if top not in bad:
+                bad.append(top)
+    return seen, bad
+
+
+def check_data_owner() -> str:
+    """S-M7: the user this process runs as and, when it isn't root, that it
+    can use everything in its volumes: every folder written, every file read,
+    the database and its -wal / -shm written too."""
+    if not hasattr(os, "geteuid"):
+        return "ok (not Linux: not checked)"
+    uid = os.geteuid()
+    if uid == 0:
+        return "ok (runs as root, which reads and writes everything)"
+    db, storage = health._env_paths()
+    total, bad = 0, []
+    for label, root in (("storage", storage), ("secrets", os.environ.get("SECRETS_DIR"))):
+        if root and os.path.isdir(root):
+            seen, names = _unusable(root, os.R_OK | os.W_OK | os.X_OK, os.R_OK)
+            total += seen
+            bad += [f"{label}/{n}" for n in names]
+    for suffix in ("", "-wal", "-shm"):
+        if db and os.path.exists(db + suffix) and not os.access(db + suffix, os.R_OK | os.W_OK):
+            bad.append(f"the database{suffix or ''} file")
+    if bad:
+        return (f"fail: uid {uid} can't use some of its data: {', '.join(bad[:4])}"
+                f"{' ...' if len(bad) > 4 else ''} -- run python -m app.ops.storage_owner as root (deploy.sh does)")
+    return f"ok (uid {uid}; every one of {total} entries of its volumes usable)"
+
+
+def check_shared_quota() -> str:
+    """S-M7: the shared AI folder, when the stack has one: this user reads
+    and writes all of it (both stacks write the same files, maybe as two
+    users)."""
+    raw = (os.environ.get("GEMINI_SHARED_QUOTA_DIR") or "").strip()
+    if not raw:
+        return "ok (this stack has no shared AI folder)"
+    if not os.path.isdir(raw):
+        return "fail: GEMINI_SHARED_QUOTA_DIR is set but the folder isn't mounted"
+    from app.ai import quota_guard
+
+    if quota_guard.shared_dir() is None:
+        return "fail: the folder is there but this user can't write it (python -m app.ops.storage_owner as root)"
+    rw = os.R_OK | os.W_OK
+    seen, bad = _unusable(raw, rw | os.X_OK, rw)
+    if bad:
+        return (f"fail: this user can't read and write {', '.join(bad[:4])} there -- python -m "
+                "app.ops.storage_owner as root (deploy.sh does)")
+    return f"ok ({seen} entries, all read and written by this user)"
 
 
 class SmokeAccountProblem(RuntimeError):
@@ -325,7 +411,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-pdf", action="store_true")
     args = ap.parse_args(argv)
 
-    results: list[tuple[str, str]] = [("database", check_database()), ("storage", check_storage())]
+    results: list[tuple[str, str]] = [("database", check_database()), ("storage", check_storage()),
+                                      ("data: who runs, and its volumes usable", _safely(check_data_owner)),
+                                      ("shared AI folder", _safely(check_shared_quota))]
     account_problem = None
     if not args.skip_sign_in:
         try:

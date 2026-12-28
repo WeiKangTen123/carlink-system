@@ -236,17 +236,22 @@ def _locked() -> Iterator[Path]:
 
 
 def _read(path: Path) -> dict:
-    """{"spent": {entry: reset as epoch seconds}, "limits": {entry: N}}."""
+    """{"spent": {entry: reset as epoch seconds}, "limits": {entry: N}}.
+    The shared store raises quota_guard.SharedUnreadable when this user may
+    not read it (S-M7): its callers then skip it, and nothing is written over
+    what the other stack remembered."""
+    from app.ai import quota_guard
+
     try:
         if _is_shared(path):
-            from app.ai import quota_guard
-
             raw = (quota_guard.safe_read_text(path) or "").strip()
         else:
             raw = path.read_text(encoding="utf-8").strip()
         data = json.loads(raw) if raw else {}
     except FileNotFoundError:
         data = {}
+    except quota_guard.SharedUnreadable:
+        raise
     except Exception:
         # A truncated or corrupt file must not stop the AI: at worst one
         # wasted try per spent model, as before this store.

@@ -59,9 +59,11 @@ spare calls (E8 voting, E9a a third link-check area, ...): RICH when the
 tier model (gemini_quota_tier_model) has more than half its day left,
 NORMAL 25-50%, LEAN under 25%. Nothing calls it yet.
 
-Nothing here may break production's AI: an unreadable file is a fresh one
+Nothing here may break production's AI: a corrupt file is a fresh one
 (logged), a lock that can't be taken is skipped (logged), as rate_limit.py
-does.
+does. A file this process may not read at all (another user's, S-M7) is
+never a fresh one: that call doesn't use the folder (production its own
+window, staging refused), so the other stack's counts are never written over.
 """
 # Before Python 3.13 (the api image ran 3.11 until Dec 2026) threading.Lock is
 # a factory function, so `threading.Lock | None` in a signature fails at
@@ -250,6 +252,20 @@ def _warn_once(key: str, message: str, *args) -> None:
 LOCK_TIMEOUT_SECONDS = 2.0
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
+# S-M7 (QA-G13-10): the two stacks may run as different users -- root, or
+# the image's carlink user (CARLINK_RUN_AS) -- while one is switched over or
+# rolled back. So what is made here is the GROUP's too: folders 2770 (the
+# setgid bit keeps the folder's group on everything made inside), files
+# 0660, nothing for others. app/ops/storage_owner.py gives the folder the
+# carlink group, once, as root; from then on root's files (group carlink)
+# and carlink's both open for either stack. A file this process may not read
+# (another user's 0600 file, from a release before this) is SharedUnreadable
+# -- never taken for a fresh one, which would wipe the other stack's counts
+# when written back -- so production uses its own window and staging is
+# refused, as for any other failure of the folder.
+SHARED_DIR_MODE = 0o2770
+SHARED_FILE_MODE = 0o660
+
 
 class SharedUnavailable(OSError):
     """The shared folder can't be used safely right now: a lock not had in
@@ -257,24 +273,59 @@ class SharedUnavailable(OSError):
     file (a symlink)."""
 
 
+class SharedUnreadable(SharedUnavailable):
+    """A file in the shared folder this process may not open (another user's,
+    made by a release from before S-M7): its counts are unknown, so nothing
+    may be written over it."""
+
+
+def _share(fd: int) -> None:
+    """The group's too (SHARED_DIR_MODE / SHARED_FILE_MODE) when this process
+    may change it (it owns the entry, or is root); best effort. By fd, so a
+    symlink swapped in meanwhile is never followed. Not on Windows (no such
+    modes there; Python 3.13 has os.fchmod there, but no owners)."""
+    if os.name != "posix":
+        return
+    try:
+        st = os.fstat(fd)
+        want = SHARED_DIR_MODE if stat.S_ISDIR(st.st_mode) else SHARED_FILE_MODE
+        euid = os.geteuid()
+        if stat.S_IMODE(st.st_mode) != want and euid in (0, st.st_uid):
+            os.fchmod(fd, want)
+    except OSError:
+        pass
+
+
 def safe_dir(root: Path, name: str) -> Path:
-    """root/name, made (0700) when missing; SharedUnavailable when it is
-    anything but a real folder (a symlink to elsewhere, a file)."""
+    """root/name, made (2770, the group's too) when missing;
+    SharedUnavailable when it is anything but a real folder (a symlink to
+    elsewhere, a file)."""
     d = root / name
     try:
         st = os.lstat(d)
     except FileNotFoundError:
         try:
-            os.mkdir(d, 0o700)
+            os.mkdir(d, 0o770)
+            made = True
         except FileExistsError:
-            pass
+            made = False
+        if made and hasattr(os, "O_DIRECTORY"):
+            try:
+                fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | _NOFOLLOW)
+            except OSError:
+                pass
+            else:
+                try:
+                    _share(fd)
+                finally:
+                    os.close(fd)
         st = os.lstat(d)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise SharedUnavailable(f"{d.name} in the shared quota folder is not a real folder")
     return d
 
 
-def _open_regular(path: Path, flags: int, mode: int = 0o600) -> int:
+def _open_regular(path: Path, flags: int, mode: int = SHARED_FILE_MODE) -> int:
     """An fd on a REGULAR file at path, never through a symlink."""
     fd = os.open(path, flags | _NOFOLLOW, mode)
     try:
@@ -288,7 +339,8 @@ def _open_regular(path: Path, flags: int, mode: int = 0o600) -> int:
 
 def safe_read_text(path: Path) -> str | None:
     """The file's text; None when it isn't there. SharedUnavailable for a
-    symlink or anything but a regular file."""
+    symlink or anything but a regular file; SharedUnreadable for a file this
+    process may not open."""
     try:
         fd = _open_regular(path, os.O_RDONLY)
     except FileNotFoundError:
@@ -298,6 +350,8 @@ def safe_read_text(path: Path) -> str | None:
             raise
         if os.path.islink(path):
             raise SharedUnavailable(f"{path.name} in the shared quota folder is a symlink") from None
+        if isinstance(exc, PermissionError):
+            raise SharedUnreadable(f"{path.name} in the shared quota folder can't be read by this user") from None
         raise
     with os.fdopen(fd, "r", encoding="utf-8") as f:
         return f.read()
@@ -306,9 +360,11 @@ def safe_read_text(path: Path) -> str | None:
 def safe_write_text(path: Path, text: str) -> None:
     """Replaces path's contents atomically: a random temp file in the same
     folder (O_EXCL), then os.replace -- which swaps the name, so a symlink
-    planted at path is replaced, never written through."""
+    planted at path is replaced, never written through. The new file is the
+    group's too (0660)."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
+        _share(fd)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
@@ -330,7 +386,13 @@ def held(lock_path: Path, local_lock: threading.Lock | None = None) -> Iterator[
     if not local_lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
         raise SharedUnavailable("the shared quota lock is busy in this process")
     try:
-        handle = os.fdopen(_open_regular(lock_path, os.O_RDWR | os.O_CREAT), "r+b")
+        try:
+            fd = _open_regular(lock_path, os.O_RDWR | os.O_CREAT)
+        except PermissionError:
+            # Another user's lock file, made 0600 before S-M7.
+            raise SharedUnreadable(f"{lock_path.name} in the shared quota folder can't be opened by this user") from None
+        _share(fd)
+        handle = os.fdopen(fd, "r+b")
         try:
             locked = _lock(handle)
             try:
@@ -404,6 +466,10 @@ def _read_json(path: Path):
     try:
         raw = (safe_read_text(path) or "").strip()
         return json.loads(raw) if raw else None
+    except SharedUnreadable:
+        # S-M7: another user's file -- its counts are real, just not ours to
+        # read. Never "afresh": the write that follows would wipe them.
+        raise
     except SharedUnavailable:
         # A symlink planted in the folder: never followed; the write that
         # follows replaces it with a real file.
