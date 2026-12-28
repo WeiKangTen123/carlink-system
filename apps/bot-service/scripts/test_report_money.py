@@ -148,6 +148,103 @@ def untouched_old_line() -> None:
     check(clip.get("workshop_est") == 2.68, "and is stored to the cent now (2.675 -> 2.68)", clip.get("workshop_est"))
 
 
+def generic_routes() -> None:
+    """Review #149 R2-L1: POST /reports and PUT /reports/{id} took annexes
+    from an API client as sent -- 33.333, an adjusted cost and totals of the
+    client's own -- and a sign-off's agreed_quantum of 150.005 was stored as
+    sent (final_approved_cost "S$150.00", the letter S$150.01). Now worked
+    out as every annex save works them, and the quantum to the cent. The
+    dashboard's Edit form sends no annex: its save leaves them as stored."""
+    from unittest import mock
+
+    from auth_helpers import mark_must_haves_na
+
+    def fake_pdf(html, output_path, slot_wait=None, *a, **kw):
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"%PDF-1.4 fake")
+
+    client = TestClient(app)
+    sign_in(client, role="admin", name="Test Surveyor", may_sign_off=True)
+    head = {"category": ["Vehicle Collision or Damage"], "description": "Made-up case for the report money test",
+            "vehicle_info": {"plate_number": "TST 3103 C", "make": "Testmake", "model": "Leakville"}}
+    wrong_totals = {"total_workshop_est": 1.0, "total_adjusted_cost": 2.0}
+    with mock.patch.object(renderer, "html_to_pdf", fake_pdf):
+        r = client.post("/reports", json={"draft": {
+            **head,
+            "annex_a": {"items": [line("Door trim clip A", 33.333, adjusted=99.0), line("Door trim clip B", 33.333),
+                                  line("Door trim clip C", 33.333)], **wrong_totals},
+            "annex_b": {"items": [job("To fit door trim", 100.005, 90.005)], **wrong_totals},
+            "annex_c": {"agreed_lump_sum": 150.005, "workshop_total": 5.0, "adjusted_total": 6.0},
+        }})
+        if not check(r.status_code == 200, "POST /reports with annexes (an API client)", r.text[:300]):
+            return
+        rid = r.json()["id"]
+        data = client.get(f"/reports/{rid}").json()["data"]
+        a, b, c = data["annex_a"], data["annex_b"], data["annex_c"]
+        check([it["workshop_est"] for it in a["items"]] == [33.33] * 3
+              and [it["adjusted_cost"] for it in a["items"]] == [26.66] * 3
+              and (a["total_workshop_est"], a["total_adjusted_cost"]) == (99.99, 79.98),
+              "POST: Annex A's lines to the cent, adjusted costs worked from them (not the 99.00 sent), its own totals "
+              "(not the 1.00 / 2.00 sent)", a)
+        check((b["items"][0]["workshop_est"], b["items"][0]["adjusted_cost"], b["total_workshop_est"],
+               b["total_adjusted_cost"]) == (100.01, 90.01, 100.01, 90.01),
+              "POST: Annex B to the cent, its totals from its lines", b)
+        check((c["workshop_total"], c["adjusted_total"], c["agreed_lump_sum"]) == (200.0, 169.99, 150.01),
+              "POST: Annex C's totals from the annexes (not the 5.00 / 6.00 sent), the lump sum 150.005 -> 150.01", c)
+
+        r = client.put(f"/reports/{rid}", json={"draft": {
+            "description": head["description"],
+            "annex_a": {"items": [{**it, "workshop_est": 10.005, "adjusted_cost": 1.0} for it in a["items"][:2]],
+                        **wrong_totals},
+        }})
+        check(r.status_code == 200, "PUT /reports/{id} with Annex A (an API client)", r.text[:300])
+        data = client.get(f"/reports/{rid}").json()["data"]
+        a, c = data["annex_a"], data["annex_c"]
+        check([(it["workshop_est"], it["adjusted_cost"]) for it in a["items"]] == [(10.01, 8.01)] * 2
+              and (a["total_workshop_est"], a["total_adjusted_cost"]) == (20.02, 16.02)
+              and (c["workshop_total"], c["adjusted_total"]) == (120.03, 106.03),
+              "PUT: the lines to the cent, adjusted costs and every total worked out again (Annex C's too)", (a, c))
+        r = client.put(f"/reports/{rid}", json={"draft": {"description": head["description"],
+                                                        "annex_c": {"agreed_lump_sum": 99.995, "adjusted_total": 1.0}}})
+        c = client.get(f"/reports/{rid}").json()["data"]["annex_c"]
+        check(r.status_code == 200 and (c["agreed_lump_sum"], c["workshop_total"], c["adjusted_total"]) == (100.0, 120.03, 106.03),
+              "PUT with Annex C alone: the lump sum 99.995 -> 100.00, the totals from the lines (not the 1.00 sent)", c)
+
+        # The dashboard's Edit form (form-payload.ts): no annex key -- the
+        # annexes stay exactly as stored.
+        before = client.get(f"/reports/{rid}").json()["data"]
+        r = client.put(f"/reports/{rid}", json={"draft": {
+            "description": "Edited on the case form", "location": "Leakville", "people_involved": [], "witnesses": [],
+            "reported_to_authorities": False, "authority_reference": None,
+            "police_report": {"reported_to_police": False, "police_station": None, "officer_name": None,
+                              "report_number": None},
+            "insurance_details": {"insurer_name": "Test Insurer", "claim_number": None},
+            "third_party_info": {"plate_number": None, "make_model": None, "insurer_name": None},
+        }})
+        after = client.get(f"/reports/{rid}").json()["data"]
+        check(r.status_code == 200 and all(after[k] == before[k] for k in ("annex_a", "annex_b", "annex_c"))
+              and after["description"] == "Edited on the case form",
+              "the dashboard's Edit form save (no annex sent): the annexes as stored, the edit kept", r.text[:200])
+
+        # The sign-off's agreed_quantum, to the cent as the letter prints it.
+        r = client.post("/reports", json={"draft": {**head, "vehicle_info": {**head["vehicle_info"],
+                                                                             "plate_number": "TST 3104 D"}}})
+        sid = r.json()["id"]
+        mark_must_haves_na(client, sid)
+        r = client.post(f"/reports/{sid}/sign-off", json={"terms_accepted": True, "open_items_ack": True,
+                                                          "agreed_quantum": 150.005})
+    if not check(r.status_code == 200, "a sign-off with agreed_quantum 150.005", r.text[:300]):
+        return
+    signed = client.get(f"/reports/{sid}").json()["data"]
+    check((signed["sign_off"]["agreed_quantum"], signed["annex_c"]["agreed_lump_sum"],
+           signed["insurance_details"].get("final_approved_cost")) == (150.01, 150.01, "S$150.01")
+          and renderer.report_view(signed)["lump_sum_text"] == "S$150.01",
+          "the quantum to the cent everywhere: sign-off 150.01, Annex C 150.01, final_approved_cost S$150.01 -- as "
+          "the letter prints it (was 150.005, 150.005 and S$150.00)",
+          (signed["sign_off"]["agreed_quantum"], signed["annex_c"]["agreed_lump_sum"],
+           signed["insurance_details"].get("final_approved_cost")))
+
+
 def main() -> int:
     print("QA-G4-2: to the cent, half a cent up")
     cases = [(33.333, 33.33), (1.005, 1.01), (2.675, 2.68), (99.999, 100.0), (0.005, 0.01), (0.004, 0.0),
@@ -241,6 +338,9 @@ def main() -> int:
     print("\nreview #149 M1: an untouched line from before QA-G4-2 is no price change")
     untouched_old_line()
 
+    print("\nreview #149 R2-L1: POST and PUT /reports work out annexes sent; the sign-off's quantum to the cent")
+    generic_routes()
+
     html = (ROOT / "app" / "rendering" / "templates" / "security_incident.html").read_text(encoding="utf-8")
     check("table.grid tfoot { display: table-row-group; }" in html,
           "QA-G4-6: the tables' <tfoot> is an ordinary row group (Chromium no longer repeats it on every page)")
@@ -248,6 +348,11 @@ def main() -> int:
           "review #149 L1: the total row stays with the line above it (never alone on a page)")
     check("(view.c_adjusted | money) if view.c_est or view.c_adjusted else ''" in html,
           "QA-G4-4: the PDF's Total Repair Costs prints its adjusted cost on its own too")
+    block = html.split('<div class="summary-block">', 1)[-1].split("</table>", 1)[0] if "summary-block\">" in html else ""
+    check(".summary-block { page-break-inside: avoid; break-inside: avoid; }" in html
+          and '<div class="summary-title avoid-break">Summary</div>' in block and 'class="grid summary' in block,
+          "review #149 R2-L2: the Summary heading and its table in one block that never breaks "
+          "(test_same_numbers' jobs_38 / jobs_42 print it with Chromium)")
 
     if FAILS:
         print(f"\nFAILED: {len(FAILS)} check(s)")
