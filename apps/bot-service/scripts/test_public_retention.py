@@ -19,7 +19,9 @@ What it checks:
   rule from the take; one released after its 30 days goes at the next sweep;
 - races, both as interleaved sessions (each order) and as two threads
   started together: take vs sweep, take vs withdraw, discard vs finalize,
-  release while the AI runs;
+  release while the AI runs; and take vs sweep forced at its worst moment
+  (the take, or a staff draft's autosave, committing just after the sweep
+  read the draft's session: sweep_meanwhile);
 - 30 untaken public reports don't block a plain user's POST /intake (H2);
 - untaken reports are in no GET /reports scope, analytics or taxonomy, while
   legacy rows with a NULL channel still show (the clause is NULL-safe).
@@ -629,6 +631,35 @@ def race(a, b) -> tuple:
     return tuple(out)
 
 
+def sweep_meanwhile(rid: str, meanwhile) -> tuple[bool, object]:
+    """cleanup.sweep(now) with meanwhile() run -- and committed -- inside
+    its drafts pass at the worst moment, the same every time: just after
+    the pass has read this draft's IntakeSession and before it reads the
+    rest (its Report, its photos). The interleaving the two-thread race
+    only hits now and then (CI on PR #160, round 6), forced. Returns
+    (whether meanwhile ran, the sweep's answer)."""
+    real = cleanup.SessionLocal
+    ran = []
+
+    def opened(*args, **kwargs):
+        db = real(*args, **kwargs)
+        get = db.get
+
+        def get_then(entity, ident, *a, **kw):
+            row = get(entity, ident, *a, **kw)
+            if entity is IntakeSession and ident == rid and not ran:
+                ran.append(True)
+                meanwhile()
+            return row
+
+        db.get = get_then
+        return db
+
+    with mock.patch.object(cleanup, "SessionLocal", opened):
+        out = cleanup.sweep(now=utcnow())
+    return bool(ran), out
+
+
 def status(r) -> object:
     return r.status_code if hasattr(r, "status_code") else f"{type(r).__name__}: {r}"
 
@@ -771,6 +802,46 @@ def race_take_sweep() -> None:
         check(turned_away(r), "take of a report past its 30 days -> 200, or a clean 404/409", brief(r))
         sweep_at(now)
         check(not still_held(e2), "  and the sweep deletes it", f"still in {still_held(e2)}")
+
+    print("  forced: the take commits inside the sweep's look at the draft")
+    # The sweep's drafts pass reads the draft's session, then its report. A
+    # take committing between the two (owner and the session's clock set
+    # together) made a report taken a moment ago look like a taken draft
+    # idle since it was sent: the take answered 200 and the same pass
+    # deleted it. The pass now looks again under the write lock.
+    e3 = seed(submitted=now - timedelta(days=31), photos=1, label="takemidsweep")
+    sm = staff("Mira")
+    took = []
+    ran, out = sweep_meanwhile(e3, lambda: took.append(take(sm, e3)))
+    need(ran and took, "(the take ran inside the sweep's drafts pass, after it read the draft's session)",
+         f"ran {ran}, took {took}")
+    st = status(took[0])
+    check(st == 200, "  the take answered 200", brief(took[0]) if hasattr(took[0], "status_code") else str(st))
+    check(set(held_in(e3)) == set(ALL_FOUR) and intake_folder(e3).exists(),
+          "  and the sweep kept it: all 4 tables and its files", f"left: {still_held(e3)}; sweep {out!r}")
+    check(report_row(e3).get("owner_id") == sm.id and pub_row(e3).get("taken_by") == sm.id,
+          "  still the staff member's", f"report {report_row(e3)}; taken_by {pub_row(e3).get('taken_by')!r}")
+
+    print("  forced: an autosave commits inside the sweep's look at a staff draft")
+    dora = Person("Dora")
+    r = dora.c.post("/intake")
+    need(r.status_code == 200, "(Dora starts an ordinary draft: POST /intake)", brief(r))
+    d1 = jd(r).get("id")
+    eight_days = naive(now - timedelta(days=8))
+    sql_write("UPDATE intake_sessions SET updated_at = :t WHERE report_id = :r", t=eight_days, r=d1)
+    sql_write("UPDATE reports SET created_at = :t WHERE id = :r", t=eight_days, r=d1)
+    saved = []
+    ran, out = sweep_meanwhile(d1, lambda: saved.append(dora.c.put(
+        f"/intake/{d1}/data", json={"data": {"description": "", "category": ["Other"]},
+                                    "reporter_notes": "Typed while the sweep ran."})))
+    need(ran and saved, "(the autosave ran inside the sweep's drafts pass, after it read the draft's session)",
+         f"ran {ran}, saved {saved}")
+    check(status(saved[0]) == 200, "  the autosave answered 200 (8 days idle until then)", brief(saved[0]))
+    check(set(held_in(d1)) >= {"reports", "intake_sessions"},
+          "  and the sweep kept the draft it had just saved", f"left: {held_in(d1)}; sweep {out!r}")
+    notes = sql("SELECT reporter_notes FROM intake_sessions WHERE report_id = :r", r=d1)
+    check(bool(notes) and notes[0]["reporter_notes"] == "Typed while the sweep ran.", "  with the words saved",
+          repr(notes))
 
     print("  two threads, released together")
     wins = Counter()
