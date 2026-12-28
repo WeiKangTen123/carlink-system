@@ -25,18 +25,25 @@ routes and the bot through them. Here:
      Malaysia time (QA-G3-3, fixed), the photos kept in the chat, nothing
      filed, nothing sent; the cap back -> the same words again make the
      draft. A report's first photo at the cap is told so at once, with
-     nothing sent (QA-G3-3); the reset in Malaysia time;
+     nothing sent (QA-G3-3); the reset in Malaysia time. A day known used
+     up before any AI call gets no "Reading 1 photo... about 1 min" line
+     before its "used up" note (#151's staging C1);
   3. the website's message for each way Google can fail a reading -- busy
      (503) on every model, the day's allowance used up (429 per day), every
      model timing out, the first model busy and the last one's day spent,
      a 500 on every model, the company key refused, a photo Google can't
-     take, a retired model -- each with the photos kept, the message worded
-     by what went wrong (QA-G3-1, -2, -4, fixed: "Retrying won't help" only
-     for the retired model), the same words in Telegram's full reading, and
-     Retry working once Google answers again;
+     take, a retired model, no connection, an answer in the wrong shape
+     -- each with the photos kept, the message worded by what went wrong
+     (QA-G3-1, -2, -4 and review R4 of #155, fixed: "Retrying won't help"
+     only for the retired model), the same words in Telegram's full
+     reading, and Retry working once Google answers again; an HTML error
+     page keeps its status and is never shown; a call stopped before
+     sending anything says "press Retry in a few minutes";
   4. the logs: a used-up day, or the staging cap, is a WARNING with no
      traceback in the api and the bot (QA-G3-5, fixed); Google's 500 on
-     every model is still an ERROR.
+     every model is still an ERROR. Each refusal of the staging lane, made
+     by the real guard, carries its kind (LaneRefused.day, review R2-3 of
+     #155), and day_stopped and lane_stop read that, not its words.
 
 Findings (KNOWN below) are printed, not failed: each is the behaviour today,
 written down for its fix (plans/2026-12-20-qa/results/Q8.md). A fix turns
@@ -433,6 +440,11 @@ def bot_day_cap() -> None:
               and session.draft is None and filed_count() == filed,
               "the 3 photos are kept in the chat, no draft is made and nothing is filed",
               (session and len(session.photo_paths), session and session.draft, filed_count() - filed))
+        # #151's staging C1: "✍️ Reading 3 photos… about 1 min" came just
+        # before the "used up" note -- the day known used up before any AI call.
+        check(not any("Reading" in s for s in out.sent[said:]),
+              "the day known used up before any AI call: no 'Reading 3 photos... about 1 min' line before the "
+              "'used up' note (#151 staging C1)", out.sent[said:])
 
         settings.gemini_staging_day_max = 300
         said = len(out.sent)
@@ -442,6 +454,8 @@ def bot_day_cap() -> None:
               and session.draft.damage_summary and len(t.REQUESTS) > before and filed_count() == filed,
               "the cap back: the same words again make the draft (under review, nothing filed)",
               (session and session.stage, out.sent[said:]))
+        check(any(s.startswith("✍️ Reading 3 photos") for s in out.sent[said:]),
+              "... and the 'Reading 3 photos' line comes first again", out.sent[said:])
         ahead_head = tg.DAY_USED_UP_AHEAD.split("{when}")[0]
         check(not any(s.startswith(ahead_head) for s in out.sent),
               "the report's photos came while the day had room: no word about the allowance then", out.sent[:3])
@@ -496,6 +510,9 @@ def bot_day_cap() -> None:
             await tg.handle_text(update(out, text=TEMPLATE), None)
             check(out.sent[said:][-1:] == [tg.DRAFT_FAILED] and len(t.REQUESTS) == before,
                   "...and its details: the plain 'couldn't make the draft', not 'used up until 4 pm' -- nothing sent",
+                  out.sent[said:])
+            check(any(s.startswith("✍️ Reading 1 photo") for s in out.sent[said:]),
+                  "...the 'Reading' line still comes first there: no day stop is known before the call",
                   out.sent[said:])
         finally:
             settings.gemini_staging_window_share = share
@@ -566,6 +583,24 @@ def html_404():
     return compat_errors.NotFoundError(page, response=response, body=None)
 
 
+def connection_error():
+    """The interactions client's own error when no answer came back on the
+    line (google-genai's compat APIConnectionError: "Connection error.")."""
+    import httpx
+    from google.genai._gaos.lib import compat_errors
+
+    return compat_errors.APIConnectionError(
+        request=httpx.Request("POST", "https://generativelanguage.invalid/v1beta/interactions"))
+
+
+def answering_badly():
+    """Every request answered, but not in the shape asked for (a JSON list
+    where an object is asked): parse() refuses it on every model -- the
+    run log's "schema"."""
+    real = dict(t.ANSWERS)
+    return {kind: (lambda kwargs, labels: ["not", "the", "shape", "asked", "for"]) for kind in real}, real
+
+
 def company_fingerprint() -> str:
     return resolve_keys(AiActor.cli())[0].fingerprint
 
@@ -585,8 +620,9 @@ def failing(how):
 
 
 def one_failure(client, label: str, how, *, before=None, words=(), code=None, finding=None, finding_label="",
-                bad=None, retry_helps=True) -> str:
-    """A case read while Google fails as `how` says: its message (`words`;
+                bad=None, retry_helps=True, answers=None) -> str:
+    """A case read while Google fails as `how` says (or answers as
+    `answers`, (fake answers, the real ones), says): its message (`words`;
     plain -- never "Retrying won't help" -- unless retry_helps is False),
     the same words in Telegram's full reading, the run log's error code
     (`code`), the photos kept; then Google answers again (and `before`
@@ -600,7 +636,7 @@ def one_failure(client, label: str, how, *, before=None, words=(), code=None, fi
     sign_in(client, role="admin", may_sign_off=True)
     if before:
         before()
-    fails, real = failing(how)
+    fails, real = answers if answers is not None else failing(how)
     t.ANSWERS.update(fails)
     try:
         rid, pids = t.new_draft(client, 4)
@@ -677,6 +713,19 @@ def website_messages() -> None:
         error = one_failure(client, "a 502 error page (HTML) from Google on every model", lambda m: html_502(),
                             words=("Google", "fault on its side", *retry_soon), code="ai_error")
         check("<html" not in error and "502." not in error, "... and no HTML in the message", error)
+        # Review R4 of #155: a network blip -- the request never got an
+        # answer back. It said "rejected ... (APIConnectionError: Connection
+        # error.). Retrying won't help", when Retry is the cure.
+        error = one_failure(client, "no connection to Google (APIConnectionError) on every model",
+                            lambda m: connection_error(),
+                            words=("Couldn't reach Google's AI", *retry_soon), code="ai_error")
+        check("rejected" not in error, "... not called a rejected request (review R4 of #155)", error)
+        # Review R4: an answer that isn't in the shape asked for, on every
+        # model -- a new try often parses. It said "rejected ... Retrying won't help".
+        error = one_failure(client, "an answer in the wrong shape on every model", None, answers=answering_badly(),
+                            words=("answer couldn't be read", "photos are saved", "press Retry"), code="bad_answer")
+        check("rejected" not in error and "Retrying won't help" not in error,
+              "... not called a rejected request (review R4 of #155)", error)
         # Worded by kind (QA-G3-1's fix): what to change, or who must act.
         one_failure(client, "the company key refused by Google (400 API_KEY_INVALID) on every model",
                     lambda m: google_error(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.",
@@ -733,6 +782,51 @@ def website_messages() -> None:
         said = pipeline._friendly_error(every_model(RuntimeError(f"{name}: Error code: {status} - {page}")))
         check(said == pipeline.REJECTED_MESSAGE.format(cause=f"Error code: {status}"),
               f"a {status} error page (HTML): 'rejected ... (Error code: {status})', no HTML", said)
+
+    # Review R4 of #155: structured._scrubbed -- the copy the failure is
+    # chained from, which the message, the run log's error text and the
+    # traceback all show -- keeps the status and never the page.
+    for exc, status in ((html_502(), 502), (html_404(), 404)):
+        copy = str(structured._scrubbed(exc, []))
+        check(f"Error code: {status}" in copy and not any(w in copy.lower() for w in ("<html", "<!doctype", "<b>", "that's an error")),
+              f"the chained copy of a {status} error page: its status, no HTML (review R4 of #155)", copy)
+    copy = structured._scrubbed(google_error(500, "INTERNAL", "An internal error has occurred."), [])
+    check("500" in str(copy) and "An internal error has occurred." in str(copy),
+          "... a JSON error keeps Google's words as before", str(copy))
+
+    # Review R4 of #155: a call that stopped before sending anything (its
+    # deadline already past, as F1's second try can be) has no cause: it
+    # said "rejected ... (no detail). Retrying won't help".
+    import time as _time
+
+    # (getattr: on master's code these names don't exist yet -- a failed check, not a crash.)
+    unreached = getattr(pipeline, "UNREACHED_MESSAGE", "<no UNREACHED_MESSAGE>")
+    not_asked = getattr(pipeline, "NOT_ASKED_MESSAGE", "<no NOT_ASKED_MESSAGE>")
+    allowance.clear()
+    with t.Settings(**production()):
+        try:
+            structured.call_structured(purpose="probe", system_instruction="x", input_parts=[], schema={},
+                                       parse=lambda s: s, models=[LITE5, LITE1], actor=AiActor.cli(),
+                                       deadline=_time.monotonic() - 1)
+            stopped = None
+        except Exception as exc:
+            stopped = exc
+    said = pipeline._friendly_error(stopped) if stopped is not None else ""
+    check(isinstance(stopped, RuntimeError) and stopped.__cause__ is None and said == not_asked
+          and plain(said) and "press Retry in a few minutes" in said and "reach Google" not in said,
+          "a call stopped before its first try (deadline past, nothing sent, no cause): 'the AI couldn't be "
+          "asked ... press Retry in a few minutes' -- not 'rejected ... Retrying won't help', nor 'couldn't "
+          "reach Google' (our own wait, review of #164 L4)", (repr(stopped), said))
+    said = pipeline._friendly_error(RuntimeError("All Gemini fallback models () failed across 1 configured API key(s)."))
+    check(said == not_asked, "... no model to try (no cause either): the same neutral words", said)
+    for label, exc in (("a connection reset (ConnectionResetError)", every_model(ConnectionResetError("reset by peer"))),
+                       ("httpx's ConnectError", every_model(RuntimeError("ConnectError: [Errno 111] Connection refused")))):
+        said = pipeline._friendly_error(exc)
+        check(said == unreached, f"{label}: 'press Retry in a few minutes'", said)
+    unreadable = getattr(structured, "UnreadableAnswer", None)
+    said = pipeline._friendly_error(every_model(unreadable("ValidationError: 1 validation error"))) if unreadable else ""
+    check(said == getattr(pipeline, "UNREADABLE_MESSAGE", None),
+          "an unreadable answer's copy: 'the AI's answer couldn't be read'", said)
 
     # Review R3 of #155: a zone read busy, then its last model skipped for
     # its spent day -- the review step's "Areas not checked" says Google was
@@ -902,27 +996,70 @@ def log_levels() -> None:
         t.ANSWERS.update(real)
 
     # Which lane refusals are a used-up day (a WARNING) and which the
-    # stack's set-up (an ERROR): quota_guard.day_stopped on each of the
-    # guard's reasons, as call_structured chains them (a DayUsedUp from the
-    # last skip).
-    def every_skipped(why):
+    # stack's set-up (an ERROR): each refusal as the guard itself makes it
+    # (quota_guard.acquire, rate_limit._guarded -- staging_stop's real
+    # words, not copies of them: review R2-3 of #155), as call_structured
+    # chains it (a DayUsedUp from the last skip). day_stopped (the logs) and
+    # lane_stop (the bot's word before anything is sent) read the same
+    # field, LaneRefused.day, so they agree on every one.
+    def every_skipped(refused):
         exc = allowance.DayUsedUp("All Gemini fallback models (a) failed across 1 configured API key(s).")
-        exc.__cause__ = quota_guard.LaneRefused(LITE1, why)
+        exc.__cause__ = refused
         return exc
 
-    for why, day in (("staging has sent 3 requests today, its cap is 0", True),
-                     ("production has sent 400 requests today; staging stops at 400", True),
-                     (f"{LITE1} has 200 of 500 left today; production keeps 300", True),
-                     ("no shared quota folder, so staging can't see production's use of the key", False),
-                     ("the shared quota folder failed: OSError", False),
-                     ("staging's share of the per-minute window is 0 (gemini_quota_minute_budget leaves no room)",
-                      False),
-                     (f"no known daily limit for {LITE1} (gemini_quota_day_limits): it stays production's", False)):
-        check(quota_guard.day_stopped(every_skipped(why)) is day,
-              f"the lane's '{why.split(' (')[0][:60]}': {'a used-up day (WARNING)' if day else 'its set-up (ERROR)'}")
+    key = resolve_keys(AiActor.cli())[0]
+    made_up = "gemini-made-up-lite"
+
+    def guard_refusal(model=LITE1, *, folder_fails=False, **over):
+        """The LaneRefused the staging lane's guard raises for one request,
+        under `over`; None when it would send (nothing is sent here)."""
+        with t.Settings(**production(**{**staging_lane(300), **over})):
+            try:
+                if folder_fails:
+                    with mock.patch.object(quota_guard, "acquire", side_effect=OSError("a lost mount (test)")):
+                        rate_limit._guarded(key.rate_limit_id, model, key.fingerprint)
+                else:
+                    quota_guard.acquire(key.rate_limit_id, model=model, fingerprint=key.fingerprint)
+                return None, None
+            except quota_guard.LaneRefused as exc:
+                return exc, quota_guard.lane_stop(key.rate_limit_id, model, key.fingerprint)
+
+    for label, kw, day in (
+            ("staging's day cap", {"gemini_staging_day_max": 0}, True),
+            ("production's day", {"gemini_staging_prod_busy": 0}, True),
+            ("the model's day reserve", {"gemini_staging_model_reserve": 10**9}, True),
+            ("no per-minute share", {"gemini_staging_window_share": 0}, False),
+            ("a model with no known daily limit", {"model": made_up}, False),
+            ("no shared quota folder", {"gemini_shared_quota_dir": ""}, False),
+            ("the shared quota folder failing", {"folder_fails": True}, False)):
+        refused, said_ahead = guard_refusal(**kw)
+        if not check(isinstance(refused, quota_guard.LaneRefused), f"the guard refuses for {label}", refused):
+            continue
+        check(getattr(refused, "day", None) is day and quota_guard.day_stopped(every_skipped(refused)) is day
+              and bool(said_ahead) is day,
+              f"{label} ('{refused.why.split(' (')[0][:50]}'): "
+              + ("a used-up day -- a WARNING, and said before anything is sent" if day
+                 else "its set-up -- an ERROR, and nothing said ahead"),
+              (getattr(refused, "day", "<no .day>"), quota_guard.day_stopped(every_skipped(refused)), said_ahead))
+    # The kind is the refusal's own, never its words: a day stop worded
+    # anew is still one, and a set-up stop that happens to read like a day
+    # stop still isn't (a string match moved with the words).
+    try:
+        reworded = quota_guard.LaneRefused(LITE1, "made-up words for a used-up staging day", day=True)
+        lookalike = quota_guard.LaneRefused(LITE1, "staging has sent 3 requests today, its cap is 0")
+        same_field = (quota_guard.day_stopped(every_skipped(reworded))
+                      and not quota_guard.day_stopped(every_skipped(lookalike)))
+    except TypeError as exc:
+        same_field = f"TypeError: {exc}"
+    check(same_field is True, "day_stopped reads LaneRefused.day, not the reason's words (review R2-3 of #155)",
+          same_field)
     check(quota_guard.day_stopped(allowance.DayUsedUp("All Gemini fallback models (a) failed"))
           and not quota_guard.day_stopped(RuntimeError("All Gemini fallback models (a) failed")),
           "... a plain used-up day (no lane) is one; a failure that isn't a day stop is not")
+    bot_source = (HERE.parent / "app" / "channels" / "telegram.py").read_text(encoding="utf-8")
+    check("from app.ai.quota_guard import" not in bot_source and "quota_guard.day_stopped(" in bot_source,
+          "the bot reaches day_stopped one way, quota_guard.day_stopped (review R6 of #155)",
+          [line.strip() for line in bot_source.splitlines() if "quota_guard" in line][:4])
 
 
 def main() -> int:

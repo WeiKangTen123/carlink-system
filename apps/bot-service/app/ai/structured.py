@@ -61,6 +61,23 @@ T = TypeVar("T")
 # a key: "quota" (used up) and "no_allowance" ("limit: 0", none at all).
 DAY_VERDICTS = ("quota", "no_allowance")
 
+# What _scrubbed keeps of an error whose body is a web page (an HTML error
+# page from Google's front end, not its JSON): the status and these words,
+# never the page (review R4 of #155) -- in the message, the run log and the
+# traceback alike.
+ERROR_PAGE = "(an error page, not shown)"
+_HTML_PAGE = re.compile(r"<!doctype|<html", re.IGNORECASE)
+
+
+class UnreadableAnswer(ValueError):
+    """_scrubbed's copy of the error of a try the model did answer, but
+    whose answer parse() refused (the run log's outcome "schema"): what the
+    final RuntimeError is chained from when that was the last try, so the
+    intake's message says the answer couldn't be read -- a new try often
+    parses -- not "rejected, Retrying won't help" (review R4 of #155). Its
+    words are the copy's as before."""
+
+
 # Extra time allowed on top of a call's own timeout before giving up on it.
 # The SDK's per-request timeout doesn't always bound a call -- a test call
 # to a preview model ran for minutes past timeout=60 -- so the limit is
@@ -385,6 +402,9 @@ def call_structured(
     # by AiUnavailable; with the company key after it, the failure is the
     # company key's -- its spent day too (last_day_error, then).
     last_sent_error: Exception | None = None
+    # Whether last_sent_error's try was answered and the answer refused by
+    # parse() (the run log's "schema"): its copy is an UnreadableAnswer.
+    last_sent_unreadable = False
     # The day-spent error of the last model whose day ran out (a skip, the
     # staging lane, or Google's 429 per day): the cause when the only other
     # failure was that refused own key -- our own words, as Google's are cut
@@ -548,6 +568,7 @@ def call_structured(
                         all_day = False
                         if not (own and said == "invalid"):
                             last_sent_error = exc
+                            last_sent_unreadable = interaction is not None
                     # The day's allowance gone on this model: remembered
                     # until the reset, whoever's key it is -- the company
                     # key's free day runs out just the same.
@@ -634,7 +655,7 @@ def call_structured(
     raise (allowance.DayUsedUp if all_day and last_error is not None else RuntimeError)(
         f"All Gemini fallback models ({', '.join(models)}) failed "
         f"across {len(keys)} configured API key(s)."
-    ) from _scrubbed(cause, keys)
+    ) from _scrubbed(cause, keys, unreadable=cause is not None and cause is last_sent_error and last_sent_unreadable)
 
 
 def _without_fences(text: str | None) -> str:
@@ -899,12 +920,14 @@ def _key_outcome(verdicts: list[str | None]) -> str | None:
     return None
 
 
-def _scrubbed(error: Exception | None, keys) -> Exception | None:
+def _scrubbed(error: Exception | None, keys, *, unreadable: bool = False) -> Exception | None:
     """A copy of the last error, holding only its scrubbed text, to chain
     the final RuntimeError from: that cause is shown (intake's message) and
     logged (its traceback), and the SDK's own error can quote the key it was
     sent with -- a company key's too. Built-in types (TimeoutError from
-    _create_within, ValueError from parse) keep their type."""
+    _create_within, ValueError from parse) keep their type. unreadable: the
+    model answered and parse() refused the answer -- an UnreadableAnswer
+    with the same words."""
     if error is None:
         return None
     if isinstance(error, allowance.DaySpent):
@@ -914,11 +937,17 @@ def _scrubbed(error: Exception | None, keys) -> Exception | None:
     # an error page's body (a 502's HTML) is the whole message otherwise, and
     # the intake's message reads the status (review R4 of #155).
     status = http_status(error)
-    if status is not None and not re.match(rf"(?:Error code: )?{status}\b", text):
+    if not unreadable and _HTML_PAGE.search(text):
+        # A web page is no words to keep: the status only (review R4). (An
+        # answer parse() refused may quote anything the model wrote.)
+        text = f"Error code: {status} - {ERROR_PAGE}" if status is not None else ERROR_PAGE
+    elif status is not None and not re.match(rf"(?:Error code: )?{status}\b", text):
         text = f"Error code: {status} - {text}"
     for key in keys:
         text = scrub(text, key.value)
     text = scrub(text)
+    if unreadable:
+        return UnreadableAnswer(text if type(error).__module__ == "builtins" else f"{type(error).__name__}: {text}")
     if type(error).__module__ == "builtins":
         try:
             return type(error)(text)

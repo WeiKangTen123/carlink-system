@@ -99,6 +99,25 @@ def adjusted_cost(workshop_est, discount_pct, is_net_item: bool = False) -> floa
     return round(float(est) * (1.0 - float(discount)), 2)
 
 
+def labour_lines(items) -> List[Dict[str, Any]]:
+    """Annex B's lines as a save keeps them (PUT /reports/{id}/annex-b, and
+    POST / PUT /reports when they carry annex_b): the job's words with their
+    spaces tidied, a line with none dropped -- the PDF never prints one, so
+    it never counts in a total (review of #164, L1) -- the rest numbered
+    1.0, 2.0, ... in order, and each figure to the cent, half a cent up."""
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        row = dict(item)
+        row["description"] = " ".join(str(row.get("description") or "").split())
+        if not row["description"]:
+            continue
+        row["item_no"] = f"{len(kept) + 1}.0"
+        row["workshop_est"] = cents(row.get("workshop_est"))
+        row["adjusted_cost"] = cents(row.get("adjusted_cost"))
+        kept.append(row)
+    return kept
+
+
 def _annex_a_rows(data: Dict[str, Any], scaffold: bool = True) -> List[Dict[str, Any]]:
     items = [dict(it) for it in ((data.get("annex_a") or {}).get("items") or [])]
     if items or not scaffold:
