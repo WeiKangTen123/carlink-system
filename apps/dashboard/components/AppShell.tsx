@@ -11,6 +11,18 @@ import { CurrentUserProvider } from "@/components/CurrentUser";
 import type { CurrentUser } from "@/lib/api";
 import { isPublicPage } from "@/lib/publicPages";
 import { SIDE_MENU_DRAWER_QUERY, SIDE_MENU_ID } from "@/lib/sideMenu";
+// The app's own error, global-error and loading screens, in the same first
+// scripts as this shell (every page's). Each is a separate entry to the
+// bundler, so each had a small file of its own: three more requests with
+// every first page, and the error screen's file asked for only after those
+// scripts had run, so React waited for it before the page answered a click.
+// On Slow 4G over HTTP/1.1 (6 connections) that late file sat behind the
+// Cases list's photos from 4.0 s to 8.9 s (staging, Dec 2026). Imported
+// here, their code is already loaded and none of them needs a file of its
+// own (scripts/check-speed-batch-2b.mjs checks the build).
+import "@/app/error";
+import "@/app/global-error";
+import "@/app/loading";
 
 /** Whether Esc and the focus return belong to the side menu: focus is in
  * it, or nowhere in particular (the page body, e.g. after a tap on the

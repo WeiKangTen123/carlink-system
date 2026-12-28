@@ -42,6 +42,9 @@ What it checks (IDs as in plans/2026-12-20-qa/results/Q2.md):
            on the list comes back to the same tab, filters and search
   SPEED2-LAZY a tab whose code can't be fetched says so in its place; the
            case and its unsaved typing stay, and Try again loads it
+  SPEED2B-THUMB the Cases list's photos: none in the page as the server
+           sends it, none asked for before the page has loaded, each in a
+           48x36 box that doesn't change when the photo arrives
   QA-G13-9 the hourly photo limit (S-M2; review M2/L4 of PR #148), local
            only: a plain account drops 78 photos at phone width; 60 go in, at
            most 3 are sent and refused, the rest wait ("Hourly limit: try
@@ -651,6 +654,58 @@ class Run:
             finally:
                 ctx.close()
             self.delete_case(keep)
+
+    def list_photos_wait(self, browser) -> None:
+        """SPEED2B-THUMB (staging, Dec 2026): the Cases list's photos used to
+        start with the page and take all 6 connections of a slow link while a
+        small script React needed waited behind them (a click answered at
+        9.1 s instead of about 4.5 s on Slow 4G). Now the page as the server
+        sends it has an empty 48x36 box in each photo's place (seen with the
+        app's scripts held back), no photo is asked for before the window's
+        load, and the photo, once in, takes exactly the box's place.
+        Read-only."""
+        with self.check("SPEED2B-THUMB", "Cases list photos: none before the page has loaded; a 48x36 box holds each one's place") as r:
+            ctx, page = self.context(browser, "admin")
+            bare = None
+            boxes = """() => [...document.querySelectorAll('table.triage-table tbody tr')].slice(0, 8).map(tr => {
+                const c = tr.querySelector('.cases-thumb'); const b = c && c.getBoundingClientRect();
+                return { thumb: !!c, w: b ? Math.round(b.width) : 0, h: b ? Math.round(b.height) : 0,
+                         row: Math.round(tr.getBoundingClientRect().height), img: !!tr.querySelector('.cases-thumb img') }; })"""
+            try:
+                # The page as the server sends it: the app's scripts held
+                # back (the HTML's own inline ones still run), so nothing
+                # hydrates and every row stays as it came.
+                bare = browser.new_context(viewport={"width": 1642, "height": 844}, storage_state=ctx.storage_state())
+                bare.route(re.compile(r"/_next/static/chunks/.*\.js(\?|$)"), lambda route: route.abort())
+                still = bare.new_page()
+                still.goto(self.base + "/reports", wait_until="load", timeout=60000)
+                before = still.evaluate(boxes)
+                srcs = still.evaluate("() => [...document.querySelectorAll('img')].map(i => i.getAttribute('src') || '')")
+                r.need(any(b["thumb"] for b in before) and not any(b["img"] for b in before)
+                       and not any("_thumb" in u or "/photos/" in u for u in srcs),
+                       f"as the server sends it: {sum(b['thumb'] for b in before)} photo box(es), no photo in the page",
+                       f"server HTML: boxes {before}, img srcs {srcs[:5]}")
+                self.visit(page, "/reports")
+                page.wait_for_function("""() => { const i = [...document.querySelectorAll('.cases-thumb img')];
+                    return i.length > 0 && i.every(x => x.complete && x.naturalWidth > 0); }""", timeout=60000)
+                timing = page.evaluate("""() => { const nav = performance.getEntriesByType('navigation')[0];
+                    const t = performance.getEntriesByType('resource').filter(e => e.name.includes('_thumb.jpg'));
+                    return { load: Math.round(nav.loadEventStart), starts: t.map(e => Math.round(e.startTime)),
+                             low: [...document.querySelectorAll('.cases-thumb img')].every(i => i.getAttribute('fetchpriority') === 'low') }; }""")
+                r.need(timing["starts"] and min(timing["starts"]) >= timing["load"] and timing["low"],
+                       f"{len(timing['starts'])} photo(s) asked for at low priority, the first at {min(timing['starts'] or [0])} ms, "
+                       f"after the window's load ({timing['load']} ms)",
+                       f"photos asked for at {timing['starts']} ms, the window's load at {timing['load']} ms, low priority {timing['low']}")
+                after = page.evaluate(boxes)
+                same = [(a["w"], a["h"], a["row"]) == (b["w"], b["h"], b["row"]) for a, b in zip(after, before) if a["thumb"]]
+                r.need(same and all(same) and all((a["w"], a["h"]) == (48, 36) for a in after if a["thumb"]),
+                       f"each photo fills its 48x36 box; {len(same)} row(s) the same height as before it came",
+                       f"boxes before {before}, after {after}")
+                r.need(not page.watch.since(0), "0 console errors", f"console: {page.watch.since(0)}")
+            finally:
+                if bare is not None:
+                    bare.close()
+                ctx.close()
 
     def lazy_part_fails(self, browser) -> None:
         """SPEED2-LAZY (review of PR #163, M2): Annex A's code is held back,
@@ -1269,6 +1324,7 @@ def main(argv=None) -> int:
                 run.case_actions(browser)
                 run.typing_renders(browser)
                 run.list_after_full_load(browser)
+                run.list_photos_wait(browser)
                 run.lazy_part_fails(browser)
                 run.settings_pages(browser)
                 run.hourly_limit(browser)

@@ -91,13 +91,37 @@ export function afterPageSettles(run: () => void): () => void {
  * a slow link; this way they are ready, as before, but only after the
  * page's own files (scripts, the 3D model) have had the link to themselves:
  * about 40 thumbnails at about 6 KB slowed the model by 0.6-0.8 s on Slow 4G
- * when they loaded alongside it (measured). */
-export function LazyThumb({ src, alt, loadWhenSettled = false }: { src: string; alt: string; loadWhenSettled?: boolean }) {
+ * when they loaded alongside it (measured).
+ *
+ * `notBeforeSettled` (the Cases list): don't ask for the file before the
+ * page has settled (afterPageSettles), however near it is; then as usual,
+ * once it is near. On staging the list's first page had 29 thumbnails
+ * (about 20 KB each) that took all 6 connections from 2.7 s to 8.9 s on
+ * Slow 4G, and a small script React needed waited behind them: the list
+ * answered a click at 9.1 s instead of about 4.5 s (Dec 2026). Every
+ * thumbnail also asks at low priority (fetchPriority), behind the page's
+ * own files. */
+export function LazyThumb({
+  src,
+  alt,
+  loadWhenSettled = false,
+  notBeforeSettled = false,
+}: {
+  src: string;
+  alt: string;
+  loadWhenSettled?: boolean;
+  notBeforeSettled?: boolean;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState(false);
+  const [settled, setSettled] = useState(!notBeforeSettled);
+  useEffect(() => {
+    if (settled) return;
+    return afterPageSettles(() => setSettled(true));
+  }, [settled]);
   useEffect(() => {
     const el = ref.current;
-    if (near || !el) return;
+    if (near || !settled || !el) return;
     if (typeof IntersectionObserver === "undefined") {
       const t = setTimeout(() => setNear(true), 0);
       return () => clearTimeout(t);
@@ -110,14 +134,14 @@ export function LazyThumb({ src, alt, loadWhenSettled = false }: { src: string; 
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [near]);
+  }, [near, settled]);
   useEffect(() => {
     if (near || !loadWhenSettled) return;
     return afterPageSettles(() => setNear(true));
   }, [near, loadWhenSettled]);
   if (near) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={src} alt={alt} decoding="async" />;
+    return <img src={src} alt={alt} decoding="async" fetchPriority="low" />;
   }
   return <span ref={ref} className="lazy-thumb-wait" aria-hidden="true" />;
 }

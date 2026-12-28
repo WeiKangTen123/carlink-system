@@ -3974,6 +3974,23 @@ a:hover {
   border-bottom: none;
 }
 
+/* The Cases list's photo: the same 48x36 box while LazyThumb waits as once
+   the photo is in, so no row moves when it arrives. */
+.cases-thumb {
+  display: block;
+  width: 48px;
+  height: 36px;
+}
+.cases-thumb img,
+.cases-thumb .lazy-thumb-wait {
+  display: block;
+  width: 48px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--border-color);
+  background: var(--surface-hover);
+}
 .triage-table th.col-reserve,
 .triage-table td.col-reserve {
   text-align: right;
