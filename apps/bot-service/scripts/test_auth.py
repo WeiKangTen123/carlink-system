@@ -25,8 +25,9 @@ os.environ.setdefault("GEMINI_API_KEY", "fake")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.api import auth as auth_api  # noqa: E402
 from app.api.main import app  # noqa: E402
-from app.auth.core import SESSION_COOKIE, sweep_sessions, token_hash, utc_now  # noqa: E402
+from app.auth.core import LOCKOUT, SESSION_COOKIE, sweep_sessions, token_hash, utc_now  # noqa: E402
 from app.reports.db import SessionLocal  # noqa: E402
 from app.reports.models import AuditEntry, AuthSession, User  # noqa: E402
 
@@ -220,12 +221,16 @@ def main() -> int:
             assert login(browser(), "sam@example.com", "wrong-password").status_code == 401
         assert login(browser(), "sam@example.com", "wrong-password").status_code == 429
         assert login(browser(), "sam@example.com", "silver kettle rainy morning").status_code == 429
-        ok("5 wrong passwords lock the account; even the right one is refused while locked")
-        db = SessionLocal()
-        db.query(User).filter(User.email == "sam@example.com").update({"locked_until": utc_now() - timedelta(seconds=1)})
-        db.commit()
-        db.close()
-        assert login(browser(), "sam@example.com", "silver kettle rainy morning").status_code == 200
+        ok("5 wrong passwords lock the account on that network; even the right one is refused there while locked")
+        assert login(browser(), "sam@example.com", "silver kettle rainy morning",
+                     headers={"X-Real-IP": "198.51.100.8"}).status_code == 200
+        ok("...while the owner on another network signs in as usual (S-L4: a stranger can't lock them out)")
+        real_clock = auth_api._clock
+        auth_api._clock = lambda: real_clock() + LOCKOUT.total_seconds() + 1
+        try:
+            assert login(browser(), "sam@example.com", "silver kettle rainy morning").status_code == 200
+        finally:
+            auth_api._clock = real_clock
         ok("the lock lifts after its time")
 
         other = {"X-Real-IP": "198.51.100.7"}
@@ -316,11 +321,12 @@ def main() -> int:
 
         print("per-network limit")
         far = {"X-Real-IP": "203.0.113.9"}
-        for i in range(20):
+        for i in range(auth_api._IP_MAX_FAILURES):
             login(browser(), f"nobody{i}@example.com", "whatever-pw", headers=far)
+        assert auth_api._IP_MAX_FAILURES == 30
         assert login(browser(), ADMIN_EMAIL, ADMIN_PASSWORD, headers=far).status_code == 429
         assert login(browser(), ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 200
-        ok("20 failures from one address block it, not everyone")
+        ok("30 failures from one address block it, not everyone")
 
         print("server reset-password")
         r = run_manage("reset-password", "--email", "sam@example.com", "--password-stdin", stdin="sam-third-password\n")

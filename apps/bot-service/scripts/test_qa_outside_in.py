@@ -22,9 +22,9 @@ documentation ranges (as nginx sets it in production).
 
 Each check prints ok/FAIL and the run goes on; exit 1 if any failed.
 "KNOWN-OPEN <id>" lines record findings that are already on the owner's
-list (system check S-L4; S-M2 was one until its fix): they print what was
-seen and never fail the run, so the fix that closes one only has to flip its
-line here.
+list (S-M2 and S-L4 were ones until their fixes): they print what was seen
+and never fail the run, so the fix that closes one only has to flip its line
+here.
 """
 from __future__ import annotations
 
@@ -946,20 +946,29 @@ def lockout() -> None:
     codes = [login(D, "wrong guess number %d" % i, ip=net_x).status_code for i in range(5)]
     check(codes[:4] == [401] * 4 and codes[4] == 429, "5 wrong passwords for D from network X: 401 x4, then 429 locked", repr(codes))
     r = login(D, ip=net_y)
-    known_open("S-L4", r.status_code == 429,
-               "a stranger who knows D's username locks D out from every network for 15 minutes",
-               f"D's RIGHT password from another network: {r.status_code}")
-    r = login(D, "another wrong one", ip=net_y)
+    check(r.status_code == 200, "S-L4 closed: D's RIGHT password from another network signs in (the lock is per"
+          " account and network, so a stranger can't lock D out)", brief(r))
+    W.tokens.append(session_from(r) or "")
+    r = login(D, ip=net_x)
+    check(r.status_code == 429, "on network X D stays locked, the right password included (429)", brief(r))
+    r = login(D, "another wrong one", ip=net_x)
     check(r.status_code == 429, "while locked, a guess says nothing about whether it was right (429)", brief(r))
-    # Unknown names lock the same way (the lockout can't tell who exists).
+    # Unknown names answer as real ones (the lockout can't tell who exists):
+    # 5 from one network lock that name there; 5 from five networks don't.
+    net_q = fresh_ip()
     codes = [call("POST", "/auth/login", json={"email": "qa-nobody@example.com", "password": "guess %d" % i},
+                  ip=net_q).status_code for i in range(5)]
+    check(codes == [401] * 4 + [429], "an email with no account from one network: the same 401 x4 then 429", repr(codes))
+    codes = [call("POST", "/auth/login", json={"email": "qa-nobody-2@example.com", "password": "guess %d" % i},
                   ip=fresh_ip()).status_code for i in range(5)]
-    check(codes == [401] * 4 + [429], "an email with no account: the same 401 x4 then 429", repr(codes))
-    # Per network: 20 wrong passwords from one address, on different names, block that address only.
+    real = [login(E, "wrong guess %d" % i, ip=fresh_ip()).status_code for i in range(5)]
+    check(codes == real == [401] * 5, "5 wrong from 5 networks: 401 each, for a real account and for a name with"
+          " no account alike", f"no account {codes}, real {real}")
+    # Per network: 30 wrong passwords from one address, on different names, block that address only.
     net_z = "198.51.100.203"
     codes = [call("POST", "/auth/login", json={"email": f"qa-spray-{i}", "password": "guess"}, ip=net_z).status_code
-             for i in range(20)]
-    check(all(c == 401 for c in codes), "20 wrong passwords from network Z on 20 names: 401 each", repr(sorted(set(codes))))
+             for i in range(30)]
+    check(all(c == 401 for c in codes), "30 wrong passwords from network Z on 30 names: 401 each", repr(sorted(set(codes))))
     r = login(E, ip=net_z)
     check(r.status_code == 429, "then network Z is blocked even with E's right password (429)", brief(r))
     r = login(E, ip=fresh_ip())

@@ -582,10 +582,11 @@ render_check() {
         PROD_BOT_HASH="$bot_hash" PROD_WORKER_HASH="$worker_hash" python3 -c "$RENDER_CHECK" "$ENV_NAME" "$PROJECT" "$NAME" "$PORT"
 }
 
-# nginx looks up the api/dashboard addresses once, when it starts, and
 # nginx.conf is a single-file bind mount that a checkout replaces (a new
-# inode): a reload would keep the old file. So: nginx -t on the new file in a
-# throwaway container on the stack's network, then a restart. If the new
+# inode): a reload would keep the old file. (Recreated containers nginx
+# finds by itself within 10 s since QA-G11-17, its resolver; before, it
+# looked their addresses up only when it started.) So: nginx -t on the new
+# file in a throwaway container on the stack's network, then a restart. If the new
 # file is broken, the running nginx keeps its config (reloaded, so it finds
 # the recreated containers) and this fails.
 # The nginx image the checked-out compose files name (pinned there), so

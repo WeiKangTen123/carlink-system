@@ -16,11 +16,13 @@ Everyone else signs up on /signup or is invited, and a forgotten password
 is reset with a one-time link -- see app/api/signup.py. There is no email
 service: admins send links themselves.
 """
+import hashlib
+import ipaddress
 import re
 import threading
 import time
 import unicodedata
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -87,23 +89,88 @@ _EMAIL = re.compile(r"^[a-z0-9._%+'-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}")
 _USERNAME_CHANGES_PER_HOUR = 10
 _username_changes: dict[str, deque] = {}
 
-# Per-network limit on wrong passwords, on top of the per-account lockout,
-# so one address can't try a few passwords on every account. In memory: the
-# API is a single process, and a restart forgetting it is harmless.
-_IP_MAX_FAILURES = 20
+# Wrong passwords at sign-in, counted three ways (S-L4, QA 23 Dec 2026). In
+# memory: the API is a single process, and a restart forgetting them is
+# harmless. Only wrong passwords count; signing in never does.
+#   1. Per network (_ip_failures): 30 in 15 minutes from one address, on any
+#      accounts, and that address is refused until they are 15 minutes old
+#      -- with a right password too, or the answer would tell which guess
+#      was right. 30, not fewer: staff behind one office or phone-network
+#      address share it (ten people mistyping three times each in the same
+#      quarter-hour stay clear), while one address still gets 2 guesses a
+#      minute at most, on top of nginx's 10 sign-in requests a minute per
+#      address (infra/nginx.conf). Wrong invite/reset link tokens count here
+#      too (app/api/signup.py).
+#   2. Per account AND network (_pair_strikes): 5 wrong (MAX_FAILED_LOGINS)
+#      lock that account on that network for 15 minutes (LOCKOUT), the right
+#      password included. Until 28 Dec this lock was per account only, so
+#      anyone who knew a username (an admin's too) could lock its owner out
+#      everywhere, again and again (S-L4); now the owner on another network
+#      signs in as usual. Signing in from that network starts its count
+#      again.
+#   3. Per account, all networks together (_account_strikes): 50 wrong in
+#      15 minutes lock the account everywhere for 15 minutes, written to the
+#      account (locked_until: the users list shows it, an admin's password
+#      reset clears it). With 2 capping each network at 5 a quarter-hour,
+#      that takes ten networks or more at once -- a spread-out attack on one
+#      account, which this still slows to 50 guesses a quarter-hour. Signing
+#      in starts this count again too (as the account's failed_logins did).
+# A real account's key in 2 and 3 carries a fingerprint of its password hash
+# (_account_key), so a new password -- an admin's reset, a reset link, the
+# server command line, the owner's own change -- starts both afresh at once,
+# in any process, with nothing to clear: a person who locked themselves out
+# on the office network signs in there with the new one (review of PR #162,
+# M1). Names with no account get 2 and 3 exactly the same (in memory), or
+# the answers would tell which emails and usernames exist.
+_IP_MAX_FAILURES = 30
 _IP_WINDOW_SECONDS = 15 * 60
+_ACCOUNT_MAX_FAILURES = 50
 _ip_failures: dict[str, deque] = {}
 _ip_lock = threading.Lock()
+# The clock of these limits; tests move it on instead of waiting.
+_clock = time.monotonic
+
+# Where nginx's requests come from: its container on the compose network,
+# which Docker numbers from a private range, or this machine itself. The
+# api's port is published nowhere (infra/docker-compose.prod.yml), so in
+# production every request comes through nginx.
+_PROXY_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"))
+
+
+def _address(text: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        ip = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        return ip.ipv4_mapped
+    return ip
 
 
 def client_ip(request: Request) -> str:
-    # Set by infra/nginx.conf from the real client address (its realip
-    # settings trust the host nginx in front of it); absent in local dev.
-    return request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+    """The visitor's address, which the sign-in and signup limits count
+    against. infra/nginx.conf sets X-Real-IP to it on every /api route, over
+    whatever a visitor sent: its realip settings take the last address in
+    the host nginx's X-Forwarded-For, trusting only this machine and
+    Docker's network, so entries a visitor wrote themselves are skipped.
+    X-Real-IP is believed only when the request comes from such a proxy: a
+    loopback or private address, or no network address at all (in-process,
+    as Starlette's test client). A request straight from a public address
+    counts against that address, whatever it claims. X-Forwarded-For itself
+    is never read here."""
+    peer = request.client.host if request.client else ""
+    peer_ip = _address(peer)
+    if peer_ip is not None and not any(peer_ip in net for net in _PROXY_NETWORKS):
+        return str(peer_ip)
+    real = _address(request.headers.get("x-real-ip"))
+    if real is not None:
+        return str(real)
+    return str(peer_ip) if peer_ip is not None else peer
 
 
 def _ip_blocked(ip: str) -> bool:
-    now = time.monotonic()
+    now = _clock()
     with _ip_lock:
         failures = _ip_failures.get(ip)
         while failures and now - failures[0] > _IP_WINDOW_SECONDS:
@@ -113,34 +180,63 @@ def _ip_blocked(ip: str) -> bool:
 
 def _note_ip_failure(ip: str) -> None:
     with _ip_lock:
-        _ip_failures.setdefault(ip, deque()).append(time.monotonic())
+        _ip_failures.setdefault(ip, deque()).append(_clock())
 
 
-# Emails with no account get the same lockout as real ones (5 wrong, then
-# 15 minutes of 429), or the lockout itself would tell which emails exist.
-_unknown_failures: dict[str, list] = {}  # email -> [failures, locked_until]
+class _Strikes:
+    """Wrong passwords per key, in memory: `limit` of them within `window`
+    seconds lock the key for `lockout` seconds, and the count starts again.
+    At most `max_keys` keys are kept, the longest untouched dropped first."""
+
+    def __init__(self, limit: int, window: float, lockout: float, max_keys: int = 20000):
+        self.limit, self.window, self.lockout, self.max_keys = limit, window, lockout, max_keys
+        self._keys: OrderedDict = OrderedDict()  # key -> [deque of times, locked until]
+
+    def locked_for(self, key) -> float | None:
+        now = _clock()
+        with _ip_lock:
+            entry = self._keys.get(key)
+            if entry and entry[1] > now:
+                return entry[1] - now
+            return None
+
+    def strike(self, key) -> float | None:
+        """Counts one wrong password; the seconds locked if it locks the key."""
+        now = _clock()
+        with _ip_lock:
+            entry = self._keys.pop(key, None) or [deque(), 0.0]
+            self._keys[key] = entry
+            if len(self._keys) > self.max_keys:
+                self._keys.popitem(last=False)
+            times = entry[0]
+            while times and now - times[0] > self.window:
+                times.popleft()
+            times.append(now)
+            if len(times) < self.limit:
+                return None
+            times.clear()
+            entry[1] = now + self.lockout
+            return self.lockout
+
+    def clear(self, key) -> None:
+        with _ip_lock:
+            self._keys.pop(key, None)
 
 
-def _unknown_locked_for(email: str) -> float | None:
-    with _ip_lock:
-        entry = _unknown_failures.get(email)
-        if entry and entry[1] > time.monotonic():
-            return entry[1] - time.monotonic()
-        return None
+_pair_strikes = _Strikes(MAX_FAILED_LOGINS, LOCKOUT.total_seconds(), LOCKOUT.total_seconds())
+_account_strikes = _Strikes(_ACCOUNT_MAX_FAILURES, LOCKOUT.total_seconds(), LOCKOUT.total_seconds())
 
 
-def _note_unknown_failure(email: str) -> float | None:
-    """Returns seconds locked if this failure locks the email."""
-    with _ip_lock:
-        if len(_unknown_failures) > 5000:
-            _unknown_failures.clear()
-        entry = _unknown_failures.setdefault(email, [0, 0.0])
-        entry[0] += 1
-        if entry[0] >= MAX_FAILED_LOGINS:
-            entry[0] = 0
-            entry[1] = time.monotonic() + LOCKOUT.total_seconds()
-            return LOCKOUT.total_seconds()
-        return None
+def _account_key(user: User | None, login_key: str) -> str:
+    """The key wrong passwords count under: one per account, by email or
+    by username alike, and per password -- a short fingerprint of the hash
+    (salted: every new password, even the same one again, gets a new one),
+    so a reset starts the counts afresh. A name with no account is a key of
+    its own, counted and locked the same way."""
+    if user is None:
+        return f"name:{login_key}"
+    mark = hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:12]
+    return f"user:{user.id}:{mark}"
 
 
 def _profile_changes(row: User, fields: tuple[str, ...]) -> dict:
@@ -174,6 +270,10 @@ def _minutes(seconds: float) -> str:
     return f"{m} minute{'s' if m != 1 else ''}"
 
 
+def _too_many_wrong(seconds: float) -> HTTPException:
+    return HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {_minutes(seconds)}.")
+
+
 class LoginRequest(BaseModel):
     # Email or username: anything with an "@" is taken as an email.
     email: str = Field(max_length=320)
@@ -200,32 +300,33 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
     db = SessionLocal()
     try:
         user, login_key = find_by_login(db, body.email)
-        if user is None:
-            wait_s = _unknown_locked_for(login_key)
-            if wait_s:
-                raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {_minutes(wait_s)}.")
-            burn_time(body.password)
-            _note_ip_failure(ip)
-            locked_s = _note_unknown_failure(login_key)
-            if locked_s:
-                raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {_minutes(locked_s)}.")
-            raise HTTPException(status_code=401, detail=WRONG_CREDENTIALS)
+        key = _account_key(user, login_key)
+        pair = (key, ip)
 
         # Checked before the password, so a locked account says nothing
         # about whether a guess was right.
-        wait = locked_for(user)
-        if wait:
-            raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {_minutes(wait.total_seconds())}.")
-
-        if not verify_password(body.password, user.password_hash):
-            record_failed_login(user)
-            _note_ip_failure(ip)
+        if user is not None:
             locked = locked_for(user)
-            if locked:
-                audit(db, None, "account_locked", detail=user.email)
-            db.commit()
-            if locked:
-                raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {_minutes(locked.total_seconds())}.")
+            wait = locked.total_seconds() if locked else None
+        else:
+            wait = _account_strikes.locked_for(key)
+        wait = wait or _pair_strikes.locked_for(pair)
+        if wait:
+            raise _too_many_wrong(wait)
+
+        if user is None or not verify_password(body.password, user.password_hash):
+            if user is None:
+                burn_time(body.password)
+            _note_ip_failure(ip)
+            wait = _pair_strikes.strike(pair)
+            if _account_strikes.strike(key):
+                wait = LOCKOUT.total_seconds()
+                if user is not None:
+                    user.locked_until = utc_now() + LOCKOUT
+                    audit(db, None, "account_locked", detail=user.email)
+                    db.commit()
+            if wait:
+                raise _too_many_wrong(wait)
             raise HTTPException(status_code=401, detail=WRONG_CREDENTIALS)
 
         # Same answer as a wrong password: a disabled account mustn't
@@ -236,6 +337,8 @@ def login(body: LoginRequest, request: Request, response: Response) -> dict:
         record_login(user)
         token = create_session(db, user, ip, request.headers.get("user-agent", ""))
         db.commit()
+        _pair_strikes.clear(pair)
+        _account_strikes.clear(key)
         _set_session_cookie(response, token)
         db.refresh(user)
         return me_dict(user)
