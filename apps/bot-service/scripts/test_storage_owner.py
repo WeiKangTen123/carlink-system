@@ -267,7 +267,7 @@ def main_cli() -> None:
     check("code " in out and "all readable by the carlink user" in out, "... and the code: all readable, said", out)
     code, out = run("--check", "--storage", str(base / "missing"), "--secrets", str(base / "secrets"),
                     "--code", str(code_dir))
-    check(code == 2 and "storage: no folder" in out, "a volume that isn't there: exit 2", out)
+    check(code == 2 and "storage: no such folder" in out, "a volume that isn't there: exit 2", out)
     code, out = run("--check", *vols, "--shared", str(base / "nope"))
     check("not mounted here (skipped)" in out, "a shared folder set but not mounted: skipped, said", out)
     # The checkout made with umask 077: a file only its owner reads.
